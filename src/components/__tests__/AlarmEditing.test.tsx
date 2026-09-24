@@ -425,6 +425,8 @@ describe('rows derived from a program', () => {
     renderDerived();
 
     expect(screen.getByTitle('Удалить').hasAttribute('disabled')).toBe(false);
-    expect(screen.getByTitle('Включается вместе с программой').hasAttribute('disabled')).toBe(true);
+    const programToggle = screen.getByTitle('Включается вместе с программой').querySelector('[role="switch"]');
+    expect(programToggle).not.toBeNull();
+    expect(programToggle!.hasAttribute('disabled')).toBe(true);
   });
 });

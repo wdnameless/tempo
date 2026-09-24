@@ -295,9 +295,10 @@ describe('Alarms Component Behavior', () => {
 
       render(<Harness initial={[existingAlarm]} />);
 
-      const toggleBtn = screen.getByTitle('Выключить будильник');
+      const toggleBtn = screen.getByTitle('Выключить будильник').querySelector('[role="switch"]');
+      expect(toggleBtn).not.toBeNull();
       await act(async () => {
-        fireEvent.click(toggleBtn);
+        fireEvent.click(toggleBtn!);
       });
 
       expect(toggleSpy).toHaveBeenCalledWith('a1', false);

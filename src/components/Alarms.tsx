@@ -495,9 +495,12 @@ export const Alarms: React.FC<AlarmsProps> = ({
                   data-testid={`alarm-row-${alarm.id}`}
                 >
                   {/* Left: Big prominent time + label + repeat + next firing */}
-                  <div
-                    className={`flex flex-col sm:flex-row sm:items-baseline gap-2 sm:gap-6 min-w-0 flex-1 ${
-                      !derived ? 'cursor-pointer' : ''
+                  <button
+                    type="button"
+                    disabled={derived}
+                    aria-label={`Редактировать будильник ${alarm.label}, ${alarm.time}`}
+                    className={`flex flex-col sm:flex-row sm:items-baseline gap-2 sm:gap-6 min-w-0 flex-1 text-left bg-transparent border-0 p-0 ${
+                      !derived ? 'cursor-pointer' : 'cursor-default'
                     }`}
                     onClick={() => !derived && handleOpenEdit(alarm)}
                   >
@@ -550,14 +553,11 @@ export const Alarms: React.FC<AlarmsProps> = ({
                         )}
                       </div>
                     </div>
-                  </div>
+                  </button>
 
                   {/* Right actions: Toggle + Edit + Delete */}
                   <div className="flex items-center gap-2 shrink-0">
-                    <button
-                      type="button"
-                      disabled={derived}
-                      onClick={() => handleToggle(alarm.id, alarm.enabled)}
+                    <div
                       title={
                         derived
                           ? 'Включается вместе с программой'
@@ -565,14 +565,15 @@ export const Alarms: React.FC<AlarmsProps> = ({
                             ? 'Выключить будильник'
                             : 'Включить будильник'
                       }
-                      className="cursor-pointer disabled:cursor-not-allowed disabled:opacity-40"
+                      className={derived ? 'cursor-not-allowed opacity-40' : ''}
+                      data-testid={`alarm-toggle-wrap-${alarm.id}`}
                     >
                       <Toggle
                         checked={alarm.enabled}
-                        onChange={() => {}}
+                        onChange={() => handleToggle(alarm.id, alarm.enabled)}
                         disabled={derived}
                       />
-                    </button>
+                    </div>
 
                     <button
                       type="button"
