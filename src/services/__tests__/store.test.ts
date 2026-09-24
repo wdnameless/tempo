@@ -11,6 +11,7 @@ import {
   chatMessageToRow,
 } from '../store';
 import type { TaskItem, AlarmItem } from '../../types';
+import { deleteAlarm } from '../alarms';
 
 const mockInvoke = vi.fn();
 vi.mock('@tauri-apps/api/core', () => ({
@@ -302,6 +303,227 @@ describe('StoreService and Row Mappers', () => {
           }),
         })
       );
+    });
+
+    it('persist with default flags upserts without deleting unseen rows', async () => {
+      const existingRow1 = {
+        id: 'a1',
+        label: 'Alarm 1',
+        time: '08:00',
+        repeat: 'daily',
+        days: '[0,1,2,3,4,5,6]',
+        enabled: 1,
+        sound: 'gentle',
+        deleted_at: null,
+      };
+      const existingRow2 = {
+        id: 'a2',
+        label: 'Alarm 2',
+        time: '09:00',
+        repeat: 'once',
+        days: '[]',
+        enabled: 1,
+        sound: 'gentle',
+        deleted_at: null,
+      };
+
+      mockInvoke.mockImplementation((cmd, args) => {
+        if (cmd === 'db_list') {
+          return Promise.resolve([existingRow1, existingRow2]);
+        }
+        if (cmd === 'db_insert' || cmd === 'db_update') {
+          return Promise.resolve(writtenRow(args));
+        }
+        return Promise.resolve(undefined);
+      });
+
+      const updatedAlarm1: AlarmItem = {
+        id: 'a1',
+        title: 'Alarm 1 Renamed',
+        label: 'Alarm 1 Renamed',
+        time: '08:15',
+        repeat: 'daily',
+        days: [0, 1, 2, 3, 4, 5, 6],
+        enabled: true,
+        sound: 'gentle',
+      };
+
+      const newAlarm3: AlarmItem = {
+        id: 'a3',
+        title: 'Alarm 3',
+        label: 'Alarm 3',
+        time: '10:00',
+        repeat: 'once',
+        days: [],
+        enabled: true,
+        sound: 'gentle',
+      };
+
+      await StoreService.persist({
+        alarms: [updatedAlarm1, newAlarm3],
+      });
+
+      expect(mockInvoke).toHaveBeenCalledWith(
+        'db_update',
+        expect.objectContaining({
+          table: 'alarms',
+          id: 'a1',
+          patch: expect.objectContaining({
+            label: 'Alarm 1 Renamed',
+            time: '08:15',
+          }),
+        }),
+      );
+
+      expect(mockInvoke).toHaveBeenCalledWith(
+        'db_insert',
+        expect.objectContaining({
+          table: 'alarms',
+          row: expect.objectContaining({
+            id: 'a3',
+            label: 'Alarm 3',
+          }),
+        }),
+      );
+
+      expect(mockInvoke).not.toHaveBeenCalledWith(
+        'db_delete',
+        expect.objectContaining({
+          table: 'alarms',
+          id: 'a2',
+        }),
+      );
+
+      const snapshotAlarms = StoreService.snapshot().alarms;
+      expect(snapshotAlarms).toHaveLength(3);
+      expect(snapshotAlarms.map((a) => a.id).sort()).toEqual(['a1', 'a2', 'a3']);
+    });
+
+    it('persist with replaceAlarms=true still deletes', async () => {
+      const existingRow1 = {
+        id: 'a1',
+        label: 'Alarm 1',
+        time: '08:00',
+        repeat: 'daily',
+        days: '[0,1,2,3,4,5,6]',
+        enabled: 1,
+        sound: 'gentle',
+        deleted_at: null,
+      };
+      const existingRow2 = {
+        id: 'a2',
+        label: 'Alarm 2',
+        time: '09:00',
+        repeat: 'once',
+        days: '[]',
+        enabled: 1,
+        sound: 'gentle',
+        deleted_at: null,
+      };
+
+      mockInvoke.mockImplementation((cmd, args) => {
+        if (cmd === 'db_list') {
+          return Promise.resolve([existingRow1, existingRow2]);
+        }
+        if (cmd === 'db_insert' || cmd === 'db_update' || cmd === 'db_delete') {
+          return Promise.resolve(writtenRow(args));
+        }
+        return Promise.resolve(undefined);
+      });
+
+      const updatedAlarm1: AlarmItem = {
+        id: 'a1',
+        title: 'Alarm 1',
+        label: 'Alarm 1',
+        time: '08:00',
+        repeat: 'daily',
+        days: [0, 1, 2, 3, 4, 5, 6],
+        enabled: true,
+        sound: 'gentle',
+      };
+
+      await StoreService.persist({
+        alarms: [updatedAlarm1],
+        replaceAlarms: true,
+      });
+
+      expect(mockInvoke).toHaveBeenCalledWith('db_delete', {
+        table: 'alarms',
+        id: 'a2',
+      });
+
+      const snapshotAlarms = StoreService.snapshot().alarms;
+      expect(snapshotAlarms).toHaveLength(1);
+      expect(snapshotAlarms[0]?.id).toBe('a1');
+    });
+
+    it('delete flow removes exactly one', async () => {
+      let dbRows = [
+        {
+          id: 'a1',
+          label: 'Alarm 1',
+          time: '08:00',
+          repeat: 'daily',
+          days: '[0,1,2,3,4,5,6]',
+          enabled: 1,
+          sound: 'gentle',
+          deleted_at: null,
+        },
+        {
+          id: 'a2',
+          label: 'Alarm 2',
+          time: '09:00',
+          repeat: 'once',
+          days: '[]',
+          enabled: 1,
+          sound: 'gentle',
+          deleted_at: null,
+        },
+      ];
+
+      mockInvoke.mockImplementation((cmd, args) => {
+        if (cmd === 'db_list') {
+          return Promise.resolve(dbRows);
+        }
+        if (cmd === 'db_delete' && args && typeof args === 'object' && 'table' in args && args.table === 'alarms') {
+          const deleteId = 'id' in args ? String(args.id) : '';
+          dbRows = dbRows.filter((r) => r.id !== deleteId);
+          return Promise.resolve(undefined);
+        }
+        if (cmd === 'db_insert' || cmd === 'db_update') {
+          return Promise.resolve(writtenRow(args));
+        }
+        return Promise.resolve(undefined);
+      });
+
+      await deleteAlarm('a1');
+
+      expect(mockInvoke).toHaveBeenCalledWith('db_delete', {
+        table: 'alarms',
+        id: 'a1',
+      });
+
+      const remainingAlarm2: AlarmItem = {
+        id: 'a2',
+        title: 'Alarm 2',
+        label: 'Alarm 2',
+        time: '09:00',
+        repeat: 'once',
+        days: [],
+        enabled: true,
+        sound: 'gentle',
+      };
+      await StoreService.persist({ alarms: [remainingAlarm2] });
+
+      expect(mockInvoke).not.toHaveBeenCalledWith('db_delete', {
+        table: 'alarms',
+        id: 'a2',
+      });
+
+      expect(dbRows).toHaveLength(1);
+      expect(dbRows[0]?.id).toBe('a2');
+      expect(StoreService.snapshot().alarms).toHaveLength(1);
+      expect(StoreService.snapshot().alarms[0]?.id).toBe('a2');
     });
 
     it('preference alarmer_* to tempo_* rename happens correctly', async () => {

@@ -365,4 +365,42 @@ describe('Alarms Component Behavior', () => {
       expect(saved.repeat).toBe('daily');
     });
   });
+
+  describe('Pomodoro canvas surface and layout contracts (R01, R02, R03, R04, R06)', () => {
+    it('renders on full-bleed ambient canvas with WinterCanvas background', () => {
+      const { container } = render(<Harness initial={[]} />);
+      const root = screen.getByTestId('alarms-view-root');
+      expect(root).toBeDefined();
+      expect(root.className).toContain('relative');
+      expect(root.className).toContain('overflow-hidden');
+
+      const canvas = container.querySelector('canvas');
+      expect(canvas).toBeDefined();
+      expect(canvas?.className).toContain('absolute');
+      expect(canvas?.className).toContain('inset-0');
+    });
+
+    it('renders hero list container with independent scroll area', () => {
+      render(<Harness initial={[]} />);
+      const heroList = screen.getByTestId('alarms-hero-list');
+      expect(heroList).toBeDefined();
+      expect(heroList.className).toContain('overflow-y-auto');
+    });
+
+    it('primary create button uses readable contrast pair (text-[var(--bg)]) without white-on-white', () => {
+      render(<Harness initial={[]} />);
+      const createBtn = screen.getByTestId('new-alarm-btn');
+      expect(createBtn).toBeDefined();
+      expect(createBtn.className).toContain('text-[var(--bg)]');
+      expect(createBtn.className).not.toContain('text-white');
+    });
+
+    it('allows toggling AI schedule intake without dominating the view', () => {
+      render(<Harness initial={[]} />);
+      expect(screen.queryByTestId('ai-schedule-intake')).toBeNull();
+      const toggleBtn = screen.getByTestId('toggle-ai-intake');
+      fireEvent.click(toggleBtn);
+      expect(screen.getByTestId('ai-schedule-intake')).toBeDefined();
+    });
+  });
 });
