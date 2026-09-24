@@ -479,9 +479,8 @@ export const StoreService = {
     return isHydratedState;
   },
 
-  async persist(patch: Partial<PersistedState>): Promise<void> {
+  async persist(patch: Partial<PersistedState> & { replaceAlarms?: boolean }): Promise<void> {
     if (patch.alarms) {
-      cachedSnapshot.alarms = patch.alarms;
       const existing = await alarmsRepo.all();
       const existingIds = new Set(existing.map((r) => r.id));
 
@@ -494,8 +493,20 @@ export const StoreService = {
           await alarmsRepo.insert(row);
         }
       }
-      for (const id of existingIds) {
-        await alarmsRepo.remove(id);
+      if (patch.replaceAlarms) {
+        for (const id of existingIds) {
+          await alarmsRepo.remove(id);
+        }
+        cachedSnapshot.alarms = patch.alarms;
+      } else {
+        const patchMap = new Map(patch.alarms.map((a) => [a.id, a]));
+        const merged: AlarmItem[] = existing.map((r) => patchMap.get(r.id) ?? alarmFromRow(r));
+        for (const a of patch.alarms) {
+          if (!existing.some((r) => r.id === a.id)) {
+            merged.push(a);
+          }
+        }
+        cachedSnapshot.alarms = merged;
       }
     }
 
@@ -634,9 +645,10 @@ export const StoreService = {
       throw new Error('Файл не похож на резервную копию Alarmer.');
     }
 
-    const patch: Partial<PersistedState> = {};
+    const patch: Partial<PersistedState> & { replaceAlarms?: boolean } = {};
     if (Array.isArray(parsed.alarms)) {
       patch.alarms = parsed.alarms.filter(isRecord).map(alarmFromRow);
+      patch.replaceAlarms = true;
     }
     if (Array.isArray(parsed.tasks)) {
       patch.tasks = parsed.tasks.filter(isRecord).map(taskFromRow);

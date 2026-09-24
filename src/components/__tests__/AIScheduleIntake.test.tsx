@@ -34,7 +34,10 @@ describe('AIScheduleIntake (Slice B: alarms-ai-schedule)', () => {
     render(<AIScheduleIntake />);
     expect(screen.getByTestId('ai-schedule-intake')).toBeDefined();
     expect(screen.getByTestId('ai-schedule-input')).toBeDefined();
-    expect(screen.getByTestId('ai-schedule-submit-btn')).toBeDefined();
+    const submitBtn = screen.getByTestId('ai-schedule-submit-btn');
+    expect(submitBtn).toBeDefined();
+    expect(submitBtn.className).not.toContain('text-white');
+    expect(submitBtn.className).toContain('text-[var(--bg)]');
   });
 
   it('shows error if submitted with empty or whitespace-only text', async () => {
@@ -146,6 +149,8 @@ describe('AIScheduleIntake (Slice B: alarms-ai-schedule)', () => {
 
     // 3. Confirm and Apply
     const applyBtn = screen.getByTestId('ai-schedule-apply-btn');
+    expect(applyBtn.className).not.toContain('text-white');
+    expect(applyBtn.className).toContain('text-[var(--bg)]');
     fireEvent.click(applyBtn);
 
     await waitFor(() => {

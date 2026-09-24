@@ -25,7 +25,7 @@ import {
 } from '../services/alarmAudio';
 import { soundService } from '../services/sound';
 import { isTauri } from '../services/platform';
-import { Card, Field } from './ui';
+import { Field } from './ui';
 import { WEEKDAY_LABELS } from './Alarms';
 
 export interface AlarmEditorSheetProps {
@@ -194,7 +194,7 @@ export const AlarmEditorSheet: React.FC<AlarmEditorSheetProps> = ({
       aria-modal="true"
       aria-labelledby="alarm-editor-title"
       data-testid="alarm-editor-sheet"
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs select-none"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm select-none"
     >
       {/* Backdrop */}
       <div
@@ -203,16 +203,14 @@ export const AlarmEditorSheet: React.FC<AlarmEditorSheetProps> = ({
         aria-hidden="true"
       />
 
-      <Card
-        variant="surface"
-        padding="md"
-        className="relative z-10 w-full max-w-lg max-h-[90vh] overflow-y-auto space-y-4 rounded-2xl border border-[var(--border)] shadow-2xl"
+      <div
+        className="relative z-10 w-full max-w-lg max-h-[90vh] overflow-y-auto space-y-4 rounded-2xl border border-white/15 bg-black/80 backdrop-blur-2xl p-5 sm:p-6 shadow-2xl text-white"
       >
         {/* Header */}
-        <div className="flex items-center justify-between pb-2 border-b border-[var(--border)]">
+        <div className="flex items-center justify-between pb-3 border-b border-white/10">
           <div className="flex items-center gap-2">
             <Bell size={16} className="text-[var(--accent)]" />
-            <h3 id="alarm-editor-title" className="text-sm font-semibold text-[var(--text)]">
+            <h3 id="alarm-editor-title" className="text-sm font-semibold text-white">
               {alarm ? t.alarmsSave : t.alarmsNew}
             </h3>
           </div>
@@ -220,7 +218,7 @@ export const AlarmEditorSheet: React.FC<AlarmEditorSheetProps> = ({
             type="button"
             onClick={onClose}
             aria-label={t.alarmsCancel}
-            className="p-1 rounded-[6px] hover:bg-[var(--elevated)] text-[var(--text-muted)] hover:text-[var(--text)] transition-colors cursor-pointer"
+            className="p-1.5 rounded-lg hover:bg-white/10 text-white/50 hover:text-white transition-colors cursor-pointer"
           >
             <X size={16} />
           </button>
@@ -237,7 +235,7 @@ export const AlarmEditorSheet: React.FC<AlarmEditorSheetProps> = ({
                 onChange={(e) => setTime(e.target.value)}
                 required
                 aria-label={t.alarmsTime}
-                className="w-full bg-[var(--elevated)] text-base font-mono font-semibold px-2.5 py-1.5 rounded-[8px] border border-[var(--border)] focus:outline-none focus:border-[var(--accent)] text-[var(--text)]"
+                className="w-full bg-white/5 text-base font-mono font-semibold px-3 py-2 rounded-xl border border-white/10 focus:outline-none focus:border-white/30 focus:bg-white/10 text-white"
               />
             </Field>
 
@@ -249,7 +247,7 @@ export const AlarmEditorSheet: React.FC<AlarmEditorSheetProps> = ({
                 onChange={(e) => setLabel(e.target.value)}
                 placeholder={t.alarmsLabelPlaceholder}
                 aria-label={t.alarmsLabel}
-                className="w-full bg-[var(--elevated)] text-sm px-2.5 py-1.5 rounded-[8px] border border-[var(--border)] focus:outline-none focus:border-[var(--accent)] text-[var(--text)]"
+                className="w-full bg-white/5 text-sm px-3 py-2 rounded-xl border border-white/10 focus:outline-none focus:border-white/30 focus:bg-white/10 text-white placeholder-white/30"
               />
             </Field>
 
@@ -260,7 +258,7 @@ export const AlarmEditorSheet: React.FC<AlarmEditorSheetProps> = ({
                 onChange={(e) => setRepeat(e.target.value as AlarmRepeat)}
                 title="Как часто звонить"
                 aria-label={t.alarmsNext}
-                className="w-full bg-[var(--elevated)] text-xs px-2.5 py-2 rounded-[8px] border border-[var(--border)] focus:outline-none focus:border-[var(--accent)] text-[var(--text)] cursor-pointer"
+                className="w-full bg-white/5 text-xs px-3 py-2.5 rounded-xl border border-white/10 focus:outline-none focus:border-white/30 focus:bg-white/10 text-white cursor-pointer [&>option]:bg-zinc-900 [&>option]:text-white"
               >
                 <option value="once">{t.alarmsRepeatOnce}</option>
                 <option value="daily">{t.alarmsRepeatDaily}</option>
@@ -282,11 +280,11 @@ export const AlarmEditorSheet: React.FC<AlarmEditorSheetProps> = ({
                       key={wLabel}
                       type="button"
                       onClick={() => toggleDay(index)}
-                      className="flex-1 min-w-[34px] h-8 rounded-[6px] text-xs font-semibold transition-colors border cursor-pointer"
+                      className="flex-1 min-w-[34px] h-8 rounded-lg text-xs font-semibold transition-colors border cursor-pointer"
                       style={{
-                        backgroundColor: active ? 'var(--accent)' : 'var(--elevated)',
-                        color: active ? 'var(--bg, #000)' : 'var(--text-muted)',
-                        borderColor: active ? 'var(--accent)' : 'var(--border)',
+                        backgroundColor: active ? 'var(--accent)' : 'rgba(255,255,255,0.05)',
+                        color: active ? 'var(--bg, #000)' : 'rgba(255,255,255,0.7)',
+                        borderColor: active ? 'var(--accent)' : 'rgba(255,255,255,0.1)',
                       }}
                       title={`Звонить в ${wLabel}`}
                       aria-label={`Звонить в ${wLabel}`}
@@ -308,7 +306,7 @@ export const AlarmEditorSheet: React.FC<AlarmEditorSheetProps> = ({
                 onChange={(e) => setDate(e.target.value)}
                 required
                 aria-label={t.alarmsDate}
-                className="bg-[var(--elevated)] text-sm px-2.5 py-1.5 rounded-[8px] border border-[var(--border)] focus:outline-none focus:border-[var(--accent)] text-[var(--text)]"
+                className="bg-white/5 text-sm px-3 py-2 rounded-xl border border-white/10 focus:outline-none focus:border-white/30 focus:bg-white/10 text-white"
               />
             </Field>
           )}
@@ -324,7 +322,7 @@ export const AlarmEditorSheet: React.FC<AlarmEditorSheetProps> = ({
                   value={intervalMinutes}
                   onChange={(e) => setIntervalMinutes(Number(e.target.value) || 60)}
                   aria-label="Каждые"
-                  className="w-full bg-[var(--elevated)] text-sm font-mono px-2.5 py-1.5 rounded-[8px] border border-[var(--border)] focus:outline-none focus:border-[var(--accent)] text-[var(--text)]"
+                  className="w-full bg-white/5 text-sm font-mono px-3 py-2 rounded-xl border border-white/10 focus:outline-none focus:border-white/30 focus:bg-white/10 text-white"
                 />
               </Field>
               <Field label={t.alarmsWindowFrom}>
@@ -333,7 +331,7 @@ export const AlarmEditorSheet: React.FC<AlarmEditorSheetProps> = ({
                   value={windowStart}
                   onChange={(e) => setWindowStart(e.target.value)}
                   aria-label="С"
-                  className="w-full bg-[var(--elevated)] text-sm font-mono px-2.5 py-1.5 rounded-[8px] border border-[var(--border)] focus:outline-none focus:border-[var(--accent)] text-[var(--text)]"
+                  className="w-full bg-white/5 text-sm font-mono px-3 py-2 rounded-xl border border-white/10 focus:outline-none focus:border-white/30 focus:bg-white/10 text-white"
                 />
               </Field>
               <Field label={t.alarmsWindowTo}>
@@ -342,15 +340,15 @@ export const AlarmEditorSheet: React.FC<AlarmEditorSheetProps> = ({
                   value={windowEnd}
                   onChange={(e) => setWindowEnd(e.target.value)}
                   aria-label="До"
-                  className="w-full bg-[var(--elevated)] text-sm font-mono px-2.5 py-1.5 rounded-[8px] border border-[var(--border)] focus:outline-none focus:border-[var(--accent)] text-[var(--text)]"
+                  className="w-full bg-white/5 text-sm font-mono px-3 py-2 rounded-xl border border-white/10 focus:outline-none focus:border-white/30 focus:bg-white/10 text-white"
                 />
               </Field>
             </div>
           )}
 
           {/* Sound selection inside editor */}
-          <div className="space-y-2 pt-1 border-t border-[var(--border)]" data-testid="editor-sound-section">
-            <label className="text-xs font-medium text-[var(--text-muted)]">
+          <div className="space-y-2 pt-2 border-t border-white/10" data-testid="editor-sound-section">
+            <label className="text-xs font-medium text-white/60">
               {t.settingsAlarmSoundProfile}
             </label>
 
@@ -362,10 +360,10 @@ export const AlarmEditorSheet: React.FC<AlarmEditorSheetProps> = ({
                 return (
                   <div
                     key={p.id}
-                    className={`flex items-center justify-between px-2.5 py-1.5 rounded-[8px] border text-xs transition-colors cursor-pointer ${
+                    className={`flex items-center justify-between px-3 py-2 rounded-xl border text-xs transition-colors cursor-pointer ${
                       isSelected
-                        ? 'border-[var(--accent)] bg-[var(--accent)]/10 text-[var(--text)] font-medium'
-                        : 'border-[var(--border)] bg-[var(--elevated)] text-[var(--text-muted)] hover:text-[var(--text)] hover:border-[var(--border-hover,var(--border))]'
+                        ? 'border-[var(--accent)] bg-[var(--accent)]/15 text-white font-medium'
+                        : 'border-white/10 bg-white/5 text-white/70 hover:text-white hover:border-white/20'
                     }`}
                     onClick={() => setSound(p.id)}
                     data-testid={`editor-profile-${p.id}`}
@@ -378,7 +376,7 @@ export const AlarmEditorSheet: React.FC<AlarmEditorSheetProps> = ({
                         e.stopPropagation();
                         void handlePlayPreview(p.id, false);
                       }}
-                      className="p-1 rounded hover:bg-white/10 text-[var(--accent)] shrink-0 transition-transform active:scale-95"
+                      className="p-1 rounded-md hover:bg-white/15 text-[var(--accent)] shrink-0 transition-transform active:scale-95 cursor-pointer"
                     >
                       {isCurrentPlaying ? (
                         <Square className="w-3 h-3 fill-current" />
@@ -394,13 +392,13 @@ export const AlarmEditorSheet: React.FC<AlarmEditorSheetProps> = ({
             {/* Custom file */}
             <div className="pt-1">
               {isCustomSound ? (
-                <div className="flex items-center gap-2 p-2 rounded-[8px] bg-[var(--elevated)] border border-[var(--border)]">
+                <div className="flex items-center gap-2 p-2 rounded-xl bg-white/5 border border-white/10">
                   <Folder className="w-4 h-4 text-[var(--accent)] shrink-0" />
                   <div className="flex-1 min-w-0">
-                    <p className="text-xs font-medium text-[var(--text)] truncate" title={sound}>
+                    <p className="text-xs font-medium text-white truncate" title={sound}>
                       {customFileName}
                     </p>
-                    <p className="text-[10px] text-[var(--text-muted)] truncate" title={sound}>
+                    <p className="text-[10px] text-white/50 truncate" title={sound}>
                       {sound}
                     </p>
                   </div>
@@ -408,7 +406,7 @@ export const AlarmEditorSheet: React.FC<AlarmEditorSheetProps> = ({
                     type="button"
                     aria-label={t.settingsAlarmPreviewCustom}
                     onClick={() => void handlePlayPreview(sound, true)}
-                    className="p-1.5 rounded-[6px] border border-[var(--border)] hover:bg-white/10 text-[var(--accent)] shrink-0"
+                    className="p-1.5 rounded-lg border border-white/10 hover:bg-white/10 text-[var(--accent)] shrink-0 cursor-pointer"
                   >
                     {isPlaying && playingSound === sound ? (
                       <Square className="w-3.5 h-3.5 fill-current" />
@@ -420,7 +418,7 @@ export const AlarmEditorSheet: React.FC<AlarmEditorSheetProps> = ({
                     type="button"
                     aria-label={t.settingsAlarmClearCustom}
                     onClick={handleClearCustomFile}
-                    className="p-1.5 rounded-[6px] border border-[var(--border)] hover:bg-white/10 text-[var(--text-muted)] hover:text-[var(--accent-red,#EF4444)] shrink-0"
+                    className="p-1.5 rounded-lg border border-white/10 hover:bg-white/10 text-white/50 hover:text-red-400 shrink-0 cursor-pointer"
                   >
                     <RefreshCw className="w-3.5 h-3.5" />
                   </button>
@@ -430,7 +428,7 @@ export const AlarmEditorSheet: React.FC<AlarmEditorSheetProps> = ({
                   type="button"
                   onClick={handlePickCustomFile}
                   data-testid="editor-pick-custom-sound"
-                  className="px-3 py-1.5 rounded-[8px] border border-[var(--border)] bg-[var(--elevated)] text-xs font-medium text-[var(--text-muted)] hover:text-[var(--text)] hover:border-[var(--accent)] transition-colors inline-flex items-center gap-1.5 cursor-pointer"
+                  className="px-3 py-1.5 rounded-xl border border-white/10 bg-white/5 text-xs font-medium text-white/70 hover:text-white hover:border-white/20 transition-colors inline-flex items-center gap-1.5 cursor-pointer"
                 >
                   <Folder className="w-3.5 h-3.5 text-[var(--accent)]" />
                   <span>{t.settingsAlarmChooseFile}</span>
@@ -447,12 +445,12 @@ export const AlarmEditorSheet: React.FC<AlarmEditorSheetProps> = ({
               onChange={(e) => setNote(e.target.value)}
               placeholder={t.alarmsNotePlaceholder}
               aria-label={t.alarmsNote}
-              className="w-full bg-[var(--elevated)] text-xs px-2.5 py-1.5 rounded-[8px] border border-[var(--border)] focus:outline-none focus:border-[var(--accent)] text-[var(--text)]"
+              className="w-full bg-white/5 text-xs px-3 py-2 rounded-xl border border-white/10 focus:outline-none focus:border-white/30 focus:bg-white/10 text-white placeholder-white/30"
             />
           </Field>
 
           {/* Form Actions */}
-          <div className="flex items-center justify-between pt-2 border-t border-[var(--border)]">
+          <div className="flex items-center justify-between pt-3 border-t border-white/10">
             <div>
               {alarm && onDelete && !alarm.scheduleId && (
                 <button
@@ -461,7 +459,7 @@ export const AlarmEditorSheet: React.FC<AlarmEditorSheetProps> = ({
                     void onDelete(alarm.id);
                     onClose();
                   }}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[8px] text-xs font-medium text-[var(--accent-red,#EF4444)] hover:bg-[var(--elevated)] border border-[var(--border)] transition-colors cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium text-red-400 hover:bg-red-500/20 border border-red-500/30 transition-colors cursor-pointer"
                   title="Удалить будильник"
                   aria-label="Удалить будильник"
                 >
@@ -475,14 +473,14 @@ export const AlarmEditorSheet: React.FC<AlarmEditorSheetProps> = ({
               <button
                 type="button"
                 onClick={onClose}
-                className="px-3 py-1.5 rounded-[8px] text-xs font-medium border border-[var(--border)] bg-[var(--elevated)] hover:bg-[var(--surface)] text-[var(--text-muted)] hover:text-[var(--text)] transition-colors cursor-pointer"
+                className="px-3.5 py-2 rounded-xl text-xs font-medium border border-white/10 bg-white/5 hover:bg-white/10 text-white/70 hover:text-white transition-colors cursor-pointer"
               >
                 {t.alarmsCancel}
               </button>
               <button
                 type="submit"
                 title="Добавить будильник"
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-[8px] text-xs font-semibold shadow-sm transition-transform active:scale-95 cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold shadow-sm transition-transform active:scale-95 cursor-pointer bg-[var(--accent)] text-[var(--bg)]"
                 style={{
                   backgroundColor: 'var(--accent)',
                   color: 'var(--bg, #000)',
@@ -494,7 +492,7 @@ export const AlarmEditorSheet: React.FC<AlarmEditorSheetProps> = ({
             </div>
           </div>
         </form>
-      </Card>
+      </div>
     </div>
   );
 };

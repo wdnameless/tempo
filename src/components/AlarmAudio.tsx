@@ -7,7 +7,7 @@ import {
   type AlarmAudioPrefs,
   DEFAULT_ALARM_AUDIO_PREFS,
 } from '../services/alarmAudio';
-import { Card, Toggle } from './ui';
+import { Toggle } from './ui';
 
 export interface AlarmAudioProps {
   onAudioPrefsChange?: (prefs: AlarmAudioPrefs) => void;
@@ -49,10 +49,8 @@ export const AlarmAudio: React.FC<AlarmAudioProps> = ({ onAudioPrefsChange, clas
   };
 
   return (
-    <Card
-      variant="surface"
-      padding="sm"
-      className={`flex items-center justify-between gap-3 ${className}`}
+    <div
+      className={`rounded-2xl border border-white/10 bg-black/40 backdrop-blur-xl px-4 py-2.5 flex items-center justify-between gap-3 shadow-lg transition-colors hover:border-white/20 ${className}`}
       data-testid="alarm-audio-settings"
     >
       {/* Icon & Label */}
@@ -60,16 +58,16 @@ export const AlarmAudio: React.FC<AlarmAudioProps> = ({ onAudioPrefsChange, clas
         <button
           type="button"
           onClick={() => handleToggleEnabled(!prefs.enabled)}
-          className="p-1 rounded-[6px] hover:bg-[var(--elevated)] transition-colors text-[var(--accent)] shrink-0 cursor-pointer"
+          className="p-1 rounded-lg hover:bg-white/10 transition-colors text-[var(--accent)] shrink-0 cursor-pointer"
           title={prefs.enabled ? t.settingsAlarmSoundEnabled : t.settingsAlarmSoundDisabled}
         >
           {prefs.enabled ? (
             <Volume2 className="w-4 h-4 text-[var(--accent)]" />
           ) : (
-            <VolumeX className="w-4 h-4 text-[var(--text-muted)]" />
+            <VolumeX className="w-4 h-4 text-white/40" />
           )}
         </button>
-        <span className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)] truncate">
+        <span className="text-xs font-semibold uppercase tracking-wider text-white/60 truncate">
           {t.settingsAlarmAudio}
         </span>
       </div>
@@ -87,9 +85,9 @@ export const AlarmAudio: React.FC<AlarmAudioProps> = ({ onAudioPrefsChange, clas
               onChange={(e) => handleVolumeChange(parseFloat(e.target.value))}
               aria-label={t.settingsAlarmVolume}
               data-testid="slider-alarm-volume"
-              className="w-20 sm:w-28 accent-[var(--accent)] cursor-pointer h-1.5 bg-[var(--elevated)] rounded-lg"
+              className="w-20 sm:w-28 accent-[var(--accent)] cursor-pointer h-1.5 bg-white/10 rounded-lg"
             />
-            <span className="text-[11px] font-mono tabular-nums text-[var(--text-muted)] w-8 text-right">
+            <span className="text-[11px] font-mono tabular-nums text-white/60 w-8 text-right">
               {Math.round(prefs.volume * 100)}%
             </span>
           </div>
@@ -101,6 +99,6 @@ export const AlarmAudio: React.FC<AlarmAudioProps> = ({ onAudioPrefsChange, clas
           aria-label={t.settingsAlarmAudio}
         />
       </div>
-    </Card>
+    </div>
   );
 };

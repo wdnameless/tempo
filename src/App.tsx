@@ -572,7 +572,7 @@ function MainShell() {
               }))}
               onChange={handleNavigate}
             />
-            <div className={`flex-1 overflow-y-auto overflow-x-hidden ${['dashboard', 'drawings', 'stats', 'stt'].includes(activeTab) ? 'p-0' : 'p-6'}`}>
+            <div className={`flex-1 overflow-y-auto overflow-x-hidden ${['dashboard', 'drawings', 'stats', 'stt', 'alarms'].includes(activeTab) ? 'p-0' : 'p-6'}`}>
               {activeTab === 'dashboard' && (
                 <DashboardView
                   theme={theme}
@@ -673,12 +673,10 @@ function MainShell() {
               onApplyUI={(cfg: DynamicUIConfig) => {
                 setDynamicUi(cfg);
               }}
-              onApplyAlarms={(newAlarms) => {
-                setAlarms((prev) => {
-                  const existingIds = new Set(prev.map((a) => a.id));
-                  const uniqueNew = newAlarms.filter((a) => !existingIds.has(a.id));
-                  return [...prev, ...uniqueNew];
-                });
+              onApplyAlarms={async () => {
+                const fresh = await listAlarms();
+                // SAFETY: Alarm with label mapped to title satisfies AlarmItem
+                setAlarms(fresh.map((a) => ({ ...a, title: a.label } as unknown as AlarmItem)));
               }}
               messages={chatMessages}
               onSendMessage={(msg: ChatMessage) =>

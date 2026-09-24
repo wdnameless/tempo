@@ -5,6 +5,8 @@ import {
   Bell,
   Clock,
   Edit2,
+  Sparkles,
+  ChevronDown,
 } from 'lucide-react';
 import type { ThemeColors, AlarmItem, AISettings, DynamicUIConfig } from '../types';
 import { I18nService, type Translations } from '../services/i18n';
@@ -20,10 +22,11 @@ import {
   toAlarm,
 } from '../services/alarms';
 import { onDataChanged } from '../services/appEvents';
-import { Card, EmptyState, Toggle } from './ui';
+import { Toggle } from './ui';
 import { AlarmAudio } from './AlarmAudio';
 import { AlarmEditorSheet } from './AlarmEditorSheet';
 import { AIScheduleIntake } from './AIScheduleIntake';
+import { WinterCanvas } from './WinterCanvas';
 
 /** Short weekday labels, indexed 0 = Sunday to match stored format */
 export const WEEKDAY_LABELS = ['Вс', 'Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб'] as const;
@@ -151,6 +154,9 @@ export const Alarms: React.FC<AlarmsProps> = ({
   // Modal sheet state
   const [isSheetOpen, setIsSheetOpen] = useState(false);
   const [selectedAlarm, setSelectedAlarm] = useState<Alarm | null>(null);
+
+  // Collapsible AI schedule intake state
+  const [isAiIntakeOpen, setIsAiIntakeOpen] = useState(false);
 
   const fetchPreviews = useCallback(async (list: Alarm[]) => {
     try {
@@ -316,250 +322,285 @@ export const Alarms: React.FC<AlarmsProps> = ({
 
   return (
     <div
-      className="flex flex-col w-full max-w-full space-y-4"
+      className="relative w-full h-full overflow-hidden bg-black select-none text-white flex flex-col"
+      data-testid="alarms-view-root"
       style={{
-        color: theme?.text || 'var(--text)',
+        color: theme?.text || '#ffffff',
       }}
     >
-      {/* Header bar */}
-      <div className="flex items-center justify-between gap-3 select-none">
-        <div className="flex items-center gap-2">
-          <Bell size={18} style={{ color: 'var(--accent)' }} />
-          <h2 className="text-base font-semibold tracking-tight" style={{ color: 'var(--text)' }}>
-            {t.alarmsTitle}
-          </h2>
-          <span
-            className="text-xs px-2 py-0.5 rounded-full font-mono font-medium"
-            style={{
-              backgroundColor: 'var(--elevated)',
-              color: 'var(--text-muted)',
-              border: '1px solid var(--border)',
-            }}
-          >
-            {effectiveAlarms.length}
-          </span>
-        </div>
+      {/* Fullscreen Ambient Canvas (Pomodoro surface language) */}
+      <WinterCanvas className="absolute inset-0 pointer-events-none" />
 
-        <div className="flex items-center gap-2">
-          {dynamicUi?.layout?.showCurrentTimeBadge !== false && (
-            <div
-              className="flex items-center gap-1.5 px-2.5 py-1 rounded-[8px] text-xs font-mono font-medium border"
-              style={{
-                backgroundColor: 'var(--elevated)',
-                borderColor: 'var(--border)',
-                color: 'var(--text-muted)',
-              }}
-            >
-              <Clock size={13} />
-              <span>{currentTime || '--:--'}</span>
+      {/* Floating Canvas UI Container */}
+      <div className="relative z-10 flex flex-col h-full max-w-4xl w-full mx-auto p-4 sm:p-6 gap-3 sm:gap-4 overflow-hidden">
+        {/* 1. Header Bar: Compact floating bar */}
+        <header className="shrink-0 flex items-center justify-between gap-3 px-4 py-3 rounded-2xl border border-white/10 bg-black/40 backdrop-blur-xl shadow-lg transition-colors hover:border-white/20">
+          <div className="flex items-center gap-2.5">
+            <div className="w-8 h-8 rounded-xl bg-white/5 border border-white/10 flex items-center justify-center text-[var(--accent)] shrink-0">
+              <Bell size={16} />
             </div>
-          )}
+            <div className="flex items-center gap-2">
+              <h2 className="text-sm font-semibold tracking-tight text-white">
+                {t.alarmsTitle}
+              </h2>
+              <span className="text-[11px] px-2 py-0.5 rounded-full font-mono font-medium bg-white/10 border border-white/10 text-white/70">
+                {effectiveAlarms.length}
+              </span>
+            </div>
+          </div>
 
-          <button
-            type="button"
-            onClick={handleOpenCreate}
-            data-testid="new-alarm-btn"
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[8px] text-xs font-semibold shadow-sm transition-transform active:scale-95 cursor-pointer"
-            style={{
-              backgroundColor: 'var(--accent)',
-              color: 'var(--bg, #000)',
-            }}
-            title={t.alarmsNew}
-            aria-label={t.alarmsNew}
-          >
-            <Plus size={14} />
-            <span>{t.alarmsNew}</span>
-          </button>
-        </div>
-      </div>
+          <div className="flex items-center gap-2.5">
+            {dynamicUi?.layout?.showCurrentTimeBadge !== false && (
+              <div
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-mono font-medium border border-white/10 bg-white/5 text-white/70"
+                title="Текущее время"
+              >
+                <Clock size={13} className="text-white/50" />
+                <span>{currentTime || '--:--'}</span>
+              </div>
+            )}
 
-      {/* Global Sound Settings (compact row) */}
-      <AlarmAudio />
+            <button
+              type="button"
+              onClick={handleOpenCreate}
+              data-testid="new-alarm-btn"
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-semibold bg-[var(--accent)] text-[var(--bg)] shadow-sm hover:opacity-90 active:scale-95 transition-all cursor-pointer select-none"
+              style={{
+                backgroundColor: 'var(--accent)',
+                color: 'var(--bg, #000)',
+              }}
+              title={t.alarmsNew}
+              aria-label={t.alarmsNew}
+            >
+              <Plus size={14} />
+              <span>{t.alarmsNew}</span>
+            </button>
+          </div>
+        </header>
 
-      {/* Quick Presets (compact chips) */}
-      <div className="flex flex-wrap items-center gap-2">
-        <button
-          type="button"
-          onClick={handleQuickIn30}
-          className="flex items-center gap-1.5 px-2.5 py-1 rounded-[10px] text-xs font-medium bg-[var(--surface)] hover:bg-[var(--elevated)] border border-[var(--border)] text-[var(--text-muted)] hover:text-[var(--text)] transition-colors cursor-pointer"
-          data-testid="quick-alarm-in-30"
-        >
-          <Clock size={12} className="text-[var(--accent)]" />
-          <span>{t.alarmsQuickIn30}</span>
-        </button>
-        <button
-          type="button"
-          onClick={handleQuickTomorrow8}
-          className="flex items-center gap-1.5 px-2.5 py-1 rounded-[10px] text-xs font-medium bg-[var(--surface)] hover:bg-[var(--elevated)] border border-[var(--border)] text-[var(--text-muted)] hover:text-[var(--text)] transition-colors cursor-pointer"
-          data-testid="quick-alarm-tomorrow-8"
-        >
-          <Bell size={12} className="text-[var(--accent)]" />
-          <span>{t.alarmsQuickTomorrow8}</span>
-        </button>
-        <button
-          type="button"
-          onClick={handleQuickDaily730}
-          className="flex items-center gap-1.5 px-2.5 py-1 rounded-[10px] text-xs font-medium bg-[var(--surface)] hover:bg-[var(--elevated)] border border-[var(--border)] text-[var(--text-muted)] hover:text-[var(--text)] transition-colors cursor-pointer"
-          data-testid="quick-alarm-daily-730"
-        >
-          <Plus size={12} className="text-[var(--accent)]" />
-          <span>{t.alarmsQuickDaily730}</span>
-        </button>
-      </div>
-
-      {/* AI Schedule Intake */}
-      <AIScheduleIntake
-        onApplied={() => {
-          void refreshAlarms();
-        }}
-      />
-
-      {/* Alarm List (Hero surface) */}
-      <div className="flex flex-col space-y-2">
-        {effectiveAlarms.length === 0 ? (
-          <EmptyState
-            icon={<Bell size={24} />}
-            title={t.alarmsEmpty}
-            description={t.assistantPrompt}
-            action={
+        {/* 2. Utility Row: Quick Presets + Sound + AI Schedule Disclosure */}
+        <div className="shrink-0 flex flex-col gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            {/* Quick Presets (chips) */}
+            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
               <button
                 type="button"
-                onClick={handleOpenCreate}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[8px] text-xs font-semibold cursor-pointer shadow-sm transition-transform active:scale-95"
-                style={{
-                  backgroundColor: 'var(--accent)',
-                  color: 'var(--bg, #000)',
-                }}
+                onClick={handleQuickIn30}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium bg-black/40 hover:bg-white/10 border border-white/10 hover:border-white/20 text-white/80 hover:text-white backdrop-blur-xl transition-all cursor-pointer shadow-sm"
+                data-testid="quick-alarm-in-30"
               >
-                <Plus size={14} />
-                <span>{t.alarmsNew}</span>
+                <Clock size={12} className="text-[var(--accent)]" />
+                <span>{t.alarmsQuickIn30}</span>
               </button>
-            }
-          />
-        ) : (
-          effectiveAlarms.map((alarm) => {
-            const derived = isDerived(alarm);
-            const preview = previews[alarm.id];
-            const nextIso = preview?.next?.[0];
-            const nextHuman = formatNextFiring(nextIso, !alarm.enabled, t);
-            const repeatSummary = formatRepeatSummary(alarm, t);
-
-            return (
-              <Card
-                key={alarm.id}
-                variant="surface"
-                padding="md"
-                className={`group flex items-center justify-between gap-4 transition-all rounded-xl border border-[var(--border)] hover:border-[var(--border-hover,var(--border))] ${
-                  alarm.enabled ? 'opacity-100' : 'opacity-55'
-                }`}
-                data-testid={`alarm-row-${alarm.id}`}
+              <button
+                type="button"
+                onClick={handleQuickTomorrow8}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium bg-black/40 hover:bg-white/10 border border-white/10 hover:border-white/20 text-white/80 hover:text-white backdrop-blur-xl transition-all cursor-pointer shadow-sm"
+                data-testid="quick-alarm-tomorrow-8"
               >
-                {/* Left: Time + Label + Repeat summary + Next firing */}
-                <div
-                  className={`flex flex-col sm:flex-row sm:items-baseline gap-1 sm:gap-4 min-w-0 flex-1 ${
-                    !derived ? 'cursor-pointer' : ''
-                  }`}
-                  onClick={() => !derived && handleOpenEdit(alarm)}
-                >
-                  <div className="flex items-center gap-2">
-                    <span
-                      className="font-mono text-2xl font-bold tracking-tight text-[var(--text)] tabular-nums"
-                      aria-label={`Время будильника ${alarm.label}`}
-                    >
-                      {alarm.time}
-                    </span>
-                    {derived && (
-                      <span
-                        className="text-[10px] px-1.5 py-0.5 rounded border text-[var(--text-faint)] border-[var(--border)] shrink-0 font-medium"
-                        title="Из программы"
-                      >
-                        Программа
-                      </span>
-                    )}
-                  </div>
+                <Bell size={12} className="text-[var(--accent)]" />
+                <span>{t.alarmsQuickTomorrow8}</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleQuickDaily730}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium bg-black/40 hover:bg-white/10 border border-white/10 hover:border-white/20 text-white/80 hover:text-white backdrop-blur-xl transition-all cursor-pointer shadow-sm"
+                data-testid="quick-alarm-daily-730"
+              >
+                <Plus size={12} className="text-[var(--accent)]" />
+                <span>{t.alarmsQuickDaily730}</span>
+              </button>
+            </div>
 
-                  <div className="flex flex-col min-w-0">
-                    <span
-                      className={`text-sm font-semibold truncate ${
-                        !derived ? 'group-hover:text-[var(--accent)] transition-colors' : ''
-                      }`}
-                      style={{ color: 'var(--text)' }}
-                    >
-                      {alarm.label}
-                    </span>
-                    <div className="flex items-center gap-2 text-xs text-[var(--text-muted)] flex-wrap">
-                      <span>{repeatSummary}</span>
-                      {nextHuman && (
-                        <>
-                          <span className="opacity-40">•</span>
-                          <span
-                            style={{
-                              color: alarm.enabled ? 'var(--accent)' : 'var(--text-muted)',
-                            }}
-                          >
-                            {nextHuman}
-                          </span>
-                        </>
-                      )}
-                      {alarm.note && (
-                        <>
-                          <span className="opacity-40">•</span>
-                          <span className="italic truncate max-w-[200px]" title={alarm.note}>
-                            {alarm.note}
-                          </span>
-                        </>
+            {/* AI Intake disclosure toggle */}
+            <button
+              type="button"
+              onClick={() => setIsAiIntakeOpen(!isAiIntakeOpen)}
+              data-testid="toggle-ai-intake"
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium border backdrop-blur-xl transition-all cursor-pointer shadow-sm ${
+                isAiIntakeOpen
+                  ? 'bg-white/15 border-white/30 text-white'
+                  : 'bg-black/40 border-white/10 hover:border-white/20 text-white/70 hover:text-white hover:bg-white/10'
+              }`}
+            >
+              <Sparkles size={12} className="text-[var(--accent)]" />
+              <span>Расписание дня</span>
+              <ChevronDown
+                size={12}
+                className={`transition-transform duration-200 ${isAiIntakeOpen ? 'rotate-180' : ''}`}
+              />
+            </button>
+          </div>
+
+          {/* Sound settings row: compact */}
+          <AlarmAudio />
+
+          {/* Collapsible AI Schedule Intake Card */}
+          {isAiIntakeOpen && (
+            <div className="rounded-2xl border border-white/10 bg-black/40 backdrop-blur-xl p-4 shadow-lg">
+              <AIScheduleIntake
+                onApplied={() => {
+                  void refreshAlarms();
+                }}
+              />
+            </div>
+          )}
+        </div>
+
+        {/* 3. Alarm List: HERO SURFACE with generous vertical rhythm, scrolls independently */}
+        <div
+          data-testid="alarms-hero-list"
+          className="flex-1 min-h-0 overflow-y-auto pr-1 flex flex-col gap-3"
+        >
+          {effectiveAlarms.length === 0 ? (
+            <div className="flex-1 flex items-center justify-center p-8">
+              <div className="max-w-md w-full rounded-2xl border border-white/10 bg-black/40 backdrop-blur-xl p-8 flex flex-col items-center text-center shadow-xl">
+                <div className="w-12 h-12 rounded-2xl bg-white/5 border border-white/10 flex items-center justify-center text-[var(--accent)] mb-4 shadow-inner">
+                  <Bell size={24} />
+                </div>
+                <h3 className="text-base font-semibold text-white mb-1.5">
+                  {t.alarmsEmpty}
+                </h3>
+                <p className="text-xs text-white/50 mb-6 max-w-xs leading-relaxed">
+                  {t.assistantPrompt}
+                </p>
+                <button
+                  type="button"
+                  onClick={handleOpenCreate}
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-semibold bg-[var(--accent)] text-[var(--bg)] shadow-md hover:opacity-90 active:scale-95 transition-all cursor-pointer"
+                  style={{
+                    backgroundColor: 'var(--accent)',
+                    color: 'var(--bg, #000)',
+                  }}
+                >
+                  <Plus size={14} />
+                  <span>{t.alarmsNew}</span>
+                </button>
+              </div>
+            </div>
+          ) : (
+            effectiveAlarms.map((alarm) => {
+              const derived = isDerived(alarm);
+              const preview = previews[alarm.id];
+              const nextIso = preview?.next?.[0];
+              const nextHuman = formatNextFiring(nextIso, !alarm.enabled, t);
+              const repeatSummary = formatRepeatSummary(alarm, t);
+
+              return (
+                <div
+                  key={alarm.id}
+                  className={`group relative rounded-2xl border border-white/10 bg-black/40 backdrop-blur-xl p-4 sm:p-5 flex items-center justify-between gap-4 shadow-lg transition-all hover:border-white/20 hover:bg-black/50 ${
+                    alarm.enabled ? 'opacity-100' : 'opacity-50'
+                  }`}
+                  data-testid={`alarm-row-${alarm.id}`}
+                >
+                  {/* Left: Big prominent time + label + repeat + next firing */}
+                  <button
+                    type="button"
+                    disabled={derived}
+                    aria-label={`Редактировать будильник ${alarm.label}, ${alarm.time}`}
+                    className={`flex flex-col sm:flex-row sm:items-baseline gap-2 sm:gap-6 min-w-0 flex-1 text-left bg-transparent border-0 p-0 ${
+                      !derived ? 'cursor-pointer' : 'cursor-default'
+                    }`}
+                    onClick={() => !derived && handleOpenEdit(alarm)}
+                  >
+                    <div className="flex items-center gap-2.5 shrink-0">
+                      <span
+                        className="font-mono text-3xl sm:text-4xl font-bold tracking-tight text-white tabular-nums"
+                        aria-label={`Время будильника ${alarm.label}`}
+                      >
+                        {alarm.time}
+                      </span>
+                      {derived && (
+                        <span
+                          className="text-[10px] px-2 py-0.5 rounded-full border border-white/15 bg-white/5 text-white/50 shrink-0 font-medium"
+                          title="Из программы"
+                        >
+                          Программа
+                        </span>
                       )}
                     </div>
+
+                    <div className="flex flex-col min-w-0 justify-center">
+                      <span
+                        className={`text-sm sm:text-base font-semibold truncate text-white/90 ${
+                          !derived ? 'group-hover:text-white transition-colors' : ''
+                        }`}
+                      >
+                        {alarm.label}
+                      </span>
+                      <div className="flex items-center gap-2 text-xs text-white/50 flex-wrap mt-0.5">
+                        <span>{repeatSummary}</span>
+                        {nextHuman && (
+                          <>
+                            <span className="opacity-30">•</span>
+                            <span
+                              style={{
+                                color: alarm.enabled ? 'var(--accent)' : 'rgba(255,255,255,0.4)',
+                              }}
+                            >
+                              {nextHuman}
+                            </span>
+                          </>
+                        )}
+                        {alarm.note && (
+                          <>
+                            <span className="opacity-30">•</span>
+                            <span className="italic truncate max-w-[200px] text-white/40" title={alarm.note}>
+                              {alarm.note}
+                            </span>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  </button>
+
+                  {/* Right actions: Toggle + Edit + Delete */}
+                  <div className="flex items-center gap-2 shrink-0">
+                    <div
+                      title={
+                        derived
+                          ? 'Включается вместе с программой'
+                          : alarm.enabled
+                            ? 'Выключить будильник'
+                            : 'Включить будильник'
+                      }
+                      className={derived ? 'cursor-not-allowed opacity-40' : ''}
+                      data-testid={`alarm-toggle-wrap-${alarm.id}`}
+                    >
+                      <Toggle
+                        checked={alarm.enabled}
+                        onChange={() => handleToggle(alarm.id, alarm.enabled)}
+                        disabled={derived}
+                      />
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={derived}
+                      onClick={() => handleOpenEdit(alarm)}
+                      title={derived ? 'Редактируется в шаге программы' : 'Редактировать будильник'}
+                      aria-label={`Редактировать ${alarm.label}`}
+                      className="p-2 rounded-xl bg-white/5 hover:bg-white/15 text-white/60 hover:text-white transition-colors cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed border border-white/5 hover:border-white/10"
+                    >
+                      <Edit2 size={14} />
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => handleDelete(alarm.id)}
+                      title="Удалить"
+                      aria-label={`Удалить ${alarm.label}`}
+                      className="p-2 rounded-xl bg-white/5 hover:bg-red-500/20 text-white/50 hover:text-red-400 transition-colors cursor-pointer border border-white/5 hover:border-red-500/20"
+                    >
+                      <Trash2 size={14} />
+                    </button>
                   </div>
                 </div>
-
-                {/* Right actions: Toggle + Edit + Delete */}
-                <div className="flex items-center gap-2 shrink-0">
-                  <button
-                    type="button"
-                    disabled={derived}
-                    onClick={() => handleToggle(alarm.id, alarm.enabled)}
-                    title={
-                      derived
-                        ? 'Включается вместе с программой'
-                        : alarm.enabled
-                          ? 'Выключить будильник'
-                          : 'Включить будильник'
-                    }
-                    className="cursor-pointer disabled:cursor-not-allowed disabled:opacity-40"
-                  >
-                    <Toggle
-                      checked={alarm.enabled}
-                      onChange={() => {}}
-                      disabled={derived}
-                    />
-                  </button>
-
-                  <button
-                    type="button"
-                    disabled={derived}
-                    onClick={() => handleOpenEdit(alarm)}
-                    title={derived ? 'Редактируется в шаге программы' : 'Редактировать будильник'}
-                    aria-label={`Редактировать ${alarm.label}`}
-                    className="p-1.5 rounded-[6px] hover:bg-[var(--elevated)] text-[var(--text-muted)] hover:text-[var(--text)] transition-colors cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed"
-                  >
-                    <Edit2 size={14} />
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => handleDelete(alarm.id)}
-                    title="Удалить"
-                    aria-label={`Удалить ${alarm.label}`}
-                    className="p-1.5 rounded-[6px] hover:bg-[var(--elevated)] text-[var(--text-muted)] hover:text-[var(--accent-red,#EF4444)] transition-colors cursor-pointer"
-                  >
-                    <Trash2 size={15} />
-                  </button>
-                </div>
-              </Card>
-            );
-          })
-        )}
+              );
+            })
+          )}
+        </div>
       </div>
 
       {/* Modal sheet for create / edit */}

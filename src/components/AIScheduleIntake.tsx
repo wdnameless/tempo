@@ -1,7 +1,7 @@
 import { useState, useEffect, type ReactElement } from 'react';
 import { Sparkles, Loader2, Check, Trash2, AlertCircle, Info, Clock, Repeat } from 'lucide-react';
 import { AICompilerService } from '../services/aiCompiler';
-import { applyAlarms, type Alarm } from '../services/alarms';
+import { applyAlarms, listAlarms, type Alarm } from '../services/alarms';
 import { AIGateway } from '../services/aiGateway';
 import { StoreService } from '../services/store';
 import { Card } from './ui/Card';
@@ -148,6 +148,7 @@ export function AIScheduleIntake({ onApplied, onApply }: AIScheduleIntakeProps):
 
       const created = await applyAlarms(alarmsToCreate);
       const count = created && created.length > 0 ? created.length : alarmsToCreate.length;
+      await listAlarms().catch(() => []);
       setDrafts(null);
       setInputText('');
       onApplied?.(count);
@@ -210,7 +211,7 @@ export function AIScheduleIntake({ onApplied, onApply }: AIScheduleIntakeProps):
             data-testid="ai-schedule-submit-btn"
             disabled={isCompiling || isApplying || !inputText.trim()}
             onClick={handleParseSchedule}
-            className="flex items-center gap-2 px-4 py-2 rounded-xl bg-[var(--accent)] text-white text-xs font-medium hover:opacity-90 active:scale-95 transition-all disabled:opacity-50 disabled:pointer-events-none select-none cursor-pointer"
+            className="flex items-center gap-2 px-4 py-2 rounded-xl bg-[var(--accent)] text-[var(--bg)] text-xs font-medium hover:opacity-90 active:scale-95 transition-all disabled:opacity-50 disabled:pointer-events-none select-none cursor-pointer"
           >
             {isCompiling ? (
               <>
@@ -364,7 +365,7 @@ export function AIScheduleIntake({ onApplied, onApply }: AIScheduleIntakeProps):
               data-testid="ai-schedule-apply-btn"
               disabled={isApplying}
               onClick={handleApply}
-              className="flex-1 flex items-center justify-center gap-2 py-2 px-4 rounded-xl bg-[var(--accent)] text-white text-xs font-medium hover:opacity-90 active:scale-95 transition-all disabled:opacity-50 select-none cursor-pointer"
+              className="flex-1 flex items-center justify-center gap-2 py-2 px-4 rounded-xl bg-[var(--accent)] text-[var(--bg)] text-xs font-medium hover:opacity-90 active:scale-95 transition-all disabled:opacity-50 select-none cursor-pointer"
             >
               {isApplying ? (
                 <>
