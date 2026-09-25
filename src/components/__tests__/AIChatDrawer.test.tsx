@@ -364,4 +364,45 @@ describe('AIChatDrawer & formatChatTimestamp', () => {
       expect(onOpenSettings).toHaveBeenCalledTimes(1);
     });
   });
+
+  describe('6. Message legibility, accent styling and layout contract', () => {
+    it('renders user message on dark elevated surface with accent border and legible foreground text', () => {
+      const messages: ChatMessage[] = [
+        {
+          id: 'u1',
+          sender: 'user',
+          text: 'Сообщение пользователя',
+          timestamp: '2026-09-23T10:00:00Z',
+          sessionId: 'default',
+        },
+      ];
+
+      const { container } = render(
+        <AIChatDrawer
+          isOpen={true}
+          onClose={vi.fn()}
+          theme={mockTheme}
+          currentUi={mockUi}
+          aiSettings={mockAiSettings}
+          messages={messages}
+          onSendMessage={vi.fn()}
+        />,
+      );
+
+      const drawer = screen.getByTestId('ai-chat-drawer');
+      expect(drawer.className).toContain('shrink-0');
+      expect(drawer.className).toContain('relative');
+      expect(drawer.className).not.toContain('fixed');
+
+      const bubbleText = container.querySelector('.whitespace-pre-wrap');
+      const bubble = bubbleText?.parentElement;
+      expect(bubble?.className).toContain('bg-[var(--elevated)]');
+      expect(bubble?.className).toContain('border-[var(--accent)]/35');
+      expect(bubble?.className).toContain('text-[var(--text)]');
+      expect(bubble?.className).not.toContain('bg-[var(--accent)] text-white');
+
+      const sendBtn = container.querySelector('button[type="submit"]');
+      expect(sendBtn?.className).toContain('text-[var(--accent-fg)]');
+    });
+  });
 });

@@ -24,7 +24,10 @@ export type AccentId =
 export const DEFAULT_ACCENT: AccentId = 'white';
 
 export const ACCENTS: Record<AccentId, string> = {
-  white: '#FFFFFF',
+  // Not #FFFFFF: pure white as a fill is glare on an OLED-black UI, and every
+  // surface it touches reads as a light-theme patch pasted into a dark app.
+  // A slightly cooled off-white keeps the monochrome look without the glare.
+  white: '#E6E6EA',
   amber: '#F59E0B',
   orange: '#F97316',
   red: '#EF4444',

@@ -182,7 +182,7 @@ export function AIScheduleIntake({ onApplied, onApply }: AIScheduleIntakeProps):
         </div>
         {!hasRemoteKey && (
           <span
-            className="text-[11px] font-mono text-[var(--text-muted)] bg-[var(--surface-active,rgba(255,255,255,0.05))] px-2 py-0.5 rounded-md border border-[var(--border)] select-none"
+            className="text-[11px] font-mono text-[var(--text-muted)] bg-[var(--elevated)] px-2 py-0.5 rounded-md border border-[var(--border)] select-none"
             title="API-ключ не настроен. Будет использован встроенный офлайн-парсер"
           >
             Офлайн-режим

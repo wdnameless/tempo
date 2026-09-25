@@ -304,7 +304,7 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({
       if (!isResizingRef.current) return;
       if (isResizingRef.current === 'width' || isResizingRef.current === 'corner') {
         const deltaX = startX - moveEv.clientX;
-        const maxW = Math.max(300, (typeof window !== 'undefined' ? window.innerWidth : 1200) - 50);
+        const maxW = Math.max(300, (typeof window !== 'undefined' ? window.innerWidth : 1200) - 360);
         const nextW = Math.min(maxW, Math.max(280, startW + deltaX));
         setDrawerWidth(nextW);
       }
@@ -503,12 +503,11 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({
   return (
     <div
       data-testid="ai-chat-drawer"
-      className="fixed right-0 bottom-0 z-40 flex flex-col bg-[var(--surface)] text-[var(--foreground)] border-l border-t border-[var(--border)] shadow-2xl select-none"
+      className="relative flex flex-col shrink-0 h-full bg-[var(--surface)] text-[var(--text)] border-l border-[var(--border)] shadow-2xl select-none"
       style={{
         width: `${drawerWidth}px`,
-        height: drawerHeight ? `${drawerHeight}px` : '100%',
-        maxHeight: '100vh',
-      }}
+        height: '100%',
+      } as React.CSSProperties}
       data-theme={theme}
     >
       {/* Left resize handle */}
@@ -537,7 +536,7 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({
 
       {/* Header */}
       {!hideHeader && (
-        <div className="flex flex-col border-b border-[var(--border)] bg-[var(--surface-active)]/50 backdrop-blur-md">
+        <div className="flex flex-col border-b border-[var(--border)] bg-[var(--elevated)]/50 backdrop-blur-md">
           <div className="flex items-center justify-between px-3 py-2.5">
             <div className="flex items-center space-x-2">
               <div className="w-2 h-2 rounded-full bg-[var(--accent)] animate-pulse" />
@@ -566,7 +565,7 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({
                   data-testid="clear-chat-button"
                   onClick={() => onResetChat(currentSessionId)}
                   title={t.chatClearTitle}
-                  className="p-1 px-2 rounded-md text-[var(--text-secondary)] hover:text-[var(--foreground)] hover:bg-[var(--surface)] transition-all text-xs"
+                  className="p-1 px-2 rounded-md text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface)] transition-all text-xs"
                 >
                   {t.chatClear}
                 </button>
@@ -575,7 +574,7 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({
               <button
                 type="button"
                 onClick={onClose}
-                className="p-1 rounded-md text-[var(--text-secondary)] hover:text-[var(--foreground)] hover:bg-[var(--surface)] transition-all"
+                className="p-1 rounded-md text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface)] transition-all"
                 aria-label="Закрыть ассистент"
               >
                 <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -593,7 +592,7 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({
                 type="button"
                 data-testid="chat-session-select"
                 onClick={() => setShowSessionsMenu((v) => !v)}
-                className="flex items-center space-x-1.5 max-w-[170px] truncate text-[var(--foreground)] hover:text-[var(--accent)] font-medium text-left transition-colors"
+                className="flex items-center space-x-1.5 max-w-[170px] truncate text-[var(--text)] hover:text-[var(--accent)] font-medium text-left transition-colors"
                 title="Переключить разговор"
               >
                 <span className="truncate">{sessionDisplayName}</span>
@@ -618,8 +617,8 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({
                         type="button"
                         data-testid={`chat-session-item-${s.id}`}
                         onClick={() => handleSelectSession(s.id)}
-                        className={`w-full text-left px-3 py-1.5 flex items-center justify-between hover:bg-[var(--surface-active)] transition-colors ${
-                          isActive ? 'text-[var(--accent)] font-semibold bg-[var(--accent)]/10' : 'text-[var(--foreground)]'
+                        className={`w-full text-left px-3 py-1.5 flex items-center justify-between hover:bg-[var(--elevated)] transition-colors ${
+                          isActive ? 'text-[var(--accent)] font-semibold bg-[var(--accent)]/10' : 'text-[var(--text)]'
                         }`}
                       >
                         <span className="truncate pr-2">{s.title}</span>
@@ -637,7 +636,7 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({
                 type="button"
                 data-testid="chat-model-picker-button"
                 onClick={() => setShowModelMenu((v) => !v)}
-                className="flex items-center space-x-1 px-2 py-0.5 rounded-lg border border-[var(--border)] bg-[var(--surface-active)]/80 hover:border-[var(--accent)] transition-all font-mono text-[11px]"
+                className="flex items-center space-x-1 px-2 py-0.5 rounded-lg border border-[var(--border)] bg-[var(--elevated)]/80 hover:border-[var(--accent)] transition-all font-mono text-[11px]"
                 title="Выбрать модель ИИ"
               >
                 <span className="text-[var(--accent)]">🤖</span>
@@ -666,9 +665,10 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({
                           onClick={() => handleSelectModel(m)}
                           className={`w-full text-left px-2.5 py-1.5 rounded-lg flex items-center justify-between font-mono text-[11px] transition-colors ${
                             isActive
-                              ? 'bg-[var(--accent)] text-white font-bold'
-                              : 'hover:bg-[var(--surface-active)] text-[var(--foreground)]'
+                              ? 'bg-[var(--accent)] text-[var(--accent-fg)] font-bold'
+                              : 'hover:bg-[var(--elevated)] text-[var(--text)]'
                           }`}
+                          style={isActive ? { color: 'var(--accent-fg, #000)' } : undefined}
                         >
                           <span className="truncate">{m}</span>
                           {isActive && <span>✓</span>}
@@ -691,14 +691,15 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({
                         }
                       }}
                       placeholder={t.chatCustomModel}
-                      className="flex-1 bg-[var(--surface-active)] text-[var(--foreground)] placeholder-[var(--text-muted)] text-[11px] px-2 py-1 rounded-lg border border-[var(--border)] focus:outline-none focus:border-[var(--accent)] font-mono"
+                      className="flex-1 bg-[var(--elevated)] text-[var(--text)] placeholder-[var(--text-muted)] text-[11px] px-2 py-1 rounded-lg border border-[var(--border)] focus:outline-none focus:border-[var(--accent)] font-mono"
                     />
                     <button
                       type="button"
                       data-testid="chat-custom-model-apply"
                       disabled={!customModelInput.trim()}
                       onClick={() => handleSelectModel(customModelInput)}
-                      className="px-2 py-1 bg-[var(--accent)] text-white text-[11px] font-medium rounded-lg disabled:opacity-40 hover:opacity-90 transition-opacity"
+                      className="px-2 py-1 bg-[var(--accent)] text-[var(--accent-fg)] text-[11px] font-medium rounded-lg disabled:opacity-40 hover:opacity-90 transition-opacity"
+                      style={{ color: 'var(--accent-fg, #000)' }}
                     >
                       OK
                     </button>
@@ -717,7 +718,7 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({
             <div className="w-10 h-10 rounded-2xl bg-[var(--accent)]/15 flex items-center justify-center text-[var(--accent)] text-lg">
               💬
             </div>
-            <div className="text-sm font-medium text-[var(--foreground)]">{t.chatNew}</div>
+            <div className="text-sm font-medium text-[var(--text)]">{t.chatNew}</div>
             <div className="text-xs max-w-xs leading-relaxed">
               Напишите вопрос или задачу — Tempo поможет настроить расписание, будильники или список дел.
             </div>
@@ -735,8 +736,8 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({
               <div
                 className={`max-w-[88%] px-3.5 py-2.5 rounded-2xl ${
                   isUser
-                    ? 'bg-[var(--accent)] text-white font-medium rounded-tr-none shadow-sm'
-                    : 'bg-[var(--surface-active)] text-[var(--foreground)] rounded-tl-none border border-[var(--border)] shadow-sm'
+                    ? 'bg-[var(--elevated)] border border-[var(--accent)]/35 text-[var(--text)] font-medium rounded-tr-none shadow-sm'
+                    : 'bg-[var(--elevated)] text-[var(--text)] rounded-tl-none border border-[var(--border)] shadow-sm'
                 }`}
               >
                 <div className="whitespace-pre-wrap leading-relaxed">{msg.text}</div>
@@ -756,7 +757,7 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({
         {pendingAlarms && pendingAlarms.length > 0 && (
           <div
             data-testid="ai-alarm-preview-card"
-            className="rounded-2xl border border-[var(--border)] bg-[var(--surface-active)] p-3.5 space-y-3 shadow-md animate-fadeIn"
+            className="rounded-2xl border border-[var(--border)] bg-[var(--elevated)] p-3.5 space-y-3 shadow-md animate-fadeIn"
           >
             <div className="flex items-center justify-between">
               <div className="text-xs font-semibold tracking-wide uppercase text-[var(--accent)]">
@@ -774,10 +775,10 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({
                   data-testid="ai-alarm-preview-row"
                   className="pt-1.5 first:pt-0 flex items-center justify-between text-xs"
                 >
-                  <span className="font-mono font-medium text-[var(--foreground)]">
+                  <span className="font-mono font-medium text-[var(--text)]">
                     {formatAlarmWhen(alarm)}
                   </span>
-                  <span className="text-[var(--text-secondary)] truncate ml-3 max-w-[60%] text-right font-medium">
+                  <span className="text-[var(--text-muted)] truncate ml-3 max-w-[60%] text-right font-medium">
                     {alarm.label}
                   </span>
                 </div>
@@ -790,7 +791,8 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({
                 data-testid="ai-alarm-confirm-btn"
                 disabled={isApplyingAlarms}
                 onClick={handleConfirmAlarms}
-                className="flex-1 py-1.5 px-3 rounded-xl bg-[var(--accent)] text-white text-xs font-medium hover:opacity-90 active:scale-95 transition-all disabled:opacity-50"
+                className="flex-1 py-1.5 px-3 rounded-xl bg-[var(--accent)] text-[var(--accent-fg)] text-xs font-medium hover:opacity-90 active:scale-95 transition-all disabled:opacity-50"
+                style={{ color: 'var(--accent-fg, #000)' }}
               >
                 {isApplyingAlarms
                   ? 'Создаю...'
@@ -801,7 +803,7 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({
                 data-testid="ai-alarm-cancel-btn"
                 disabled={isApplyingAlarms}
                 onClick={handleCancelAlarms}
-                className="py-1.5 px-3 rounded-xl border border-[var(--border)] text-xs text-[var(--text-muted)] hover:text-[var(--foreground)] hover:bg-[var(--surface)] transition-all"
+                className="py-1.5 px-3 rounded-xl border border-[var(--border)] text-xs text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface)] transition-all"
               >
                 Отмена
               </button>
@@ -821,7 +823,7 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({
       </div>
 
       {/* Input bar */}
-      <form onSubmit={handleSend} className="p-3 border-t border-[var(--border)] bg-[var(--surface-active)]/30">
+      <form onSubmit={handleSend} className="p-3 border-t border-[var(--border)] bg-[var(--elevated)]/30">
         <div className="relative flex items-center">
           <input
             type="text"
@@ -829,12 +831,13 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({
             onChange={(e) => setInputText(e.target.value)}
             placeholder={t.chatInputPlaceholder}
             disabled={isCompiling}
-            className="w-full bg-[var(--surface)] text-[var(--foreground)] placeholder-[var(--text-muted)] text-xs rounded-xl pl-3 pr-10 py-2.5 border border-[var(--border)] focus:outline-none focus:border-[var(--accent)] transition-all shadow-inner"
+            className="w-full bg-[var(--surface)] text-[var(--text)] placeholder-[var(--text-muted)] text-xs rounded-xl pl-3 pr-10 py-2.5 border border-[var(--border)] focus:outline-none focus:border-[var(--accent)] transition-all shadow-inner"
           />
           <button
             type="submit"
             disabled={!hasRemoteKey || !inputText.trim() || isCompiling}
-            className="absolute right-1.5 p-1.5 rounded-lg bg-[var(--accent)] text-white disabled:opacity-40 disabled:hover:bg-[var(--accent)] hover:opacity-90 transition-all cursor-pointer disabled:cursor-not-allowed"
+            className="absolute right-1.5 p-1.5 rounded-lg bg-[var(--accent)] text-[var(--accent-fg)] disabled:opacity-40 disabled:hover:bg-[var(--accent)] hover:opacity-90 transition-all cursor-pointer disabled:cursor-not-allowed"
+            style={{ color: 'var(--accent-fg, #000)' }}
             aria-label={t.chatSend}
           >
             <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
