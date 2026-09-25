@@ -22,6 +22,7 @@ pub mod storage;
 pub mod stt;
 pub mod sync;
 pub mod vault;
+pub mod setup_export;
 
 /// Whether this build keeps its data beside the executable.
 #[tauri::command]
@@ -691,6 +692,7 @@ pub fn run() {
             vault::vault_mkdir,
             vault::vault_daily,
             vault::vault_open,
+            setup_export::setup_export_save,
             recording::recording_devices,
             recording::recording_sources,
             recording::recording_start,

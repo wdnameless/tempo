@@ -18,6 +18,7 @@ import {
   Zap,
   RotateCcw,
   AlertTriangle,
+  FileJson,
 } from 'lucide-react';
 import {
   formatShortcutKeys,
@@ -30,6 +31,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { isTauri } from '../services/platform';
 import { openPath } from '@tauri-apps/plugin-opener';
 import { isEnabled as isAutostartEnabled, enable as enableAutostart, disable as disableAutostart } from '@tauri-apps/plugin-autostart';
+import { exportSetupToFile } from '../services/setupExport';
 import { ThemeColors, AISettings, DynamicUIConfig } from '../types';
 
 /** The assistant's settings with the defaults filled in. */
@@ -253,6 +255,25 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
   const [syncOutcome, setSyncOutcome] = useState<SyncOutcome | null>(null);
   const [syncError, setSyncError] = useState<string | null>(null);
   const [showMediaConfirm, setShowMediaConfirm] = useState<boolean>(false);
+  const [isExportingSetup, setIsExportingSetup] = useState<boolean>(false);
+  const [lastExportPath, setLastExportPath] = useState<string | null>(null);
+  const [lastExportTime, setLastExportTime] = useState<string | null>(null);
+
+  const handleExportSetup = async () => {
+    if (isExportingSetup) return;
+    setIsExportingSetup(true);
+    try {
+      const path = await exportSetupToFile();
+      if (path) {
+        setLastExportPath(path);
+        setLastExportTime(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
+      }
+    } catch (err) {
+      console.error('Failed to export setup:', err);
+    } finally {
+      setIsExportingSetup(false);
+    }
+  };
   // Migration & initial loads
   useEffect(() => {
     // Run 0.3 -> 0.13 preferences migration once on mount
@@ -1222,6 +1243,38 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
                 <div className="text-xs px-3 py-1.5 rounded border self-start md:self-auto" style={{ borderColor: 'var(--border)', color: 'var(--text-muted)' }}>
                   {t.settingsGoogleAwaiting}
                 </div>
+              </div>
+
+              {/* Obsidian Companion Export */}
+              <div
+                className="p-4 rounded-xl border flex flex-col md:flex-row md:items-center justify-between gap-4"
+                style={{ backgroundColor: 'var(--elevated)', borderColor: 'var(--border)' }}
+              >
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2">
+                    <FileJson className="w-4 h-4" style={{ color: 'var(--accent)' }} />
+                    <span className="font-semibold text-sm">{t.settingsObsidianTitle}</span>
+                  </div>
+                  <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                    {t.settingsObsidianHint}
+                  </p>
+                  {lastExportPath && (
+                    <p className="text-xs text-emerald-500 font-medium pt-1" data-testid="export-obsidian-status">
+                      {t.settingsObsidianExportSuccess.replace('{path}', lastExportPath)} {lastExportTime && `(${lastExportTime})`}
+                    </p>
+                  )}
+                </div>
+
+                <button
+                  type="button"
+                  data-testid="export-obsidian-button"
+                  disabled={isExportingSetup}
+                  onClick={handleExportSetup}
+                  className="px-4 py-2 rounded-lg text-xs font-semibold shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed transition-opacity text-white"
+                  style={{ backgroundColor: 'var(--accent)' }}
+                >
+                  {isExportingSetup ? t.settingsObsidianExporting : t.settingsObsidianExport}
+                </button>
               </div>
             </div>
           </section>

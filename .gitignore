@@ -32,3 +32,8 @@ dist-ssr
 
 # Scratch: screenshots, probe scripts and scratch checkouts. Never project code.
 .tmp/
+
+# Obsidian plugin: bundle is a build artifact, deps are per-checkout
+obsidian-plugin/node_modules
+obsidian-plugin/main.js
+obsidian-plugin/*.log

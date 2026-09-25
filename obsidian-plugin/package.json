@@ -1,0 +1,22 @@
+{
+  "name": "tempo-companion",
+  "version": "1.0.0",
+  "description": "Companion plugin for Tempo: alarm schedules, pomodoro timer, floating widget, audio synthesis and markdown journal",
+  "main": "main.js",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "tsc --noEmit && node esbuild.config.mjs production",
+    "test": "vitest run",
+    "check": "tsc --noEmit && vitest run && node esbuild.config.mjs production"
+  },
+  "keywords": ["obsidian", "obsidian-plugin", "tempo", "pomodoro", "alarms"],
+  "author": "Tempo",
+  "license": "MIT",
+  "devDependencies": {
+    "@types/node": "^22.13.0",
+    "esbuild": "^0.25.0",
+    "obsidian": "latest",
+    "typescript": "^5.7.3",
+    "vitest": "^3.0.5"
+  }
+}

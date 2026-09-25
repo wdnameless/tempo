@@ -223,6 +223,11 @@ export interface Translations {
   settingsGoogleMissing: string;
   settingsGoogleAwaiting: string;
   settingsCalendarActive: string;
+  settingsObsidianTitle: string;
+  settingsObsidianHint: string;
+  settingsObsidianExport: string;
+  settingsObsidianExporting: string;
+  settingsObsidianExportSuccess: string;
   settingsSpeech: string;
   settingsSpeechHint: string;
   settingsSpeechEnable: string;
@@ -1076,6 +1081,11 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     settingsGoogleMissing: 'В проекте нет настроек Google OAuth.',
     settingsGoogleAwaiting: 'Ожидаются учётные данные Cloud-проекта',
     settingsCalendarActive: 'Синхронизация календаря работает.',
+    settingsObsidianTitle: 'Obsidian Companion',
+    settingsObsidianHint: 'Экспорт будильников и настроек помодоро в JSON-документ для плагина Obsidian',
+    settingsObsidianExport: 'Экспорт для Obsidian',
+    settingsObsidianExporting: 'Экспорт...',
+    settingsObsidianExportSuccess: 'Экспортировано: {path}',
     settingsSpeech: 'Распознавание речи',
     settingsSpeechHint: 'Локальная расшифровка и голосовые команды',
     settingsSpeechEnable: 'Включить распознавание речи',
@@ -1726,6 +1736,11 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     settingsGoogleBlocked: 'Google OAuth not configured. Blocked on user Cloud project setup (OAuth client ID missing).',
     settingsGoogleCalendar: 'Google Calendar',
     settingsGoogleMissing: 'Google OAuth configuration is missing in the current project.',
+    settingsObsidianTitle: 'Obsidian Companion',
+    settingsObsidianHint: 'Export alarms and pomodoro settings to a JSON document for Obsidian plugin',
+    settingsObsidianExport: 'Export for Obsidian',
+    settingsObsidianExporting: 'Exporting...',
+    settingsObsidianExportSuccess: 'Exported: {path}',
     settingsInstallUpdate: 'Install Update',
     settingsInstalled: 'Standard Installation',
     settingsInstalling: 'Installing...',

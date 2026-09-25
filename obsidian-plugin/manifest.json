@@ -1,0 +1,9 @@
+{
+  "id": "tempo-companion",
+  "name": "Tempo Companion",
+  "version": "1.0.0",
+  "minAppVersion": "1.8.7",
+  "description": "Companion plugin for Tempo: alarm schedules, pomodoro timer, floating widget, audio synthesis and markdown journal.",
+  "author": "Tempo",
+  "isDesktopOnly": true
+}

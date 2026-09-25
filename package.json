@@ -14,6 +14,7 @@
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",
     "test:rust": "cargo test --manifest-path src-tauri/Cargo.toml",
+    "test:plugin": "bun --cwd obsidian-plugin run test",
     "check": "tsc && eslint src && vitest run",
     "check:all": "bun run check && bun run test:coverage && bun run test:rust",
     "qa:app": "node scripts/app-qa.mjs",

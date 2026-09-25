@@ -1,0 +1,422 @@
+import { App, Modal, Notice, Plugin, TFile } from 'obsidian';
+import type { SetupAlarm, SetupDocument } from './src/model';
+import { RingEngine } from './src/ringEngine';
+import { SoundPlayer } from './src/sounds';
+import { PomodoroClock } from './src/pomodoro';
+import { RingModal } from './src/ringView';
+import { TempoWidget } from './src/widget';
+import { AlarmsPanelModal } from './src/alarmsPanel';
+import { JournalManager, type VaultAdapter } from './src/journal';
+import {
+  DEFAULT_SETTINGS,
+  type TempoCompanionSettings,
+  type TempoPluginAccess,
+  TempoSettingTab,
+} from './src/settings';
+import { exportSetupToFile, pickAndReadJsonFile, processSetupJson } from './src/importExport';
+import { nextRing } from './src/scheduler';
+import { t } from './src/i18n';
+
+class ConfirmReplaceModal extends Modal {
+
+  constructor(
+    app: App,
+    private alarmsCount: number,
+    private onConfirm: () => void,
+  ) {
+    super(app);
+  }
+
+  onOpen(): void {
+    const { contentEl } = this;
+    const strings = t();
+    contentEl.empty();
+    contentEl.addClass('tempo-confirm-modal');
+
+    contentEl.createEl('h2', { text: strings.confirmImportTitle });
+    contentEl.createEl('p', { text: strings.confirmImportMsg(this.alarmsCount) });
+
+    const btnContainer = contentEl.createDiv({ cls: 'tempo-confirm-actions' });
+    const cancelBtn = btnContainer.createEl('button', {
+      cls: 'tempo-btn',
+      text: strings.cancelBtn,
+    });
+    cancelBtn.onclick = () => {
+      this.close();
+    };
+
+    const confirmBtn = btnContainer.createEl('button', {
+      cls: 'tempo-btn tempo-btn-primary mod-warning',
+      text: strings.confirmBtn,
+    });
+    confirmBtn.onclick = () => {
+      this.close();
+      this.onConfirm();
+    };
+  }
+
+  onClose(): void {
+    this.contentEl.empty();
+  }
+}
+
+export default class TempoCompanionPlugin extends Plugin implements TempoPluginAccess {
+  settings: TempoCompanionSettings = DEFAULT_SETTINGS;
+  soundPlayer!: SoundPlayer;
+  clock!: PomodoroClock;
+  ringEngine!: RingEngine;
+  journalManager!: JournalManager;
+  widget!: TempoWidget;
+
+  async onload(): Promise<void> {
+    await this.loadSettings();
+
+    // 1. Initialize sound player
+    this.soundPlayer = new SoundPlayer();
+
+    // 2. Initialize pomodoro clock
+    this.clock = new PomodoroClock(this.getPomodoroConfig(), this.settings.pomodoroState);
+
+    this.clock.onPhaseComplete(async (event) => {
+      if (this.settings.journalEnabled) {
+        await this.journalManager.appendSession(event.durationMinutes, event.completedAt);
+      }
+      const soundId = this.settings.defaultAlarmSound;
+      this.soundPlayer.play(soundId, this.settings.alarmVolume);
+      new Notice(`${t().phaseFocus} завершен! Отдыхайте.`);
+    });
+
+    this.clock.onPhaseMissed((event) => {
+      new Notice(`Пропущена фаза: ${event.phase}`);
+    });
+
+    // 3. Initialize Journal manager with Obsidian Vault adapter
+    const adapter: VaultAdapter = {
+      exists: async (path: string) => {
+        return Boolean(this.app.vault.getAbstractFileByPath(path));
+      },
+      read: async (path: string) => {
+        const file = this.app.vault.getAbstractFileByPath(path);
+        if (file instanceof TFile) {
+          return this.app.vault.read(file);
+        }
+        return '';
+      },
+      create: async (path: string, content: string) => {
+        await this.app.vault.create(path, content);
+      },
+      modify: async (path: string, content: string) => {
+        const file = this.app.vault.getAbstractFileByPath(path);
+        if (file instanceof TFile) {
+          await this.app.vault.modify(file, content);
+        }
+      },
+      ensureFolder: async (folder: string) => {
+        const clean = folder.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+        if (!clean) return;
+        const parts = clean.split('/');
+        let cur = '';
+        for (const p of parts) {
+          cur = cur ? `${cur}/${p}` : p;
+          if (!this.app.vault.getAbstractFileByPath(cur)) {
+            try {
+              await this.app.vault.createFolder(cur);
+            } catch {
+              // already exists
+            }
+          }
+        }
+      },
+    };
+
+    this.journalManager = new JournalManager(
+      adapter,
+      () => this.settings.journalFolder,
+      (err, path) => {
+        new Notice(`${t().journalWriteError(path)}: ${err.message}`);
+      },
+    );
+
+    // 4. Initialize Ring engine
+    this.ringEngine = new RingEngine(() => this.settings.alarms);
+
+    this.ringEngine.onRing((alarm) => {
+      const modal = new RingModal(this.app, alarm, {
+        soundPlayer: this.soundPlayer,
+        volume: this.settings.alarmVolume,
+        defaultSound: this.settings.defaultAlarmSound,
+        onDone: async (a) => {
+          if (this.settings.journalEnabled) {
+            await this.journalManager.appendAlarmDone(a);
+          }
+        },
+      });
+      modal.open();
+    });
+
+    this.ringEngine.onMissed((missed) => {
+      for (const info of missed) {
+        new Notice(t().missedAlarmNotice(info.alarm.label, info.alarm.time));
+      }
+    });
+
+    this.ringEngine.onConsumed(async () => {
+      await this.saveSettings();
+    });
+
+    this.ringEngine.start(this.settings.lastClosedAt);
+
+    // 5. Initialize Widget (mount deferred to layout ready)
+    this.widget = new TempoWidget(this.app, this.clock, {
+      onToggleAlarms: () => this.openAlarmsPanel(),
+    });
+
+    this.app.workspace.onLayoutReady(() => {
+      this.widget.mount();
+    });
+
+    // 6. Ribbon icon
+    const strings = t();
+    this.addRibbonIcon('clock', strings.ribbonTooltip, () => {
+      this.widget.toggleVisibility();
+    });
+
+    // 7. Commands
+    this.addCommand({
+      id: 'tempo-toggle-widget',
+      name: strings.cmdToggleWidget,
+      callback: () => this.widget.toggleVisibility(),
+    });
+
+    this.addCommand({
+      id: 'tempo-start-pause-pomodoro',
+      name: strings.cmdStartPausePomo,
+      callback: () => {
+        const snap = this.clock.snapshot();
+        if (snap.running) this.clock.pause();
+        else this.clock.start();
+      },
+    });
+
+    this.addCommand({
+      id: 'tempo-skip-pomodoro',
+      name: strings.cmdSkipPomo,
+      callback: () => this.clock.skip(),
+    });
+
+    this.addCommand({
+      id: 'tempo-reset-pomodoro',
+      name: strings.cmdResetPomo,
+      callback: () => this.clock.reset(),
+    });
+
+    this.addCommand({
+      id: 'tempo-next-alarm-info',
+      name: strings.cmdNextAlarmInfo,
+      callback: () => this.showNextAlarmInfo(),
+    });
+
+    this.addCommand({
+      id: 'tempo-import-setup',
+      name: strings.cmdImportSetup,
+      callback: () => this.triggerImport(),
+    });
+
+    this.addCommand({
+      id: 'tempo-export-setup',
+      name: strings.cmdExportSetup,
+      callback: () => this.triggerExport(),
+    });
+
+    this.addCommand({
+      id: 'tempo-open-journal',
+      name: strings.cmdOpenJournal,
+      callback: () => this.openJournal(),
+    });
+
+    this.addCommand({
+      id: 'tempo-open-alarms',
+      name: strings.cmdOpenAlarms,
+      callback: () => this.openAlarmsPanel(),
+    });
+
+    // 8. Settings tab
+    this.addSettingTab(new TempoSettingTab(this.app, this));
+
+    // 9. Pomodoro clock 1-second driver
+    this.registerInterval(
+      window.setInterval(() => {
+        this.clock.tick();
+      }, 1000),
+    );
+
+    // 10. State persistence interval
+    this.registerInterval(
+      window.setInterval(() => {
+        this.persistState();
+      }, 10000),
+    );
+  }
+
+  onunload(): void {
+    this.ringEngine.stop();
+    this.soundPlayer.stop();
+    this.widget.unmount();
+
+    this.settings.lastClosedAt = Date.now();
+    this.settings.pomodoroState = this.clock.serialize();
+    this.saveData(this.settings);
+  }
+
+  async loadSettings(): Promise<void> {
+    const loaded = await this.loadData();
+    this.settings = Object.assign({}, DEFAULT_SETTINGS, loaded);
+  }
+
+  async saveSettings(): Promise<void> {
+    this.settings.lastClosedAt = Date.now();
+    this.settings.pomodoroState = this.clock.serialize();
+    await this.saveData(this.settings);
+  }
+
+  onSettingsChanged(): void {
+    this.clock.updateConfig(this.getPomodoroConfig());
+  }
+
+  private getPomodoroConfig() {
+    return {
+      focusMin: this.settings.focusMin,
+      shortRestMin: this.settings.shortRestMin,
+      longRestMin: this.settings.longRestMin,
+      longBreakEvery: this.settings.longBreakEvery,
+      autoStart: this.settings.autoStart,
+    };
+  }
+
+  private persistState(): void {
+    this.settings.lastClosedAt = Date.now();
+    this.settings.pomodoroState = this.clock.serialize();
+    this.saveData(this.settings);
+  }
+
+  openAlarmsPanel(): void {
+    const modal = new AlarmsPanelModal(this.app, this.settings.alarms, {
+      onToggleAlarm: async (id, enabled) => {
+        const found = this.settings.alarms.find((a) => a.id === id);
+        if (found) {
+          found.enabled = enabled;
+          await this.saveSettings();
+        }
+      },
+      onDeleteAlarm: async (id) => {
+        this.settings.alarms = this.settings.alarms.filter((a) => a.id !== id);
+        await this.saveSettings();
+      },
+      onImportClick: () => {
+        this.triggerImport();
+      },
+    });
+    modal.open();
+  }
+
+  private showNextAlarmInfo(): void {
+    const now = new Date();
+    const enabled = this.settings.alarms.filter((a) => a.enabled);
+    if (enabled.length === 0) {
+      new Notice('Нет активных будильников');
+      return;
+    }
+
+    let earliestTime: number | null = null;
+    let earliestAlarm: SetupAlarm | null = null;
+
+    for (const a of enabled) {
+      const ringTime = nextRing(a, now);
+      if (ringTime !== null && (earliestTime === null || ringTime < earliestTime)) {
+        earliestTime = ringTime;
+        earliestAlarm = a;
+      }
+    }
+
+    if (earliestAlarm && earliestTime !== null) {
+      const diffMin = Math.max(0, Math.round((earliestTime - now.getTime()) / 60000));
+      new Notice(`Следующий звонок: "${earliestAlarm.label}" в ${earliestAlarm.time} (через ${diffMin} мин)`);
+    } else {
+      new Notice('Нет запланированных звонков');
+    }
+  }
+
+  async triggerImport(): Promise<void> {
+    const strings = t();
+    const content = await pickAndReadJsonFile();
+    if (!content) return;
+
+    const res = processSetupJson(content);
+    if (!res.ok) {
+      new Notice(strings.importFailed(res.error));
+      return;
+    }
+
+    const { doc, report } = res;
+
+    const applyImport = async () => {
+      this.settings.alarms = doc.alarms;
+      this.settings.focusMin = doc.pomodoro.focusMin;
+      this.settings.shortRestMin = doc.pomodoro.shortRestMin;
+      this.settings.longRestMin = doc.pomodoro.longRestMin;
+      this.settings.longBreakEvery = doc.pomodoro.longBreakEvery;
+      this.settings.autoStart = doc.pomodoro.autoStart;
+      this.settings.alarmVolume = doc.pomodoro.alarmVolume;
+      this.settings.defaultAlarmSound = doc.pomodoro.defaultAlarmSound;
+      this.settings.lastImportedAt = new Date().toLocaleString();
+      this.settings.lastImportedCount = doc.alarms.length;
+
+      this.onSettingsChanged();
+      await this.saveSettings();
+
+      const skippedCount = report.skipped.length;
+      new Notice(strings.importSuccess(report.imported, skippedCount));
+    };
+
+    if (this.settings.alarms.length > 0) {
+      new ConfirmReplaceModal(this.app, this.settings.alarms.length, applyImport).open();
+    } else {
+      await applyImport();
+    }
+  }
+
+  async triggerExport(): Promise<void> {
+    const doc: SetupDocument = {
+      format: 'tempo-setup',
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      app: { name: 'Tempo Companion (Obsidian)', version: this.manifest.version },
+      pomodoro: {
+        ...this.getPomodoroConfig(),
+        endSound: null,
+        ticks: { enabled: true, volume: 0.5 },
+        alarmVolume: this.settings.alarmVolume,
+        defaultAlarmSound: this.settings.defaultAlarmSound,
+      },
+      alarms: this.settings.alarms,
+    };
+
+    await exportSetupToFile(doc);
+    new Notice(t().exportSuccess);
+  }
+
+  async openJournal(): Promise<void> {
+    const now = new Date();
+    const folder = this.settings.journalFolder;
+    const y = now.getFullYear();
+    const m = String(now.getMonth() + 1).padStart(2, '0');
+    const path = folder ? `${folder}/${y}-${m}.md` : `${y}-${m}.md`;
+
+    const file = this.app.vault.getAbstractFileByPath(path);
+    if (file instanceof TFile) {
+      await this.app.workspace.getLeaf().openFile(file);
+    } else {
+      new Notice(`Файл журнала еще не создан: ${path}`);
+    }
+  }
+}
