@@ -540,6 +540,10 @@ pub fn spawn(app: tauri::AppHandle) {
                     if let Some(window) = app.get_webview_window("main") {
                         let _ = window.show();
                         let _ = window.unminimize();
+                        // Raising alone leaves the takeover behind whatever the
+                        // user was reading: the alarm rings on time and is never
+                        // seen. Focus is what makes it actually visible.
+                        let _ = window.set_focus();
                     }
                 }
             }

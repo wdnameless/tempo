@@ -425,22 +425,33 @@ describe('Alarms Component Behavior', () => {
     });
 
     it('shows next ring as hero time with countdown (R01)', async () => {
+      // A daily alarm, not an interval one: an interval alarm whose window has
+      // already closed legitimately shows no next ring, which would make this
+      // test pass only in the morning.
       const alarm: AlarmItem = {
-        id: 'interval_1',
+        id: 'daily_1',
         title: 'Разминка',
         label: 'Разминка',
         time: '09:00',
-        repeat: 'interval',
-        intervalMinutes: 60,
+        repeat: 'daily',
         days: [],
         enabled: true,
         sound: 'gentle',
       };
 
+      // Relative to now, not a hardcoded clock time: the hero shows the NEXT
+      // ring, so a fixed 14:00 makes this test pass before 14:00 and fail after.
+      const nextRing = new Date(Date.now() + 90 * 60 * 1000);
+      nextRing.setSeconds(0, 0);
+      const hh = String(nextRing.getHours()).padStart(2, '0');
+      const mm = String(nextRing.getMinutes()).padStart(2, '0');
+      // Local wall clock on purpose: a zone-less ISO string is parsed as local.
+      const nextLocal = `${nextRing.getFullYear()}-${String(nextRing.getMonth() + 1).padStart(2, '0')}-${String(nextRing.getDate()).padStart(2, '0')}T${hh}:${mm}:00`;
+
       vi.spyOn(alarmsService, 'previewAlarms').mockResolvedValue([
         {
-          id: 'interval_1',
-          next: ['2026-09-25T14:00:00'],
+          id: 'daily_1',
+          next: [nextLocal],
           disabled: false,
         },
       ]);
@@ -448,12 +459,12 @@ describe('Alarms Component Behavior', () => {
       render(<Harness initial={[alarm]} />);
 
       await waitFor(() => {
-        // Hero time should reflect next firing 14:00
-        expect(screen.getByText('14:00')).toBeDefined();
+        // Hero time reflects the next firing, not the configured 09:00 start
+        expect(screen.getByText(`${hh}:${mm}`)).toBeDefined();
         // Configured start time 09:00 is secondary detail
         expect(screen.getByText(/старт 09:00/)).toBeDefined();
         // Countdown element exists
-        expect(screen.getByTestId('alarm-countdown-interval_1')).toBeDefined();
+        expect(screen.getByTestId('alarm-countdown-daily_1')).toBeDefined();
       });
     });
 

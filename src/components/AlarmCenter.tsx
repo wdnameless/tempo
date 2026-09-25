@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { Bell, BellOff } from 'lucide-react';
+import { Bell, BellOff, Volume2, VolumeX } from 'lucide-react';
 import type { AlarmItem, ThemeColors } from '../types';
 import { soundService } from '../services/sound';
 import { StoreService } from '../services/store';
@@ -24,6 +24,7 @@ interface FiredPayload {
   label: string;
   time: string;
   voice_prompt: string | null;
+  note?: string | null;
   snoozed_for: number;
   late_by_minutes: number;
   consumed: boolean;
@@ -77,6 +78,8 @@ export const AlarmCenter: React.FC<AlarmCenterProps> = ({
   children,
 }) => {
   const [ringing, setRinging] = useState<AlarmItem | null>(null);
+  const [isMuted, setIsMuted] = useState(false);
+  const [doneChecked, setDoneChecked] = useState(false);
   const doneRecordedRef = useRef(false);
 
   useEffect(() => {
@@ -132,17 +135,25 @@ export const AlarmCenter: React.FC<AlarmCenterProps> = ({
     void listen<FiredPayload>('alarm://fired', (event) => {
       const payload = event.payload;
       void recordAlarmEvent(payload.id, payload.label, 'fired').catch(() => {});
-      const alarm = firings.find((a) => a.id === payload.id) ?? {
-        id: payload.id,
-        title: payload.label,
-        label: payload.label,
-        time: payload.time,
-        days: [],
-        repeat: 'days' as const,
-        enabled: true,
-        sound: 'gentle',
-        voicePrompt: payload.voice_prompt ?? undefined,
-      };
+      const matched = firings.find((a) => a.id === payload.id);
+      const alarm: AlarmItem = matched
+        ? {
+            ...matched,
+            voicePrompt: matched.voicePrompt || payload.voice_prompt || undefined,
+            note: matched.note || payload.note || undefined,
+          }
+        : {
+            id: payload.id,
+            title: payload.label,
+            label: payload.label,
+            time: payload.time,
+            days: [],
+            repeat: 'days' as const,
+            enabled: true,
+            sound: 'gentle',
+            voicePrompt: payload.voice_prompt ?? undefined,
+            note: payload.note ?? undefined,
+          };
 
       // Whoever can play owns the sound. The backend only starts its own ringer
       // when the window is hidden — and it reveals the window right after, at
@@ -154,6 +165,8 @@ export const AlarmCenter: React.FC<AlarmCenterProps> = ({
         .then(() => {
           if (payload.consumed) onDisableAlarm?.(payload.id);
 
+          setIsMuted(false);
+          setDoneChecked(false);
           setRinging(alarm);
           // One resolution point for every ring path: an alarm that does not carry
           // its own choice rings with the app-wide default, not with 'gentle'.
@@ -185,8 +198,10 @@ export const AlarmCenter: React.FC<AlarmCenterProps> = ({
         // The window has just become visible, so the webview can play from here
         // on; letting the backend keep going would sound the alarm twice.
         void invoke('stop_alarm_sound').catch(() => {});
+        setIsMuted(false);
+        setDoneChecked(false);
         setRinging(alarm);
-        soundService.startAlarmRamp(alarm.sound, alarm.id);
+        soundService.startAlarmRamp(resolveAlarmSound(alarm), alarm.id);
       })
       .catch(() => {});
     // Deliberately keyed on mount only: this is a start-up reconciliation.
@@ -196,8 +211,25 @@ export const AlarmCenter: React.FC<AlarmCenterProps> = ({
   const stopRinging = useCallback(() => {
     soundService.stopAlarmRamp();
     soundService.stopSpeaking();
+    setIsMuted(false);
+    setDoneChecked(false);
     setRinging(null);
   }, []);
+
+  const toggleMute = () => {
+    if (!ringing) return;
+    if (isMuted) {
+      soundService.startAlarmRamp(resolveAlarmSound(ringing), ringing.id);
+      setIsMuted(false);
+    } else {
+      soundService.stopAlarmRamp();
+      soundService.stopSpeaking();
+      if (isTauri()) {
+        void invoke('stop_alarm_sound').catch(() => {});
+      }
+      setIsMuted(true);
+    }
+  };
 
   const dismiss = () => {
     soundService.playCountdownTick();
@@ -217,7 +249,9 @@ export const AlarmCenter: React.FC<AlarmCenterProps> = ({
     stopRinging();
   };
 
-  const handleDone = () => {
+  const handleDoneChange = (checked: boolean) => {
+    setDoneChecked(checked);
+    if (!checked) return;
     if (!ringing || doneRecordedRef.current) return;
     doneRecordedRef.current = true;
     soundService.playCountdownTick();
@@ -231,6 +265,22 @@ export const AlarmCenter: React.FC<AlarmCenterProps> = ({
   useEffect(() => {
     missed.forEach((m) => { void recordAlarmEvent(m.id, m.label, 'missed').catch(() => {}); });
   }, [missed]);
+  const labelText = (ringing?.label || ringing?.title || '').trim();
+  const voiceText = ringing?.voicePrompt?.trim() || '';
+  const noteText = ringing?.note?.trim() || '';
+  const norm = (s: string) => s.toLowerCase().replace(/[.,!?;:]+$/, '').trim();
+  const showVoicePrompt = Boolean(
+    voiceText &&
+      norm(voiceText) !== norm(labelText) &&
+      norm(voiceText) !== norm(noteText) &&
+      (!noteText || !norm(noteText).includes(norm(voiceText))),
+  );
+  const showNote = Boolean(
+    noteText &&
+      norm(noteText) !== norm(labelText) &&
+      (!showVoicePrompt || norm(noteText) !== norm(voiceText)),
+  );
+
   return (
     <>
       {children}
@@ -314,29 +364,50 @@ export const AlarmCenter: React.FC<AlarmCenterProps> = ({
           </span>
 
           <span
-            className="mt-3 text-base sm:text-lg font-semibold text-center max-w-[300px] truncate"
+            className="mt-3 text-lg sm:text-xl font-semibold text-center max-w-xl break-words px-4 leading-snug"
             style={{ color: theme.text || 'var(--text)' }}
           >
             {ringing.label || ringing.title}
           </span>
 
-          {ringing.voicePrompt && (
+          {showVoicePrompt && (
             <span
-              className="mt-2 text-xs text-center max-w-[280px] leading-relaxed"
+              className="mt-2 text-xs sm:text-sm text-center max-w-xl leading-relaxed break-words px-4"
               style={{ color: theme.subtext || 'var(--text-muted)' }}
             >
               {ringing.voicePrompt}
             </span>
           )}
 
-          {ringing.note && (
+          {showNote && (
             <span
-              className="mt-1.5 text-xs text-center max-w-[280px] leading-relaxed italic"
-              style={{ color: theme.subtext || 'var(--text-muted)' }}
+              className="mt-2 text-sm sm:text-base text-center max-w-xl leading-relaxed break-words px-4"
+              style={{ color: theme.text || 'var(--text)' }}
             >
               {ringing.note}
             </span>
           )}
+
+          <button
+            type="button"
+            onClick={toggleMute}
+            aria-pressed={isMuted}
+            aria-label={isMuted ? 'Включить звук' : 'Заглушить звук'}
+            title={isMuted ? 'Включить звук' : 'Заглушить звук'}
+            className="flex items-center gap-2 px-4 py-2 rounded-full text-xs font-semibold border mt-4 transition-all cursor-pointer active:scale-95"
+            style={{
+              backgroundColor: isMuted ? 'var(--elevated)' : 'transparent',
+              borderColor: isMuted ? (theme.accent || 'var(--accent)') : 'var(--border)',
+              color: isMuted ? (theme.accent || 'var(--accent)') : (theme.text || 'var(--text)'),
+            }}
+          >
+            {isMuted ? (
+              <VolumeX size={15} style={{ color: theme.accent || 'var(--accent)' }} />
+            ) : (
+              <Volume2 size={15} style={{ color: theme.text || 'var(--text)' }} />
+            )}
+            <span>{isMuted ? 'Звук выключен' : 'Заглушить'}</span>
+          </button>
 
           <div className="flex items-center space-x-2.5 mt-8">
             {[5, 10, 15].map((mins) => (
@@ -358,17 +429,23 @@ export const AlarmCenter: React.FC<AlarmCenterProps> = ({
           </div>
 
           <div className="flex items-center gap-2.5 mt-3.5 w-full max-w-[280px]">
-            <button
-              type="button"
-              onClick={handleDone}
-              className="flex-1 py-3.5 rounded-[12px] text-xs font-bold uppercase tracking-widest active:scale-[0.97] transition-transform cursor-pointer shadow-md"
+            <label
+              className="flex-1 flex items-center justify-center gap-2 py-3.5 px-3 rounded-[12px] text-xs font-bold uppercase tracking-widest active:scale-[0.97] transition-transform cursor-pointer shadow-md border"
               style={{
-                backgroundColor: theme.accent || 'var(--accent)',
-                color: 'var(--bg, #000)',
+                backgroundColor: doneChecked ? (theme.accent || 'var(--accent)') : 'var(--elevated)',
+                borderColor: doneChecked ? (theme.accent || 'var(--accent)') : 'var(--border)',
+                color: doneChecked ? 'var(--accent-fg, #000)' : (theme.text || 'var(--text)'),
               }}
             >
-              Сделал
-            </button>
+              <input
+                type="checkbox"
+                checked={doneChecked}
+                onChange={(e) => handleDoneChange(e.target.checked)}
+                className="w-4 h-4 rounded cursor-pointer accent-[var(--accent)]"
+                aria-label="Сделал"
+              />
+              <span>Сделал</span>
+            </label>
             <button
               type="button"
               onClick={dismiss}

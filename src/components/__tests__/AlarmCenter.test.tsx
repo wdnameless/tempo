@@ -35,7 +35,7 @@ const recordAlarmEventMock = vi.fn().mockResolvedValue(undefined);
 vi.mock('../../services/alarmEvents', () => ({
   recordAlarmEvent: (...args: unknown[]) => recordAlarmEventMock(...args),
 }));
-
+import { soundService } from '../../services/sound';
 import { AlarmCenter } from '../AlarmCenter';
 import { getDefaultAlarmSound } from '../../services/alarmSound';
 
@@ -90,6 +90,9 @@ describe('AlarmCenter', () => {
     listeners.clear();
     invokeMock.mockClear();
     recordAlarmEventMock.mockClear();
+    vi.mocked(soundService.startAlarmRamp).mockClear();
+    vi.mocked(soundService.stopAlarmRamp).mockClear();
+    vi.mocked(soundService.stopSpeaking).mockClear();
     cleanup();
   });
 
@@ -341,5 +344,179 @@ describe('AlarmCenter', () => {
     expect(invokeMock).toHaveBeenCalledWith('dismiss_alarm', { id: 'a1' });
     expect(screen.queryByText('Сделал')).toBeNull();
     expect(screen.queryByText('Остановить')).toBeNull();
+  });
+
+  it('renders full description from note without truncate and renders full label', async () => {
+    const longLabel = 'Сет на стуле (Осанка и кровоток с глубоким дыханием и раскрытием плеч)';
+    const longExerciseText =
+      'Сет на стуле (3 мин): 20 перекатов «пятка-носок» для вен + 20 сведений лопаток с раскрытием груди. Выпрями спину.';
+    const exerciseAlarm: AlarmItem = {
+      ...alarm,
+      id: 'sched_chair_1245',
+      label: longLabel,
+      note: longExerciseText,
+    };
+
+    render(
+      <AlarmCenter
+        theme={theme}
+        firings={[exerciseAlarm]}
+        alarmVolume={0.8}
+        alarmEnabled
+        missed={[]}
+        onDismissMissed={() => {}}
+        hydrated
+      >
+        <div />
+      </AlarmCenter>,
+    );
+
+    await fireAlarm({ id: 'sched_chair_1245', label: longLabel });
+
+    const noteEl = screen.getByText(longExerciseText);
+    expect(noteEl).toBeDefined();
+    expect(noteEl.textContent).toBe(longExerciseText);
+    expect(noteEl.className).not.toContain('truncate');
+
+    const labelEl = screen.getByText(longLabel);
+    expect(labelEl).toBeDefined();
+    expect(labelEl.textContent).toBe(longLabel);
+    expect(labelEl.className).not.toContain('truncate');
+  });
+
+  it('does not repeat the same sentence twice when label and note/voicePrompt match', async () => {
+    const duplicateAlarm: AlarmItem = {
+      ...alarm,
+      id: 'dup1',
+      label: 'Пора на зарядку',
+      voicePrompt: 'Пора на зарядку',
+      note: 'Пора на зарядку',
+    };
+
+    render(
+      <AlarmCenter
+        theme={theme}
+        firings={[duplicateAlarm]}
+        alarmVolume={0.8}
+        alarmEnabled
+        missed={[]}
+        onDismissMissed={() => {}}
+        hydrated
+      >
+        <div />
+      </AlarmCenter>,
+    );
+
+    await fireAlarm({ id: 'dup1', label: 'Пора на зарядку' });
+
+    const matching = screen.getAllByText('Пора на зарядку');
+    expect(matching).toHaveLength(1);
+  });
+
+  it('mutes sound without dismissing takeover and without recording events, and allows unmuting', async () => {
+    render(
+      <AlarmCenter
+        theme={theme}
+        firings={[alarm]}
+        alarmVolume={0.8}
+        alarmEnabled
+        missed={[]}
+        onDismissMissed={() => {}}
+        hydrated
+      >
+        <div />
+      </AlarmCenter>,
+    );
+    await fireAlarm({ id: 'a1', label: 'Подъём' });
+
+    const muteBtn = screen.getByRole('button', { name: /заглушить/i });
+    expect(muteBtn).toBeDefined();
+    expect(screen.getByText('Заглушить')).toBeDefined();
+
+    act(() => {
+      muteBtn.click();
+    });
+
+    expect(soundService.stopAlarmRamp).toHaveBeenCalled();
+    expect(soundService.stopSpeaking).toHaveBeenCalled();
+    expect(invokeMock).toHaveBeenCalledWith('stop_alarm_sound', undefined);
+
+    expect(screen.getByText('Остановить')).toBeDefined();
+    expect(screen.getByText('07:00')).toBeDefined();
+
+    expect(screen.getByText('Звук выключен')).toBeDefined();
+    expect(muteBtn.getAttribute('aria-pressed')).toBe('true');
+
+    const recordedEvents = recordAlarmEventMock.mock.calls.map((c) => c[2]);
+    expect(recordedEvents).not.toContain('done');
+    expect(recordedEvents).not.toContain('missed');
+
+    act(() => {
+      muteBtn.click();
+    });
+
+    expect(soundService.startAlarmRamp).toHaveBeenCalledWith('gentle', 'a1');
+    expect(screen.getByText('Заглушить')).toBeDefined();
+    expect(muteBtn.getAttribute('aria-pressed')).toBe('false');
+  });
+
+  it('renders a «Сделал» checkbox that records exactly one done and closes the overlay', async () => {
+    render(
+      <AlarmCenter
+        theme={theme}
+        firings={[alarm]}
+        alarmVolume={0.8}
+        alarmEnabled
+        missed={[]}
+        onDismissMissed={() => {}}
+        hydrated
+      >
+        <div />
+      </AlarmCenter>,
+    );
+    await fireAlarm({ id: 'a1', label: 'Подъём' });
+
+    const checkbox = screen.getByRole('checkbox', { name: 'Сделал' }) as HTMLInputElement;
+    expect(checkbox).toBeDefined();
+    expect(checkbox.checked).toBe(false);
+
+    act(() => {
+      checkbox.click();
+      checkbox.click();
+    });
+
+    const doneCalls = recordAlarmEventMock.mock.calls.filter((call) => call[2] === 'done');
+    expect(doneCalls).toHaveLength(1);
+    expect(doneCalls[0]).toEqual(['a1', 'Подъём', 'done']);
+    expect(invokeMock).toHaveBeenCalledWith('dismiss_alarm', { id: 'a1' });
+    expect(screen.queryByRole('checkbox', { name: 'Сделал' })).toBeNull();
+    expect(screen.queryByText('Остановить')).toBeNull();
+  });
+
+  it('closes takeover on Stop without recording done, snoozed, or missed', async () => {
+    render(
+      <AlarmCenter
+        theme={theme}
+        firings={[alarm]}
+        alarmVolume={0.8}
+        alarmEnabled
+        missed={[]}
+        onDismissMissed={() => {}}
+        hydrated
+      >
+        <div />
+      </AlarmCenter>,
+    );
+    await fireAlarm({ id: 'a1', label: 'Подъём' });
+
+    act(() => {
+      screen.getByText('Остановить').click();
+    });
+
+    expect(invokeMock).toHaveBeenCalledWith('dismiss_alarm', { id: 'a1' });
+    expect(screen.queryByText('Остановить')).toBeNull();
+
+    const nonFiredCalls = recordAlarmEventMock.mock.calls.filter((call) => call[2] !== 'fired');
+    expect(nonFiredCalls).toHaveLength(0);
   });
 });
