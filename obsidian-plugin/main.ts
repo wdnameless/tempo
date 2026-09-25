@@ -1,5 +1,6 @@
 import { App, Modal, Notice, Plugin, TFile } from 'obsidian';
 import type { SetupAlarm, SetupDocument } from './src/model';
+import { toVaultRelativePath, vaultBasePathOf } from './src/model';
 import { RingEngine } from './src/ringEngine';
 import { SoundPlayer } from './src/sounds';
 import { PomodoroClock } from './src/pomodoro';
@@ -327,7 +328,11 @@ export default class TempoCompanionPlugin extends Plugin implements TempoPluginA
 
   /** Reads a vault audio file, or null when it is missing — the caller falls back. */
   private async readVaultFile(path: string): Promise<ArrayBuffer | null> {
-    const clean = path.replace(/\\/g, '/').replace(/^\/+/, '');
+    // A path copied from the OS is absolute while Obsidian resolves against the vault
+    // root, so the two are reconciled here. `getBasePath` exists only on the desktop
+    // filesystem adapter (the plugin is desktop-only), hence the instanceof check.
+    const clean = toVaultRelativePath(path, vaultBasePathOf(this.app.vault.adapter));
+    if (!clean) return null;
     const file = this.app.vault.getAbstractFileByPath(clean);
     if (!(file instanceof TFile)) return null;
     try {

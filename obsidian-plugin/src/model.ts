@@ -36,6 +36,52 @@ export function isFileRef(sound: string): boolean {
   return trimmed.includes('/') || trimmed.includes('\\') || /\.[a-zA-Z0-9]+$/.test(trimmed);
 }
 
+/**
+ * Turns whatever the user pasted into a vault-relative path.
+ *
+ * Obsidian's `vault.getAbstractFileByPath` resolves against the vault root, so a path
+ * copied from Explorer (`D:\Vault\0. Files\tick.mp3`) never matches and the file looks
+ * missing even though it is right there. People copy the path the way they see it in the
+ * OS, so the plugin accepts that form instead of asking them to translate it: separators
+ * are normalised, a leading slash or drive letter is dropped, and a path that starts with
+ * the vault's own root is made relative to it.
+ *
+ * A path that is already vault-relative is returned unchanged.
+ */
+export function toVaultRelativePath(raw: string, vaultBasePath?: string | null): string {
+  let path = (raw || '').trim().replace(/\\/g, '/');
+  if (!path) return '';
+
+  const base = (vaultBasePath || '').trim().replace(/\\/g, '/').replace(/\/+$/, '');
+  if (base && path.toLowerCase().startsWith(`${base.toLowerCase()}/`)) {
+    path = path.slice(base.length + 1);
+  }
+
+  // A drive letter can survive the check above when the vault path was not known, so the
+  // remainder still has to lose it: `D:/0. Files/tick.mp3` is vault-relative by then.
+  path = path.replace(/^[a-zA-Z]:\//, '').replace(/^\/+/, '');
+
+  return path;
+}
+
+/**
+ * The vault folder on disk, or null when the adapter does not expose one.
+ *
+ * Duck-typed rather than `instanceof FileSystemAdapter`: the class is a runtime value that
+ * a test double does not have, and an adapter without a base path simply means "cannot
+ * translate an absolute path" — never a crash.
+ */
+export function vaultBasePathOf(adapter: unknown): string | null {
+  const candidate = adapter as { getBasePath?: () => unknown } | null | undefined;
+  if (!candidate || typeof candidate.getBasePath !== 'function') return null;
+  try {
+    const base = candidate.getBasePath();
+    return typeof base === 'string' && base.trim() ? base : null;
+  } catch {
+    return null;
+  }
+}
+
 export type AlarmRepeat = 'once' | 'daily' | 'days' | 'date' | 'interval';
 
 export interface SetupAlarm {

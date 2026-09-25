@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { parseSetupDocument, SETUP_FORMAT, SETUP_VERSION } from '../src/model';
+import {
+  parseSetupDocument,
+  SETUP_FORMAT,
+  SETUP_VERSION,
+  toVaultRelativePath,
+  vaultBasePathOf,
+} from '../src/model';
 
 describe('model / parseSetupDocument', () => {
   it('parses a valid tempo-setup document', () => {
@@ -186,5 +192,57 @@ describe('model / parseSetupDocument', () => {
     expect('aiSettings' in res.value).toBe(false);
     expect('preferences' in res.value).toBe(false);
     expect('secretToken' in res.value.alarms[0]).toBe(false);
+  });
+});
+
+describe('vault-relative paths (the "file not found" trap)', () => {
+  it('turns a path copied from the OS into a vault-relative one', () => {
+    expect(toVaultRelativePath('D:\\OBSIDIAN SPACE\\0. Files\\tick.mp3', 'D:\\OBSIDIAN SPACE')).toBe(
+      '0. Files/tick.mp3',
+    );
+    expect(toVaultRelativePath('D:/OBSIDIAN SPACE/0. Files/tick.mp3', 'D:/OBSIDIAN SPACE')).toBe(
+      '0. Files/tick.mp3',
+    );
+  });
+
+  it('drops a drive letter even when the vault root is unknown', () => {
+    expect(toVaultRelativePath('D:\\0. Files\\tick.mp3', null)).toBe('0. Files/tick.mp3');
+    expect(toVaultRelativePath('C:/audio/alarm.mp3')).toBe('audio/alarm.mp3');
+  });
+
+  it('leaves an already-relative path untouched', () => {
+    expect(toVaultRelativePath('0. Files/tick.mp3', 'D:/OBSIDIAN SPACE')).toBe('0. Files/tick.mp3');
+    expect(toVaultRelativePath('audio/alarm.mp3')).toBe('audio/alarm.mp3');
+  });
+
+  it('is case-insensitive about the vault root, as Windows is', () => {
+    expect(toVaultRelativePath('d:/obsidian space/0. Files/tick.mp3', 'D:/OBSIDIAN SPACE')).toBe(
+      '0. Files/tick.mp3',
+    );
+  });
+
+  it('does not mistake a sibling folder for the vault', () => {
+    // "D:/OBSIDIAN SPACE-OLD/x.mp3" must not be sliced by the "D:/OBSIDIAN SPACE" prefix.
+    expect(toVaultRelativePath('D:/OBSIDIAN SPACE-OLD/x.mp3', 'D:/OBSIDIAN SPACE')).toBe(
+      'OBSIDIAN SPACE-OLD/x.mp3',
+    );
+  });
+
+  it('returns an empty string for empty input rather than throwing', () => {
+    expect(toVaultRelativePath('', 'D:/OBSIDIAN SPACE')).toBe('');
+    expect(toVaultRelativePath('   ')).toBe('');
+  });
+
+  it('reads a base path from an adapter that has one and never throws when it does not', () => {
+    expect(vaultBasePathOf({ getBasePath: () => 'D:/Vault' })).toBe('D:/Vault');
+    expect(vaultBasePathOf({})).toBeNull();
+    expect(vaultBasePathOf(null)).toBeNull();
+    expect(
+      vaultBasePathOf({
+        getBasePath: () => {
+          throw new Error('no base path on this adapter');
+        },
+      }),
+    ).toBeNull();
   });
 });

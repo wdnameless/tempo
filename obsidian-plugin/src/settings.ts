@@ -1,7 +1,7 @@
 import type { App, Plugin } from 'obsidian';
 import { Modal, Notice, PluginSettingTab, Setting, TFile } from 'obsidian';
 import type { SetupAlarm } from './model';
-import { BUILTIN_SOUND_PROFILES } from './model';
+import { BUILTIN_SOUND_PROFILES, toVaultRelativePath, vaultBasePathOf } from './model';
 import type { PomodoroSavedState } from './pomodoro';
 import { t, resolveLanguage } from './i18n';
 import type { Melody, MelodyNote } from './sounds';
@@ -414,7 +414,10 @@ export class TempoSettingTab extends PluginSettingTab {
           .setPlaceholder('audio/alarm.mp3')
           .setValue(this.plugin.settings.customSounds.filePath || '')
           .onChange(async (val) => {
-            this.plugin.settings.customSounds.filePath = val.trim() || null;
+            // The field accepts a path copied from the OS and stores the vault-relative
+            // form, so what is saved is what the vault can actually resolve.
+            const normalised = toVaultRelativePath(val, vaultBasePathOf(this.app.vault.adapter)) || null;
+            this.plugin.settings.customSounds.filePath = normalised;
             await this.plugin.saveSettings();
           }),
       )
@@ -431,9 +434,12 @@ export class TempoSettingTab extends PluginSettingTab {
               new Notice(strings.soundFileMissing);
               return;
             }
-            const file = this.app.vault.getAbstractFileByPath(filePath);
+            const resolved = toVaultRelativePath(filePath, vaultBasePathOf(this.app.vault.adapter));
+            const file = resolved ? this.app.vault.getAbstractFileByPath(resolved) : null;
             if (!(file instanceof TFile)) {
-              new Notice(`${strings.soundFileMissing}: ${filePath}`);
+              // Saying only "not found" leaves the user re-checking a file that exists:
+              // the usual cause is an absolute path, so the hint names the rule.
+              new Notice(strings.soundFileMissingHint(filePath));
               return;
             }
             try {

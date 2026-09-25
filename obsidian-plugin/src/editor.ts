@@ -2,6 +2,8 @@ import { App, Modal, Notice } from 'obsidian';
 import {
   BUILTIN_SOUND_PROFILES,
   isFileRef,
+  toVaultRelativePath,
+  vaultBasePathOf,
   type AlarmDraft,
   type AlarmRepeat,
   type SetupAlarm,
@@ -72,6 +74,7 @@ const EN_WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
 export class EditorModal extends Modal {
   private draft: AlarmDraft;
+
   private existingAlarm?: SetupAlarm;
   private repeatContainerEl!: HTMLElement;
   private previewEl!: HTMLElement;
@@ -236,9 +239,15 @@ export class EditorModal extends Modal {
 
     fileInput.oninput = () => {
       this.stopPreview();
-      const val = fileInput.value.trim();
-      if (val) {
-        this.draft.sound = val;
+      const entered = fileInput.value.trim();
+      if (entered) {
+        // Accept what the user pasted (often an absolute OS path) and keep the
+        // vault-relative form, which is what the vault can resolve.
+        const normalised = toVaultRelativePath(entered, vaultBasePathOf(this.app.vault.adapter));
+        if (normalised !== entered) {
+          fileInput.value = normalised;
+        }
+        this.draft.sound = normalised;
         this.syncSoundSelect();
       } else {
         this.draft.sound = soundSelect.value || 'default';
