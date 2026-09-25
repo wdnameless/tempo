@@ -15,7 +15,9 @@
     "test:coverage": "vitest run --coverage",
     "test:rust": "cargo test --manifest-path src-tauri/Cargo.toml",
     "check": "tsc && eslint src && vitest run",
-    "check:all": "bun run check && bun run test:coverage && bun run test:rust"
+    "check:all": "bun run check && bun run test:coverage && bun run test:rust",
+    "qa:app": "node scripts/app-qa.mjs",
+    "qa:cdp": "node scripts/cdp.mjs"
   },
   "dependencies": {
     "@codemirror/commands": "^6.11.1",
