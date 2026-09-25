@@ -6,14 +6,22 @@ export interface WidgetCallbacks {
   onToggleAlarms: () => void;
   onOpenStats?: () => void;
 }
+export interface WidgetTrainingInfo {
+  /** Ближайшая тренировка сегодня; null если на сегодня всё закрыто. */
+  next: { time: string; label: string } | null;
+  done: number;
+  total: number;
+}
 
 export class TempoWidget {
   private containerEl: HTMLElement;
   private timeEl!: HTMLElement;
   private phaseEl!: HTMLElement;
   private cycleEl!: HTMLElement;
+  private trainingEl!: HTMLElement;
   private todayEl!: HTMLElement;
   private startPauseBtn!: HTMLButtonElement;
+  private trainingInfo: WidgetTrainingInfo | null = null;
   private unsubscribeClock?: () => void;
   private isMounted = false;
 
@@ -36,6 +44,10 @@ export class TempoWidget {
 
     // Time display
     this.timeEl = this.containerEl.createDiv({ cls: 'tempo-widget-time', text: '50:00' });
+    // Training line (R12)
+    this.trainingEl = this.containerEl.createDiv({ cls: 'tempo-widget-training' });
+    this.trainingEl.style.display = 'none';
+
 
     // Footer with stats & controls
     const metaEl = this.containerEl.createDiv({ cls: 'tempo-widget-meta' });
@@ -124,6 +136,39 @@ export class TempoWidget {
       this.containerEl.removeClass('is-running');
     }
   }
+  /** Вызывается из main.ts: данные считает summariseDay, виджет только рисует. */
+  setTrainingInfo(info: WidgetTrainingInfo): void {
+    this.trainingInfo = info;
+    this.renderTraining();
+  }
+
+  private renderTraining(): void {
+    if (!this.trainingInfo) {
+      this.trainingEl.style.display = 'none';
+      this.trainingEl.empty();
+      return;
+    }
+
+    this.trainingEl.style.display = '';
+    this.trainingEl.empty();
+    const strings = t();
+
+    if (this.trainingInfo.next) {
+      const nextEl = this.trainingEl.createSpan({ cls: 'tempo-widget-training-next' });
+      nextEl.createSpan({ cls: 'tempo-widget-training-time', text: this.trainingInfo.next.time });
+      nextEl.createSpan({ cls: 'tempo-widget-training-label', text: ' ' + this.trainingInfo.next.label });
+      this.trainingEl.createSpan({
+        cls: 'tempo-widget-training-progress',
+        text: ' · ' + strings.widgetDoneCount(this.trainingInfo.done, this.trainingInfo.total),
+      });
+    } else {
+      this.trainingEl.createSpan({
+        cls: 'tempo-widget-training-empty',
+        text: strings.widgetAllDoneToday,
+      });
+    }
+  }
+
 
   mount(targetParent?: HTMLElement): void {
     if (this.isMounted) return;
@@ -173,5 +218,9 @@ export class TempoWidget {
 
   isVisible(): boolean {
     return this.isMounted && this.containerEl.style.display !== 'none';
+  }
+
+  getContainerEl(): HTMLElement {
+    return this.containerEl;
   }
 }

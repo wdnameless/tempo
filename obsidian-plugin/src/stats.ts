@@ -123,6 +123,37 @@ export function recordDone(stats: StatsData, at: Date, id: string, label: string
   };
 }
 
+/** Pure: removes completion records of an alarm for a specific local day and decrements day aggregate */
+export function unrecordDone(stats: StatsData, id: string, dayKey: string): StatsData {
+  const s = normalizeStats(stats);
+  const matching = s.done.filter(
+    (r) => r.id === id && (r.at.startsWith(dayKey) || toLocalDateKey(new Date(r.at)) === dayKey),
+  );
+  if (matching.length === 0) {
+    return s;
+  }
+
+  const newDone = s.done.filter(
+    (r) => !(r.id === id && (r.at.startsWith(dayKey) || toLocalDateKey(new Date(r.at)) === dayKey)),
+  );
+  const removedCount = matching.length;
+  const prevDay = s.days[dayKey];
+  const days = { ...s.days };
+
+  if (prevDay) {
+    days[dayKey] = {
+      ...prevDay,
+      done: Math.max(0, prevDay.done - removedCount),
+    };
+  }
+
+  return {
+    ...s,
+    done: newDone,
+    days,
+  };
+}
+
 /** Pure: removes raw events older than retentionDays; day aggregates stay intact */
 export function pruneStats(stats: StatsData, now: Date): StatsData {
   const s = normalizeStats(stats);

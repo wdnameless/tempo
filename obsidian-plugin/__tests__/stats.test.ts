@@ -10,6 +10,7 @@ import {
   recordSession,
   type StatsData,
   summarise,
+  unrecordDone,
 } from '../src/stats';
 
 describe('stats', () => {
@@ -63,6 +64,36 @@ describe('stats', () => {
     const differentAlarm = recordDone(once, duplicateClickTime, 'alarm-2', 'Eye Break');
     expect(differentAlarm.done.length).toBe(2);
     expect(differentAlarm.days['2026-09-25'].done).toBe(2);
+  });
+
+  it('unrecordDone removes only that alarm record for that day and leaves another day aggregate intact', () => {
+    const day1 = new Date(2026, 8, 24, 10, 0, 0); // 2026-09-24
+    const day2 = new Date(2026, 8, 25, 10, 0, 0); // 2026-09-25
+
+    let s = recordDone(EMPTY_STATS, day1, 'alarm-1', 'Stretch');
+    s = recordDone(s, day1, 'alarm-2', 'Walk');
+    s = recordDone(s, day2, 'alarm-1', 'Stretch');
+    s = recordDone(s, day2, 'alarm-3', 'Nutrition');
+
+    expect(s.days['2026-09-24'].done).toBe(2);
+    expect(s.days['2026-09-25'].done).toBe(2);
+    expect(s.done.length).toBe(4);
+
+    // Remove alarm-1 for day2 (2026-09-25)
+    const unrecorded = unrecordDone(s, 'alarm-1', '2026-09-25');
+
+    // Day 2 aggregate decremented to 1
+    expect(unrecorded.days['2026-09-25'].done).toBe(1);
+    // Day 1 aggregate untouched (still 2)
+    expect(unrecorded.days['2026-09-24'].done).toBe(2);
+    // Total done records is now 3
+    expect(unrecorded.done.length).toBe(3);
+    // alarm-1 for 2026-09-24 is still present
+    expect(unrecorded.done.some((r) => r.id === 'alarm-1' && r.at.startsWith('2026-09-24'))).toBe(true);
+    // alarm-1 for 2026-09-25 is gone
+    expect(unrecorded.done.some((r) => r.id === 'alarm-1' && r.at.startsWith('2026-09-25'))).toBe(false);
+    // alarm-3 for 2026-09-25 is still present
+    expect(unrecorded.done.some((r) => r.id === 'alarm-3' && r.at.startsWith('2026-09-25'))).toBe(true);
   });
 
   it('summarise counts a session 8 days old in the 30-day figure but not in the 7-day', () => {

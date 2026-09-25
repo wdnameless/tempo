@@ -3,7 +3,7 @@ import { Modal, Notice, PluginSettingTab, Setting, TFile } from 'obsidian';
 import type { SetupAlarm } from './model';
 import { BUILTIN_SOUND_PROFILES, toVaultRelativePath, vaultBasePathOf } from './model';
 import type { PomodoroSavedState } from './pomodoro';
-import { t, resolveLanguage } from './i18n';
+import { t, resolveLanguage, type I18nStrings } from './i18n';
 import type { Melody, MelodyNote } from './sounds';
 import { SoundPlayer } from './sounds';
 import type { StatsData } from './stats';
@@ -30,6 +30,13 @@ export function normalizeCustomSounds(raw?: Partial<CustomSounds> | null): Custo
   };
 }
 
+export type SettingsTabId = 'timings' | 'audio' | 'journal' | 'stats' | 'customSounds';
+
+export interface UiPrefs {
+  settingsTab?: SettingsTabId;
+  collapsedGroups?: string[];
+}
+
 export interface TempoCompanionSettings {
   focusMin: number;
   shortRestMin: number;
@@ -52,6 +59,7 @@ export interface TempoCompanionSettings {
 
   stats: StatsData;
   customSounds: CustomSounds;
+  ui?: UiPrefs;
 }
 
 export const DEFAULT_SETTINGS: TempoCompanionSettings = {
@@ -77,6 +85,10 @@ export const DEFAULT_SETTINGS: TempoCompanionSettings = {
     melodies: {},
     filePath: null,
   },
+  ui: {
+    settingsTab: 'timings',
+    collapsedGroups: [],
+  },
 };
 
 export function normalizeSettings(
@@ -85,6 +97,16 @@ export function normalizeSettings(
   const merged = Object.assign({}, DEFAULT_SETTINGS, loaded);
   merged.stats = normalizeStats(merged.stats);
   merged.customSounds = normalizeCustomSounds(merged.customSounds);
+  if (!merged.ui || typeof merged.ui !== 'object') {
+    merged.ui = { settingsTab: 'timings', collapsedGroups: [] };
+  } else {
+    merged.ui = {
+      settingsTab: merged.ui.settingsTab || 'timings',
+      collapsedGroups: Array.isArray(merged.ui.collapsedGroups)
+        ? [...merged.ui.collapsedGroups]
+        : [],
+    };
+  }
   return merged;
 }
 
@@ -94,6 +116,23 @@ export interface TempoPluginAccess {
   triggerImport(): Promise<void>;
   triggerExport(): Promise<void>;
   onSettingsChanged?(): void;
+  onCreateAlarm?(): void;
+  onOpenStats?(): void;
+  onExport?(): Promise<void> | void;
+  onImport?(): Promise<void> | void;
+}
+
+export function describeCycle(
+  focus: number,
+  short: number,
+  long: number,
+  every: number,
+  locale: 'ru' | 'en' = 'ru',
+): string {
+  if (locale === 'en') {
+    return `focus ${focus} → rest ${short}, long ${long} after every ${every}`;
+  }
+  return `фокус ${focus} → отдых ${short}, длинный ${long} после ${every}-го`;
 }
 
 export class MelodyEditorModal extends Modal {
@@ -297,8 +336,134 @@ export class TempoSettingTab extends PluginSettingTab {
 
     containerEl.createEl('h2', { text: strings.settingsTitle });
 
-    // Section: Pomodoro Timings
+    // Actions row visible on every tab
+    const actionsEl = containerEl.createDiv({ cls: 'tempo-set-actions' });
+
+    const createAlarmBtn = actionsEl.createEl('button', {
+      cls: 'tempo-btn tempo-set-action-btn tempo-set-create-btn',
+      text: strings.setActionCreate,
+    });
+    createAlarmBtn.onclick = () => {
+      this.plugin.onCreateAlarm?.();
+    };
+
+    const openStatsBtn = actionsEl.createEl('button', {
+      cls: 'tempo-btn tempo-set-action-btn tempo-set-stats-btn',
+      text: strings.setActionStats,
+    });
+    openStatsBtn.onclick = () => {
+      if (this.plugin.onOpenStats) {
+        this.plugin.onOpenStats();
+      } else {
+        new StatsView(this.app, {
+          stats: this.plugin.settings.stats,
+          locale: resolveLanguage(),
+        }).open();
+      }
+    };
+
+    const exportBtn = actionsEl.createEl('button', {
+      cls: 'tempo-btn tempo-set-action-btn tempo-set-export-btn',
+      text: strings.setActionExport,
+    });
+    exportBtn.onclick = async () => {
+      if (this.plugin.onExport) {
+        await this.plugin.onExport();
+      } else {
+        await this.plugin.triggerExport();
+      }
+    };
+
+    const importBtn = actionsEl.createEl('button', {
+      cls: 'tempo-btn tempo-set-action-btn tempo-set-import-btn',
+      text: strings.setActionImport,
+    });
+    importBtn.onclick = async () => {
+      if (this.plugin.onImport) {
+        await this.plugin.onImport();
+      } else {
+        await this.plugin.triggerImport();
+      }
+      this.display();
+    };
+
+    const importInfo = this.plugin.settings.lastImportedAt
+      ? strings.lastImport(
+          this.plugin.settings.lastImportedAt,
+          this.plugin.settings.lastImportedCount,
+        )
+      : strings.neverImported;
+
+    actionsEl.createDiv({
+      cls: 'tempo-settings-last-import',
+      text: importInfo,
+    });
+
+    // Tabs navigation strip
+    const tabsEl = containerEl.createDiv({ cls: 'tempo-set-tabs' });
+    const tabList: { id: SettingsTabId; label: string }[] = [
+      { id: 'timings', label: strings.setTabTimings },
+      { id: 'audio', label: strings.setTabAudio },
+      { id: 'journal', label: strings.setTabJournal },
+      { id: 'stats', label: strings.setTabStats },
+      { id: 'customSounds', label: strings.setTabCustomSounds },
+    ];
+
+    const activeTab: SettingsTabId = this.plugin.settings.ui?.settingsTab || 'timings';
+
+    for (const tab of tabList) {
+      const tabBtn = tabsEl.createEl('button', {
+        cls: `tempo-set-tab-btn tempo-set-tab-${tab.id}${activeTab === tab.id ? ' is-active' : ''}`,
+        text: tab.label,
+      });
+      tabBtn.onclick = async () => {
+        this.plugin.settings.ui = this.plugin.settings.ui || {};
+        this.plugin.settings.ui.settingsTab = tab.id;
+        await this.plugin.saveSettings();
+        this.display();
+      };
+    }
+
+    // Active tab content container
+    const tabContentEl = containerEl.createDiv({ cls: 'tempo-set-tab-content' });
+    switch (activeTab) {
+      case 'timings':
+        this.renderTimings(tabContentEl, strings);
+        break;
+      case 'audio':
+        this.renderAudio(tabContentEl, strings);
+        break;
+      case 'journal':
+        this.renderJournal(tabContentEl, strings);
+        break;
+      case 'stats':
+        this.renderStats(tabContentEl, strings);
+        break;
+      case 'customSounds':
+        this.renderCustomSounds(tabContentEl, strings);
+        break;
+      default:
+        this.renderTimings(tabContentEl, strings);
+        break;
+    }
+  }
+
+  private renderTimings(containerEl: HTMLElement, strings: I18nStrings): void {
     containerEl.createEl('h3', { text: strings.secTimings });
+
+    const hintEl = containerEl.createDiv({ cls: 'tempo-set-hint' });
+    const updateHint = () => {
+      hintEl.setText(
+        describeCycle(
+          this.plugin.settings.focusMin,
+          this.plugin.settings.shortRestMin,
+          this.plugin.settings.longRestMin,
+          this.plugin.settings.longBreakEvery,
+          resolveLanguage(),
+        ),
+      );
+    };
+    updateHint();
 
     new Setting(containerEl)
       .setName(strings.focusMin)
@@ -311,6 +476,7 @@ export class TempoSettingTab extends PluginSettingTab {
             const num = Number(val);
             if (!Number.isNaN(num) && num >= 10 && num <= 120) {
               this.plugin.settings.focusMin = num;
+              updateHint();
               await this.plugin.saveSettings();
               this.plugin.onSettingsChanged?.();
             }
@@ -328,6 +494,7 @@ export class TempoSettingTab extends PluginSettingTab {
             const num = Number(val);
             if (!Number.isNaN(num) && num >= 1 && num <= 30) {
               this.plugin.settings.shortRestMin = num;
+              updateHint();
               await this.plugin.saveSettings();
               this.plugin.onSettingsChanged?.();
             }
@@ -345,6 +512,7 @@ export class TempoSettingTab extends PluginSettingTab {
             const num = Number(val);
             if (!Number.isNaN(num) && num >= 5 && num <= 60) {
               this.plugin.settings.longRestMin = num;
+              updateHint();
               await this.plugin.saveSettings();
               this.plugin.onSettingsChanged?.();
             }
@@ -362,6 +530,7 @@ export class TempoSettingTab extends PluginSettingTab {
             const num = Number(val);
             if (!Number.isNaN(num) && num >= 1 && num <= 12) {
               this.plugin.settings.longBreakEvery = num;
+              updateHint();
               await this.plugin.saveSettings();
               this.plugin.onSettingsChanged?.();
             }
@@ -375,8 +544,9 @@ export class TempoSettingTab extends PluginSettingTab {
         this.plugin.onSettingsChanged?.();
       }),
     );
+  }
 
-    // Section: Audio
+  private renderAudio(containerEl: HTMLElement, strings: I18nStrings): void {
     containerEl.createEl('h3', { text: strings.secAudio });
 
     new Setting(containerEl).setName(strings.defaultSound).addDropdown((dropdown) => {
@@ -402,8 +572,65 @@ export class TempoSettingTab extends PluginSettingTab {
             await this.plugin.saveSettings();
           }),
       );
+  }
 
-    // Section: Custom Sounds (Свои звуки)
+  private renderJournal(containerEl: HTMLElement, strings: I18nStrings): void {
+    containerEl.createEl('h3', { text: strings.secJournal });
+
+    new Setting(containerEl).setName(strings.journalEnabled).addToggle((toggle) =>
+      toggle.setValue(this.plugin.settings.journalEnabled).onChange(async (val) => {
+        this.plugin.settings.journalEnabled = val;
+        await this.plugin.saveSettings();
+      }),
+    );
+
+    new Setting(containerEl)
+      .setName(strings.journalFolder)
+      .setDesc(strings.journalFolderDesc)
+      .addText((text) =>
+        text
+          .setPlaceholder('Journal/Tempo')
+          .setValue(this.plugin.settings.journalFolder)
+          .onChange(async (val) => {
+            this.plugin.settings.journalFolder = val.trim() || 'Journal/Tempo';
+            await this.plugin.saveSettings();
+          }),
+      );
+  }
+
+  private renderStats(containerEl: HTMLElement, strings: I18nStrings): void {
+    containerEl.createEl('h3', { text: strings.statsTitle });
+
+    new Setting(containerEl).setName(strings.statsOpen).addButton((btn) =>
+      btn
+        .setButtonText(strings.statsOpen)
+        .setCta()
+        .onClick(() => {
+          new StatsView(this.app, {
+            stats: this.plugin.settings.stats,
+            locale: resolveLanguage(),
+          }).open();
+        }),
+    );
+
+    new Setting(containerEl)
+      .setName(strings.statsRetention)
+      .setDesc(strings.statsRetentionDesc)
+      .addText((text) =>
+        text
+          .setPlaceholder('400')
+          .setValue(String(this.plugin.settings.stats.retentionDays || 400))
+          .onChange(async (val) => {
+            const num = parseInt(val, 10);
+            if (!Number.isNaN(num) && num > 0) {
+              this.plugin.settings.stats.retentionDays = num;
+              await this.plugin.saveSettings();
+            }
+          }),
+      );
+  }
+
+  private renderCustomSounds(containerEl: HTMLElement, strings: I18nStrings): void {
     containerEl.createEl('h3', { text: strings.soundSecCustom });
 
     new Setting(containerEl)
@@ -414,8 +641,6 @@ export class TempoSettingTab extends PluginSettingTab {
           .setPlaceholder('audio/alarm.mp3')
           .setValue(this.plugin.settings.customSounds.filePath || '')
           .onChange(async (val) => {
-            // The field accepts a path copied from the OS and stores the vault-relative
-            // form, so what is saved is what the vault can actually resolve.
             const normalised = toVaultRelativePath(val, vaultBasePathOf(this.app.vault.adapter)) || null;
             this.plugin.settings.customSounds.filePath = normalised;
             await this.plugin.saveSettings();
@@ -437,8 +662,6 @@ export class TempoSettingTab extends PluginSettingTab {
             const resolved = toVaultRelativePath(filePath, vaultBasePathOf(this.app.vault.adapter));
             const file = resolved ? this.app.vault.getAbstractFileByPath(resolved) : null;
             if (!(file instanceof TFile)) {
-              // Saying only "not found" leaves the user re-checking a file that exists:
-              // the usual cause is an absolute path, so the hint names the rule.
               new Notice(strings.soundFileMissingHint(filePath));
               return;
             }
@@ -513,93 +736,5 @@ export class TempoSettingTab extends PluginSettingTab {
         }).open();
       }),
     );
-
-    // Section: Statistics (Статистика)
-    containerEl.createEl('h3', { text: strings.statsTitle });
-
-    new Setting(containerEl).setName(strings.statsOpen).addButton((btn) =>
-      btn
-        .setButtonText(strings.statsOpen)
-        .setCta()
-        .onClick(() => {
-          new StatsView(this.app, {
-            stats: this.plugin.settings.stats,
-            locale: resolveLanguage(),
-          }).open();
-        }),
-    );
-
-    new Setting(containerEl)
-      .setName(strings.statsRetention)
-      .setDesc(strings.statsRetentionDesc)
-      .addText((text) =>
-        text
-          .setPlaceholder('400')
-          .setValue(String(this.plugin.settings.stats.retentionDays || 400))
-          .onChange(async (val) => {
-            const num = parseInt(val, 10);
-            if (!Number.isNaN(num) && num > 0) {
-              this.plugin.settings.stats.retentionDays = num;
-              await this.plugin.saveSettings();
-            }
-          }),
-      );
-
-    // Section: Journal
-    containerEl.createEl('h3', { text: strings.secJournal });
-
-    new Setting(containerEl).setName(strings.journalEnabled).addToggle((toggle) =>
-      toggle.setValue(this.plugin.settings.journalEnabled).onChange(async (val) => {
-        this.plugin.settings.journalEnabled = val;
-        await this.plugin.saveSettings();
-      }),
-    );
-
-    new Setting(containerEl)
-      .setName(strings.journalFolder)
-      .setDesc(strings.journalFolderDesc)
-      .addText((text) =>
-        text
-          .setPlaceholder('Journal/Tempo')
-          .setValue(this.plugin.settings.journalFolder)
-          .onChange(async (val) => {
-            this.plugin.settings.journalFolder = val.trim() || 'Journal/Tempo';
-            await this.plugin.saveSettings();
-          }),
-      );
-
-    // Section: Sync & Data
-    containerEl.createEl('h3', { text: strings.secSync });
-
-    new Setting(containerEl)
-      .setName(strings.importBtn)
-      .setDesc(strings.importDesc)
-      .addButton((btn) =>
-        btn
-          .setButtonText(strings.importBtn)
-          .setCta()
-          .onClick(async () => {
-            await this.plugin.triggerImport();
-            this.display();
-          }),
-      );
-
-    new Setting(containerEl).setName(strings.exportBtn).addButton((btn) =>
-      btn.setButtonText(strings.exportBtn).onClick(async () => {
-        await this.plugin.triggerExport();
-      }),
-    );
-
-    const importInfo = this.plugin.settings.lastImportedAt
-      ? strings.lastImport(
-          this.plugin.settings.lastImportedAt,
-          this.plugin.settings.lastImportedCount,
-        )
-      : strings.neverImported;
-
-    containerEl.createDiv({
-      cls: 'tempo-settings-last-import',
-      text: importInfo,
-    });
   }
 }

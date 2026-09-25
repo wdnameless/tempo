@@ -53,6 +53,22 @@ const STRINGS = {
     fri: 'Пт',
     sat: 'Сб',
 
+
+    // Today & Status (builder A)
+    todayTitle: 'Сегодня',
+    todayProgress: (done: number, total: number) => `сделано ${done} из ${total}`,
+    todayRemaining: (n: number) => `осталось: ${n}`,
+    statusDone: 'Сделано',
+    statusPassed: 'Пропущено',
+    statusWaiting: 'Ожидает',
+    statusDisabled: 'Отключен',
+    markDone: 'Сделал',
+    markUndone: 'Снять отметку',
+    dayPartMorning: 'Утро',
+    dayPartDay: 'День',
+    dayPartEvening: 'Вечер',
+    dayPartNight: 'Ночь',
+    groupCollapsed: 'Свернуто',
     // Settings
     settingsTitle: 'Настройки Tempo Companion',
     secTimings: 'Тайминги Помодоро',
@@ -75,6 +91,28 @@ const STRINGS = {
     exportBtn: 'Экспортировать tempo-setup.json',
     lastImport: (time: string, count: number) => `Последний импорт: ${time} (${count} будильников)`,
     neverImported: 'Импорт еще не выполнялся',
+
+    // Settings Tabs & Actions (Builder B)
+    setTabTimings: 'Тайминги',
+    setTabAudio: 'Звук',
+    setTabJournal: 'Журнал',
+    setTabStats: 'Статистика',
+    setTabCustomSounds: 'Свои звуки',
+    setHintCycle: (focus: number, short: number, long: number, every: number) =>
+      `фокус ${focus} → отдых ${short}, длинный ${long} после ${every}-го`,
+    setActionCreate: 'Создать будильник',
+    setActionStats: 'Открыть статистику',
+    setActionExport: 'Экспорт',
+    setActionImport: 'Импорт',
+
+    // Widget Training (Builder B)
+    widgetNextTraining: 'Следующая тренировка',
+    widgetAllDoneToday: 'На сегодня всё',
+    widgetDoneCount: (done: number, total: number) => `сделано ${done} из ${total}`,
+
+    // Stats By Alarm (Builder B)
+    statsByAlarmTitle: 'По тренировкам (7 дней)',
+    statsByAlarmEmpty: 'Нет завершённых тренировок за 7 дней',
 
     // Notices & Dialogs
     confirmImportTitle: 'Заменить будильники?',
@@ -225,6 +263,22 @@ const STRINGS = {
     fri: 'Fri',
     sat: 'Sat',
 
+    // Today & Status (builder A)
+    todayTitle: 'Today',
+    todayProgress: (done: number, total: number) => `done ${done} of ${total}`,
+    todayRemaining: (n: number) => `remaining: ${n}`,
+    statusDone: 'Done',
+    statusPassed: 'Passed',
+    statusWaiting: 'Waiting',
+    statusDisabled: 'Disabled',
+    markDone: 'Done',
+    markUndone: 'Unmark',
+    dayPartMorning: 'Morning',
+    dayPartDay: 'Day',
+    dayPartEvening: 'Evening',
+    dayPartNight: 'Night',
+    groupCollapsed: 'Collapsed',
+
     // Settings
     settingsTitle: 'Tempo Companion Settings',
     secTimings: 'Pomodoro Timings',
@@ -264,6 +318,28 @@ const STRINGS = {
 
     // Custom Sounds
     soundSecCustom: 'Custom Sounds',
+
+    // Settings Tabs & Actions (Builder B)
+    setTabTimings: 'Timings',
+    setTabAudio: 'Audio',
+    setTabJournal: 'Journal',
+    setTabStats: 'Statistics',
+    setTabCustomSounds: 'Custom Sounds',
+    setHintCycle: (focus: number, short: number, long: number, every: number) =>
+      `focus ${focus} → rest ${short}, long ${long} after every ${every}`,
+    setActionCreate: 'Create alarm',
+    setActionStats: 'Open statistics',
+    setActionExport: 'Export',
+    setActionImport: 'Import',
+
+    // Widget Training (Builder B)
+    widgetNextTraining: 'Next training',
+    widgetAllDoneToday: 'All done for today',
+    widgetDoneCount: (done: number, total: number) => `done ${done} of ${total}`,
+
+    // Stats By Alarm (Builder B)
+    statsByAlarmTitle: 'By training (7 days)',
+    statsByAlarmEmpty: 'No completed trainings in the last 7 days',
     soundMelodyNew: 'Create Melody',
     soundMelodyName: 'Melody name',
     soundAddNote: 'Add Note',
@@ -346,7 +422,7 @@ const STRINGS = {
 } as const;
 
 export type TranslationKey = keyof typeof STRINGS.ru;
-
+export type I18nStrings = typeof STRINGS.ru | typeof STRINGS.en;
 export function resolveLanguage(): 'ru' | 'en' {
   try {
     // eslint-disable-next-line @typescript-eslint/no-require-imports

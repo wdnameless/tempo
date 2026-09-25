@@ -11,7 +11,22 @@ export interface MockVaultFile {
 export class App {
   vault = {
     getFiles: (): MockVaultFile[] => [],
+    adapter: {},
+    getAbstractFileByPath: (_path: string): unknown => null,
+    readBinary: async (_file: unknown): Promise<ArrayBuffer> => new ArrayBuffer(0),
   };
+  workspace = {
+    containerEl: new MockHTMLElement('div'),
+  };
+}
+
+export class Plugin {}
+
+export class TFile {
+  path = '';
+  name = '';
+  extension = '';
+  basename = '';
 }
 
 export interface MockElementOptions {
@@ -33,13 +48,15 @@ export class MockHTMLElement {
   selected = false;
   disabled = false;
   min = '';
+  max = '';
   step = '';
   rows = 0;
+  title = '';
+  style: Record<string, string> = {};
   children: MockHTMLElement[] = [];
   onclick?: (ev?: unknown) => void;
   oninput?: (ev?: unknown) => void;
   onchange?: (ev?: unknown) => void;
-
   constructor(tagName: string, opts?: MockElementOptions) {
     this.tagName = tagName.toUpperCase();
     if (opts?.cls) this.className = opts.cls;
@@ -79,7 +96,16 @@ export class MockHTMLElement {
   }
 
   getText(): string {
+    if (this.children.length > 0) {
+      const combined = this.children.map((c) => c.getText()).join('');
+      if (combined) return combined;
+    }
     return this.textContent || this.innerText;
+  }
+
+  appendChild(child: MockHTMLElement): MockHTMLElement {
+    this.children.push(child);
+    return child;
   }
 
   createDiv(opts?: MockElementOptions): MockHTMLElement {
@@ -142,11 +168,18 @@ export class Modal {
   app: App;
   contentEl: MockHTMLElement;
   modalEl: MockHTMLElement;
+  titleEl: MockHTMLElement;
 
   constructor(app: App) {
     this.app = app;
     this.contentEl = new MockHTMLElement('div');
     this.modalEl = new MockHTMLElement('div');
+    this.titleEl = new MockHTMLElement('div', { cls: 'modal-title' });
+  }
+
+  setTitle(title: string): this {
+    this.titleEl.setText(title);
+    return this;
   }
 
   open(): void {
@@ -160,6 +193,198 @@ export class Modal {
   onOpen(): void {}
   onClose(): void {}
 }
+export class MockButtonComponent {
+  buttonEl: MockHTMLElement;
+  constructor(containerEl: MockHTMLElement) {
+    this.buttonEl = containerEl.createEl('button', { cls: 'mod-cta' });
+  }
+  setButtonText(text: string): this {
+    this.buttonEl.setText(text);
+    return this;
+  }
+  setCta(): this {
+    this.buttonEl.addClass('mod-cta');
+    return this;
+  }
+  onClick(cb: (ev: unknown) => void): this {
+    this.buttonEl.onclick = cb;
+    return this;
+  }
+  setDisabled(disabled: boolean): this {
+    this.buttonEl.disabled = disabled;
+    return this;
+  }
+}
+
+export class MockTextComponent {
+  inputEl: MockHTMLElement;
+  constructor(containerEl: MockHTMLElement) {
+    this.inputEl = containerEl.createEl('input', { type: 'text' });
+  }
+  setPlaceholder(placeholder: string): this {
+    this.inputEl.placeholder = placeholder;
+    return this;
+  }
+  setValue(value: string): this {
+    this.inputEl.value = value;
+    return this;
+  }
+  getValue(): string {
+    return this.inputEl.value;
+  }
+  onChange(cb: (value: string) => void): this {
+    this.inputEl.onchange = () => cb(this.inputEl.value);
+    this.inputEl.oninput = () => cb(this.inputEl.value);
+    return this;
+  }
+}
+
+export class MockToggleComponent {
+  toggleEl: MockHTMLElement;
+  constructor(containerEl: MockHTMLElement) {
+    this.toggleEl = containerEl.createEl('input', { type: 'checkbox' });
+  }
+  setValue(val: boolean): this {
+    this.toggleEl.checked = val;
+    return this;
+  }
+  getValue(): boolean {
+    return this.toggleEl.checked;
+  }
+  onChange(cb: (val: boolean) => void): this {
+    this.toggleEl.onchange = () => cb(this.toggleEl.checked);
+    return this;
+  }
+}
+
+export class MockDropdownComponent {
+  selectEl: MockHTMLElement;
+  options: { value: string; display: string }[] = [];
+  constructor(containerEl: MockHTMLElement) {
+    this.selectEl = containerEl.createEl('select');
+  }
+  addOption(value: string, display: string): this {
+    this.options.push({ value, display });
+    this.selectEl.createEl('option', { value, text: display });
+    return this;
+  }
+  setValue(val: string): this {
+    this.selectEl.value = val;
+    return this;
+  }
+  getValue(): string {
+    return this.selectEl.value;
+  }
+  onChange(cb: (val: string) => void): this {
+    this.selectEl.onchange = () => cb(this.selectEl.value);
+    return this;
+  }
+}
+
+export class MockSliderComponent {
+  sliderEl: MockHTMLElement;
+  constructor(containerEl: MockHTMLElement) {
+    this.sliderEl = containerEl.createEl('input', { type: 'range' });
+  }
+  setLimits(min: number, _max: number, step: number): this {
+    this.sliderEl.min = String(min);
+    this.sliderEl.max = String(_max);
+    this.sliderEl.step = String(step);
+    return this;
+  }
+  setValue(val: number): this {
+    this.sliderEl.value = String(val);
+    return this;
+  }
+  getValue(): number {
+    return Number(this.sliderEl.value);
+  }
+  onChange(cb: (val: number) => void): this {
+    this.sliderEl.onchange = () => cb(Number(this.sliderEl.value));
+    this.sliderEl.oninput = () => cb(Number(this.sliderEl.value));
+    return this;
+  }
+}
+
+export class Setting {
+  settingEl: MockHTMLElement;
+  infoEl: MockHTMLElement;
+  nameEl: MockHTMLElement;
+  descEl: MockHTMLElement;
+  controlEl: MockHTMLElement;
+
+  constructor(containerEl: MockHTMLElement) {
+    this.settingEl = containerEl.createDiv({ cls: 'setting-item' });
+    this.infoEl = this.settingEl.createDiv({ cls: 'setting-item-info' });
+    this.nameEl = this.infoEl.createDiv({ cls: 'setting-item-name' });
+    this.descEl = this.infoEl.createDiv({ cls: 'setting-item-description' });
+    this.controlEl = this.settingEl.createDiv({ cls: 'setting-item-control' });
+  }
+
+  setName(name: string): this {
+    this.nameEl.setText(name);
+    return this;
+  }
+
+  setDesc(desc: string): this {
+    this.descEl.setText(desc);
+    return this;
+  }
+
+  setClass(cls: string): this {
+    this.settingEl.addClass(cls);
+    return this;
+  }
+
+  setHeading(): this {
+    this.settingEl.addClass('setting-item-heading');
+    return this;
+  }
+
+  addButton(cb: (btn: MockButtonComponent) => void): this {
+    const btn = new MockButtonComponent(this.controlEl);
+    cb(btn);
+    return this;
+  }
+
+  addText(cb: (text: MockTextComponent) => void): this {
+    const text = new MockTextComponent(this.controlEl);
+    cb(text);
+    return this;
+  }
+
+  addToggle(cb: (toggle: MockToggleComponent) => void): this {
+    const toggle = new MockToggleComponent(this.controlEl);
+    cb(toggle);
+    return this;
+  }
+
+  addDropdown(cb: (dropdown: MockDropdownComponent) => void): this {
+    const dd = new MockDropdownComponent(this.controlEl);
+    cb(dd);
+    return this;
+  }
+
+  addSlider(cb: (slider: MockSliderComponent) => void): this {
+    const slider = new MockSliderComponent(this.controlEl);
+    cb(slider);
+    return this;
+  }
+}
+
+export class PluginSettingTab {
+  app: App;
+  plugin: unknown;
+  containerEl: MockHTMLElement;
+  constructor(app: App, plugin: unknown) {
+    this.app = app;
+    this.plugin = plugin;
+    this.containerEl = new MockHTMLElement('div');
+  }
+  display(): void {}
+  hide(): void {}
+}
+
 
 const g = globalThis as unknown as Record<string, unknown>;
 if (!g.window) {

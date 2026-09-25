@@ -19,7 +19,8 @@ import { exportSetupToFile, pickAndReadJsonFile, processSetupJson } from './src/
 import { nextRing } from './src/scheduler';
 import { EditorModal, updateAlarms } from './src/editor';
 import { StatsView } from './src/statsView';
-import { recordDone, recordSession, pruneStats } from './src/stats';
+import { recordDone, recordSession, pruneStats, unrecordDone } from './src/stats';
+import { summariseDay, localDayKey, type DayPart } from './src/progress';
 import { t } from './src/i18n';
 
 class ConfirmReplaceModal extends Modal {
@@ -182,8 +183,20 @@ export default class TempoCompanionPlugin extends Plugin implements TempoPluginA
       onOpenStats: () => this.openStatistics(),
     });
 
+    // The training line is derived from the same progress function the panel uses.
+    // This interval must be registered AFTER the widget exists: refreshTrainingInfo()
+    // reads this.widget, and the first tick of an earlier registration would throw and
+    // leave the plugin half-loaded (every modal refused to open afterwards).
+    this.registerInterval(
+      window.setInterval(() => {
+        this.refreshTrainingInfo();
+      }, 30_000),
+    );
+
     this.app.workspace.onLayoutReady(() => {
       this.widget.mount();
+      // Fill the training line on the first paint rather than waiting for the interval.
+      this.refreshTrainingInfo();
     });
 
     // 6. Ribbon icon
@@ -350,6 +363,67 @@ export default class TempoCompanionPlugin extends Plugin implements TempoPluginA
   private recordDone(at: Date, id: string, label: string): void {
     this.settings.stats = pruneStats(recordDone(this.settings.stats, at, id, label), new Date());
     void this.saveSettings();
+    this.refreshTrainingInfo();
+  }
+
+  /**
+   * Marking from the alarm list. Uses the same two writers as the ring screen, so
+   * statistics and the journal cannot diverge between the two paths.
+   */
+  private async markDoneFromList(alarm: SetupAlarm, at: Date): Promise<void> {
+    this.settings.stats = pruneStats(
+      recordDone(this.settings.stats, at, alarm.id, alarm.label),
+      new Date(),
+    );
+    if (this.settings.journalEnabled) {
+      await this.journalManager.appendAlarmDone(alarm, at);
+    }
+    await this.saveSettings();
+    this.refreshTrainingInfo();
+  }
+
+  /** Undoing a mark is scoped to (alarm, today) in both stores. */
+  private async unmarkDoneFromList(alarm: SetupAlarm, at: Date): Promise<void> {
+    const dayKey = localDayKey(at);
+    this.settings.stats = unrecordDone(this.settings.stats, alarm.id, dayKey);
+    if (this.settings.journalEnabled) {
+      await this.journalManager.removeAlarmDone(alarm, dayKey, at);
+    }
+    await this.saveSettings();
+    this.refreshTrainingInfo();
+  }
+
+  /** The widget shows today's training; the numbers come from the one progress function. */
+  private refreshTrainingInfo(): void {
+    const now = new Date();
+    const progress = summariseDay(
+      this.settings.alarms,
+      this.settings.stats.done,
+      now,
+      (id) => this.ringEngine.snoozeTarget(id),
+    );
+    const next = progress.byAlarm.find((entry) => entry.status === 'waiting');
+    this.widget.setTrainingInfo({
+      next: next ? { time: next.alarm.time, label: next.alarm.label } : null,
+      done: progress.done,
+      total: progress.total,
+    });
+  }
+
+  onCreateAlarm(): void {
+    this.openAlarmEditor();
+  }
+
+  onOpenStats(): void {
+    this.openStatistics();
+  }
+
+  async onExport(): Promise<void> {
+    await this.triggerExport();
+  }
+
+  async onImport(): Promise<void> {
+    await this.triggerImport();
   }
 
   openStatistics(): void {
@@ -402,6 +476,18 @@ export default class TempoCompanionPlugin extends Plugin implements TempoPluginA
       // The panel re-reads the live list instead of holding a snapshot, so an alarm
       // created or edited in the editor appears without closing and reopening it.
       getAlarms: () => this.settings.alarms,
+      getDoneRecords: () => this.settings.stats.done,
+      getCollapsedGroups: () => this.settings.ui?.collapsedGroups ?? [],
+      onToggleGroup: async (group: DayPart) => {
+        const current = this.settings.ui?.collapsedGroups ?? [];
+        const next = current.includes(group)
+          ? current.filter((g) => g !== group)
+          : [...current, group];
+        this.settings.ui = { ...this.settings.ui, collapsedGroups: next };
+        await this.saveSettings();
+      },
+      onMarkDone: (alarm, at) => this.markDoneFromList(alarm, at),
+      onUnmarkDone: (alarm, at) => this.unmarkDoneFromList(alarm, at),
       onStatsClick: () => this.openStatistics(),
     });
     modal.open();

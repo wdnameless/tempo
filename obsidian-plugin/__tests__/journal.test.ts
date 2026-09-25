@@ -6,6 +6,7 @@ import {
   getMonthlyJournalPath,
   JOURNAL_TABLE_HEADER,
   JournalManager,
+  removeJournalRowContent,
   type VaultAdapter,
 } from '../src/journal';
 
@@ -144,5 +145,61 @@ describe('journal formatting and manager', () => {
     expect(errors).toHaveLength(1);
     expect(errors[0].path).toBe('Journal/Tempo/2026-09.md');
     expect(errors[0].err.message).toContain('Disk error');
+  });
+
+  it('removes an alarm row and preserves other rows', async () => {
+    const adapter = new InMemoryVaultAdapter();
+    const manager = new JournalManager(adapter, () => 'Journal/Tempo');
+
+    const date1 = new Date(2026, 8, 25, 11, 15);
+    const date2 = new Date(2026, 8, 25, 11, 40);
+
+    await manager.appendAlarmDone(dummyAlarm, date1);
+    await manager.appendSession(50, date2);
+
+    // Remove dummyAlarm at date1
+    const removed = await manager.removeAlarmDone(dummyAlarm, date1);
+    expect(removed).toBe(true);
+
+    const content = adapter.files.get('Journal/Tempo/2026-09.md')!;
+    const lines = content.trim().split('\n');
+    expect(lines).toHaveLength(3); // Header (2 lines) + 1 session row
+    expect(content).not.toContain('Сет на стуле (Пресс и кор)');
+    expect(content).toContain('Помодоро');
+
+    // Second remove for the same alarm returns false (no such row)
+    const removedAgain = await manager.removeAlarmDone(dummyAlarm, date1);
+    expect(removedAgain).toBe(false);
+  });
+
+  it('removes exactly the marked row and leaves the rest of the file intact', () => {
+    // The row-removal logic is pure and adapter-free; the vault is reached through
+    // JournalManager, so this is the layer that must be provable without a disk.
+    const content = `${JOURNAL_TABLE_HEADER}\n| 2026-09-25 11:15 | Будильник | Сет на стуле | Сделал | Obsidian |\n| 2026-09-25 12:00 | Помодоро | Фокус 25 мин | Завершено | Obsidian |\n`;
+
+    const first = removeJournalRowContent(content, 'Сет на стуле', '2026-09-25 11:15');
+    expect(first.removed).toBe(true);
+    expect(first.updated).not.toContain('Сет на стуле');
+    expect(first.updated).toContain('Помодоро');
+
+    // Removing it again finds nothing: absence is not an error.
+    const second = removeJournalRowContent(first.updated, 'Сет на стуле', '2026-09-25 11:15');
+    expect(second.removed).toBe(false);
+    expect(second.updated).toBe(first.updated);
+  });
+
+  it('never removes a row of another alarm or another day', () => {
+    const content = `${JOURNAL_TABLE_HEADER}\n| 2026-09-25 11:15 | Будильник | Сет на стуле | Сделал | Obsidian |\n| 2026-09-24 11:15 | Будильник | Сет на стуле | Сделал | Obsidian |\n| 2026-09-25 11:15 | Будильник | Прогулка | Сделал | Obsidian |\n`;
+
+    // Same day, different alarm.
+    const otherAlarm = removeJournalRowContent(content, 'Не существует', '2026-09-25 11:15');
+    expect(otherAlarm.removed).toBe(false);
+    expect(otherAlarm.updated).toBe(content);
+
+    // The row for the previous day survives a removal targeting today.
+    const today = removeJournalRowContent(content, 'Сет на стуле', '2026-09-25 11:15');
+    expect(today.removed).toBe(true);
+    expect(today.updated).toContain('2026-09-24 11:15');
+    expect(today.updated).toContain('Прогулка');
   });
 });

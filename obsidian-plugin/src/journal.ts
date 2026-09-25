@@ -36,6 +36,43 @@ export function formatJournalRow(row: JournalRow): string {
   return `| ${row.time} | ${row.type} | ${row.label} | ${row.result} | ${row.source} |`;
 }
 
+export function removeJournalRowContent(
+  content: string,
+  alarmLabel: string,
+  targetTime: string,
+): { updated: string; removed: boolean } {
+  const lines = content.split('\n');
+  const targetDay = targetTime.slice(0, 10);
+  let exactIndex = -1;
+  let dayIndex = -1;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].trim();
+    if (!line.startsWith('|') || !line.endsWith('|')) continue;
+    const parts = line.split('|').map((p) => p.trim());
+    if (parts.length >= 6) {
+      const [_, time, type, label, result] = parts;
+      if (type === 'Будильник' && label === alarmLabel && result === 'Сделал') {
+        if (time === targetTime) {
+          exactIndex = i;
+          break;
+        }
+        if (time.startsWith(targetDay)) {
+          dayIndex = i;
+        }
+      }
+    }
+  }
+
+  const removedIndex = exactIndex !== -1 ? exactIndex : dayIndex;
+  if (removedIndex === -1) {
+    return { updated: content, removed: false };
+  }
+
+  lines.splice(removedIndex, 1);
+  return { updated: lines.join('\n'), removed: true };
+}
+
 export class JournalManager {
   private reportedErrors = new Set<string>();
 
@@ -64,15 +101,7 @@ export class JournalManager {
       }
       return true;
     } catch (err) {
-      const error = err instanceof Error ? err : new Error(String(err));
-      // Report write failures once per file path, no retry loop
-      if (!this.reportedErrors.has(filePath)) {
-        this.reportedErrors.add(filePath);
-        if (this.onError) {
-          this.onError(error, filePath);
-        }
-      }
-      return false;
+      return this.handleFileError(filePath, err);
     }
   }
 
@@ -96,5 +125,41 @@ export class JournalManager {
       source: 'Obsidian',
     };
     return this.append(row, date);
+  }
+
+  async removeAlarmDone(
+    alarm: SetupAlarm | string,
+    dayKeyOrDate: string | Date = new Date(),
+    atDate?: Date,
+  ): Promise<boolean> {
+    const label = typeof alarm === 'string' ? alarm : alarm.label;
+    const date = dayKeyOrDate instanceof Date ? dayKeyOrDate : atDate ?? new Date();
+    const dayKey = typeof dayKeyOrDate === 'string' ? dayKeyOrDate : formatJournalTime(date).slice(0, 10);
+    const folder = this.getFolder();
+    const filePath = getMonthlyJournalPath(folder, date);
+    const targetTime = `${dayKey} ${formatJournalTime(date).slice(11, 16)}`;
+
+    try {
+      const exists = await this.adapter.exists(filePath);
+      if (!exists) return false;
+      const content = await this.adapter.read(filePath);
+      const { updated, removed } = removeJournalRowContent(content, label, targetTime);
+      if (!removed) return false;
+      await this.adapter.modify(filePath, updated);
+      return true;
+    } catch (err) {
+      return this.handleFileError(filePath, err);
+    }
+  }
+
+  private handleFileError(filePath: string, err: unknown): false {
+    const error = err instanceof Error ? err : new Error(String(err));
+    if (!this.reportedErrors.has(filePath)) {
+      this.reportedErrors.add(filePath);
+      if (this.onError) {
+        this.onError(error, filePath);
+      }
+    }
+    return false;
   }
 }

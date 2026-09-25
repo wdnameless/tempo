@@ -112,6 +112,72 @@ export class StatsView extends Modal {
       const shortDate = day.date.slice(5);
       dayCol.createDiv({ cls: 'tempo-stats-day-label', text: shortDate });
     }
+
+    // Per-alarm breakdown (last 7 days)
+    const sevenDayKeys = week.perDay.map((d) => d.date);
+    const daySet = new Set(sevenDayKeys);
+
+    interface Alarm7DayStat {
+      id: string;
+      label: string;
+      count: number;
+      activeDays: Set<string>;
+    }
+
+    const alarmStatsMap = new Map<string, Alarm7DayStat>();
+    for (const record of stats.done) {
+      const dayKey = record.at.slice(0, 10);
+      if (!daySet.has(dayKey)) continue;
+
+      const key = record.id || record.label;
+      const existing = alarmStatsMap.get(key);
+      if (existing) {
+        existing.count += 1;
+        existing.activeDays.add(dayKey);
+        if (record.label) existing.label = record.label;
+      } else {
+        alarmStatsMap.set(key, {
+          id: record.id,
+          label: record.label || record.id,
+          count: 1,
+          activeDays: new Set([dayKey]),
+        });
+      }
+    }
+
+    const alarmStats = Array.from(alarmStatsMap.values()).sort(
+      (a, b) => b.count - a.count || a.label.localeCompare(b.label),
+    );
+
+    const byAlarmContainer = contentEl.createDiv({ cls: 'tempo-stats-byalarm-section' });
+    byAlarmContainer.createDiv({
+      cls: 'tempo-stats-byalarm-title',
+      text: strings.statsByAlarmTitle,
+    });
+
+    if (alarmStats.length === 0) {
+      byAlarmContainer.createDiv({
+        cls: 'tempo-stats-byalarm-empty',
+        text: strings.statsByAlarmEmpty,
+      });
+    } else {
+      const listEl = byAlarmContainer.createDiv({ cls: 'tempo-stats-byalarm-list' });
+      for (const item of alarmStats) {
+        const row = listEl.createDiv({ cls: 'tempo-stats-byalarm-row' });
+        const info = row.createDiv({ cls: 'tempo-stats-byalarm-info' });
+        info.createDiv({ cls: 'tempo-stats-byalarm-label', text: item.label });
+        info.createDiv({ cls: 'tempo-stats-byalarm-count', text: String(item.count) });
+
+        const dotsContainer = row.createDiv({ cls: 'tempo-stats-byalarm-dots' });
+        for (const dayKey of sevenDayKeys) {
+          const isDone = item.activeDays.has(dayKey);
+          const dot = dotsContainer.createDiv({
+            cls: `tempo-stats-byalarm-dot${isDone ? ' is-done' : ''}`,
+          });
+          dot.title = `${dayKey}: ${isDone ? strings.statsDone : '—'}`;
+        }
+      }
+    }
   }
 
   onClose(): void {
