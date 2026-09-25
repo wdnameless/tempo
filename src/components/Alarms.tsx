@@ -5,8 +5,6 @@ import {
   Bell,
   Clock,
   Edit2,
-  Sparkles,
-  ChevronDown,
 } from 'lucide-react';
 import type { ThemeColors, AlarmItem, AISettings, DynamicUIConfig } from '../types';
 import { I18nService, type Translations } from '../services/i18n';
@@ -25,7 +23,6 @@ import { onDataChanged } from '../services/appEvents';
 import { Toggle } from './ui';
 import { AlarmAudio } from './AlarmAudio';
 import { AlarmEditorSheet } from './AlarmEditorSheet';
-import { AIScheduleIntake } from './AIScheduleIntake';
 import { WinterCanvas } from './WinterCanvas';
 
 /** Short weekday labels, indexed 0 = Sunday to match stored format */
@@ -156,7 +153,6 @@ export const Alarms: React.FC<AlarmsProps> = ({
   const [selectedAlarm, setSelectedAlarm] = useState<Alarm | null>(null);
 
   // Collapsible AI schedule intake state
-  const [isAiIntakeOpen, setIsAiIntakeOpen] = useState(false);
 
   const fetchPreviews = useCallback(async (list: Alarm[]) => {
     try {
@@ -328,8 +324,12 @@ export const Alarms: React.FC<AlarmsProps> = ({
         color: theme?.text || '#ffffff',
       }}
     >
-      {/* Fullscreen Ambient Canvas (Pomodoro surface language) */}
-      <WinterCanvas className="absolute inset-0 pointer-events-none" />
+      {/* Ambient canvas — space only: the alarm list is the subject here, and
+          the hourglass reads as the Pomodoro timer (user asked it removed). */}
+      <WinterCanvas
+        className="absolute inset-0 pointer-events-none"
+        showHourglass={false}
+      />
 
       {/* Floating Canvas UI Container */}
       <div className="relative z-10 flex flex-col h-full max-w-4xl w-full mx-auto p-4 sm:p-6 gap-3 sm:gap-4 overflow-hidden">
@@ -378,7 +378,7 @@ export const Alarms: React.FC<AlarmsProps> = ({
           </div>
         </header>
 
-        {/* 2. Utility Row: Quick Presets + Sound + AI Schedule Disclosure */}
+        {/* 2. Utility Row: Quick Presets + Sound */}
         <div className="shrink-0 flex flex-col gap-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
             {/* Quick Presets (chips) */}
@@ -411,40 +411,10 @@ export const Alarms: React.FC<AlarmsProps> = ({
                 <span>{t.alarmsQuickDaily730}</span>
               </button>
             </div>
-
-            {/* AI Intake disclosure toggle */}
-            <button
-              type="button"
-              onClick={() => setIsAiIntakeOpen(!isAiIntakeOpen)}
-              data-testid="toggle-ai-intake"
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium border backdrop-blur-xl transition-all cursor-pointer shadow-sm ${
-                isAiIntakeOpen
-                  ? 'bg-white/15 border-white/30 text-white'
-                  : 'bg-black/40 border-white/10 hover:border-white/20 text-white/70 hover:text-white hover:bg-white/10'
-              }`}
-            >
-              <Sparkles size={12} className="text-[var(--accent)]" />
-              <span>Расписание дня</span>
-              <ChevronDown
-                size={12}
-                className={`transition-transform duration-200 ${isAiIntakeOpen ? 'rotate-180' : ''}`}
-              />
-            </button>
           </div>
 
           {/* Sound settings row: compact */}
           <AlarmAudio />
-
-          {/* Collapsible AI Schedule Intake Card */}
-          {isAiIntakeOpen && (
-            <div className="rounded-2xl border border-white/10 bg-black/40 backdrop-blur-xl p-4 shadow-lg">
-              <AIScheduleIntake
-                onApplied={() => {
-                  void refreshAlarms();
-                }}
-              />
-            </div>
-          )}
         </div>
 
         {/* 3. Alarm List: HERO SURFACE with generous vertical rhythm, scrolls independently */}

@@ -4,6 +4,11 @@ import { soundService } from '../services/sound';
 
 export interface WinterCanvasProps {
   className?: string;
+  /**
+   * Draws the central wireframe hourglasses. The Alarms surface turns them off:
+   * its own content is the subject there, and the hourglass reads as the timer.
+   */
+  showHourglass?: boolean;
 }
 
 export const CYCLE_DURATION_MS = 60000;
@@ -169,9 +174,14 @@ const IMPACT_GRAINS: readonly { readonly xMult: number; readonly speed: number }
  *
  * Runs strictly below 1% CPU with zero per-frame allocations.
  */
-export function WinterCanvas({ className = '' }: WinterCanvasProps): React.ReactElement {
+export function WinterCanvas({ className = '', showHourglass = true }: WinterCanvasProps): React.ReactElement {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const runningRef = useRef(false);
+  const showHourglassRef = useRef(showHourglass);
+
+  useEffect(() => {
+    showHourglassRef.current = showHourglass;
+  }, [showHourglass]);
 
   // Subscribe to backend timer state without triggering React re-renders
   useEffect(() => {
@@ -620,44 +630,48 @@ export function WinterCanvas({ className = '' }: WinterCanvasProps): React.React
       }
       ctx.globalAlpha = 1.0;
 
-      // 5. Central 3D wireframe nested hourglasses
-      const size1 = Math.min(width, height) * 0.16;
-      const size2 = size1 * 0.78;
+      // 5. Central 3D wireframe nested hourglasses (optional: the Alarms
+      //    surface hides them — its own list is the subject there)
+      if (showHourglassRef.current) {
+        const size1 = Math.min(width, height) * 0.16;
+        const size2 = size1 * 0.78;
 
-      // Outer hourglass (brighter, ambient turn, flips with cycle)
-      drawHourglass(
-        size1,
-        0.2,
-        angle,
-        flipAngle + idleSway,
-        'rgba(255, 255, 255, 0.18)',
-        sandRatio,
-        true,
-        time
-      );
+        // Outer hourglass (brighter, ambient turn, flips with cycle)
+        drawHourglass(
+          size1,
+          0.2,
+          angle,
+          flipAngle + idleSway,
+          'rgba(255, 255, 255, 0.18)',
+          sandRatio,
+          true,
+          time
+        );
 
-      // Inner hourglass (fainter, offset ambient rotation, flips together with outer)
-      drawHourglass(
-        size2,
-        0.2,
-        -angle * 0.85 + 0.5,
-        flipAngle + idleSway,
-        'rgba(255, 255, 255, 0.11)',
-        sandRatio,
-        false,
-        time
-      );
-      // 6. Center bright star particle & halo
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.95)';
-      ctx.beginPath();
-      ctx.arc(cx, cy, 2.5, 0, Math.PI * 2);
-      ctx.fill();
+        // Inner hourglass (fainter, offset ambient rotation, flips together with outer)
+        drawHourglass(
+          size2,
+          0.2,
+          -angle * 0.85 + 0.5,
+          flipAngle + idleSway,
+          'rgba(255, 255, 255, 0.11)',
+          sandRatio,
+          false,
+          time
+        );
 
-      if (haloGrad) {
-        ctx.fillStyle = haloGrad;
+        // 6. Center bright star particle & halo — the heart of the glass
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.95)';
         ctx.beginPath();
-        ctx.arc(cx, cy, 14, 0, Math.PI * 2);
+        ctx.arc(cx, cy, 2.5, 0, Math.PI * 2);
         ctx.fill();
+
+        if (haloGrad) {
+          ctx.fillStyle = haloGrad;
+          ctx.beginPath();
+          ctx.arc(cx, cy, 14, 0, Math.PI * 2);
+          ctx.fill();
+        }
       }
 
       animId = requestAnimationFrame(render);

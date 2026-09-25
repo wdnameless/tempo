@@ -396,12 +396,10 @@ describe('Alarms Component Behavior', () => {
       expect(createBtn.className).not.toContain('text-white');
     });
 
-    it('allows toggling AI schedule intake without dominating the view', () => {
+    it('leaves no AI schedule intake on the screen — schedules are driven from the AI sidebar', () => {
       render(<Harness initial={[]} />);
       expect(screen.queryByTestId('ai-schedule-intake')).toBeNull();
-      const toggleBtn = screen.getByTestId('toggle-ai-intake');
-      fireEvent.click(toggleBtn);
-      expect(screen.getByTestId('ai-schedule-intake')).toBeDefined();
+      expect(screen.queryByTestId('toggle-ai-intake')).toBeNull();
     });
   });
 });
