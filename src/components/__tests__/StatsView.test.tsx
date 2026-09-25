@@ -4,6 +4,7 @@ import { StatsView } from '../StatsView';
 import { I18nService } from '../../services/i18n';
 import * as sessionStore from '../../services/sessionStore';
 import * as tasksService from '../../services/tasks';
+import * as alarmEventsService from '../../services/alarmEvents';
 import type { StoredSession } from '../../services/sessionStore';
 import type { TaskItem } from '../../types';
 
@@ -15,10 +16,22 @@ vi.mock('../../services/tasks', () => ({
   listTasks: vi.fn(),
 }));
 
+vi.mock('../../services/alarmEvents', () => ({
+  alarmStats: vi.fn(),
+}));
 describe('StatsView', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     I18nService.setLang('ru');
+    vi.mocked(alarmEventsService.alarmStats).mockResolvedValue({
+      fired: 0,
+      done: 0,
+      missed: 0,
+      snoozed: 0,
+      completionRate: 0,
+      streakDays: 0,
+      perAlarm: [],
+    });
   });
 
   it('renders the empty state when there are no sessions and no tasks', async () => {
@@ -277,5 +290,87 @@ describe('StatsView', () => {
     const expectedWeekday = now.toLocaleDateString('en-US', { weekday: 'narrow' });
     const chartLabels = screen.getByTestId('chart-bars').parentElement;
     expect(chartLabels?.textContent).toContain(expectedWeekday);
+  });
+
+  it('shows a sane empty state for alarms when alarmStats returns zero events', async () => {
+    const now = new Date();
+    vi.mocked(sessionStore.listSessions).mockResolvedValue([
+      {
+        id: 's1',
+        kind: 'pomodoro',
+        duration_sec: 1500,
+        started_at: now.toISOString(),
+        ended_at: now.toISOString(),
+        completed: true,
+        task_id: null,
+      },
+    ]);
+    vi.mocked(tasksService.listTasks).mockResolvedValue([]);
+    vi.mocked(alarmEventsService.alarmStats).mockResolvedValue({
+      fired: 0,
+      done: 0,
+      missed: 0,
+      snoozed: 0,
+      completionRate: 0,
+      streakDays: 0,
+      perAlarm: [],
+    });
+
+    render(<StatsView />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('alarms-stats-card')).toBeDefined();
+    });
+
+    expect(screen.getByTestId('alarms-empty-state')).toBeDefined();
+    expect(screen.getByText('Будильники пока не звонили')).toBeDefined();
+    expect(screen.queryByTestId('alarm-stat-fired')).toBeNull();
+  });
+
+  it('renders numbers from an injected alarmStats() mock', async () => {
+    const now = new Date();
+    vi.mocked(sessionStore.listSessions).mockResolvedValue([
+      {
+        id: 's1',
+        kind: 'pomodoro',
+        duration_sec: 1500,
+        started_at: now.toISOString(),
+        ended_at: now.toISOString(),
+        completed: true,
+        task_id: null,
+      },
+    ]);
+    vi.mocked(tasksService.listTasks).mockResolvedValue([]);
+    vi.mocked(alarmEventsService.alarmStats).mockResolvedValue({
+      fired: 12,
+      done: 10,
+      missed: 2,
+      snoozed: 3,
+      completionRate: 0.833,
+      streakDays: 4,
+      perAlarm: [
+        { alarmId: 'a1', label: 'Утренняя зарядка', fired: 8, done: 7 },
+        { alarmId: 'a2', label: 'Разминка шеи', fired: 4, done: 3 },
+      ],
+    });
+
+    render(<StatsView />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('alarms-stats-card')).toBeDefined();
+    });
+
+    expect(screen.queryByTestId('alarms-empty-state')).toBeNull();
+    expect(screen.getByTestId('alarm-stat-fired').textContent).toBe('12');
+    expect(screen.getByTestId('alarm-stat-done').textContent).toBe('10');
+    expect(screen.getByTestId('alarm-stat-missed').textContent).toBe('2');
+    expect(screen.getByTestId('alarm-stat-completion').textContent).toContain('83%');
+    expect(screen.getByTestId('alarm-stat-streak').textContent).toContain('4');
+
+    expect(screen.getByTestId('top-alarms-list')).toBeDefined();
+    expect(screen.getByText('Утренняя зарядка')).toBeDefined();
+    expect(screen.getByText('Разминка шеи')).toBeDefined();
+    expect(screen.getByText('7 / 8')).toBeDefined();
+    expect(screen.getByText('3 / 4')).toBeDefined();
   });
 });

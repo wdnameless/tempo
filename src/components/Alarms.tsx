@@ -5,6 +5,7 @@ import {
   Bell,
   Clock,
   Edit2,
+  ChevronDown,
 } from 'lucide-react';
 import type { ThemeColors, AlarmItem, AISettings, DynamicUIConfig } from '../types';
 import { I18nService, type Translations } from '../services/i18n';
@@ -19,6 +20,21 @@ import {
   type AlarmPreview,
   toAlarm,
 } from '../services/alarms';
+import {
+  sortByNextRing,
+  formatCountdown,
+  resolveAlarmSound,
+  DEFAULT_SOUND_PREF,
+  SOUND_OVERRIDE_PREF,
+} from '../services/alarmSound';
+
+export {
+  sortByNextRing,
+  formatCountdown,
+  resolveAlarmSound,
+  DEFAULT_SOUND_PREF,
+  SOUND_OVERRIDE_PREF,
+};
 import { onDataChanged } from '../services/appEvents';
 import { Toggle } from './ui';
 import { AlarmAudio } from './AlarmAudio';
@@ -132,6 +148,7 @@ export const Alarms: React.FC<AlarmsProps> = ({
   dynamicUi,
 }) => {
   const t = I18nService.t();
+  const [isAllExpanded, setIsAllExpanded] = useState(false);
 
   // Internal alarms state
   const [localAlarms, setLocalAlarms] = useState<Alarm[]>([]);
@@ -449,127 +466,233 @@ export const Alarms: React.FC<AlarmsProps> = ({
               </div>
             </div>
           ) : (
-            effectiveAlarms.map((alarm) => {
-              const derived = isDerived(alarm);
-              const preview = previews[alarm.id];
-              const nextIso = preview?.next?.[0];
-              const nextHuman = formatNextFiring(nextIso, !alarm.enabled, t);
-              const repeatSummary = formatRepeatSummary(alarm, t);
+            (() => {
+              const sortedAlarms = sortByNextRing(effectiveAlarms, previews);
+              const enabledAlarms = sortedAlarms.filter((a) => a.enabled);
+              const disabledAlarms = sortedAlarms.filter((a) => !a.enabled);
+              const UPCOMING_LIMIT = 5;
 
-              return (
-                <div
-                  key={alarm.id}
-                  className={`group relative rounded-2xl border border-white/10 bg-black/40 backdrop-blur-xl p-4 sm:p-5 flex items-center justify-between gap-4 shadow-lg transition-all hover:border-white/20 hover:bg-black/50 ${
-                    alarm.enabled ? 'opacity-100' : 'opacity-50'
-                  }`}
-                  data-testid={`alarm-row-${alarm.id}`}
-                >
-                  {/* Left: Big prominent time + label + repeat + next firing */}
-                  <button
-                    type="button"
-                    disabled={derived}
-                    aria-label={`Редактировать будильник ${alarm.label}, ${alarm.time}`}
-                    className={`flex flex-col sm:flex-row sm:items-baseline gap-2 sm:gap-6 min-w-0 flex-1 text-left bg-transparent border-0 p-0 ${
-                      !derived ? 'cursor-pointer' : 'cursor-default'
+              const upcomingAlarms = enabledAlarms.length > 0 ? enabledAlarms.slice(0, UPCOMING_LIMIT) : [];
+              const remainingAlarms = enabledAlarms.length > 0
+                ? [...enabledAlarms.slice(UPCOMING_LIMIT), ...disabledAlarms]
+                : sortedAlarms;
+
+              const renderAlarmRow = (alarm: Alarm) => {
+                const derived = isDerived(alarm);
+                const preview = previews[alarm.id];
+                const nowMs = Date.now();
+                const nextIso = preview?.next?.find((iso) => {
+                  const t = new Date(iso).getTime();
+                  return !isNaN(t) && t >= nowMs - 30_000;
+                }) ?? preview?.next?.[0];
+
+                const nextHuman = formatNextFiring(nextIso, !alarm.enabled, t);
+                const countdown = alarm.enabled ? formatCountdown(nextIso, new Date(), t) : '';
+                const repeatSummary = formatRepeatSummary(alarm, t);
+
+                // Hero time is next ring (never past); fallback to configured time
+                let heroTime = alarm.time;
+                if (alarm.enabled && nextIso) {
+                  const nextDate = new Date(nextIso);
+                  const isPast = !isNaN(nextDate.getTime()) && nextDate.getTime() < nowMs - 30_000;
+                  if (!isNaN(nextDate.getTime()) && !isPast) {
+                    const pad = (n: number) => String(n).padStart(2, '0');
+                    heroTime = `${pad(nextDate.getHours())}:${pad(nextDate.getMinutes())}`;
+                  }
+                }
+
+                return (
+                  <div
+                    key={alarm.id}
+                    className={`group relative rounded-2xl border border-white/10 bg-black/40 backdrop-blur-xl p-4 sm:p-5 flex items-center justify-between gap-4 shadow-lg transition-all hover:border-white/20 hover:bg-black/50 ${
+                      alarm.enabled ? 'opacity-100' : 'opacity-50'
                     }`}
-                    onClick={() => !derived && handleOpenEdit(alarm)}
+                    data-testid={`alarm-row-${alarm.id}`}
                   >
-                    <div className="flex items-center gap-2.5 shrink-0">
-                      <span
-                        className="font-mono text-3xl sm:text-4xl font-bold tracking-tight text-white tabular-nums"
-                        aria-label={`Время будильника ${alarm.label}`}
-                      >
-                        {alarm.time}
-                      </span>
-                      {derived && (
-                        <span
-                          className="text-[10px] px-2 py-0.5 rounded-full border border-white/15 bg-white/5 text-white/50 shrink-0 font-medium"
-                          title="Из программы"
-                        >
-                          Программа
-                        </span>
-                      )}
-                    </div>
-
-                    <div className="flex flex-col min-w-0 justify-center">
-                      <span
-                        className={`text-sm sm:text-base font-semibold truncate text-white/90 ${
-                          !derived ? 'group-hover:text-white transition-colors' : ''
-                        }`}
-                      >
-                        {alarm.label}
-                      </span>
-                      <div className="flex items-center gap-2 text-xs text-white/50 flex-wrap mt-0.5">
-                        <span>{repeatSummary}</span>
-                        {nextHuman && (
-                          <>
-                            <span className="opacity-30">•</span>
-                            <span
-                              style={{
-                                color: alarm.enabled ? 'var(--accent)' : 'rgba(255,255,255,0.4)',
-                              }}
-                            >
-                              {nextHuman}
-                            </span>
-                          </>
-                        )}
-                        {alarm.note && (
-                          <>
-                            <span className="opacity-30">•</span>
-                            <span className="italic truncate max-w-[200px] text-white/40" title={alarm.note}>
-                              {alarm.note}
-                            </span>
-                          </>
-                        )}
-                      </div>
-                    </div>
-                  </button>
-
-                  {/* Right actions: Toggle + Edit + Delete */}
-                  <div className="flex items-center gap-2 shrink-0">
-                    <div
-                      title={
-                        derived
-                          ? 'Включается вместе с программой'
-                          : alarm.enabled
-                            ? 'Выключить будильник'
-                            : 'Включить будильник'
-                      }
-                      className={derived ? 'cursor-not-allowed opacity-40' : ''}
-                      data-testid={`alarm-toggle-wrap-${alarm.id}`}
-                    >
-                      <Toggle
-                        checked={alarm.enabled}
-                        onChange={() => handleToggle(alarm.id, alarm.enabled)}
-                        disabled={derived}
-                      />
-                    </div>
-
+                    {/* Left: Big prominent hero time + label + repeat + countdown */}
                     <button
                       type="button"
                       disabled={derived}
-                      onClick={() => handleOpenEdit(alarm)}
-                      title={derived ? 'Редактируется в шаге программы' : 'Редактировать будильник'}
-                      aria-label={`Редактировать ${alarm.label}`}
-                      className="p-2 rounded-xl bg-white/5 hover:bg-white/15 text-white/60 hover:text-white transition-colors cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed border border-white/5 hover:border-white/10"
+                      aria-label={`Редактировать будильник ${alarm.label}, ${alarm.time}`}
+                      className={`flex flex-col sm:flex-row sm:items-baseline gap-2 sm:gap-6 min-w-0 flex-1 text-left bg-transparent border-0 p-0 ${
+                        !derived ? 'cursor-pointer' : 'cursor-default'
+                      }`}
+                      onClick={() => !derived && handleOpenEdit(alarm)}
                     >
-                      <Edit2 size={14} />
+                      <div className="flex items-center gap-2.5 shrink-0">
+                        <span
+                          className="font-mono text-3xl sm:text-4xl font-bold tracking-tight text-white tabular-nums"
+                          aria-label={`Время будильника ${alarm.label}`}
+                        >
+                          {heroTime}
+                        </span>
+                        {derived && (
+                          <span
+                            className="text-[10px] px-2 py-0.5 rounded-full border border-white/15 bg-white/5 text-white/50 shrink-0 font-medium"
+                            title="Из программы"
+                          >
+                            Программа
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex flex-col min-w-0 justify-center">
+                        <span
+                          className={`text-sm sm:text-base font-semibold truncate text-white/90 ${
+                            !derived ? 'group-hover:text-white transition-colors' : ''
+                          }`}
+                        >
+                          {alarm.label}
+                        </span>
+                        <div className="flex items-center gap-2 text-xs text-white/50 flex-wrap mt-0.5">
+                          <span>{repeatSummary}</span>
+                          {alarm.enabled && heroTime !== alarm.time && (
+                            <>
+                              <span className="opacity-30">•</span>
+                              <span className="text-white/40">старт {alarm.time}</span>
+                            </>
+                          )}
+                          {nextHuman && (
+                            <>
+                              <span className="opacity-30">•</span>
+                              <span
+                                style={{
+                                  color: alarm.enabled ? 'var(--accent)' : 'rgba(255,255,255,0.4)',
+                                }}
+                              >
+                                {nextHuman}
+                              </span>
+                            </>
+                          )}
+                          {countdown && (
+                            <>
+                              <span className="opacity-30">•</span>
+                              <span
+                                className="font-medium"
+                                style={{
+                                  color: alarm.enabled ? 'var(--accent)' : 'rgba(255,255,255,0.4)',
+                                }}
+                                data-testid={`alarm-countdown-${alarm.id}`}
+                              >
+                                {countdown}
+                              </span>
+                            </>
+                          )}
+                        </div>
+                        {/* Note in full (no ellipsis truncation) */}
+                        {alarm.note && (
+                          <div
+                            className="mt-1 text-xs text-white/70 font-normal leading-relaxed break-words whitespace-normal"
+                            title={alarm.note}
+                            data-testid={`alarm-note-${alarm.id}`}
+                          >
+                            {alarm.note}
+                          </div>
+                        )}
+                      </div>
                     </button>
 
-                    <button
-                      type="button"
-                      onClick={() => handleDelete(alarm.id)}
-                      title="Удалить"
-                      aria-label={`Удалить ${alarm.label}`}
-                      className="p-2 rounded-xl bg-white/5 hover:bg-red-500/20 text-white/50 hover:text-red-400 transition-colors cursor-pointer border border-white/5 hover:border-red-500/20"
-                    >
-                      <Trash2 size={14} />
-                    </button>
+                    {/* Right actions: Toggle + Edit + Delete */}
+                    <div className="flex items-center gap-2 shrink-0">
+                      <div
+                        title={
+                          derived
+                            ? 'Включается вместе с программой'
+                            : alarm.enabled
+                              ? 'Выключить будильник'
+                              : 'Включить будильник'
+                        }
+                        className={derived ? 'cursor-not-allowed opacity-40' : ''}
+                        data-testid={`alarm-toggle-wrap-${alarm.id}`}
+                      >
+                        <Toggle
+                          checked={alarm.enabled}
+                          onChange={() => handleToggle(alarm.id, alarm.enabled)}
+                          disabled={derived}
+                        />
+                      </div>
+
+                      <button
+                        type="button"
+                        disabled={derived}
+                        onClick={() => handleOpenEdit(alarm)}
+                        title={derived ? 'Редактируется в шаге программы' : 'Редактировать будильник'}
+                        aria-label={`Редактировать ${alarm.label}`}
+                        className="p-2 rounded-xl bg-white/5 hover:bg-white/15 text-white/60 hover:text-white transition-colors cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed border border-white/5 hover:border-white/10"
+                      >
+                        <Edit2 size={14} />
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => handleDelete(alarm.id)}
+                        title="Удалить"
+                        aria-label={`Удалить ${alarm.label}`}
+                        className="p-2 rounded-xl bg-white/5 hover:bg-red-500/20 text-white/50 hover:text-red-400 transition-colors cursor-pointer border border-white/5 hover:border-red-500/20"
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    </div>
                   </div>
+                );
+              };
+
+              return (
+                <div className="space-y-4">
+                  {/* 1. Ближайшие (Upcoming) Group */}
+                  <div className="space-y-3" data-testid="alarms-upcoming-section">
+                    <div className="flex items-center justify-between px-1">
+                      <h4 className="text-xs font-semibold uppercase tracking-wider text-white/60">
+                        {t.alarmsSectionUpcoming}
+                      </h4>
+                      <span className="text-[11px] font-mono text-white/40">
+                        {upcomingAlarms.length}
+                      </span>
+                    </div>
+
+                    {upcomingAlarms.length === 0 ? (
+                      <div
+                        className="rounded-2xl border border-dashed border-white/10 bg-white/5 p-4 text-center text-xs text-white/40 italic"
+                        data-testid="upcoming-empty-notice"
+                      >
+                        {t.alarmsEmpty}
+                      </div>
+                    ) : (
+                      upcomingAlarms.map(renderAlarmRow)
+                    )}
+                  </div>
+
+                  {/* 2. Все будильники (N) Collapsible Group */}
+                  {remainingAlarms.length > 0 && (
+                    <div className="space-y-3 pt-2" data-testid="alarms-remaining-section">
+                      <button
+                        type="button"
+                        onClick={() => setIsAllExpanded((prev) => !prev)}
+                        data-testid="toggle-remaining-alarms"
+                        aria-expanded={isAllExpanded}
+                        className="flex items-center justify-between w-full px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 transition-colors cursor-pointer text-left"
+                      >
+                        <span className="text-xs font-semibold uppercase tracking-wider text-white/70">
+                          {t.alarmsSectionAll} ({remainingAlarms.length})
+                        </span>
+                        <ChevronDown
+                          size={14}
+                          className={`text-white/50 transition-transform duration-200 ${
+                            isAllExpanded ? 'rotate-180' : ''
+                          }`}
+                        />
+                      </button>
+
+                      {isAllExpanded && (
+                        <div className="space-y-3 pt-1" data-testid="alarms-remaining-list">
+                          {remainingAlarms.map(renderAlarmRow)}
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               );
-            })
-          )}
+            })())}
         </div>
       </div>
 

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { Bell, BellOff } from 'lucide-react';
@@ -8,7 +8,8 @@ import { StoreService } from '../services/store';
 import { isTauri } from '../services/platform';
 import { onDataChanged } from '../services/appEvents';
 import { listAlarms, alarmToScheduledAlarm, toAlarm } from '../services/alarms';
-
+import { recordAlarmEvent } from '../services/alarmEvents';
+import { resolveAlarmSound } from '../services/alarmSound';
 /** "на 12 мин позже" — how far past its own time a missed alarm was noticed. */
 function formatLate(minutes: number): string {
   if (minutes < 60) return `на ${minutes} мин позже`;
@@ -76,7 +77,11 @@ export const AlarmCenter: React.FC<AlarmCenterProps> = ({
   children,
 }) => {
   const [ringing, setRinging] = useState<AlarmItem | null>(null);
+  const doneRecordedRef = useRef(false);
 
+  useEffect(() => {
+    doneRecordedRef.current = false;
+  }, [ringing?.id]);
   // Push the effective schedule down whenever it changes.
   //
   // Gated on hydration: before the store has been read, `firings` is the empty
@@ -126,6 +131,7 @@ export const AlarmCenter: React.FC<AlarmCenterProps> = ({
 
     void listen<FiredPayload>('alarm://fired', (event) => {
       const payload = event.payload;
+      void recordAlarmEvent(payload.id, payload.label, 'fired').catch(() => {});
       const alarm = firings.find((a) => a.id === payload.id) ?? {
         id: payload.id,
         title: payload.label,
@@ -149,7 +155,9 @@ export const AlarmCenter: React.FC<AlarmCenterProps> = ({
           if (payload.consumed) onDisableAlarm?.(payload.id);
 
           setRinging(alarm);
-          soundService.startAlarmRamp(alarm.sound, alarm.id);
+          // One resolution point for every ring path: an alarm that does not carry
+          // its own choice rings with the app-wide default, not with 'gentle'.
+          soundService.startAlarmRamp(resolveAlarmSound(alarm), alarm.id);
           soundService.speak(payload.voice_prompt || `Внимание! Будильник: ${payload.label}`);
         });
     }).then((fn) => {
@@ -198,15 +206,31 @@ export const AlarmCenter: React.FC<AlarmCenterProps> = ({
     }
     stopRinging();
   };
-
   const snooze = (minutes: number) => {
     soundService.playCountdownTick();
+    if (ringing) {
+      void recordAlarmEvent(ringing.id, ringing.label || ringing.title, 'snoozed').catch(() => {});
+    }
     if (isTauri() && ringing) {
       void invoke('snooze_alarm', { id: ringing.id, minutes }).catch(() => {});
     }
     stopRinging();
   };
 
+  const handleDone = () => {
+    if (!ringing || doneRecordedRef.current) return;
+    doneRecordedRef.current = true;
+    soundService.playCountdownTick();
+    void recordAlarmEvent(ringing.id, ringing.label || ringing.title, 'done').catch(() => {});
+    if (isTauri()) {
+      void invoke('dismiss_alarm', { id: ringing.id }).catch(() => {});
+    }
+    stopRinging();
+  };
+
+  useEffect(() => {
+    missed.forEach((m) => { void recordAlarmEvent(m.id, m.label, 'missed').catch(() => {}); });
+  }, [missed]);
   return (
     <>
       {children}
@@ -333,17 +357,31 @@ export const AlarmCenter: React.FC<AlarmCenterProps> = ({
             ))}
           </div>
 
-          <button
-            type="button"
-            onClick={dismiss}
-            className="mt-3.5 w-full max-w-[280px] py-3.5 rounded-[12px] text-xs font-bold uppercase tracking-widest active:scale-[0.97] transition-transform cursor-pointer shadow-md"
-            style={{
-              backgroundColor: theme.accent || 'var(--accent)',
-              color: 'var(--bg, #000)',
-            }}
-          >
-            Остановить
-          </button>
+          <div className="flex items-center gap-2.5 mt-3.5 w-full max-w-[280px]">
+            <button
+              type="button"
+              onClick={handleDone}
+              className="flex-1 py-3.5 rounded-[12px] text-xs font-bold uppercase tracking-widest active:scale-[0.97] transition-transform cursor-pointer shadow-md"
+              style={{
+                backgroundColor: theme.accent || 'var(--accent)',
+                color: 'var(--bg, #000)',
+              }}
+            >
+              Сделал
+            </button>
+            <button
+              type="button"
+              onClick={dismiss}
+              className="flex-1 py-3.5 rounded-[12px] text-xs font-bold uppercase tracking-widest active:scale-[0.97] transition-transform cursor-pointer border"
+              style={{
+                backgroundColor: 'var(--elevated)',
+                borderColor: 'var(--border)',
+                color: theme.text || 'var(--text)',
+              }}
+            >
+              Остановить
+            </button>
+          </div>
         </div>
       )}
     </>

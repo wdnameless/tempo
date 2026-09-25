@@ -65,7 +65,8 @@ for (;;) {
   try {
     const res = await fetch(`http://127.0.0.1:${port}/json/list`);
     if (res.ok) {
-      const page = (await res.json()).find((t) => t.type === 'page');
+      // WebView2 may expose an extra empty target first; wait for the real window.
+      const page = (await res.json()).find((t) => t.type === 'page' && !t.url.startsWith('about:'));
       if (page) {
         console.log(`READY ${page.url}`);
         process.exit(0);

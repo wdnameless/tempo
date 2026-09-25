@@ -110,6 +110,8 @@ export function alarmFromRow(rawRow: Partial<AlarmRow> | Record<string, unknown>
     label: a.label,
     time: a.time,
     days: a.days,
+    // SAFETY: both repeat vocabularies are the same five literals; the row and
+    // the entity type each spell them in their own module.
     repeat: a.repeat as unknown as AlarmItem['repeat'],
     enabled: a.enabled,
     sound: a.sound,
@@ -123,6 +125,8 @@ export function alarmToRow(alarm: AlarmItem): Omit<AlarmRow, keyof EntityMeta> &
     id: alarm.id,
     label: alarm.title || alarm.label || '',
     time: alarm.time,
+    // SAFETY: as above — the alarm entity's repeat union is the same set the
+    // legacy AlarmItem spells, so the narrowing loses no value.
     repeat: alarm.repeat as unknown as AlarmRepeat,
     days: alarm.days || [],
     enabled: alarm.enabled,
@@ -137,6 +141,8 @@ export function alarmToRow(alarm: AlarmItem): Omit<AlarmRow, keyof EntityMeta> &
 }
 
 export function taskFromRow(rawRow: Partial<TaskRow> | Record<string, unknown>): TaskItem {
+  // SAFETY: this reader accepts both a typed row and an untyped legacy record,
+  // so it narrows to a keyed record and reads every field through asString.
   const row = rawRow as unknown as Record<string, unknown>;
   const status = asString(row.status, 'open');
   const createdAt = asString(row.created_at, asString(row.updated_at, new Date().toISOString()));
@@ -176,6 +182,8 @@ export function taskToRow(task: TaskItem): Omit<TaskRow, keyof EntityMeta> & { i
 }
 
 export function noteFromRow(rawRow: Partial<NoteRow> | Record<string, unknown>): NoteItem {
+  // SAFETY: same contract as taskFromRow — typed row or legacy record, read
+  // defensively through the guards below.
   const row = rawRow as unknown as Record<string, unknown>;
   const updatedAt = asString(row.updated_at, asString(row.updatedAt, new Date().toISOString()));
   const createdAt = asString(row.created_at, asString(row.createdAt, updatedAt));
@@ -205,7 +213,8 @@ export function noteToRow(note: NoteItem): Omit<NoteRow, keyof EntityMeta> & { i
 }
 
 export function chatMessageFromRow(rawRow: Partial<ChatMessageRow> | Record<string, unknown>): ChatMessage {
-  // SAFETY: Dictionary row mapping
+  // SAFETY: typed row or legacy record — every field is read through asString,
+  // so nothing about the shape is assumed beyond "it has keys".
   const row = rawRow as unknown as Record<string, unknown>;
   const role = asString(row.role, 'user');
   const sender: 'user' | 'assistant' | 'system' =
@@ -435,12 +444,71 @@ export async function runLegacyMigration(): Promise<void> {
     console.error('runLegacyMigration failed:', err);
   }
 }
+export const LEGACY_SOUND_NORMALIZED_PREF = 'tempo_legacy_alarm_sound_normalized';
+
+/**
+ * Normalises legacy alarms created before default sound selection existed:
+ * Alarms whose sound is 'gentle' and have no override preference are changed
+ * to 'default' so that they follow the app-wide default sound.
+ *
+ * One-time and idempotent: tracked via LEGACY_SOUND_NORMALIZED_PREF.
+ * Returns the count of rows touched.
+ */
+export async function normalizeLegacyAlarmSounds(): Promise<number> {
+  if (getPref<boolean>(LEGACY_SOUND_NORMALIZED_PREF, false)) {
+    return 0;
+  }
+
+  try {
+    const rows = await alarmsRepo.all();
+    let touched = 0;
+
+    if (rows.length > 0) {
+      for (const r of rows) {
+        if (r.sound === 'gentle') {
+          const hasOverride = Boolean(
+            (r.id && getPref<string>(`tempo_alarm_sound_override_${r.id}`, '')) ||
+            (r.id && getPref<string>(`alarmer_alarm_sound_${r.id}`, '')),
+          );
+          if (!hasOverride) {
+            await alarmsRepo.update(r.id, { sound: 'default' });
+            touched++;
+            if (cachedSnapshot?.alarms) {
+              const cached = cachedSnapshot.alarms.find((a) => a.id === r.id);
+              if (cached) cached.sound = 'default';
+            }
+          }
+        }
+      }
+    } else if (cachedSnapshot?.alarms?.length) {
+      for (const a of cachedSnapshot.alarms) {
+        if (a.sound === 'gentle') {
+          const hasOverride = Boolean(
+            (a.id && getPref<string>(`tempo_alarm_sound_override_${a.id}`, '')) ||
+            (a.id && getPref<string>(`alarmer_alarm_sound_${a.id}`, '')),
+          );
+          if (!hasOverride) {
+            a.sound = 'default';
+            touched++;
+          }
+        }
+      }
+    }
+
+    await setPref(LEGACY_SOUND_NORMALIZED_PREF, true);
+    return touched;
+  } catch (err) {
+    console.error('normalizeLegacyAlarmSounds failed:', err);
+    return 0;
+  }
+}
+
 
 export const StoreService = {
   async hydrate(): Promise<PersistedState> {
     try {
       await runLegacyMigration();
-
+      await normalizeLegacyAlarmSounds();
       const [alarmRows, taskRows, noteRows, chatRows] = await Promise.all([
         alarmsRepo.all(),
         tasksRepo.all(),
@@ -688,4 +756,5 @@ export const StoreService = {
     // the sidebar collapsed flag leaked between tests.
     resetSettingsCacheForTesting();
   },
+  normalizeLegacyAlarmSounds,
 };

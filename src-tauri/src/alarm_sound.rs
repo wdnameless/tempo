@@ -369,11 +369,12 @@ pub fn get_prefs(app: Option<&tauri::AppHandle>) -> AlarmAudioPrefs {
                 .and_then(|v| serde_json::from_str::<f32>(&v).ok())
                 .unwrap_or(0.8);
 
-            let profile = crate::storage::repo::pref_get(conn, "tempo_alarm_sound_profile")?
+            let profile = crate::storage::repo::pref_get(conn, "tempo_alarm_sound_default")?
+                .or_else(|| crate::storage::repo::pref_get(conn, "tempo_alarm_sound_profile").ok().flatten())
                 .or_else(|| crate::storage::repo::pref_get(conn, "tempo_sound_profile").ok().flatten())
                 .or_else(|| crate::storage::repo::pref_get(conn, "alarmer_sound_profile").ok().flatten())
                 .map(|v| v.trim_matches('"').to_string())
-                .filter(|v| !v.is_empty())
+                .filter(|v| !v.trim().is_empty() && !v.eq_ignore_ascii_case("default"))
                 .unwrap_or_else(|| "gentle".to_string());
 
             let custom_path = crate::storage::repo::pref_get(conn, "tempo_custom_alarm_sound")?
@@ -553,7 +554,7 @@ pub fn start(id: &str, profile: &str, target_volume: f32) -> Result<(), String> 
     *CURRENT_ID.lock().unwrap_or_else(|e| e.into_inner()) = Some(id.to_string());
 
     let prefs = get_prefs_snapshot();
-    let effective_profile = if profile.is_empty() {
+    let effective_profile = if profile.is_empty() || profile.eq_ignore_ascii_case("default") {
         prefs.profile.as_str()
     } else {
         profile
@@ -594,7 +595,10 @@ pub fn preview(
 
     let prefs = get_prefs_snapshot();
     let target_volume = volume.unwrap_or(prefs.volume).clamp(0.0, 1.0);
-    let requested_profile = profile.unwrap_or(prefs.profile.as_str());
+    let requested_profile = match profile {
+        Some(p) if !p.trim().is_empty() && !p.eq_ignore_ascii_case("default") => p,
+        _ => prefs.profile.as_str(),
+    };
     let requested_custom = custom_path.or(prefs.custom_path.as_deref());
 
     let (sound_source, _warn) = resolve_sound_source(requested_custom, requested_profile);

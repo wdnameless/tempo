@@ -3,6 +3,8 @@ import {
   Clock,
   Sparkles,
   BarChart3,
+  Bell,
+  Flame,
 } from 'lucide-react';
 import { listSessions, type StoredSession } from '../services/sessionStore';
 import {
@@ -15,9 +17,11 @@ import {
   longestStreak,
   taskProgress,
   formatFocus,
+  summarizeAlarmMetrics,
   type DayBucket,
 } from '../services/stats';
 import { listTasks } from '../services/tasks';
+import { alarmStats, type AlarmStats } from '../services/alarmEvents';
 import { I18nService } from '../services/i18n';
 import { onDataChanged } from '../services/appEvents';
 import { Card, ScreenHeader, EmptyState } from './ui';
@@ -26,9 +30,10 @@ import { WinterCanvas } from './WinterCanvas';
 import { WinterBottomPlayer } from './WinterBottomPlayer';
 export interface StatsViewProps {
   tasks?: TaskItem[];
+  alarmStatsProp?: AlarmStats;
 }
 
-export const StatsView: React.FC<StatsViewProps> = ({ tasks: tasksProp }) => {
+export const StatsView: React.FC<StatsViewProps> = ({ tasks: tasksProp, alarmStatsProp }) => {
   const [, setLangTick] = useState(0);
   useEffect(() => I18nService.subscribe(() => setLangTick((prev) => prev + 1)), []);
   const t = I18nService.t();
@@ -36,19 +41,22 @@ export const StatsView: React.FC<StatsViewProps> = ({ tasks: tasksProp }) => {
   const [period, setPeriod] = useState<'day' | 'week'>('day');
   const [sessions, setSessions] = useState<StoredSession[]>([]);
   const [tasks, setTasks] = useState<TaskItem[]>(tasksProp ?? []);
+  const [alarmData, setAlarmData] = useState<AlarmStats | null>(alarmStatsProp ?? null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     let active = true;
     const load = async () => {
       try {
-        const [loadedSessions, loadedTasks] = await Promise.all([
+        const [loadedSessions, loadedTasks, loadedAlarmStats] = await Promise.all([
           listSessions(),
           tasksProp ? Promise.resolve(tasksProp) : listTasks(),
+          alarmStatsProp ? Promise.resolve(alarmStatsProp) : alarmStats().catch(() => null),
         ]);
         if (active) {
           setSessions(loadedSessions);
           setTasks(loadedTasks);
+          setAlarmData(loadedAlarmStats ?? null);
           setLoading(false);
         }
       } catch (err) {
@@ -59,7 +67,7 @@ export const StatsView: React.FC<StatsViewProps> = ({ tasks: tasksProp }) => {
     void load();
 
     const unsub = onDataChanged((table) => {
-      if (table === 'tasks' || table === 'events' || table === 'lists') {
+      if (table === 'tasks' || table === 'events' || table === 'lists' || table === 'alarms') {
         void load();
       }
     });
@@ -68,7 +76,7 @@ export const StatsView: React.FC<StatsViewProps> = ({ tasks: tasksProp }) => {
       active = false;
       unsub();
     };
-  }, [tasksProp]);
+  }, [tasksProp, alarmStatsProp]);
 
   // Derived metrics
   const dayMap = useMemo(() => focusByDay(sessions), [sessions]);
@@ -79,6 +87,7 @@ export const StatsView: React.FC<StatsViewProps> = ({ tasks: tasksProp }) => {
   const streakLongest = useMemo(() => longestStreak(sessions), [sessions]);
   const { done: completedCount, total: totalCount } = useMemo(() => taskProgress(tasks), [tasks]);
   const rate = totalCount > 0 ? completedCount / totalCount : 0;
+  const alarmSummary = useMemo(() => summarizeAlarmMetrics(alarmData), [alarmData]);
 
   // 14 days trailing buckets for daily chart
   const dayBuckets = useMemo<DayBucket[]>(() => {
@@ -135,7 +144,7 @@ export const StatsView: React.FC<StatsViewProps> = ({ tasks: tasksProp }) => {
   }
 
   // Empty state: app nobody has used yet must say what will appear and why
-  if (sessions.length === 0 && tasks.length === 0) {
+  if (sessions.length === 0 && tasks.length === 0 && alarmSummary.isEmpty) {
     return (
       <div
         data-testid="stats-empty-state"
@@ -366,6 +375,107 @@ export const StatsView: React.FC<StatsViewProps> = ({ tasks: tasksProp }) => {
             ))}
           </div>
         </Card>
+
+        {/* Card 4: Alarms & Habits (R04 / Slice C) */}
+        <div data-testid="alarms-stats-card">
+          <Card variant="surface" padding="md" className="space-y-3">
+          <div className="flex items-center justify-between text-xs font-semibold text-[var(--text)]">
+            <div className="flex items-center gap-1.5">
+              <Bell size={13} style={{ color: 'var(--accent)' }} />
+              <span>{locale.startsWith('ru') ? 'Будильники и привычки' : 'Alarms & Habits'}</span>
+            </div>
+            {!alarmSummary.isEmpty && (
+              <span
+                data-testid="alarm-stat-completion"
+                className="text-[10px] font-mono font-semibold px-2 py-0.5 rounded-[6px] bg-[var(--accent)]/15 text-[var(--accent)]"
+              >
+                {alarmSummary.completionPercentage}%
+              </span>
+            )}
+          </div>
+
+          {alarmSummary.isEmpty ? (
+            <div data-testid="alarms-empty-state" className="py-3 text-center space-y-1">
+              <p className="text-xs text-[var(--text-muted)]">
+                {locale.startsWith('ru') ? 'Будильники пока не звонили' : 'No alarms fired yet'}
+              </p>
+              <p className="text-[10px] text-[var(--text-faint)]">
+                {locale.startsWith('ru')
+                  ? 'Здесь появятся статистика выполнения, серия дней и частые сигналы'
+                  : 'Completion rate, streak, and top alarms will appear here'}
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {/* Totals Grid */}
+              <div className="grid grid-cols-3 gap-2 pt-1 text-center">
+                <div className="p-2 rounded-[8px] bg-[var(--elevated)] border border-[var(--border)]">
+                  <span className="text-[10px] text-[var(--text-faint)] block">
+                    {locale.startsWith('ru') ? 'Сработало' : 'Fired'}
+                  </span>
+                  <span data-testid="alarm-stat-fired" className="text-base font-bold font-mono text-[var(--text)]">
+                    {alarmSummary.fired}
+                  </span>
+                </div>
+                <div className="p-2 rounded-[8px] bg-[var(--elevated)] border border-[var(--border)]">
+                  <span className="text-[10px] text-[var(--text-faint)] block">
+                    {locale.startsWith('ru') ? 'Сделано' : 'Done'}
+                  </span>
+                  <span data-testid="alarm-stat-done" className="text-base font-bold font-mono text-[var(--accent)]">
+                    {alarmSummary.done}
+                  </span>
+                </div>
+                <div className="p-2 rounded-[8px] bg-[var(--elevated)] border border-[var(--border)]">
+                  <span className="text-[10px] text-[var(--text-faint)] block">
+                    {locale.startsWith('ru') ? 'Пропущено' : 'Missed'}
+                  </span>
+                  <span data-testid="alarm-stat-missed" className="text-base font-bold font-mono text-[var(--text-muted)]">
+                    {alarmSummary.missed}
+                  </span>
+                </div>
+              </div>
+
+              {/* Streak */}
+              <div className="flex items-center justify-between px-2.5 py-1.5 rounded-[8px] bg-[var(--elevated)] border border-[var(--border)]">
+                <div className="flex items-center gap-1.5">
+                  <Flame size={13} style={{ color: 'var(--accent)' }} />
+                  <span className="text-xs text-[var(--text-muted)]">
+                    {locale.startsWith('ru') ? 'Серия дней' : 'Day streak'}
+                  </span>
+                </div>
+                <span data-testid="alarm-stat-streak" className="text-xs font-mono font-bold text-[var(--text)]">
+                  {alarmSummary.streakDays} {locale.startsWith('ru') ? 'дн.' : 'd'}
+                </span>
+              </div>
+
+              {/* Top alarms by fired */}
+              {alarmSummary.topAlarms.length > 0 && (
+                <div className="space-y-1.5 pt-1" data-testid="top-alarms-list">
+                  <span className="text-[10px] font-mono tracking-wider uppercase text-[var(--text-faint)]">
+                    {locale.startsWith('ru') ? 'Частые будильники' : 'Top Alarms'}
+                  </span>
+                  <div className="space-y-1">
+                    {alarmSummary.topAlarms.map((item) => (
+                      <div
+                        key={item.alarmId}
+                        data-testid="top-alarm-item"
+                        className="flex items-center justify-between text-xs py-1 px-2 rounded-[6px] hover:bg-[var(--elevated)] transition-colors"
+                      >
+                        <span className="truncate max-w-[200px] text-[var(--text)] font-medium">
+                          {item.label}
+                        </span>
+                        <span className="text-[10px] font-mono text-[var(--text-muted)] shrink-0">
+                          {item.done} / {item.fired}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+          </Card>
+        </div>
         {/* Hidden test and compatibility elements for StatsView.test.tsx */}
         <div className="sr-only" aria-hidden="true">
           <span data-testid="period-focus-label">

@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import type { AlarmItem } from '../types';
 import { repo, type EntityMeta } from './db';
+import { resolveAlarmSound } from './alarmSound';
 import { isTauri } from './platform';
 import { emitDataChanged } from './appEvents';
 import type { AlarmRow } from './store';
@@ -95,7 +96,9 @@ export function alarmToScheduledAlarm(a: Alarm): ScheduledAlarmPayload {
     window_start: a.windowStart ?? null,
     window_end: a.windowEnd ?? null,
     enabled: a.enabled,
-    sound: a.sound || 'gentle',
+    // Resolved here, not in Rust: the backend rings a hidden window with this
+    // value verbatim, so 'default' must already mean a real profile by now.
+    sound: resolveAlarmSound(a),
     voice_prompt: a.voicePrompt ?? null,
     note: a.note ?? null,
   };

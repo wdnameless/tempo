@@ -22,7 +22,7 @@ vi.mock('@tauri-apps/api/core', () => ({
   invoke: (cmd: string, args?: Record<string, unknown>) => invokeMock(cmd, args),
 }));
 
-vi.mock('../services/sound', () => ({
+vi.mock('../../services/sound', () => ({
   soundService: {
     startAlarmRamp: vi.fn(),
     stopAlarmRamp: vi.fn(),
@@ -31,9 +31,13 @@ vi.mock('../services/sound', () => ({
     stopSpeaking: vi.fn(),
   },
 }));
-
+const recordAlarmEventMock = vi.fn().mockResolvedValue(undefined);
+vi.mock('../../services/alarmEvents', () => ({
+  recordAlarmEvent: (...args: unknown[]) => recordAlarmEventMock(...args),
+}));
 
 import { AlarmCenter } from '../AlarmCenter';
+import { getDefaultAlarmSound } from '../../services/alarmSound';
 
 const alarm: AlarmItem = {
   id: 'a1',
@@ -85,6 +89,7 @@ describe('AlarmCenter', () => {
   beforeEach(() => {
     listeners.clear();
     invokeMock.mockClear();
+    recordAlarmEventMock.mockClear();
     cleanup();
   });
 
@@ -118,6 +123,25 @@ describe('AlarmCenter', () => {
     expect(screen.getByText('07:00')).toBeDefined();
     // The underlying screen stays mounted; ringing is an overlay, not a swap.
     expect(screen.getByTestId('other-screen')).toBeDefined();
+  });
+
+  it('rings with the app-wide default sound when the alarm carries no choice of its own', async () => {
+    // Regression: the ring passed `alarm.sound` straight through, so an alarm
+    // whose value is the sentinel 'default' sounded as the quiet 'gentle'
+    // fallback — the user's default-sound setting had no audible effect.
+    const noChoice: AlarmItem = { ...alarm, id: 'a2', label: 'Сет на стуле', sound: 'default' };
+    render(
+      <AlarmCenter theme={theme} firings={[noChoice]} alarmVolume={0.8} alarmEnabled missed={[]} onDismissMissed={() => {}} hydrated>
+        <div />
+      </AlarmCenter>,
+    );
+
+    await fireAlarm({ id: 'a2', label: 'Сет на стуле' });
+
+    const { soundService } = await import('../../services/sound');
+    const profile = (soundService.startAlarmRamp as unknown as { mock: { calls: unknown[][] } }).mock.calls.at(-1)?.[0];
+    expect(profile).toBe(getDefaultAlarmSound());
+    expect(profile).not.toBe('default');
   });
 
   it('tells the backend to dismiss and closes the takeover on Stop', async () => {
@@ -246,5 +270,76 @@ describe('AlarmCenter', () => {
 
     // The takeover owns the screen; a second notice on top of it is noise.
     expect(screen.queryByText('Пропущено сегодня: 1')).toBeNull();
+  });
+
+  it('records fired when an alarm fires', async () => {
+    render(
+      <AlarmCenter theme={theme} firings={[alarm]} alarmVolume={0.8} alarmEnabled missed={[]} onDismissMissed={() => {}} hydrated>
+        <div />
+      </AlarmCenter>,
+    );
+
+    await fireAlarm({ id: 'a1', label: 'Подъём' });
+
+    expect(recordAlarmEventMock).toHaveBeenCalledWith('a1', 'Подъём', 'fired');
+  });
+
+  it('records snoozed on snooze', async () => {
+    render(
+      <AlarmCenter theme={theme} firings={[alarm]} alarmVolume={0.8} alarmEnabled missed={[]} onDismissMissed={() => {}} hydrated>
+        <div />
+      </AlarmCenter>,
+    );
+    await fireAlarm({ id: 'a1', label: 'Подъём' });
+
+    act(() => {
+      screen.getByText('+5 мин').click();
+    });
+
+    expect(recordAlarmEventMock).toHaveBeenCalledWith('a1', 'Подъём', 'snoozed');
+  });
+
+  it('records missed on missed banner', () => {
+    render(
+      <AlarmCenter
+        theme={theme}
+        firings={[]}
+        alarmVolume={0.8}
+        alarmEnabled
+        missed={[{ id: 'm1', label: 'Зарядка', time: '08:00', late_by_minutes: 15 }]}
+        onDismissMissed={() => {}}
+        hydrated
+      >
+        <div />
+      </AlarmCenter>,
+    );
+
+    expect(recordAlarmEventMock).toHaveBeenCalledWith('m1', 'Зарядка', 'missed');
+  });
+
+  it('records done once and closes overlay on «Сделал», preventing duplicate records', async () => {
+    render(
+      <AlarmCenter theme={theme} firings={[alarm]} alarmVolume={0.8} alarmEnabled missed={[]} onDismissMissed={() => {}} hydrated>
+        <div />
+      </AlarmCenter>,
+    );
+    await fireAlarm({ id: 'a1', label: 'Подъём' });
+
+    const doneButton = screen.getByText('Сделал');
+    expect(doneButton).toBeDefined();
+
+    act(() => {
+      doneButton.click();
+      // immediate double click attempt
+      doneButton.click();
+    });
+
+    const doneCalls = recordAlarmEventMock.mock.calls.filter((call) => call[2] === 'done');
+    expect(doneCalls).toHaveLength(1);
+    expect(doneCalls[0]).toEqual(['a1', 'Подъём', 'done']);
+
+    expect(invokeMock).toHaveBeenCalledWith('dismiss_alarm', { id: 'a1' });
+    expect(screen.queryByText('Сделал')).toBeNull();
+    expect(screen.queryByText('Остановить')).toBeNull();
   });
 });

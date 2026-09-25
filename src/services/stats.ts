@@ -75,6 +75,7 @@ export function focusByDay(
 
   if (typeof days !== 'number') {
     // Return record object which can be accessed by key or iterated
+    // SAFETY: dual-shape return for legacy callers accessing by map key or array
     return map as unknown as DayBucket[] & Record<string, number>;
   }
 
@@ -93,6 +94,7 @@ export function focusByDay(
   }
 
   // Assign map properties so callers expecting map[key] or DayBucket[] both work
+  // SAFETY: dual-shape return for legacy callers accessing by map key or array
   const resultWithMap = buckets as unknown as DayBucket[] & Record<string, number>;
   for (const k of Object.keys(map)) {
     resultWithMap[k] = map[k];
@@ -120,6 +122,7 @@ export function focusByWeek(
   }
 
   if (typeof weeks !== 'number') {
+    // SAFETY: dual-shape return for legacy callers accessing by map key or array
     return map as unknown as DayBucket[] & Record<string, number>;
   }
 
@@ -135,7 +138,7 @@ export function focusByWeek(
       seconds: map[key] || 0,
     });
   }
-
+  // SAFETY: dual-shape return for legacy callers accessing by map key or array
   const resultWithMap = buckets as unknown as DayBucket[] & Record<string, number>;
   for (const k of Object.keys(map)) {
     resultWithMap[k] = map[k];
@@ -350,6 +353,7 @@ export function completionByDay(
   const createdMap: Record<string, number> = {};
 
   for (const t of tasks) {
+    // SAFETY: TaskItem legacy compatibility for snake_case fields
     const tAny = t as unknown as Record<string, unknown>;
     const completedStr = (typeof t.completedAt === 'string' ? t.completedAt : null)
       ?? (typeof tAny.completed_at === 'string' ? tAny.completed_at : null);
@@ -375,6 +379,7 @@ export function completionByDay(
   }
 
   if (typeof days !== 'number') {
+    // SAFETY: dual-shape return for legacy callers accessing by map key or array
     return doneMap as unknown as DayCompletion[] & Record<string, number>;
   }
 
@@ -392,7 +397,7 @@ export function completionByDay(
       created: createdMap[key] || 0,
     });
   }
-
+  // SAFETY: dual-shape return for legacy callers accessing by map key or array
   const resultWithMap = result as unknown as DayCompletion[] & Record<string, number>;
   for (const k of Object.keys(doneMap)) {
     resultWithMap[k] = doneMap[k];
@@ -429,6 +434,7 @@ export function taskProgress(tasks: TaskItem[]): {
 } {
   const total = tasks.length;
   const completed = tasks.filter((t) => {
+    // SAFETY: TaskItem legacy compatibility for snake_case status field
     const tAny = t as unknown as Record<string, unknown>;
     return t.done || tAny.status === 'done' || tAny.status === 'completed';
   }).length;
@@ -453,4 +459,126 @@ export function formatFocus(seconds: number): string {
   const h = Math.floor(totalMin / 60);
   const m = totalMin % 60;
   return `${h}h ${m}m`;
+}
+
+export interface AlarmItemStat {
+  alarmId: string;
+  label: string;
+  fired: number;
+  done: number;
+}
+
+export interface AlarmStatsSummary {
+  fired: number;
+  done: number;
+  missed: number;
+  snoozed: number;
+  completionRate: number; // 0..1
+  completionPercentage: number; // 0..100
+  streakDays: number;
+  topAlarms: AlarmItemStat[];
+  isEmpty: boolean;
+}
+
+/**
+ * Calculates completion rate clamped to 0..1.
+ * done / max(1, fired). If fired is 0, returns 0.
+ */
+export function calculateAlarmCompletionRate(done: number, fired: number): number {
+  if (fired <= 0) return 0;
+  const rate = done / Math.max(1, fired);
+  return Math.min(1, Math.max(0, rate));
+}
+
+/**
+ * Returns streak in consecutive days with >= 1 'done' ending today (or yesterday if today has no done yet).
+ */
+export function alarmStreak(doneDays: string[] | Set<string>, now: Date = new Date()): number {
+  const daysSet = doneDays instanceof Set ? doneDays : new Set(doneDays);
+  const todayStr = dayKey(now);
+
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  const yesterdayStr = dayKey(yesterday);
+
+  let cursor: Date;
+  if (daysSet.has(todayStr)) {
+    cursor = new Date(now);
+  } else if (daysSet.has(yesterdayStr)) {
+    cursor = yesterday;
+  } else {
+    return 0;
+  }
+
+  let streak = 0;
+  while (daysSet.has(dayKey(cursor))) {
+    streak++;
+    cursor.setDate(cursor.getDate() - 1);
+  }
+  return streak;
+}
+
+/**
+ * Returns top alarms sorted by fired descending, then done descending.
+ */
+export function topAlarmsByFired(perAlarm: AlarmItemStat[], limit = 3): AlarmItemStat[] {
+  return [...perAlarm]
+    .sort((a, b) => b.fired - a.fired || b.done - a.done || a.label.localeCompare(b.label))
+    .slice(0, limit);
+}
+
+/**
+ * Normalizes and formats pure alarm statistics for the UI.
+ * Handles null/undefined gracefully.
+ */
+export function summarizeAlarmMetrics(stats?: {
+  fired: number;
+  done: number;
+  missed: number;
+  snoozed: number;
+  completionRate?: number;
+  streakDays?: number;
+  perAlarm?: AlarmItemStat[];
+} | null): AlarmStatsSummary {
+  if (!stats) {
+    return {
+      fired: 0,
+      done: 0,
+      missed: 0,
+      snoozed: 0,
+      completionRate: 0,
+      completionPercentage: 0,
+      streakDays: 0,
+      topAlarms: [],
+      isEmpty: true,
+    };
+  }
+
+  const fired = stats.fired || 0;
+  const done = stats.done || 0;
+  const missed = stats.missed || 0;
+  const snoozed = stats.snoozed || 0;
+  const streakDays = stats.streakDays || 0;
+  const perAlarm = stats.perAlarm || [];
+
+  const completionRate =
+    typeof stats.completionRate === 'number'
+      ? Math.min(1, Math.max(0, stats.completionRate))
+      : calculateAlarmCompletionRate(done, fired);
+
+  const completionPercentage = Math.round(completionRate * 100);
+  const topAlarms = topAlarmsByFired(perAlarm, 3);
+  const isEmpty = fired === 0 && done === 0 && missed === 0 && snoozed === 0;
+
+  return {
+    fired,
+    done,
+    missed,
+    snoozed,
+    completionRate,
+    completionPercentage,
+    streakDays,
+    topAlarms,
+    isEmpty,
+  };
 }

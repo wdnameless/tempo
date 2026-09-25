@@ -1,7 +1,11 @@
 import { EdgeTtsService } from './edgeTts';
 import { ticking } from '../constants/defaults';
 import { StoreService } from '../services/store';
-
+import {
+  getDefaultAlarmSound,
+  resolveAlarmSound,
+  getAlarmSoundOverride,
+} from './alarmSound';
 
 /** Per-alarm signal shapes. `kind` picks the synthesis, `notes` the pitches (Hz). */
 const ALARM_PROFILES: Record<string, { notes: number[]; repeatMs: number }> = {
@@ -10,6 +14,9 @@ const ALARM_PROFILES: Record<string, { notes: number[]; repeatMs: number }> = {
   radar: { notes: [520, 700, 520], repeatMs: 2500 },
   energetic: { notes: [880, 1100, 1320, 1760], repeatMs: 2200 },
   beep: { notes: [1000, 1000, 1000], repeatMs: 3000 },
+  bell: { notes: [587, 880], repeatMs: 3500 },
+  arpeggio: { notes: [523, 659, 784, 1046], repeatMs: 3000 },
+  pulse: { notes: [440, 880], repeatMs: 2000 },
 };
 
 export class SoundService {
@@ -122,14 +129,20 @@ export class SoundService {
    * Starts an escalating alarm: the signal begins quietly, swells over
    * RAMP_MS, and keeps repeating until `stopAlarmRamp` is called.
    */
-  startAlarmRamp(profile = 'gentle', alarmId?: string) {
+  startAlarmRamp(profile?: string, alarmId?: string) {
     this.stopAlarmRamp();
 
-    const targetVolume = StoreService.getPreference('alarmer_alarm_volume', 0.8);
-    const perAlarmCustom = alarmId
-      ? StoreService.getPreference(`alarmer_alarm_sound_${alarmId}`, '')
-      : '';
-    const customSource = perAlarmCustom || StoreService.getPreference('alarmer_custom_alarm_sound', '');
+    const rawVolume = StoreService.getPreference<number>(
+      'tempo_alarm_volume',
+      StoreService.getPreference<number>('alarmer_alarm_volume', 0.8),
+    );
+    const targetVolume = Number.isFinite(rawVolume) ? Math.max(0, Math.min(1, rawVolume)) : 0.8;
+
+    const override = alarmId ? getAlarmSoundOverride(alarmId) : null;
+    const resolvedSound = override || resolveAlarmSound(
+      alarmId || profile ? { id: alarmId ?? '', sound: profile ?? 'default' } : null,
+    );
+    const isCustom = /[\\/.]/.test(resolvedSound);
 
     this.alarmStartedAt = Date.now();
 
@@ -138,15 +151,15 @@ export class SoundService {
       const progress = Math.min(1, elapsed / SoundService.RAMP_MS);
       const volume = Math.max(0.05, targetVolume * progress);
 
-      if (customSource) {
-        this.playCustomAudio(customSource, volume);
+      if (isCustom) {
+        this.playCustomAudio(resolvedSound, volume);
       } else {
-        this.playAlarmProfile(profile, volume);
+        this.playAlarmProfile(resolvedSound, volume);
       }
     };
 
     fire();
-    const cadence = ALARM_PROFILES[profile]?.repeatMs ?? 3000;
+    const cadence = ALARM_PROFILES[resolvedSound]?.repeatMs ?? 3000;
     this.alarmRepeatTimer = window.setInterval(fire, cadence);
   }
 
@@ -204,13 +217,17 @@ export class SoundService {
 
   playFinishAlarm() {
     try {
-      const alarmVol = StoreService.getPreference('alarmer_alarm_volume', 0.8);
-      const customAudio = StoreService.getPreference('alarmer_custom_alarm_sound', '') || null;
-      if (customAudio) {
+      const rawVolume = StoreService.getPreference<number>(
+        'tempo_alarm_volume',
+        StoreService.getPreference<number>('alarmer_alarm_volume', 0.8),
+      );
+      const alarmVol = Number.isFinite(rawVolume) ? Math.max(0, Math.min(1, rawVolume)) : 0.8;
+      const defaultSound = getDefaultAlarmSound();
+      if (defaultSound && /[\\/.]/.test(defaultSound)) {
         if (!this.customAlarmAudio) {
           this.customAlarmAudio = new Audio();
         }
-        this.customAlarmAudio.src = customAudio;
+        this.customAlarmAudio.src = defaultSound;
         this.customAlarmAudio.volume = Math.max(0, Math.min(1, alarmVol));
         this.customAlarmAudio.currentTime = 0;
         this.customAlarmAudio.play().catch(() => {});

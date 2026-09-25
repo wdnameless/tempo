@@ -3,7 +3,7 @@
 
 use rusqlite::{params, Connection};
 
-pub const SCHEMA_VERSION_LATEST: u32 = 6;
+pub const SCHEMA_VERSION_LATEST: u32 = 7;
 pub fn migrate(conn: &Connection) -> Result<u32, String> {
     // 1. Ensure schema_version table exists
     conn.execute_batch(
@@ -38,6 +38,9 @@ pub fn migrate(conn: &Connection) -> Result<u32, String> {
     }
     if current_version < 6 {
         apply_migration_0006(conn)?;
+    }
+    if current_version < 7 {
+        apply_migration_0007(conn)?;
     }
     // Return the latest applied version
     let latest_version: u32 = conn
@@ -446,6 +449,41 @@ fn apply_migration_0006(conn: &Connection) -> Result<(), String> {
     Ok(())
 }
 
+fn apply_migration_0007(conn: &Connection) -> Result<(), String> {
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|e| format!("Failed to start transaction for migration 0007: {e}"))?;
+
+    tx.execute_batch(
+        "
+CREATE TABLE IF NOT EXISTS alarm_events (
+  id TEXT PRIMARY KEY,
+  alarm_id TEXT NOT NULL,
+  label TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  fired_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  deleted_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_alarm_events_alarm_id ON alarm_events(alarm_id);
+CREATE INDEX IF NOT EXISTS idx_alarm_events_fired_at ON alarm_events(fired_at DESC);
+        ",
+    )
+    .map_err(|e| format!("Migration 0007 DDL failed: {e}"))?;
+
+    let now = chrono::Utc::now().to_rfc3339();
+    tx.execute(
+        "INSERT INTO schema_version (version, applied_at) VALUES (?1, ?2);",
+        params![7, now],
+    )
+    .map_err(|e| format!("Failed to record schema version 7: {e}"))?;
+
+    tx.commit()
+        .map_err(|e| format!("Failed to commit migration 0007: {e}"))?;
+
+    Ok(())
+}
+
 
 
 #[cfg(test)]
@@ -477,6 +515,8 @@ mod tests {
         if up_to >= 3 { apply_migration_0003(&conn).unwrap(); }
         if up_to >= 4 { apply_migration_0004(&conn).unwrap(); }
         if up_to >= 5 { apply_migration_0005(&conn).unwrap(); }
+        if up_to >= 6 { apply_migration_0006(&conn).unwrap(); }
+        if up_to >= 7 { apply_migration_0007(&conn).unwrap(); }
         conn
     }
 
@@ -490,7 +530,7 @@ mod tests {
     #[test]
     fn test_migration_0003_creates_stt_history_table() {
         let (conn, version) = migrated_db();
-        assert_eq!(version, 6);
+        assert_eq!(version, 7);
         let cols = table_columns(&conn, "stt_history");
         assert!(cols.contains(&"id".to_string()));
         assert!(cols.contains(&"text".to_string()));
@@ -508,7 +548,7 @@ mod tests {
     #[test]
     fn test_migration_0004_adds_alarm_columns() {
         let (conn, version) = migrated_db();
-        assert_eq!(version, 6);
+        assert_eq!(version, 7);
         let cols = table_columns(&conn, "alarms");
         assert!(cols.contains(&"date".to_string()));
         assert!(cols.contains(&"interval_minutes".to_string()));
@@ -528,7 +568,7 @@ mod tests {
 
         // Migrate to v4
         let version = migrate(&conn).unwrap();
-        assert_eq!(version, 6);
+        assert_eq!(version, 7);
 
         // Read back via repo
         let loaded = crate::storage::repo::get(&conn, "alarms", "old1").unwrap().expect("alarm exists");
@@ -544,7 +584,7 @@ mod tests {
     #[test]
     fn test_migration_0005_adds_notes_path_column() {
         let (conn, version) = migrated_db();
-        assert_eq!(version, 6);
+        assert_eq!(version, 7);
         let cols = table_columns(&conn, "notes");
         assert!(cols.contains(&"path".to_string()), "notes must contain path column");
     }
@@ -552,7 +592,7 @@ mod tests {
     #[test]
     fn test_migration_0006_adds_session_id_column() {
         let (conn, version) = migrated_db();
-        assert_eq!(version, 6);
+        assert_eq!(version, 7);
         let cols = table_columns(&conn, "chat_messages");
         assert!(cols.contains(&"session_id".to_string()), "chat_messages must contain session_id column");
     }
@@ -567,10 +607,24 @@ mod tests {
         ).unwrap();
 
         let version = migrate(&conn).unwrap();
-        assert_eq!(version, 6);
+        assert_eq!(version, 7);
 
         let loaded = crate::storage::repo::get(&conn, "chat_messages", "old_msg").unwrap().expect("msg exists");
         assert_eq!(loaded["id"], "old_msg");
         assert_eq!(loaded["session_id"], "default");
+    }
+
+    #[test]
+    fn test_migration_0007_creates_alarm_events_table() {
+        let (conn, version) = migrated_db();
+        assert_eq!(version, 7);
+        let cols = table_columns(&conn, "alarm_events");
+        assert!(cols.contains(&"id".to_string()));
+        assert!(cols.contains(&"alarm_id".to_string()));
+        assert!(cols.contains(&"label".to_string()));
+        assert!(cols.contains(&"kind".to_string()));
+        assert!(cols.contains(&"fired_at".to_string()));
+        assert!(cols.contains(&"updated_at".to_string()));
+        assert!(cols.contains(&"deleted_at".to_string()));
     }
 }

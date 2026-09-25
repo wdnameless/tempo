@@ -27,6 +27,7 @@ import { soundService } from '../services/sound';
 import { isTauri } from '../services/platform';
 import { Field } from './ui';
 import { WEEKDAY_LABELS } from './Alarms';
+import { getDefaultAlarmSound, setAlarmSoundOverride } from '../services/alarmSound';
 
 export interface AlarmEditorSheetProps {
   isOpen: boolean;
@@ -72,7 +73,11 @@ export const AlarmEditorSheet: React.FC<AlarmEditorSheetProps> = ({
   const [windowEnd, setWindowEnd] = useState<string>(
     () => alarm?.windowEnd || '20:00',
   );
-  const [sound, setSound] = useState<string>(() => alarm?.sound || 'gentle');
+  const [soundMode, setSoundMode] = useState<'default' | 'custom'>(() => {
+    if (!alarm) return 'default';
+    return alarm.sound === 'default' ? 'default' : 'custom';
+  });
+  const [sound, setSound] = useState<string>(() => (alarm?.sound && alarm.sound !== 'default') ? alarm.sound : 'gentle');
   const [note, setNote] = useState<string>(() => alarm?.note || '');
 
   // Load sound profiles on mount
@@ -173,13 +178,16 @@ export const AlarmEditorSheet: React.FC<AlarmEditorSheetProps> = ({
       windowStart: repeat === 'interval' ? windowStart : null,
       windowEnd: repeat === 'interval' ? windowEnd : null,
       enabled: alarm ? alarm.enabled : true,
-      sound: sound || 'gentle',
+      sound: soundMode === 'default' ? 'default' : (sound || 'gentle'),
       voicePrompt: alarm?.voicePrompt || null,
       note: note.trim() || null,
       ...(alarm?.scheduleId ? { scheduleId: alarm.scheduleId } : {}),
     };
 
     await onSave(alarmData);
+    if (alarmData.id) {
+      setAlarmSoundOverride(alarmData.id, soundMode === 'default' ? null : (sound || 'gentle'));
+    }
     onClose();
   };
 
@@ -348,10 +356,61 @@ export const AlarmEditorSheet: React.FC<AlarmEditorSheetProps> = ({
 
           {/* Sound selection inside editor */}
           <div className="space-y-2 pt-2 border-t border-white/10" data-testid="editor-sound-section">
-            <label className="text-xs font-medium text-white/60">
-              {t.settingsAlarmSoundProfile}
-            </label>
+            <div className="flex items-center justify-between">
+              <label className="text-xs font-medium text-white/60">
+                {t.alarmsSound}
+              </label>
+              <div className="flex items-center gap-1 bg-white/5 p-0.5 rounded-xl border border-white/10 text-xs">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSoundMode('default');
+                    setSound('default');
+                  }}
+                  data-testid="editor-sound-mode-default"
+                  className={`px-2.5 py-1 rounded-lg transition-colors cursor-pointer text-xs font-medium ${
+                    soundMode === 'default'
+                      ? 'bg-[var(--accent)] text-[var(--bg)] shadow-xs'
+                      : 'text-white/60 hover:text-white'
+                  }`}
+                >
+                  Как по умолчанию
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSoundMode('custom');
+                    if (sound === 'default') setSound('gentle');
+                  }}
+                  data-testid="editor-sound-mode-custom"
+                  className={`px-2.5 py-1 rounded-lg transition-colors cursor-pointer text-xs font-medium ${
+                    soundMode === 'custom'
+                      ? 'bg-[var(--accent)] text-[var(--bg)] shadow-xs'
+                      : 'text-white/60 hover:text-white'
+                  }`}
+                >
+                  Свой звук
+                </button>
+              </div>
+            </div>
 
+            {soundMode === 'default' && (
+              <div className="flex items-center justify-between p-2.5 rounded-xl bg-white/5 border border-white/10 text-xs text-white/70">
+                <span>Будильник использует общий звук приложения ({getDefaultAlarmSound()})</span>
+                <button
+                  type="button"
+                  aria-label={`${t.settingsAlarmPreview} ${getDefaultAlarmSound()}`}
+                  onClick={() => void handlePlayPreview(getDefaultAlarmSound(), false)}
+                  className="p-1 rounded-md hover:bg-white/15 text-[var(--accent)] shrink-0 transition-transform active:scale-95 cursor-pointer"
+                >
+                  {isPlaying && playingSound === getDefaultAlarmSound() ? (
+                    <Square className="w-3.5 h-3.5 fill-current" />
+                  ) : (
+                    <Play className="w-3.5 h-3.5 fill-current" />
+                  )}
+                </button>
+              </div>
+            )}
             {/* Built-in sound profiles */}
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2" data-testid="editor-sound-profiles-grid">
               {profiles.map((p) => {
@@ -365,7 +424,10 @@ export const AlarmEditorSheet: React.FC<AlarmEditorSheetProps> = ({
                         ? 'border-[var(--accent)] bg-[var(--accent)]/15 text-white font-medium'
                         : 'border-white/10 bg-white/5 text-white/70 hover:text-white hover:border-white/20'
                     }`}
-                    onClick={() => setSound(p.id)}
+                    onClick={() => {
+                      setSoundMode('custom');
+                      setSound(p.id);
+                    }}
                     data-testid={`editor-profile-${p.id}`}
                   >
                     <span className="truncate">{p.label}</span>

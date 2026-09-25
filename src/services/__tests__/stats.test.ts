@@ -13,6 +13,10 @@ import {
   completionByDay,
   taskProgress,
   formatFocus,
+  calculateAlarmCompletionRate,
+  alarmStreak,
+  topAlarmsByFired,
+  summarizeAlarmMetrics,
 } from '../stats';
 import type { StoredSession } from '../sessionStore';
 import type { TaskItem } from '../../types';
@@ -322,6 +326,105 @@ describe('stats service (interfaces §20)', () => {
       expect(formatFocus(1500)).toBe('25m');
       expect(formatFocus(3600)).toBe('1h 0m');
       expect(formatFocus(5400)).toBe('1h 30m');
+    });
+  });
+
+  describe('alarm pure metrics (Slice C / R04)', () => {
+    describe('calculateAlarmCompletionRate', () => {
+      it('calculates rate clamped between 0 and 1', () => {
+        expect(calculateAlarmCompletionRate(0, 0)).toBe(0);
+        expect(calculateAlarmCompletionRate(5, 0)).toBe(0);
+        expect(calculateAlarmCompletionRate(0, 10)).toBe(0);
+        expect(calculateAlarmCompletionRate(8, 10)).toBe(0.8);
+        expect(calculateAlarmCompletionRate(12, 10)).toBe(1);
+      });
+    });
+
+    describe('alarmStreak', () => {
+      it('calculates streak of consecutive days with at least one done', () => {
+        const now = new Date(2026, 8, 25, 12, 0, 0); // 2026-09-25
+        expect(alarmStreak([], now)).toBe(0);
+
+        // Today only
+        expect(alarmStreak(['2026-09-25'], now)).toBe(1);
+
+        // Yesterday only (today not done yet, streak preserved)
+        expect(alarmStreak(['2026-09-24'], now)).toBe(1);
+
+        // 3 consecutive days ending today
+        expect(alarmStreak(['2026-09-23', '2026-09-24', '2026-09-25'], now)).toBe(3);
+
+        // 3 consecutive days ending yesterday
+        expect(alarmStreak(['2026-09-22', '2026-09-23', '2026-09-24'], now)).toBe(3);
+
+        // Broken streak (gap before today)
+        expect(alarmStreak(['2026-09-20', '2026-09-21', '2026-09-25'], now)).toBe(1);
+
+        // Broken streak (gap before yesterday, today not done)
+        expect(alarmStreak(['2026-09-20', '2026-09-21'], now)).toBe(0);
+      });
+    });
+
+    describe('topAlarmsByFired', () => {
+      it('sorts alarms by fired desc then done desc and limits to N', () => {
+        const perAlarm = [
+          { alarmId: '1', label: 'Walk', fired: 2, done: 2 },
+          { alarmId: '2', label: 'Stretch', fired: 10, done: 8 },
+          { alarmId: '3', label: 'Drink water', fired: 15, done: 14 },
+          { alarmId: '4', label: 'Pushups', fired: 10, done: 10 },
+        ];
+
+        const top = topAlarmsByFired(perAlarm, 3);
+        expect(top).toHaveLength(3);
+        expect(top[0].label).toBe('Drink water');
+        expect(top[1].label).toBe('Pushups'); // tie in fired=10, more done
+        expect(top[2].label).toBe('Stretch');
+      });
+    });
+
+    describe('summarizeAlarmMetrics', () => {
+      it('handles null and empty stats gracefully', () => {
+        const empty = summarizeAlarmMetrics(null);
+        expect(empty.isEmpty).toBe(true);
+        expect(empty.fired).toBe(0);
+        expect(empty.done).toBe(0);
+        expect(empty.missed).toBe(0);
+        expect(empty.completionPercentage).toBe(0);
+        expect(empty.streakDays).toBe(0);
+        expect(empty.topAlarms).toEqual([]);
+
+        const allZero = summarizeAlarmMetrics({
+          fired: 0,
+          done: 0,
+          missed: 0,
+          snoozed: 0,
+        });
+        expect(allZero.isEmpty).toBe(true);
+      });
+
+      it('summarizes populated stats', () => {
+        const summary = summarizeAlarmMetrics({
+          fired: 20,
+          done: 16,
+          missed: 4,
+          snoozed: 5,
+          streakDays: 4,
+          perAlarm: [
+            { alarmId: 'a1', label: 'Micro-set 1', fired: 12, done: 10 },
+            { alarmId: 'a2', label: 'Micro-set 2', fired: 8, done: 6 },
+          ],
+        });
+
+        expect(summary.isEmpty).toBe(false);
+        expect(summary.fired).toBe(20);
+        expect(summary.done).toBe(16);
+        expect(summary.missed).toBe(4);
+        expect(summary.snoozed).toBe(5);
+        expect(summary.completionRate).toBe(0.8);
+        expect(summary.completionPercentage).toBe(80);
+        expect(summary.streakDays).toBe(4);
+        expect(summary.topAlarms).toHaveLength(2);
+      });
     });
   });
 });

@@ -14,7 +14,8 @@ export type Table =
   | 'preferences'
   | 'sync_outbox'
   | 'events'
-  | 'sessions';
+  | 'sessions'
+  | 'alarm_events';
 
 const VALID_TABLES: ReadonlySet<Table> = new Set<Table>([
   'tasks',
@@ -28,6 +29,7 @@ const VALID_TABLES: ReadonlySet<Table> = new Set<Table>([
   'sync_outbox',
   'events',
   'sessions',
+  'alarm_events',
 ]);
 
 function assertValidTable(table: string): asserts table is Table {

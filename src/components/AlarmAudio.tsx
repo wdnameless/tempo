@@ -6,7 +6,9 @@ import {
   setAlarmAudioPrefs,
   type AlarmAudioPrefs,
   DEFAULT_ALARM_AUDIO_PREFS,
+  BUILTIN_ALARM_PROFILES,
 } from '../services/alarmAudio';
+import { getDefaultAlarmSound, setDefaultAlarmSound } from '../services/alarmSound';
 import { Toggle } from './ui';
 
 export interface AlarmAudioProps {
@@ -17,7 +19,7 @@ export interface AlarmAudioProps {
 export const AlarmAudio: React.FC<AlarmAudioProps> = ({ onAudioPrefsChange, className = '' }) => {
   const t = I18nService.t();
   const [prefs, setPrefs] = useState<AlarmAudioPrefs>(DEFAULT_ALARM_AUDIO_PREFS);
-
+  const [defaultSound, setDefaultSound] = useState<string>(() => getDefaultAlarmSound());
   useEffect(() => {
     let mounted = true;
     void getAlarmAudioPrefs().then((loaded) => {
@@ -48,6 +50,11 @@ export const AlarmAudio: React.FC<AlarmAudioProps> = ({ onAudioPrefsChange, clas
     updatePrefs({ volume });
   };
 
+  const handleDefaultSoundChange = (sound: string) => {
+    setDefaultSound(sound);
+    setDefaultAlarmSound(sound);
+    updatePrefs({ profile: sound });
+  };
   return (
     <div
       className={`rounded-2xl border border-white/10 bg-black/40 backdrop-blur-xl px-4 py-2.5 flex items-center justify-between gap-3 shadow-lg transition-colors hover:border-white/20 ${className}`}
@@ -72,6 +79,26 @@ export const AlarmAudio: React.FC<AlarmAudioProps> = ({ onAudioPrefsChange, clas
         </span>
       </div>
 
+      {/* Default sound selector */}
+      <div className="flex items-center gap-2">
+        <label htmlFor="default-alarm-sound-select" className="hidden sm:inline text-xs text-white/50">
+          {t.alarmsSound}:
+        </label>
+        <select
+          id="default-alarm-sound-select"
+          value={defaultSound}
+          onChange={(e) => handleDefaultSoundChange(e.target.value)}
+          data-testid="default-alarm-sound-select"
+          aria-label={`${t.alarmsSound} (${t.alarmsRepeatOnce || 'по умолчанию'})`}
+          className="bg-white/5 hover:bg-white/10 border border-white/10 rounded-xl px-2.5 py-1 text-xs text-white/90 focus:outline-none focus:border-white/30 cursor-pointer transition-colors"
+        >
+          {BUILTIN_ALARM_PROFILES.map((p) => (
+            <option key={p.id} value={p.id} className="bg-neutral-900 text-white">
+              {p.label}
+            </option>
+          ))}
+        </select>
+      </div>
       {/* Volume slider & Toggle */}
       <div className="flex items-center gap-3 shrink-0">
         {prefs.enabled && (

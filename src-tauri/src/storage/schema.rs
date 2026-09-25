@@ -171,6 +171,16 @@ static STT_HISTORY_COLS: &[(&str, ColType)] = &[
     ("app_name", ColType::Text),
 ];
 
+static ALARM_EVENTS_COLS: &[(&str, ColType)] = &[
+    ("id", ColType::Text),
+    ("alarm_id", ColType::Text),
+    ("label", ColType::Text),
+    ("kind", ColType::Text),
+    ("fired_at", ColType::Text),
+    ("updated_at", ColType::Text),
+    ("deleted_at", ColType::Text),
+];
+
 pub static SCHEMAS: &[TableSchema] = &[
     TableSchema {
         name: "tasks",
@@ -241,6 +251,11 @@ pub static SCHEMAS: &[TableSchema] = &[
         name: "stt_history",
         columns: STT_HISTORY_COLS,
         soft_delete: false,
+    },
+    TableSchema {
+        name: "alarm_events",
+        columns: ALARM_EVENTS_COLS,
+        soft_delete: true,
     },
 ];
 

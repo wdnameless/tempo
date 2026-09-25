@@ -119,6 +119,14 @@ static SYNC_OUTBOX_SQL: TableSql = TableSql {
     changed_since: "",
 };
 
+static ALARM_EVENTS_SQL: TableSql = TableSql {
+    list_active: "SELECT id, alarm_id, label, kind, fired_at, updated_at, deleted_at FROM alarm_events WHERE deleted_at IS NULL",
+    list_all: "SELECT id, alarm_id, label, kind, fired_at, updated_at, deleted_at FROM alarm_events",
+    get_by_id: "SELECT id, alarm_id, label, kind, fired_at, updated_at, deleted_at FROM alarm_events WHERE id = ?1",
+    soft_delete: "UPDATE alarm_events SET deleted_at = ?1, updated_at = ?1 WHERE id = ?2",
+    changed_since: "SELECT id, alarm_id, label, kind, fired_at, updated_at, deleted_at FROM alarm_events WHERE updated_at > ?1",
+};
+
 /// Syncable tables that participate in cross-device synchronization journal.
 /// Devices-local preferences, sync_outbox, and internal tables are strictly excluded.
 pub const SYNCABLE_TABLES: &[&str] = &[
@@ -186,6 +194,7 @@ fn get_table_sql(table: &str) -> Option<&'static TableSql> {
         "chat_messages" => Some(&CHAT_MESSAGES_SQL),
         "preferences" => Some(&PREFERENCES_SQL),
         "sync_outbox" => Some(&SYNC_OUTBOX_SQL),
+        "alarm_events" => Some(&ALARM_EVENTS_SQL),
         _ => None,
     }
 }
@@ -1194,6 +1203,39 @@ mod tests {
         assert!(all_after.iter().any(|r| r["id"] == id));
         let deleted_item = all_after.iter().find(|r| r["id"] == id).unwrap();
         assert!(deleted_item["deleted_at"].is_string());
+    }
+
+    #[test]
+    fn test_alarm_events_insert_list_and_soft_delete() {
+        let conn = setup_test_db();
+        let event = json!({
+            "alarm_id": "alarm-123",
+            "label": "Morning Stretch",
+            "kind": "fired",
+            "fired_at": "2026-09-25T08:00:00Z"
+        });
+        let inserted = insert(&conn, "alarm_events", &event).expect("insert alarm_event");
+        let id = inserted["id"].as_str().expect("id is string");
+        assert!(!id.is_empty());
+        assert_eq!(inserted["alarm_id"], "alarm-123");
+        assert_eq!(inserted["label"], "Morning Stretch");
+        assert_eq!(inserted["kind"], "fired");
+        assert_eq!(inserted["fired_at"], "2026-09-25T08:00:00Z");
+        assert!(inserted["updated_at"].is_string());
+        assert!(inserted["deleted_at"].is_null());
+
+        let active = list(&conn, "alarm_events", false).expect("list active");
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0]["id"], id);
+
+        soft_delete(&conn, "alarm_events", id).expect("soft delete");
+
+        let active_after = list(&conn, "alarm_events", false).expect("list active after");
+        assert_eq!(active_after.len(), 0);
+
+        let all_after = list(&conn, "alarm_events", true).expect("list all after");
+        assert_eq!(all_after.len(), 1);
+        assert!(all_after[0]["deleted_at"].is_string());
     }
 
     #[test]

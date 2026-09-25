@@ -401,5 +401,94 @@ describe('Alarms Component Behavior', () => {
       expect(screen.queryByTestId('ai-schedule-intake')).toBeNull();
       expect(screen.queryByTestId('toggle-ai-intake')).toBeNull();
     });
+
+    it('renders note in full on the alarm row without truncation (R03)', () => {
+      const fullExercise = '20 подтягиваний коленей к груди + фиксации уголка 15 сек';
+      const alarmWithNote: AlarmItem = {
+        id: 'workout_1',
+        title: 'Пресс',
+        label: 'Пресс',
+        time: '11:00',
+        repeat: 'daily',
+        days: [],
+        enabled: true,
+        sound: 'default',
+        note: fullExercise,
+      };
+
+      render(<Harness initial={[alarmWithNote]} />);
+      const noteEl = screen.getByTestId('alarm-note-workout_1');
+      expect(noteEl).toBeDefined();
+      expect(noteEl.textContent).toBe(fullExercise);
+      expect(noteEl.className).toContain('break-words');
+      expect(noteEl.className).not.toContain('truncate');
+    });
+
+    it('shows next ring as hero time with countdown (R01)', async () => {
+      const alarm: AlarmItem = {
+        id: 'interval_1',
+        title: 'Разминка',
+        label: 'Разминка',
+        time: '09:00',
+        repeat: 'interval',
+        intervalMinutes: 60,
+        days: [],
+        enabled: true,
+        sound: 'gentle',
+      };
+
+      vi.spyOn(alarmsService, 'previewAlarms').mockResolvedValue([
+        {
+          id: 'interval_1',
+          next: ['2026-09-25T14:00:00'],
+          disabled: false,
+        },
+      ]);
+
+      render(<Harness initial={[alarm]} />);
+
+      await waitFor(() => {
+        // Hero time should reflect next firing 14:00
+        expect(screen.getByText('14:00')).toBeDefined();
+        // Configured start time 09:00 is secondary detail
+        expect(screen.getByText(/старт 09:00/)).toBeDefined();
+        // Countdown element exists
+        expect(screen.getByTestId('alarm-countdown-interval_1')).toBeDefined();
+      });
+    });
+
+    it('groups nearest alarms first and places excess in a collapsed group showing the count (R02)', () => {
+      // Create 7 enabled alarms
+      const sevenAlarms: AlarmItem[] = Array.from({ length: 7 }, (_, i) => ({
+        id: `alarm_${i + 1}`,
+        title: `Будильник ${i + 1}`,
+        label: `Будильник ${i + 1}`,
+        time: `${String(i + 7).padStart(2, '0')}:00`,
+        repeat: 'daily',
+        days: [],
+        enabled: true,
+        sound: 'default',
+      }));
+
+      render(<Harness initial={sevenAlarms} />);
+
+      // Upcoming section has 5 alarms
+      const upcomingSection = screen.getByTestId('alarms-upcoming-section');
+      expect(upcomingSection).toBeDefined();
+
+      // Remaining collapsed group toggle exists and shows count (2)
+      const toggleBtn = screen.getByTestId('toggle-remaining-alarms');
+      expect(toggleBtn).toBeDefined();
+      expect(toggleBtn.textContent).toContain('(2)');
+
+      // Alarms beyond the first 5 are initially collapsed
+      expect(screen.queryByTestId('alarm-row-alarm_6')).toBeNull();
+      expect(screen.queryByTestId('alarm-row-alarm_7')).toBeNull();
+
+      // Clicking expands the remaining alarms
+      fireEvent.click(toggleBtn);
+      expect(screen.getByTestId('alarm-row-alarm_6')).toBeDefined();
+      expect(screen.getByTestId('alarm-row-alarm_7')).toBeDefined();
+    });
   });
 });
