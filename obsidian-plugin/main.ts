@@ -9,12 +9,16 @@ import { AlarmsPanelModal } from './src/alarmsPanel';
 import { JournalManager, type VaultAdapter } from './src/journal';
 import {
   DEFAULT_SETTINGS,
+  normalizeSettings,
   type TempoCompanionSettings,
   type TempoPluginAccess,
   TempoSettingTab,
 } from './src/settings';
 import { exportSetupToFile, pickAndReadJsonFile, processSetupJson } from './src/importExport';
 import { nextRing } from './src/scheduler';
+import { EditorModal, updateAlarms } from './src/editor';
+import { StatsView } from './src/statsView';
+import { recordDone, recordSession, pruneStats } from './src/stats';
 import { t } from './src/i18n';
 
 class ConfirmReplaceModal extends Modal {
@@ -81,6 +85,7 @@ export default class TempoCompanionPlugin extends Plugin implements TempoPluginA
       if (this.settings.journalEnabled) {
         await this.journalManager.appendSession(event.durationMinutes, event.completedAt);
       }
+      this.recordSession(event.completedAt, event.durationMinutes);
       const soundId = this.settings.defaultAlarmSound;
       this.soundPlayer.play(soundId, this.settings.alarmVolume);
       new Notice(`${t().phaseFocus} завершен! Отдыхайте.`);
@@ -145,10 +150,14 @@ export default class TempoCompanionPlugin extends Plugin implements TempoPluginA
         soundPlayer: this.soundPlayer,
         volume: this.settings.alarmVolume,
         defaultSound: this.settings.defaultAlarmSound,
+        melodies: this.settings.customSounds.melodies,
+        readFile: (path) => this.readVaultFile(path),
+        onSnooze: (minutes) => this.ringEngine.snooze(alarm.id, minutes),
         onDone: async (a) => {
           if (this.settings.journalEnabled) {
             await this.journalManager.appendAlarmDone(a);
           }
+          this.recordDone(new Date(), a.id, a.label);
         },
       });
       modal.open();
@@ -169,6 +178,7 @@ export default class TempoCompanionPlugin extends Plugin implements TempoPluginA
     // 5. Initialize Widget (mount deferred to layout ready)
     this.widget = new TempoWidget(this.app, this.clock, {
       onToggleAlarms: () => this.openAlarmsPanel(),
+      onOpenStats: () => this.openStatistics(),
     });
 
     this.app.workspace.onLayoutReady(() => {
@@ -240,6 +250,18 @@ export default class TempoCompanionPlugin extends Plugin implements TempoPluginA
       callback: () => this.openAlarmsPanel(),
     });
 
+    this.addCommand({
+      id: 'tempo-create-alarm',
+      name: strings.cmdCreateAlarm,
+      callback: () => this.openAlarmEditor(),
+    });
+
+    this.addCommand({
+      id: 'tempo-stats',
+      name: strings.cmdStats,
+      callback: () => this.openStatistics(),
+    });
+
     // 8. Settings tab
     this.addSettingTab(new TempoSettingTab(this.app, this));
 
@@ -269,8 +291,12 @@ export default class TempoCompanionPlugin extends Plugin implements TempoPluginA
   }
 
   async loadSettings(): Promise<void> {
+    // Shallow `Object.assign` is not enough any more: `stats` and `customSounds`
+    // are nested, and a `data.json` written before they existed (or with a
+    // partial one) would otherwise replace the default whole. normalizeSettings
+    // repairs both shapes and is idempotent.
     const loaded = await this.loadData();
-    this.settings = Object.assign({}, DEFAULT_SETTINGS, loaded);
+    this.settings = normalizeSettings(loaded);
   }
 
   async saveSettings(): Promise<void> {
@@ -299,6 +325,51 @@ export default class TempoCompanionPlugin extends Plugin implements TempoPluginA
     this.saveData(this.settings);
   }
 
+  /** Reads a vault audio file, or null when it is missing — the caller falls back. */
+  private async readVaultFile(path: string): Promise<ArrayBuffer | null> {
+    const clean = path.replace(/\\/g, '/').replace(/^\/+/, '');
+    const file = this.app.vault.getAbstractFileByPath(clean);
+    if (!(file instanceof TFile)) return null;
+    try {
+      return await this.app.vault.readBinary(file);
+    } catch {
+      return null;
+    }
+  }
+
+  private recordSession(at: Date, minutes: number): void {
+    this.settings.stats = pruneStats(recordSession(this.settings.stats, at, minutes), new Date());
+    void this.saveSettings();
+  }
+
+  private recordDone(at: Date, id: string, label: string): void {
+    this.settings.stats = pruneStats(recordDone(this.settings.stats, at, id, label), new Date());
+    void this.saveSettings();
+  }
+
+  openStatistics(): void {
+    new StatsView(this.app, { stats: this.settings.stats }).open();
+  }
+
+  openAlarmEditor(alarm?: SetupAlarm): void {
+    const modal = new EditorModal(this.app, {
+      alarm,
+      melodies: this.settings.customSounds.melodies,
+      defaultSound: this.settings.defaultAlarmSound,
+      volume: this.settings.alarmVolume,
+      // The editor previews through the plugin's single player, so a preview and a
+      // ring can never hold two AudioContexts at once.
+      previewPlayer: this.soundPlayer,
+      readFile: (path) => this.readVaultFile(path),
+      onSaved: async (saved) => {
+        this.settings.alarms = updateAlarms(this.settings.alarms, saved);
+        await this.saveSettings();
+        new Notice(t().edSaved);
+      },
+    });
+    modal.open();
+  }
+
   openAlarmsPanel(): void {
     const modal = new AlarmsPanelModal(this.app, this.settings.alarms, {
       onToggleAlarm: async (id, enabled) => {
@@ -310,11 +381,23 @@ export default class TempoCompanionPlugin extends Plugin implements TempoPluginA
       },
       onDeleteAlarm: async (id) => {
         this.settings.alarms = this.settings.alarms.filter((a) => a.id !== id);
+        this.ringEngine.clearSnooze(id);
         await this.saveSettings();
       },
       onImportClick: () => {
         this.triggerImport();
       },
+      onCreateClick: () => this.openAlarmEditor(),
+      onEditClick: (alarm) => this.openAlarmEditor(alarm),
+      onSnoozeRequest: (id, minutes) => {
+        this.ringEngine.snooze(id, minutes);
+        new Notice(t().snoozedNotice(minutes));
+      },
+      getSnoozedUntil: (id) => this.ringEngine.snoozeTarget(id),
+      // The panel re-reads the live list instead of holding a snapshot, so an alarm
+      // created or edited in the editor appears without closing and reopening it.
+      getAlarms: () => this.settings.alarms,
+      onStatsClick: () => this.openStatistics(),
     });
     modal.open();
   }

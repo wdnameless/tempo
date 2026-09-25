@@ -17,6 +17,25 @@ export function isBuiltinSound(sound: string): sound is BuiltinSoundProfile {
   return BUILTIN_SOUND_PROFILES.includes(sound as BuiltinSoundProfile);
 }
 
+export const MELODY_PREFIX = 'melody:';
+export const MELODY_ID = (id: string) => `${MELODY_PREFIX}${id}`;
+
+export function isMelodyRef(sound: string): boolean {
+  return typeof sound === 'string' && sound.startsWith(MELODY_PREFIX);
+}
+
+export function melodyRefId(sound: string): string | null {
+  if (!isMelodyRef(sound)) return null;
+  return sound.slice(MELODY_PREFIX.length);
+}
+
+export function isFileRef(sound: string): boolean {
+  if (typeof sound !== 'string' || !sound.trim()) return false;
+  if (isMelodyRef(sound)) return false;
+  const trimmed = sound.trim();
+  return trimmed.includes('/') || trimmed.includes('\\') || /\.[a-zA-Z0-9]+$/.test(trimmed);
+}
+
 export type AlarmRepeat = 'once' | 'daily' | 'days' | 'date' | 'interval';
 
 export interface SetupAlarm {
@@ -33,6 +52,108 @@ export interface SetupAlarm {
   sound: string;
   voicePrompt: string | null;
   note: string | null;
+}
+
+export interface AlarmDraft {
+  label: string;
+  time: string;
+  repeat: AlarmRepeat;
+  days: number[];
+  date: string | null;
+  intervalMinutes: number | null;
+  windowStart: string | null;
+  windowEnd: string | null;
+  note: string | null;
+  sound: string;
+  enabled: boolean;
+}
+
+export type DraftValidation =
+  | { ok: true; alarm: SetupAlarm }
+  | { ok: false; field: keyof AlarmDraft; error: string };
+
+/** Единственная валидация для ручного ввода и импорта. Пустой id → новый будильник. */
+export function validateAlarmDraft(draft: AlarmDraft, existingId?: string): DraftValidation {
+  const time = typeof draft.time === 'string' ? draft.time.trim() : '';
+  if (!isValidHHMM(time)) {
+    return { ok: false, field: 'time', error: `Invalid time format "${time}" (expected HH:MM)` };
+  }
+
+  const repeat = draft.repeat;
+  if (!['once', 'daily', 'days', 'date', 'interval'].includes(repeat)) {
+    return { ok: false, field: 'repeat', error: `Invalid repeat kind "${String(repeat)}"` };
+  }
+
+  let days: number[] = [];
+  if (repeat === 'days') {
+    if (!Array.isArray(draft.days) || draft.days.length === 0) {
+      return { ok: false, field: 'days', error: 'Repeat is "days" but days array is empty' };
+    }
+    days = draft.days
+      .map((n) => Number(n))
+      .filter((n) => Number.isInteger(n) && n >= 0 && n <= 6);
+    if (days.length === 0) {
+      return { ok: false, field: 'days', error: 'No valid day numbers (0..6) provided' };
+    }
+    days = Array.from(new Set(days)).sort((x, y) => x - y);
+  }
+
+  let date: string | null = null;
+  if (repeat === 'date') {
+    const dateStr = typeof draft.date === 'string' ? draft.date.trim() : '';
+    if (!isValidDate(dateStr)) {
+      return { ok: false, field: 'date', error: `Invalid date "${dateStr}" (expected YYYY-MM-DD)` };
+    }
+    date = dateStr;
+  }
+
+  let intervalMinutes: number | null = null;
+  let windowStart: string | null = null;
+  let windowEnd: string | null = null;
+  if (repeat === 'interval') {
+    const interval = typeof draft.intervalMinutes === 'number' ? draft.intervalMinutes : null;
+    if (!interval || interval <= 0 || !Number.isInteger(interval)) {
+      return { ok: false, field: 'intervalMinutes', error: `Invalid intervalMinutes "${String(interval)}"` };
+    }
+    intervalMinutes = interval;
+    if (typeof draft.windowStart === 'string' && draft.windowStart.trim()) {
+      if (!isValidHHMM(draft.windowStart.trim())) {
+        return { ok: false, field: 'windowStart', error: `Invalid windowStart "${draft.windowStart}" (expected HH:MM)` };
+      }
+      windowStart = draft.windowStart.trim();
+    }
+    if (typeof draft.windowEnd === 'string' && draft.windowEnd.trim()) {
+      if (!isValidHHMM(draft.windowEnd.trim())) {
+        return { ok: false, field: 'windowEnd', error: `Invalid windowEnd "${draft.windowEnd}" (expected HH:MM)` };
+      }
+      windowEnd = draft.windowEnd.trim();
+    }
+  }
+
+  const id =
+    typeof existingId === 'string' && existingId.trim()
+      ? existingId.trim()
+      : `alarm_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const label = typeof draft.label === 'string' && draft.label.trim() ? draft.label.trim() : 'Alarm';
+  const sound = typeof draft.sound === 'string' && draft.sound.trim() ? draft.sound.trim() : 'default';
+
+  const alarm: SetupAlarm = {
+    id,
+    label,
+    time,
+    repeat,
+    days,
+    date,
+    intervalMinutes,
+    windowStart,
+    windowEnd,
+    enabled: draft.enabled !== false,
+    sound,
+    voicePrompt: null,
+    note: typeof draft.note === 'string' && draft.note.trim() ? draft.note.trim() : null,
+  };
+
+  return { ok: true, alarm };
 }
 
 export interface PomodoroSetup {
@@ -74,8 +195,16 @@ export function isValidHHMM(time: string): boolean {
 
 export function isValidDate(dateStr: string): boolean {
   if (!DATE_REGEX.test(dateStr.trim())) return false;
-  const d = new Date(dateStr);
-  return !Number.isNaN(d.getTime());
+  const parts = dateStr.trim().split('-');
+  const y = Number(parts[0]);
+  const m = Number(parts[1]);
+  const d = Number(parts[2]);
+  const dateObj = new Date(y, m - 1, d);
+  return (
+    dateObj.getFullYear() === y &&
+    dateObj.getMonth() === m - 1 &&
+    dateObj.getDate() === d
+  );
 }
 
 export function parseSetupDocument(raw: unknown): ParseResult {
@@ -168,63 +297,8 @@ export function parseSetupDocument(raw: unknown): ParseResult {
     const a = item as Record<string, unknown>;
     const label = typeof a.label === 'string' && a.label.trim() ? a.label.trim() : `Alarm #${idx + 1}`;
 
-    const time = typeof a.time === 'string' ? a.time.trim() : '';
-    if (!isValidHHMM(time)) {
-      warnings.push({ label, reason: `Invalid time format "${time}" (expected HH:MM)` });
-      continue;
-    }
-
-    const repeat = a.repeat as AlarmRepeat;
-    if (!['once', 'daily', 'days', 'date', 'interval'].includes(repeat)) {
-      warnings.push({ label, reason: `Invalid repeat kind "${String(repeat)}"` });
-      continue;
-    }
-
-    let days: number[] = [];
-    if (repeat === 'days') {
-      if (!Array.isArray(a.days) || a.days.length === 0) {
-        warnings.push({ label, reason: 'Repeat is "days" but days array is empty' });
-        continue;
-      }
-      days = a.days
-        .map((n) => Number(n))
-        .filter((n) => Number.isInteger(n) && n >= 0 && n <= 6);
-      if (days.length === 0) {
-        warnings.push({ label, reason: 'No valid day numbers (0..6) provided' });
-        continue;
-      }
-      days = Array.from(new Set(days)).sort((x, y) => x - y);
-    }
-
-    let date: string | null = null;
-    if (repeat === 'date') {
-      const dateStr = typeof a.date === 'string' ? a.date.trim() : '';
-      if (!isValidDate(dateStr)) {
-        warnings.push({ label, reason: `Invalid date "${dateStr}" (expected YYYY-MM-DD)` });
-        continue;
-      }
-      date = dateStr;
-    }
-
-    let intervalMinutes: number | null = null;
-    let windowStart: string | null = null;
-    let windowEnd: string | null = null;
-    if (repeat === 'interval') {
-      const interval = typeof a.intervalMinutes === 'number' ? a.intervalMinutes : null;
-      if (!interval || interval <= 0) {
-        warnings.push({ label, reason: `Invalid intervalMinutes "${String(interval)}"` });
-        continue;
-      }
-      intervalMinutes = interval;
-      if (typeof a.windowStart === 'string' && isValidHHMM(a.windowStart)) {
-        windowStart = a.windowStart.trim();
-      }
-      if (typeof a.windowEnd === 'string' && isValidHHMM(a.windowEnd)) {
-        windowEnd = a.windowEnd.trim();
-      }
-    }
-
-    let sound = typeof a.sound === 'string' && a.sound.trim() ? a.sound.trim() : defaultAlarmSound;
+    const soundRaw = typeof a.sound === 'string' && a.sound.trim() ? a.sound.trim() : defaultAlarmSound;
+    let sound = soundRaw;
     if (!isBuiltinSound(sound)) {
       warnings.push({
         label,
@@ -233,23 +307,32 @@ export function parseSetupDocument(raw: unknown): ParseResult {
       sound = defaultAlarmSound;
     }
 
-    const alarm: SetupAlarm = {
-      id: typeof a.id === 'string' && a.id.trim() ? a.id.trim() : `alarm_${Date.now()}_${idx}`,
+    const draft: AlarmDraft = {
       label,
-      time,
-      repeat,
-      days,
-      date,
-      intervalMinutes,
-      windowStart,
-      windowEnd,
-      enabled: a.enabled !== false,
-      sound,
-      voicePrompt: typeof a.voicePrompt === 'string' ? a.voicePrompt : null,
+      time: typeof a.time === 'string' ? a.time : '',
+      repeat: a.repeat as AlarmRepeat,
+      days: Array.isArray(a.days) ? a.days.map(Number) : [],
+      date: typeof a.date === 'string' ? a.date : null,
+      intervalMinutes: typeof a.intervalMinutes === 'number' ? a.intervalMinutes : null,
+      windowStart: typeof a.windowStart === 'string' ? a.windowStart : null,
+      windowEnd: typeof a.windowEnd === 'string' ? a.windowEnd : null,
       note: typeof a.note === 'string' ? a.note : null,
+      sound,
+      enabled: a.enabled !== false,
     };
 
-    alarms.push(alarm);
+    const id = typeof a.id === 'string' && a.id.trim() ? a.id.trim() : `alarm_${Date.now()}_${idx}`;
+    const result = validateAlarmDraft(draft, id);
+    if (!result.ok) {
+      warnings.push({ label, reason: result.error });
+      continue;
+    }
+
+    if (typeof a.voicePrompt === 'string') {
+      result.alarm.voicePrompt = a.voicePrompt;
+    }
+
+    alarms.push(result.alarm);
   }
 
   return {

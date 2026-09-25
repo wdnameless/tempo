@@ -1,14 +1,19 @@
-import { App, Modal } from 'obsidian';
+import { App, Modal, Notice } from 'obsidian';
 import type { SetupAlarm } from './model';
-import { SoundPlayer } from './sounds';
+import { SoundPlayer, type Melody } from './sounds';
 import { t } from './i18n';
 
 export interface RingViewOptions {
   onDone: (alarm: SetupAlarm) => Promise<void> | void;
   onDismiss?: () => void;
+  onSnooze?: (minutes: number) => void;
   soundPlayer: SoundPlayer;
   volume: number;
   defaultSound: string;
+  /** User melodies available for `melody:<id>` references. */
+  melodies?: Record<string, Melody>;
+  /** Reads a vault audio file; null when it is absent. */
+  readFile?: (path: string) => Promise<ArrayBuffer | null>;
 }
 
 export class RingModal extends Modal {
@@ -27,12 +32,21 @@ export class RingModal extends Modal {
     const { contentEl, modalEl } = this;
     modalEl.addClass('tempo-ring-modal');
 
-    // Start playing alarm audio immediately
-    this.options.soundPlayer.play(
-      this.alarm.sound,
-      this.options.volume,
-      this.options.defaultSound,
-    );
+    // The player owns the three kinds of sound (built-in profile, user melody,
+    // vault file) and resolves them from the stored string, so this view stays
+    // unaware of them and only reports a fallback when one happens.
+    void this.options.soundPlayer
+      .playAlarm(this.alarm.sound, {
+        volume: this.options.volume,
+        defaultSound: this.options.defaultSound,
+        melodies: this.options.melodies ?? {},
+        readFile: this.options.readFile,
+      })
+      .then((result) => {
+        if (result.fallback && result.reason) {
+          new Notice(result.reason);
+        }
+      });
 
     const strings = t();
 
@@ -76,6 +90,23 @@ export class RingModal extends Modal {
         muteBtn.removeClass('is-muted');
       }
     };
+
+    // Snooze presets (+5, +10, +15, +30) beside mute
+    const snoozeGroup = actionsEl.createDiv({ cls: 'tempo-snooze-group' });
+    const snoozePresets = [5, 10, 15, 30];
+    for (const mins of snoozePresets) {
+      const snoozeBtn = snoozeGroup.createEl('button', {
+        cls: 'tempo-btn tempo-snooze-btn',
+        text: `+${mins}`,
+      });
+      snoozeBtn.title = `${strings.snoozeBtn} +${mins}`;
+      snoozeBtn.onclick = () => {
+        this.options.soundPlayer.stop();
+        this.isHandled = true;
+        this.options.onSnooze?.(mins);
+        this.close();
+      };
+    }
 
     // Done checkbox / button (records exactly one completion)
     const doneContainer = actionsEl.createDiv({ cls: 'tempo-ring-done-container' });

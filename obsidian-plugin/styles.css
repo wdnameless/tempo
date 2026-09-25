@@ -261,3 +261,392 @@
   font-size: var(--font-ui-smaller, 12px);
   color: var(--text-muted);
 }
+
+/* Statistics Modal (.tempo-stats-*) */
+.tempo-stats-modal .modal-content {
+  padding: 20px 24px;
+  max-width: 580px;
+}
+
+.tempo-stats-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 16px;
+}
+
+.tempo-stats-streak-card {
+  background: var(--background-secondary);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 8px;
+  padding: 12px 16px;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  margin-bottom: 16px;
+}
+
+.tempo-stats-streak-val {
+  font-size: 28px;
+  font-weight: 700;
+  color: var(--interactive-accent);
+  line-height: 1;
+}
+
+.tempo-stats-streak-label {
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
+.tempo-stats-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+  margin-bottom: 20px;
+}
+
+.tempo-stats-card {
+  background: var(--background-secondary);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 8px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.tempo-stats-card-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-normal);
+  border-bottom: 1px solid var(--background-modifier-border);
+  padding-bottom: 6px;
+}
+
+.tempo-stats-metric {
+  display: flex;
+  flex-direction: column;
+}
+
+.tempo-stats-metric-val {
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--text-normal);
+}
+
+.tempo-stats-metric-label {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.tempo-stats-strip-container {
+  margin-top: 16px;
+}
+
+.tempo-stats-strip-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+  margin-bottom: 8px;
+}
+
+.tempo-stats-strip {
+  display: flex;
+  gap: 6px;
+  align-items: flex-end;
+  height: 80px;
+  padding: 8px;
+  background: var(--background-secondary);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 6px;
+}
+
+.tempo-stats-day {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  height: 100%;
+  justify-content: flex-end;
+  gap: 4px;
+}
+
+.tempo-stats-day-bar {
+  width: 100%;
+  min-height: 4px;
+  background: var(--interactive-accent);
+  border-radius: 3px 3px 0 0;
+  opacity: 0.85;
+  transition: height 0.2s ease;
+}
+
+.tempo-stats-day-bar.is-empty {
+  background: var(--background-modifier-border);
+  opacity: 0.4;
+  min-height: 2px;
+}
+
+.tempo-stats-day-label {
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
+/* Custom Sounds Styles (.tempo-sound-*) */
+.tempo-sound-section {
+  margin-top: 16px;
+}
+
+.tempo-sound-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.tempo-sound-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 12px;
+  background: var(--background-secondary);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 6px;
+}
+
+.tempo-sound-item-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.tempo-sound-item-name {
+  font-weight: 500;
+  font-size: 13px;
+}
+
+.tempo-sound-item-meta {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.tempo-sound-item-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.tempo-sound-modal .modal-content {
+  padding: 20px;
+  max-width: 500px;
+}
+
+.tempo-sound-note-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.tempo-sound-note-input {
+  flex: 1;
+}
+
+.tempo-sound-modal-buttons {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 16px;
+}
+
+/* Editor Modal (.tempo-ed-*) */
+.tempo-ed-modal .modal-content {
+  padding: 24px;
+  max-width: 520px;
+}
+
+.tempo-ed-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 20px;
+}
+
+.tempo-ed-header h2 {
+  margin: 0;
+  font-size: var(--font-ui-large, 18px);
+}
+
+.tempo-ed-form {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.tempo-ed-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.tempo-ed-label {
+  font-size: var(--font-ui-smaller, 12px);
+  font-weight: 500;
+  color: var(--text-muted);
+}
+
+.tempo-ed-input {
+  width: 100%;
+  padding: 6px 10px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-s, 4px);
+  background: var(--background-modifier-form-field);
+  color: var(--text-normal);
+}
+
+.tempo-ed-input.is-invalid {
+  border-color: var(--text-error);
+}
+
+.tempo-ed-error-text {
+  font-size: var(--font-ui-smaller, 12px);
+  color: var(--text-error);
+}
+
+.tempo-ed-days {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.tempo-ed-day-btn {
+  min-width: 36px;
+  padding: 4px 8px;
+  font-size: var(--font-ui-smaller, 12px);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-s, 4px);
+  background: var(--background-primary);
+  color: var(--text-muted);
+  cursor: pointer;
+  text-align: center;
+}
+
+.tempo-ed-day-btn.is-active {
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+  border-color: var(--interactive-accent);
+}
+
+.tempo-ed-window-row {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+}
+
+.tempo-ed-window-item {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.tempo-ed-preview {
+  padding: 10px 12px;
+  border-radius: var(--radius-s, 4px);
+  background: var(--background-secondary);
+  font-size: var(--font-ui-smaller, 13px);
+  color: var(--text-muted);
+}
+
+.tempo-ed-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.tempo-ed-sound-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.tempo-ed-sound-select {
+  flex: 1;
+}
+
+.tempo-ed-preview-btn {
+  white-space: nowrap;
+  font-size: var(--font-ui-smaller, 12px);
+  padding: 6px 12px;
+}
+
+.tempo-ed-preview-btn.is-playing {
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+}
+
+.tempo-ed-file-container {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 4px;
+}
+
+.tempo-ed-file-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.tempo-ed-file-input {
+  flex: 1;
+}
+
+.tempo-ed-file-select {
+  flex: 1;
+}
+
+.tempo-widget-stats-btn {
+  font-size: var(--font-ui-smaller, 11px);
+  padding: 4px 8px;
+}
+
+/* Snooze Styles (.tempo-snooze-*) */
+.tempo-snooze-group {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.tempo-snooze-btn {
+  font-size: var(--font-ui-smaller, 12px);
+  padding: 4px 8px;
+}
+
+.tempo-snooze-menu {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+}
+
+/* Additions to .tempo-alarm-* */
+.tempo-alarm-create-btn {
+  margin-left: auto;
+}
+
+.tempo-alarm-edit-btn {
+  font-size: var(--font-ui-smaller, 12px);
+  padding: 2px 8px;
+  cursor: pointer;
+}
+
+.tempo-alarm-snooze-btn {
+  font-size: var(--font-ui-smaller, 12px);
+  padding: 2px 8px;
+  cursor: pointer;
+}
+
+.tempo-alarm-snoozed {
+  color: var(--text-accent);
+  font-weight: 500;
+}

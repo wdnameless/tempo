@@ -15,6 +15,7 @@ export class RingEngine {
   private snoozedUntil: Map<string, number> = new Map();
   private lastRungMinute: Map<string, string> = new Map();
 
+  private lastTickTime: number | null = null;
   private onRingListeners: RingListener[] = [];
   private onMissedListeners: MissedListener[] = [];
   private onConsumedListeners: ConsumedListener[] = [];
@@ -47,6 +48,9 @@ export class RingEngine {
 
     if (lastClosedAt && lastClosedAt > 0 && lastClosedAt < now.getTime()) {
       this.checkMissedAlarms(lastClosedAt, now);
+      this.lastTickTime = now.getTime();
+    } else {
+      this.lastTickTime = now.getTime();
     }
 
     this.timer = setInterval(() => {
@@ -59,6 +63,7 @@ export class RingEngine {
       clearInterval(this.timer);
       this.timer = null;
     }
+    this.lastTickTime = null;
   }
 
   snooze(id: string, minutes: number, now: Date = new Date()): void {
@@ -67,6 +72,11 @@ export class RingEngine {
 
   clearSnooze(id: string): void {
     this.snoozedUntil.delete(id);
+  }
+
+  /** When this alarm is deferred to (epoch ms), or null when it is not deferred. */
+  snoozeTarget(id: string): number | null {
+    return this.snoozedUntil.get(id) ?? null;
   }
 
   due(now: Date = new Date()): SetupAlarm[] {
@@ -112,6 +122,15 @@ export class RingEngine {
   }
 
   tick(now: Date = new Date()): void {
+    const nowMs = now.getTime();
+    if (this.lastTickTime !== null) {
+      const gapMs = nowMs - this.lastTickTime;
+      if (gapMs > 90 * 1000) {
+        this.checkMissedAlarms(this.lastTickTime, now);
+      }
+    }
+    this.lastTickTime = nowMs;
+
     const dueAlarms = this.due(now);
     const minuteKey = `${now.getFullYear()}-${now.getMonth() + 1}-${now.getDate()} ${now.getHours()}:${now.getMinutes()}`;
 
@@ -138,10 +157,14 @@ export class RingEngine {
       if (!alarm.enabled) continue;
       const occurrences = occurrencesBetween(alarm, from, now);
       if (occurrences.length > 0) {
+        const lastMissedTime = new Date(occurrences[occurrences.length - 1]);
         missedList.push({
           alarm,
-          missedAt: new Date(occurrences[occurrences.length - 1]),
+          missedAt: lastMissedTime,
         });
+
+        const minuteKey = `${lastMissedTime.getFullYear()}-${lastMissedTime.getMonth() + 1}-${lastMissedTime.getDate()} ${lastMissedTime.getHours()}:${lastMissedTime.getMinutes()}`;
+        this.lastRungMinute.set(alarm.id, minuteKey);
 
         this.consumeIfOnceOrDate(alarm);
       }

@@ -7,11 +7,18 @@ export interface AlarmsPanelOptions {
   onToggleAlarm: (id: string, enabled: boolean) => Promise<void> | void;
   onDeleteAlarm?: (id: string) => Promise<void> | void;
   onImportClick?: () => void;
+  onCreateClick?: () => void;
+  onEditClick?: (alarm: SetupAlarm) => void;
+  onSnoozeRequest?: (id: string, minutes: number) => Promise<void> | void;
+  onStatsClick?: () => void;
+  getSnoozedUntil?: (id: string) => number | null | undefined;
+  getAlarms?: () => SetupAlarm[];
 }
-
 export class AlarmsPanelModal extends Modal {
   private refreshTimer: ReturnType<typeof setInterval> | null = null;
   private listContainerEl!: HTMLElement;
+  private localSnoozeMap: Map<string, number> = new Map();
+  private openSnoozeAlarmId: string | null = null;
 
   constructor(
     app: App,
@@ -32,8 +39,30 @@ export class AlarmsPanelModal extends Modal {
     const headerEl = contentEl.createDiv({ cls: 'tempo-alarms-header' });
     headerEl.createEl('h2', { text: strings.alarmsPanelTitle });
 
+    const headerActions = headerEl.createDiv({ cls: 'tempo-alarms-header-actions' });
+
+    if (this.options.onCreateClick) {
+      const createBtn = headerActions.createEl('button', {
+        cls: 'tempo-btn tempo-btn-primary tempo-alarm-create-btn',
+        text: strings.edCreateBtn,
+      });
+      createBtn.onclick = () => {
+        this.options.onCreateClick?.();
+      };
+    }
+
+    if (this.options.onStatsClick) {
+      const statsBtn = headerActions.createEl('button', {
+        cls: 'tempo-btn tempo-stats-quick-btn',
+        text: strings.statsTitle,
+      });
+      statsBtn.onclick = () => {
+        this.options.onStatsClick?.();
+      };
+    }
+
     if (this.options.onImportClick) {
-      const importBtn = headerEl.createEl('button', {
+      const importBtn = headerActions.createEl('button', {
         cls: 'tempo-btn tempo-import-quick-btn',
         text: strings.importBtn,
       });
@@ -45,24 +74,40 @@ export class AlarmsPanelModal extends Modal {
 
     this.listContainerEl = contentEl.createDiv({ cls: 'tempo-alarms-list' });
     this.renderList();
-
-    // Live countdown update every second
     this.refreshTimer = setInterval(() => {
       this.renderList();
     }, 1000);
   }
 
+  setAlarms(alarms: SetupAlarm[]): void {
+    this.alarms = alarms;
+    this.renderList();
+  }
+
+  refresh(): void {
+    this.renderList();
+  }
+
   private renderList(): void {
+    if (this.options.getAlarms) {
+      this.alarms = this.options.getAlarms();
+    }
     const strings = t();
     this.listContainerEl.empty();
-
     const now = new Date();
     const nowMs = now.getTime();
 
     // Calculate next occurrence for each alarm and sort
     const items = this.alarms.map((alarm) => {
-      const nextMs = nextRing(alarm, now);
-      return { alarm, nextMs };
+      const snoozedMs =
+        this.options.getSnoozedUntil?.(alarm.id) ?? this.localSnoozeMap.get(alarm.id);
+      const isSnoozed =
+        alarm.enabled &&
+        snoozedMs !== undefined &&
+        snoozedMs !== null &&
+        snoozedMs > nowMs;
+      const nextMs = isSnoozed ? snoozedMs : nextRing(alarm, now);
+      return { alarm, nextMs, isSnoozed, snoozedMs };
     });
 
     items.sort((a, b) => {
@@ -83,9 +128,9 @@ export class AlarmsPanelModal extends Modal {
     }
 
     for (const item of items) {
-      const { alarm, nextMs } = item;
+      const { alarm, nextMs, isSnoozed, snoozedMs } = item;
       const rowEl = this.listContainerEl.createDiv({
-        cls: `tempo-alarm-row ${alarm.enabled ? '' : 'is-disabled'}`,
+        cls: `tempo-alarm-row ${alarm.enabled ? '' : 'is-disabled'} ${isSnoozed ? 'is-snoozed' : ''}`,
       });
 
       // Left column: time
@@ -102,22 +147,79 @@ export class AlarmsPanelModal extends Modal {
 
       // Countdown
       let countdownText: string = strings.alarmDisabled;
-      if (alarm.enabled && nextMs !== null) {
-        const diffMs = Math.max(0, nextMs - nowMs);
-        const diffMin = Math.floor(diffMs / 60000);
-        const hours = Math.floor(diffMin / 60);
-        const mins = diffMin % 60;
+      if (alarm.enabled) {
+        if (isSnoozed && snoozedMs) {
+          const diffMs = Math.max(0, snoozedMs - nowMs);
+          const diffMin = Math.ceil(diffMs / 60000);
+          countdownText = strings.snoozeCountdown(diffMin);
+          subtextEl.createSpan({
+            cls: 'tempo-alarm-countdown tempo-alarm-snoozed',
+            text: ` • ${countdownText}`,
+          });
+        } else if (nextMs !== null) {
+          const diffMs = Math.max(0, nextMs - nowMs);
+          const diffMin = Math.floor(diffMs / 60000);
+          const hours = Math.floor(diffMin / 60);
+          const mins = diffMin % 60;
 
-        if (hours > 0) {
-          countdownText = strings.inHoursAndMinutes(hours, mins);
+          if (hours > 0) {
+            countdownText = strings.inHoursAndMinutes(hours, mins);
+          } else {
+            countdownText = strings.inMinutes(mins);
+          }
+          subtextEl.createSpan({ cls: 'tempo-alarm-countdown', text: ` • ${countdownText}` });
         } else {
-          countdownText = strings.inMinutes(mins);
+          subtextEl.createSpan({ cls: 'tempo-alarm-countdown', text: ` • ${countdownText}` });
         }
+      } else {
+        subtextEl.createSpan({ cls: 'tempo-alarm-countdown', text: ` • ${countdownText}` });
       }
-      subtextEl.createSpan({ cls: 'tempo-alarm-countdown', text: ` • ${countdownText}` });
 
       // Right column: toggle & actions
       const actionsCol = rowEl.createDiv({ cls: 'tempo-alarm-actions-col' });
+
+      // Edit button
+      if (this.options.onEditClick) {
+        const editBtn = actionsCol.createEl('button', {
+          cls: 'tempo-btn tempo-alarm-edit-btn',
+          text: strings.edEditBtn,
+        });
+        editBtn.title = strings.edTitleEdit;
+        editBtn.onclick = () => {
+          this.options.onEditClick?.(alarm);
+        };
+      }
+
+      // Snooze button & menu
+      if (alarm.enabled && this.options.onSnoozeRequest) {
+        if (this.openSnoozeAlarmId === alarm.id) {
+          const snoozeMenu = actionsCol.createDiv({ cls: 'tempo-snooze-menu' });
+          const presets = [5, 10, 15, 30];
+          for (const mins of presets) {
+            const presetBtn = snoozeMenu.createEl('button', {
+              cls: 'tempo-btn tempo-snooze-btn tempo-snooze-preset-btn',
+              text: `+${mins}`,
+            });
+            presetBtn.onclick = async () => {
+              this.openSnoozeAlarmId = null;
+              const until = Date.now() + mins * 60 * 1000;
+              this.localSnoozeMap.set(alarm.id, until);
+              await this.options.onSnoozeRequest?.(alarm.id, mins);
+              this.renderList();
+            };
+          }
+        } else {
+          const snoozeBtn = actionsCol.createEl('button', {
+            cls: 'tempo-btn tempo-alarm-snooze-btn',
+            text: strings.snoozeBtn,
+          });
+          snoozeBtn.title = strings.snoozeFromList;
+          snoozeBtn.onclick = () => {
+            this.openSnoozeAlarmId = alarm.id;
+            this.renderList();
+          };
+        }
+      }
 
       const toggleContainer = actionsCol.createDiv({ cls: 'tempo-alarm-toggle-container' });
       const toggleCheckbox = toggleContainer.createEl('input', {
@@ -127,6 +229,9 @@ export class AlarmsPanelModal extends Modal {
       toggleCheckbox.checked = alarm.enabled;
       toggleCheckbox.onchange = async () => {
         alarm.enabled = toggleCheckbox.checked;
+        if (!alarm.enabled) {
+          this.localSnoozeMap.delete(alarm.id);
+        }
         await this.options.onToggleAlarm(alarm.id, toggleCheckbox.checked);
         this.renderList();
       };
@@ -139,6 +244,7 @@ export class AlarmsPanelModal extends Modal {
         deleteBtn.title = 'Удалить';
         deleteBtn.onclick = async () => {
           this.alarms = this.alarms.filter((a) => a.id !== alarm.id);
+          this.localSnoozeMap.delete(alarm.id);
           await this.options.onDeleteAlarm?.(alarm.id);
           this.renderList();
         };
@@ -147,7 +253,7 @@ export class AlarmsPanelModal extends Modal {
   }
 
   onClose(): void {
-    if (this.refreshTimer) {
+    if (this.refreshTimer !== null) {
       clearInterval(this.refreshTimer);
       this.refreshTimer = null;
     }

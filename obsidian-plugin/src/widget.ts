@@ -4,6 +4,7 @@ import { t } from './i18n';
 
 export interface WidgetCallbacks {
   onToggleAlarms: () => void;
+  onOpenStats?: () => void;
 }
 
 export class TempoWidget {
@@ -82,6 +83,17 @@ export class TempoWidget {
     alarmsBtn.onclick = () => {
       this.callbacks.onToggleAlarms();
     };
+
+    // Stats button (optional)
+    if (this.callbacks.onOpenStats) {
+      const statsBtn = controlsEl.createEl('button', {
+        cls: 'tempo-btn tempo-widget-stats-btn',
+        text: strings.statsTitle,
+      });
+      statsBtn.onclick = () => {
+        this.callbacks.onOpenStats?.();
+      };
+    }
 
     // Update with current snapshot
     this.update(this.clock.snapshot());
