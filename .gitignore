@@ -29,3 +29,6 @@ dist-ssr
 # workflow tool keeps its lane bookkeeping here.
 .archmap
 .workflow
+
+# Scratch: screenshots, probe scripts and scratch checkouts. Never project code.
+.tmp/
