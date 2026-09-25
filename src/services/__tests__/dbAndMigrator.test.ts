@@ -390,6 +390,39 @@ describe('Migrator and StoreService Bridge (store.ts)', () => {
     });
   });
 
+  it('warms the settings cache before importing the legacy file', async () => {
+    // Regression: the migration ran before `initSettingsCache()`, so its guards
+    // read a cold cache, decided the database was "empty" and re-imported the
+    // 0.3.x settings on every launch — a provider or model chosen in Settings
+    // was reverted at the next start. Order matters, so assert the order.
+    const order: string[] = [];
+    mockInvoke.mockImplementation((cmd: string) => {
+      if (cmd === 'db_ready') order.push('db_ready');
+      if (cmd === 'db_list') order.push('db_list');
+      if (cmd === 'load_legacy_store') order.push('load_legacy_store');
+      if (cmd === 'db_pref_set') order.push('db_pref_set');
+      return Promise.resolve(cmd === 'db_list' ? [] : undefined);
+    });
+
+    // `dbReady` memoises its promise, and earlier tests in this file have already
+    // resolved it — a fresh module registry is what makes the startup order run again.
+    vi.resetModules();
+    const freshDb = await import('../db');
+    await freshDb.dbReady();
+
+    const cacheWarm = order.indexOf('db_list');
+    const migrationStart = order.indexOf('load_legacy_store');
+    if (migrationStart !== -1) {
+      expect(
+        cacheWarm,
+        'the preference cache must be filled before the legacy file is read',
+      ).toBeLessThan(migrationStart);
+    } else {
+      // The file is gone from this machine's data dir: the cache was still built.
+      expect(cacheWarm).toBeGreaterThanOrEqual(0);
+    }
+  });
+
   it('runs the legacy import once, not on every launch', async () => {
     const legacyState = { state: { preferences: { alarmer_accent: '#00ff00' } } };
 

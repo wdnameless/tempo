@@ -134,12 +134,14 @@ export async function dbReady(): Promise<number> {
       if (isTauri()) {
         await invoke<boolean>('db_ready');
       }
-      // Run JSON migration once if DB is empty
-      const { runLegacyMigration } = await import('./store');
-      await runLegacyMigration();
-      // Hydrate settings cache
+      // Hydrate the settings cache first: the migration below is guarded by
+      // preference flags, and it used to run against a cold cache — every guard
+      // read `undefined`, so the legacy file was re-imported on every launch.
       const { initSettingsCache } = await import('./settings');
       await initSettingsCache();
+      // Import the previous app's store, once.
+      const { runLegacyMigration } = await import('./store');
+      await runLegacyMigration();
       // Populate full-text search index after migrations
       const { reindex } = await import('./search');
       await reindex();
