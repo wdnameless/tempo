@@ -274,6 +274,14 @@ const chatRepo = repo<ChatMessageRow>('chat_messages');
  */
 export async function runLegacyMigration(): Promise<void> {
   try {
+    // One-shot. The entities below are guarded per table, but preferences and
+    // the AI settings were re-applied on every launch: a user who changed the
+    // model or the provider in Settings got the old `alarmer.json` values
+    // written back over them at the next start, so the change never stuck.
+    if (getPref<boolean>('tempo_legacy_import_done', false)) {
+      return;
+    }
+
     let legacyJsonStr: string | null = null;
     try {
       legacyJsonStr = await invoke<string>('load_legacy_store');
@@ -393,7 +401,10 @@ export async function runLegacyMigration(): Promise<void> {
     // to know that a prefix ever changed.
     if (isRecord(payload.preferences)) {
       for (const [k, v] of Object.entries(payload.preferences)) {
-        await setPref(k.startsWith('alarmer_') ? k.replace(/^alarmer_/, 'tempo_') : k, v);
+        const target = k.startsWith('alarmer_') ? k.replace(/^alarmer_/, 'tempo_') : k;
+        // Never overwrite a key the user has since set in the new build.
+        if (getPref<unknown>(target, undefined) !== undefined) continue;
+        await setPref(target, v);
       }
     }
 
@@ -410,11 +421,16 @@ export async function runLegacyMigration(): Promise<void> {
         ['enabled', 'tempo_ai_enabled'],
         ['autoAdjustIntervals', 'tempo_ai_auto_adjust'],
       ] as const) {
-        if (ai[source] !== undefined) await setPref(target, ai[source]);
+        if (ai[source] === undefined) continue;
+        // The same rule as above: an old file must not resurrect over a newer choice.
+        if (getPref<unknown>(target, undefined) !== undefined) continue;
+        await setPref(target, ai[source]);
       }
       // `apiKey` is deliberately not copied: the key belongs in the OS keyring,
       // never in the database, and the old build already moved it there.
     }
+
+    await setPref('tempo_legacy_import_done', true);
   } catch (err) {
     console.error('runLegacyMigration failed:', err);
   }

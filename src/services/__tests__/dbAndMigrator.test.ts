@@ -353,6 +353,63 @@ describe('Migrator and StoreService Bridge (store.ts)', () => {
     expect(StoreService.getPreference('tempo_sidebar_collapsed', false)).toBe(true);
   });
 
+  it('a legacy file must not overwrite AI settings the user has since changed', async () => {
+    // Regression: the legacy import re-applied `preferences` and `aiSettings` on
+    // every launch, so a provider or model chosen in Settings was replaced by the
+    // 0.3.x values from alarmer.json at the next start — the change never stuck.
+    const legacyState = {
+      state: {
+        alarms: [],
+        tasks: [],
+        notes: [],
+        chatMessages: [],
+        preferences: { alarmer_accent: '#ff0000' },
+        aiSettings: { baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
+      },
+    };
+
+    mockInvoke.mockImplementation((cmd) => {
+      if (cmd === 'load_legacy_store') return Promise.resolve(JSON.stringify(legacyState));
+      if (cmd === 'db_list') return Promise.resolve([]);
+      return Promise.resolve(undefined);
+    });
+
+    // The user has already chosen a real provider and model in this build.
+    await setPref('tempo_ai_base_url', 'https://ai-gateway.example/v1');
+    await setPref('tempo_ai_model', 'gemini-3-pro-high');
+
+    await runLegacyMigration();
+
+    expect(getPref('tempo_ai_base_url', '')).toBe('https://ai-gateway.example/v1');
+    expect(getPref('tempo_ai_model', '')).toBe('gemini-3-pro-high');
+    // A key the new build has never seen still arrives from the old file.
+    expect(getPref('tempo_accent', '')).toBe('#ff0000');
+    expect(mockInvoke).not.toHaveBeenCalledWith('db_pref_set', {
+      key: 'tempo_ai_model',
+      value: '"gpt-4o-mini"',
+    });
+  });
+
+  it('runs the legacy import once, not on every launch', async () => {
+    const legacyState = { state: { preferences: { alarmer_accent: '#00ff00' } } };
+
+    mockInvoke.mockImplementation((cmd) => {
+      if (cmd === 'load_legacy_store') return Promise.resolve(JSON.stringify(legacyState));
+      if (cmd === 'db_list') return Promise.resolve([]);
+      return Promise.resolve(undefined);
+    });
+
+    await runLegacyMigration();
+    expect(getPref('tempo_accent', '')).toBe('#00ff00');
+
+    mockInvoke.mockClear();
+    await runLegacyMigration();
+
+    // Second launch: the flag is set, so the old file is never even read.
+    expect(mockInvoke.mock.calls.some(([cmd]) => cmd === 'load_legacy_store')).toBe(false);
+    expect(mockInvoke.mock.calls.filter(([cmd]) => cmd === 'db_pref_set')).toHaveLength(0);
+  });
+
   it('completes a partially finished migration on the next launch', async () => {
     // Alarms landed last time; notes, chat and preferences did not. The migrator
     // must not stop at "the database is not empty" — that abandons the rest with
