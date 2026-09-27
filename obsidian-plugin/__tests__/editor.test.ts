@@ -9,12 +9,13 @@ import {
 } from '../src/model';
 import {
   alarmToDraft,
+  buildSoundOptions,
   createDefaultDraft,
   EditorModal,
   updateAlarms,
 } from '../src/editor';
 import { RingEngine } from '../src/ringEngine';
-import { AlarmsPanelModal } from '../src/alarmsPanel';
+import { AlarmsPanelModal, describeAlarmSound } from '../src/alarmsPanel';
 import { TempoWidget } from '../src/widget';
 import { PomodoroClock } from '../src/pomodoro';
 import type { SoundPlayer } from '../src/sounds';
@@ -514,8 +515,47 @@ describe('EditorModal DOM interactions and repeat switching', () => {
   });
 });
 
-describe('Sound preview and vault file assignment in editor', () => {
-  it('previews built-in profile, melody, and vault file, and stops on close', async () => {
+describe('buildSoundOptions and single sound select in editor', () => {
+  it('buildSoundOptions yields four groups with distinct labels, includes configured file first and keeps current value', () => {
+    const opts = buildSoundOptions({
+      defaultSound: 'bell',
+      melodies: {
+        m1: { name: 'Sunrise' },
+      },
+      configuredFile: '0. Files/tick.mp3',
+      vaultFiles: ['music/chime.wav', '0. Files/tick.mp3'],
+      current: 'custom/unlisted.ogg',
+    });
+
+    const groups = Array.from(new Set(opts.map((o) => o.group)));
+    expect(groups).toEqual(['default', 'profile', 'melody', 'file']);
+
+    const profileOpt = opts.find((o) => o.value === 'gentle')!;
+    const melodyOpt = opts.find((o) => o.value === 'melody:m1')!;
+    const cfgFileOpt = opts.find((o) => o.value === '0. Files/tick.mp3')!;
+    const curFileOpt = opts.find((o) => o.value === 'custom/unlisted.ogg')!;
+
+    expect(profileOpt).toBeDefined();
+    expect(melodyOpt).toBeDefined();
+    expect(cfgFileOpt).toBeDefined();
+    expect(curFileOpt).toBeDefined();
+
+    // Distinct labels for profile, melody, and file
+    expect(profileOpt.label).not.toBe(melodyOpt.label);
+    expect(melodyOpt.label).not.toBe(cfgFileOpt.label);
+    expect(melodyOpt.label).toContain('Sunrise');
+    expect(cfgFileOpt.label).toContain('0. Files/tick.mp3');
+
+    // Configured file is the first entry of the 'file' group and not duplicated
+    const fileGroupOpts = opts.filter((o) => o.group === 'file');
+    expect(fileGroupOpts.map((o) => o.value)).toEqual([
+      '0. Files/tick.mp3',
+      'music/chime.wav',
+      'custom/unlisted.ogg',
+    ]);
+  });
+
+  it('previews built-in profile, melody, and vault file from the single sound select, and stops on close', async () => {
     const app = new App();
     const mockPlayer = {
       playAlarm: vi.fn().mockResolvedValue({ playedProfile: 'beep', fallback: false }),
@@ -527,6 +567,7 @@ describe('Sound preview and vault file assignment in editor', () => {
       melodies: {
         focus: { id: 'focus', name: 'Focus Tune', cadence: 2, notes: [] },
       },
+      configuredFile: 'assets/bell.mp3',
       defaultSound: 'bell',
       volume: 0.8,
     });
@@ -534,11 +575,15 @@ describe('Sound preview and vault file assignment in editor', () => {
     modal.open();
     const contentEl = modal.contentEl as unknown as MockHTMLElement;
 
+    // Exactly ONE sound select; legacy file controls do not exist
+    expect(contentEl.querySelectorAll('.tempo-ed-sound-select')).toHaveLength(1);
+    expect(contentEl.querySelector('.tempo-ed-file-input')).toBeNull();
+    expect(contentEl.querySelector('.tempo-ed-file-select')).toBeNull();
+
     const previewBtn = contentEl.querySelector('.tempo-ed-preview-btn') as unknown as MockHTMLElement;
     const soundSelect = contentEl.querySelector('.tempo-ed-sound-select') as unknown as MockHTMLElement;
-    const fileInput = contentEl.querySelector('.tempo-ed-file-input') as unknown as MockHTMLElement;
 
-    // 1. Preview default / builtin profile
+    // 1. Preview builtin profile
     soundSelect.value = 'gentle';
     soundSelect.onchange?.();
     await previewBtn.onclick?.();
@@ -560,9 +605,12 @@ describe('Sound preview and vault file assignment in editor', () => {
       expect.objectContaining({ defaultSound: 'bell' }),
     );
 
-    // 3. Vault file path typed in
-    fileInput.value = 'assets/bell.mp3';
-    fileInput.oninput?.();
+    // Toggle off before third preview
+    await previewBtn.onclick?.();
+
+    // 3. Vault file selected from the same list
+    soundSelect.value = 'assets/bell.mp3';
+    soundSelect.onchange?.();
     await previewBtn.onclick?.();
     expect(mockPlayer.playAlarm).toHaveBeenLastCalledWith(
       'assets/bell.mp3',
@@ -574,7 +622,7 @@ describe('Sound preview and vault file assignment in editor', () => {
     expect(mockPlayer.stop).toHaveBeenCalled();
   });
 
-  it('assigns vault file to alarm sound and saves it', async () => {
+  it('assigns vault file from the single sound select to alarm sound and saves it', async () => {
     const app = new App();
     app.vault.getFiles = () => [
       { path: 'music/chime.wav', name: 'chime.wav', extension: 'wav' },
@@ -585,12 +633,15 @@ describe('Sound preview and vault file assignment in editor', () => {
     modal.open();
 
     const contentEl = modal.contentEl as unknown as MockHTMLElement;
-    const fileSelect = contentEl.querySelector('.tempo-ed-file-select') as unknown as MockHTMLElement;
-    expect(fileSelect).toBeTruthy();
+    const soundSelect = contentEl.querySelector('.tempo-ed-sound-select') as unknown as MockHTMLElement;
+    expect(soundSelect).toBeTruthy();
 
-    // Select vault audio file from dropdown
-    fileSelect.value = 'music/chime.wav';
-    fileSelect.onchange?.();
+    const optionValues = soundSelect.querySelectorAll('option').map((o) => o.value);
+    expect(optionValues).toContain('music/chime.wav');
+    expect(optionValues).not.toContain('notes/doc.md');
+
+    soundSelect.value = 'music/chime.wav';
+    soundSelect.onchange?.();
 
     const saveBtn = contentEl.querySelector('.tempo-ed-actions .tempo-btn-primary') as unknown as MockHTMLElement;
     await saveBtn.onclick?.();
@@ -598,6 +649,51 @@ describe('Sound preview and vault file assignment in editor', () => {
     expect(onSaved).toHaveBeenCalledTimes(1);
     const savedAlarm: SetupAlarm = onSaved.mock.calls[0][0];
     expect(savedAlarm.sound).toBe('music/chime.wav');
+  });
+
+  it('applies configured settings sound in one press, or explains why when none is configured', async () => {
+    const app = new App();
+    const onSaved = vi.fn();
+
+    // 1. With configuredFile present
+    const modalWithCfg = new EditorModal(app, {
+      configuredFile: '0. Files/tick.mp3',
+      onSaved,
+    });
+    modalWithCfg.open();
+    const contentWithCfg = modalWithCfg.contentEl as unknown as MockHTMLElement;
+    const useCurrentBtn = contentWithCfg.querySelector('.tempo-ed-sound-usecurrent') as unknown as MockHTMLElement;
+    const soundSelect = contentWithCfg.querySelector('.tempo-ed-sound-select') as unknown as MockHTMLElement;
+    expect(useCurrentBtn).toBeTruthy();
+
+    useCurrentBtn.onclick?.();
+    expect(soundSelect.value).toBe('0. Files/tick.mp3');
+
+    const saveBtn = contentWithCfg.querySelector('.tempo-ed-actions .tempo-btn-primary') as unknown as MockHTMLElement;
+    await saveBtn.onclick?.();
+    expect(onSaved).toHaveBeenCalledTimes(1);
+    expect(onSaved.mock.calls[0][0].sound).toBe('0. Files/tick.mp3');
+
+    // 2. Without configuredFile: keeps valid sound and informs the user
+    const onSavedEmpty = vi.fn();
+    const modalEmpty = new EditorModal(app, {
+      configuredFile: null,
+      onSaved: onSavedEmpty,
+    });
+    modalEmpty.open();
+    const contentEmpty = modalEmpty.contentEl as unknown as MockHTMLElement;
+    const useBtnEmpty = contentEmpty.querySelector('.tempo-ed-sound-usecurrent') as unknown as MockHTMLElement;
+    const selectEmpty = contentEmpty.querySelector('.tempo-ed-sound-select') as unknown as MockHTMLElement;
+    const errEmpty = contentEmpty.querySelector('.tempo-ed-error-text') as unknown as MockHTMLElement;
+
+    useBtnEmpty.onclick?.();
+    expect(selectEmpty.value).toBe('default');
+    expect(errEmpty.getText().length).toBeGreaterThan(0);
+
+    const saveBtnEmpty = contentEmpty.querySelector('.tempo-ed-actions .tempo-btn-primary') as unknown as MockHTMLElement;
+    await saveBtnEmpty.onclick?.();
+    expect(onSavedEmpty).toHaveBeenCalledTimes(1);
+    expect(onSavedEmpty.mock.calls[0][0].sound).toBe('default');
   });
 });
 
@@ -663,6 +759,61 @@ describe('AlarmsPanelModal initial rendering and live updates', () => {
     panel.refresh();
     expect(contentEl.querySelectorAll('.tempo-alarm-row')).toHaveLength(1);
 
+    panel.close();
+  });
+
+  it('shows each alarm sound in .tempo-alarm-sound distinguishing profile, melody, and file', () => {
+    const melodies = {
+      m1: { name: 'Sunrise Tune' },
+    };
+    expect(describeAlarmSound('gentle', melodies)).toContain('gentle');
+    expect(describeAlarmSound('melody:m1', melodies)).toContain('Sunrise Tune');
+    expect(describeAlarmSound('0. Files/tick.mp3', melodies)).toContain('0. Files/tick.mp3');
+    expect(describeAlarmSound('gentle', melodies)).not.toBe(describeAlarmSound('melody:m1', melodies));
+    expect(describeAlarmSound('melody:m1', melodies)).not.toBe(describeAlarmSound('0. Files/tick.mp3', melodies));
+
+    const app = new App();
+    const alarms: SetupAlarm[] = [
+      {
+        id: 'a_file',
+        label: 'File Alarm',
+        time: '09:00',
+        repeat: 'daily',
+        days: [],
+        date: null,
+        intervalMinutes: null,
+        windowStart: null,
+        windowEnd: null,
+        enabled: true,
+        sound: '0. Files/tick.mp3',
+        voicePrompt: null,
+        note: null,
+      },
+      {
+        id: 'a_melody',
+        label: 'Melody Alarm',
+        time: '10:00',
+        repeat: 'daily',
+        days: [],
+        date: null,
+        intervalMinutes: null,
+        windowStart: null,
+        windowEnd: null,
+        enabled: true,
+        sound: 'melody:m1',
+        voicePrompt: null,
+        note: null,
+      },
+    ];
+    const panel = new AlarmsPanelModal(app, alarms, {
+      onToggleAlarm: vi.fn(),
+      melodies,
+    });
+    panel.open();
+    const contentEl = panel.contentEl as unknown as MockHTMLElement;
+    const soundSpans = contentEl.querySelectorAll('.tempo-alarm-sound').map((el) => el.getText());
+    expect(soundSpans.some((s) => s.includes('0. Files/tick.mp3'))).toBe(true);
+    expect(soundSpans.some((s) => s.includes('Sunrise Tune'))).toBe(true);
     panel.close();
   });
 });

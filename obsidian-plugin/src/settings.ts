@@ -30,7 +30,32 @@ export function normalizeCustomSounds(raw?: Partial<CustomSounds> | null): Custo
   };
 }
 
-export type SettingsTabId = 'timings' | 'audio' | 'journal' | 'stats' | 'customSounds';
+export type SettingsTabId = 'timings' | 'audio' | 'journal' | 'stats';
+
+export interface PomodoroPreset {
+  id: string;
+  focus: number;
+  short: number;
+  long: number;
+  every: number;
+}
+
+export const POMODORO_PRESETS: PomodoroPreset[] = [
+  { id: 'classic25', focus: 25, short: 5, long: 15, every: 4 },
+  { id: 'deep50', focus: 50, short: 10, long: 20, every: 4 },
+  { id: 'short15', focus: 15, short: 3, long: 10, every: 4 },
+  { id: 'sprint45', focus: 45, short: 15, long: 30, every: 3 },
+];
+
+export function applyPomodoroPreset(
+  settings: TempoCompanionSettings,
+  preset: PomodoroPreset,
+): void {
+  settings.focusMin = preset.focus;
+  settings.shortRestMin = preset.short;
+  settings.longRestMin = preset.long;
+  settings.longBreakEvery = preset.every;
+}
 
 export interface UiPrefs {
   settingsTab?: SettingsTabId;
@@ -104,8 +129,15 @@ export const DEFAULT_SETTINGS: TempoCompanionSettings = {
  * size was lost at every restart.
  */
 export function normalizeUiPrefs(raw?: Partial<UiPrefs> | null): UiPrefs {
+  const rawTab = (raw as { settingsTab?: string } | null | undefined)?.settingsTab;
+  let settingsTab: SettingsTabId = 'timings';
+  if (rawTab === 'customSounds' || rawTab === 'audio') {
+    settingsTab = 'audio';
+  } else if (rawTab === 'journal' || rawTab === 'stats' || rawTab === 'timings') {
+    settingsTab = rawTab;
+  }
   const result: UiPrefs = {
-    settingsTab: raw?.settingsTab || 'timings',
+    settingsTab,
     collapsedGroups: Array.isArray(raw?.collapsedGroups) ? [...raw.collapsedGroups] : [],
   };
   // Only a size with both numbers is accepted: spreading the input through would let a
@@ -355,6 +387,7 @@ export class TempoSettingTab extends PluginSettingTab {
 
     this.plugin.settings.stats = normalizeStats(this.plugin.settings.stats);
     this.plugin.settings.customSounds = normalizeCustomSounds(this.plugin.settings.customSounds);
+    this.plugin.settings.ui = normalizeUiPrefs(this.plugin.settings.ui);
 
     containerEl.createEl('h2', { text: strings.settingsTitle });
 
@@ -428,10 +461,9 @@ export class TempoSettingTab extends PluginSettingTab {
       { id: 'audio', label: strings.setTabAudio },
       { id: 'journal', label: strings.setTabJournal },
       { id: 'stats', label: strings.setTabStats },
-      { id: 'customSounds', label: strings.setTabCustomSounds },
     ];
 
-    const activeTab: SettingsTabId = this.plugin.settings.ui?.settingsTab || 'timings';
+    const activeTab: SettingsTabId = this.plugin.settings.ui.settingsTab || 'timings';
 
     for (const tab of tabList) {
       const tabBtn = tabsEl.createEl('button', {
@@ -461,9 +493,6 @@ export class TempoSettingTab extends PluginSettingTab {
       case 'stats':
         this.renderStats(tabContentEl, strings);
         break;
-      case 'customSounds':
-        this.renderCustomSounds(tabContentEl, strings);
-        break;
       default:
         this.renderTimings(tabContentEl, strings);
         break;
@@ -487,77 +516,86 @@ export class TempoSettingTab extends PluginSettingTab {
     };
     updateHint();
 
-    new Setting(containerEl)
-      .setName(strings.focusMin)
-      .setDesc('10 – 120 мин')
-      .addText((text) =>
-        text
-          .setPlaceholder('50')
-          .setValue(String(this.plugin.settings.focusMin))
-          .onChange(async (val) => {
-            const num = Number(val);
-            if (!Number.isNaN(num) && num >= 10 && num <= 120) {
-              this.plugin.settings.focusMin = num;
-              updateHint();
-              await this.plugin.saveSettings();
-              this.plugin.onSettingsChanged?.();
-            }
-          }),
-      );
+    const presetsEl = containerEl.createDiv({ cls: 'tempo-set-presets' });
+    presetsEl.createSpan({ cls: 'tempo-set-presets-label', text: strings.pomoPresets });
+    const presetListEl = presetsEl.createDiv({ cls: 'tempo-set-preset-list' });
 
-    new Setting(containerEl)
-      .setName(strings.shortRestMin)
-      .setDesc('1 – 30 мин')
-      .addText((text) =>
-        text
-          .setPlaceholder('10')
-          .setValue(String(this.plugin.settings.shortRestMin))
-          .onChange(async (val) => {
-            const num = Number(val);
-            if (!Number.isNaN(num) && num >= 1 && num <= 30) {
-              this.plugin.settings.shortRestMin = num;
-              updateHint();
-              await this.plugin.saveSettings();
-              this.plugin.onSettingsChanged?.();
-            }
-          }),
-      );
+    type TimingFieldKey = 'focusMin' | 'shortRestMin' | 'longRestMin' | 'longBreakEvery';
+    const inputSetters: Partial<Record<TimingFieldKey, (v: string) => void>> = {};
 
-    new Setting(containerEl)
-      .setName(strings.longRestMin)
-      .setDesc('5 – 60 мин')
-      .addText((text) =>
-        text
-          .setPlaceholder('20')
-          .setValue(String(this.plugin.settings.longRestMin))
-          .onChange(async (val) => {
-            const num = Number(val);
-            if (!Number.isNaN(num) && num >= 5 && num <= 60) {
-              this.plugin.settings.longRestMin = num;
-              updateHint();
-              await this.plugin.saveSettings();
-              this.plugin.onSettingsChanged?.();
-            }
-          }),
-      );
+    const presetBtns: { preset: PomodoroPreset; btn: HTMLElement }[] = [];
+    const syncPresetButtons = () => {
+      for (const { preset, btn } of presetBtns) {
+        const matches =
+          this.plugin.settings.focusMin === preset.focus &&
+          this.plugin.settings.shortRestMin === preset.short &&
+          this.plugin.settings.longRestMin === preset.long &&
+          this.plugin.settings.longBreakEvery === preset.every;
+        if (matches) {
+          btn.addClass('is-active');
+        } else {
+          btn.removeClass('is-active');
+        }
+      }
+    };
 
-    new Setting(containerEl)
-      .setName(strings.longBreakEvery)
-      .setDesc('1 – 12 циклов')
-      .addText((text) =>
-        text
-          .setPlaceholder('4')
-          .setValue(String(this.plugin.settings.longBreakEvery))
-          .onChange(async (val) => {
-            const num = Number(val);
-            if (!Number.isNaN(num) && num >= 1 && num <= 12) {
-              this.plugin.settings.longBreakEvery = num;
-              updateHint();
-              await this.plugin.saveSettings();
-              this.plugin.onSettingsChanged?.();
-            }
-          }),
-      );
+    for (const preset of POMODORO_PRESETS) {
+      const label = `${preset.focus}/${preset.short}/${preset.long} (×${preset.every})`;
+      const btn = presetListEl.createEl('button', {
+        cls: `tempo-btn tempo-set-preset-btn tempo-set-preset-${preset.id}`,
+        text: label,
+      });
+      btn.setAttribute('data-preset-id', preset.id);
+      presetBtns.push({ preset, btn });
+      btn.onclick = async () => {
+        applyPomodoroPreset(this.plugin.settings, preset);
+        inputSetters.focusMin?.(String(this.plugin.settings.focusMin));
+        inputSetters.shortRestMin?.(String(this.plugin.settings.shortRestMin));
+        inputSetters.longRestMin?.(String(this.plugin.settings.longRestMin));
+        inputSetters.longBreakEvery?.(String(this.plugin.settings.longBreakEvery));
+        updateHint();
+        syncPresetButtons();
+        await this.plugin.saveSettings();
+        this.plugin.onSettingsChanged?.();
+      };
+    }
+    syncPresetButtons();
+
+    const timingSpecs: {
+      key: TimingFieldKey;
+      name: string;
+      desc: string;
+      placeholder: string;
+      min: number;
+      max: number;
+    }[] = [
+      { key: 'focusMin', name: strings.focusMin, desc: '10 – 120 мин', placeholder: '50', min: 10, max: 120 },
+      { key: 'shortRestMin', name: strings.shortRestMin, desc: '1 – 30 мин', placeholder: '10', min: 1, max: 30 },
+      { key: 'longRestMin', name: strings.longRestMin, desc: '5 – 60 мин', placeholder: '20', min: 5, max: 60 },
+      { key: 'longBreakEvery', name: strings.longBreakEvery, desc: '1 – 12 циклов', placeholder: '4', min: 1, max: 12 },
+    ];
+
+    for (const spec of timingSpecs) {
+      new Setting(containerEl)
+        .setName(spec.name)
+        .setDesc(spec.desc)
+        .addText((text) => {
+          inputSetters[spec.key] = (v) => text.setValue(v);
+          text
+            .setPlaceholder(spec.placeholder)
+            .setValue(String(this.plugin.settings[spec.key]))
+            .onChange(async (val) => {
+              const num = Number(val);
+              if (!Number.isNaN(num) && num >= spec.min && num <= spec.max) {
+                this.plugin.settings[spec.key] = num;
+                updateHint();
+                syncPresetButtons();
+                await this.plugin.saveSettings();
+                this.plugin.onSettingsChanged?.();
+              }
+            });
+        });
+    }
 
     new Setting(containerEl).setName(strings.autoStart).addToggle((toggle) =>
       toggle.setValue(this.plugin.settings.autoStart).onChange(async (val) => {
@@ -571,16 +609,35 @@ export class TempoSettingTab extends PluginSettingTab {
   private renderAudio(containerEl: HTMLElement, strings: I18nStrings): void {
     containerEl.createEl('h3', { text: strings.secAudio });
 
-    new Setting(containerEl).setName(strings.defaultSound).addDropdown((dropdown) => {
-      for (const p of BUILTIN_SOUND_PROFILES) {
-        dropdown.addOption(p, p);
-      }
-      dropdown.setValue(this.plugin.settings.defaultAlarmSound);
-      dropdown.onChange(async (val) => {
-        this.plugin.settings.defaultAlarmSound = val;
-        await this.plugin.saveSettings();
+    new Setting(containerEl)
+      .setName(strings.defaultSound)
+      .addDropdown((dropdown) => {
+        for (const p of BUILTIN_SOUND_PROFILES) {
+          dropdown.addOption(p, p);
+        }
+        dropdown.setValue(this.plugin.settings.defaultAlarmSound);
+        dropdown.onChange(async (val) => {
+          this.plugin.settings.defaultAlarmSound = val;
+          await this.plugin.saveSettings();
+        });
+      })
+      .addButton((btn) => {
+        let isPlaying = false;
+        btn.setButtonText(strings.soundPreview).onClick(async () => {
+          if (isPlaying) {
+            this.soundPlayer.stop();
+            isPlaying = false;
+            btn.setButtonText(strings.soundPreview);
+          } else {
+            isPlaying = true;
+            btn.setButtonText(strings.soundStopPreview);
+            await this.soundPlayer.playSource(
+              { kind: 'profile', id: this.plugin.settings.defaultAlarmSound || 'beep' },
+              this.plugin.settings.alarmVolume,
+            );
+          }
+        });
       });
-    });
 
     new Setting(containerEl)
       .setName(strings.alarmVolume)
@@ -594,6 +651,8 @@ export class TempoSettingTab extends PluginSettingTab {
             await this.plugin.saveSettings();
           }),
       );
+
+    this.renderCustomSounds(containerEl, strings);
   }
 
   private renderJournal(containerEl: HTMLElement, strings: I18nStrings): void {

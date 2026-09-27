@@ -1,7 +1,8 @@
 import { App, Modal, Notice } from 'obsidian';
 import {
   BUILTIN_SOUND_PROFILES,
-  isFileRef,
+  isMelodyRef,
+  melodyRefId,
   toVaultRelativePath,
   vaultBasePathOf,
   type AlarmDraft,
@@ -22,9 +23,105 @@ export interface EditorModalOptions {
     melodies?: Record<string, Melody>;
     filePath?: string | null;
   };
+  configuredFile?: string | null;
+  vaultFiles?: string[];
   previewPlayer?: SoundPlayer;
   readFile?: (path: string) => Promise<ArrayBuffer | null>;
   onSaved?: (alarm: SetupAlarm) => Promise<void> | void;
+}
+
+/** Одна опция списка звуков: значение — то, что ложится в alarm.sound. */
+export interface SoundOption {
+  value: string;
+  label: string;
+  group: 'default' | 'profile' | 'melody' | 'file';
+}
+
+/** Собирает единый список из настроек. Чистая — тестируется без Obsidian. */
+export function buildSoundOptions(input: {
+  defaultSound: string;
+  melodies: Record<string, { name?: string }>;
+  configuredFile?: string | null;
+  vaultFiles?: string[];
+  current?: string;
+}): SoundOption[] {
+  const strings = t();
+  const options: SoundOption[] = [];
+  const seen = new Set<string>();
+
+  const defSound = (input.defaultSound || 'beep').trim() || 'beep';
+  options.push({
+    value: 'default',
+    label: `${strings.edSoundDefault} (${defSound})`,
+    group: 'default',
+  });
+  seen.add('default');
+
+  for (const profile of BUILTIN_SOUND_PROFILES) {
+    if (seen.has(profile)) continue;
+    options.push({
+      value: profile,
+      label: `🔔 ${strings.soundGroupProfiles}: ${profile}`,
+      group: 'profile',
+    });
+    seen.add(profile);
+  }
+
+  const melodies = input.melodies || {};
+  for (const [id, m] of Object.entries(melodies)) {
+    const ref = `melody:${id}`;
+    if (seen.has(ref)) continue;
+    const name = (m?.name || id).trim() || id;
+    options.push({
+      value: ref,
+      label: `♪ ${strings.soundGroupMelodies}: ${name}`,
+      group: 'melody',
+    });
+    seen.add(ref);
+  }
+
+  const current = (input.current || '').trim();
+  if (current && isMelodyRef(current) && !seen.has(current)) {
+    const rawId = melodyRefId(current) || current;
+    options.push({
+      value: current,
+      label: `♪ ${strings.soundGroupMelodies}: ${rawId}`,
+      group: 'melody',
+    });
+    seen.add(current);
+  }
+
+  const configured = (input.configuredFile || '').trim();
+  if (configured && !seen.has(configured)) {
+    options.push({
+      value: configured,
+      label: `📁 ${strings.soundGroupFiles}: ${configured}`,
+      group: 'file',
+    });
+    seen.add(configured);
+  }
+
+  for (const vf of input.vaultFiles || []) {
+    const path = (vf || '').trim();
+    if (!path || seen.has(path)) continue;
+    options.push({
+      value: path,
+      label: `📁 ${strings.soundGroupFiles}: ${path}`,
+      group: 'file',
+    });
+    seen.add(path);
+  }
+
+  if (current && !seen.has(current)) {
+    options.push({
+      value: current,
+      label: `📁 ${strings.soundGroupFiles}: ${current}`,
+      group: 'file',
+    });
+    seen.add(current);
+  }
+
+  return options;
 }
 
 export function createDefaultDraft(): AlarmDraft {
@@ -81,7 +178,6 @@ export class EditorModal extends Modal {
   private errorEl!: HTMLElement;
   private previewBtnEl?: HTMLElement;
   private soundSelectEl?: HTMLSelectElement;
-  private fileInputEl?: HTMLInputElement;
   private isPreviewing = false;
   private fieldInputs: Partial<Record<keyof AlarmDraft, HTMLElement>> = {};
 
@@ -206,12 +302,32 @@ export class EditorModal extends Modal {
     soundSelect.onchange = () => {
       this.stopPreview();
       this.draft.sound = soundSelect.value;
-      if (this.fileInputEl && !isFileRef(this.draft.sound)) {
-        this.fileInputEl.value = '';
-      }
       this.clearFieldError('sound');
     };
     this.fieldInputs.sound = soundSelect;
+
+    // "Same as in settings" button (R04)
+    const useCurrentBtn = soundRow.createEl('button', {
+      type: 'button',
+      cls: 'tempo-btn tempo-ed-sound-usecurrent',
+      text: strings.soundUseCurrent,
+    });
+    useCurrentBtn.onclick = () => {
+      const configured = this.getConfiguredFile();
+      if (!configured) {
+        this.errorEl.setText(strings.soundUseCurrentNone);
+        try {
+          new Notice(strings.soundUseCurrentNone);
+        } catch {
+          // ignore outside obsidian
+        }
+        return;
+      }
+      this.stopPreview();
+      this.draft.sound = configured;
+      this.rebuildSoundSelectOptions();
+      this.clearFieldError('sound');
+    };
 
     // Preview button
     const previewBtn = soundRow.createEl('button', {
@@ -223,69 +339,6 @@ export class EditorModal extends Modal {
     previewBtn.onclick = async () => {
       await this.togglePreview();
     };
-
-    // Vault audio file row (R06)
-    const fileContainer = soundField.createDiv({ cls: 'tempo-ed-file-container' });
-    fileContainer.createDiv({ cls: 'tempo-ed-label', text: strings.soundVaultFile });
-    const fileRow = fileContainer.createDiv({ cls: 'tempo-ed-file-row' });
-
-    const fileInput = fileRow.createEl('input', {
-      type: 'text',
-      cls: 'tempo-ed-input tempo-ed-file-input',
-      placeholder: 'assets/audio.mp3',
-      value: isFileRef(this.draft.sound) ? this.draft.sound : (this.options.customSounds?.filePath || ''),
-    }) as HTMLInputElement;
-    this.fileInputEl = fileInput;
-
-    fileInput.oninput = () => {
-      this.stopPreview();
-      const entered = fileInput.value.trim();
-      if (entered) {
-        // Accept what the user pasted (often an absolute OS path) and keep the
-        // vault-relative form, which is what the vault can resolve.
-        const normalised = toVaultRelativePath(entered, vaultBasePathOf(this.app.vault.adapter));
-        if (normalised !== entered) {
-          fileInput.value = normalised;
-        }
-        this.draft.sound = normalised;
-        this.syncSoundSelect();
-      } else {
-        this.draft.sound = soundSelect.value || 'default';
-      }
-      this.clearFieldError('sound');
-    };
-
-    // Populate vault audio file dropdown if available
-    let vaultFiles: { path: string }[] = [];
-    try {
-      if (this.app?.vault && typeof this.app.vault.getFiles === 'function') {
-        const AUDIO_EXTS = /\.(mp3|wav|ogg|m4a|3gp|flac)$/i;
-        vaultFiles = this.app.vault.getFiles().filter((f: { path: string }) => AUDIO_EXTS.test(f.path));
-      }
-    } catch {
-      // outside obsidian
-    }
-
-    if (vaultFiles.length > 0) {
-      const fileSelect = fileRow.createEl('select', { cls: 'tempo-ed-input tempo-ed-file-select' }) as HTMLSelectElement;
-      fileSelect.createEl('option', { value: '', text: '— Выбрать из хранилища —' });
-      for (const vf of vaultFiles) {
-        const opt = fileSelect.createEl('option', { value: vf.path, text: vf.path });
-        if (this.draft.sound === vf.path) {
-          opt.selected = true;
-        }
-      }
-      fileSelect.onchange = () => {
-        if (fileSelect.value) {
-          this.stopPreview();
-          fileInput.value = fileSelect.value;
-          this.draft.sound = fileSelect.value;
-          this.syncSoundSelect();
-          this.clearFieldError('sound');
-        }
-      };
-    }
-
     // Note field
     const noteField = formEl.createDiv({ cls: 'tempo-ed-field' });
     noteField.createDiv({ cls: 'tempo-ed-label', text: strings.edNote });
@@ -341,56 +394,55 @@ export class EditorModal extends Modal {
     };
   }
 
+  private getConfiguredFile(): string | null {
+    const raw = this.options.configuredFile ?? this.options.customSounds?.filePath ?? null;
+    if (!raw || !raw.trim()) return null;
+    return toVaultRelativePath(raw, vaultBasePathOf(this.app?.vault?.adapter)) || raw.trim();
+  }
+
+  private getVaultFiles(): string[] {
+    if (Array.isArray(this.options.vaultFiles)) {
+      return this.options.vaultFiles;
+    }
+    try {
+      if (this.app?.vault && typeof this.app.vault.getFiles === 'function') {
+        const AUDIO_EXTS = /\.(mp3|wav|ogg|m4a|3gp|flac)$/i;
+        return this.app.vault
+          .getFiles()
+          .filter((f: { path: string }) => AUDIO_EXTS.test(f.path))
+          .map((f: { path: string }) => f.path);
+      }
+    } catch {
+      // outside obsidian
+    }
+    return [];
+  }
+
   private rebuildSoundSelectOptions(): void {
     if (!this.soundSelectEl) return;
     const soundSelect = this.soundSelectEl;
     soundSelect.empty();
-    const strings = t();
 
-    // 1. Default sound option
-    const defOpt = soundSelect.createEl('option', {
-      value: 'default',
-      text: `${strings.edSoundDefault} (${this.options.defaultSound || 'beep'})`,
-    });
-    if (this.draft.sound === 'default') defOpt.selected = true;
-
-    // 2. Builtin profiles
-    for (const profile of BUILTIN_SOUND_PROFILES) {
-      const opt = soundSelect.createEl('option', { value: profile, text: profile });
-      if (this.draft.sound === profile) opt.selected = true;
-    }
-
-    // 3. Custom melodies
     const melodies = (this.options.melodies ?? this.options.customSounds?.melodies ?? {}) as Record<string, Melody>;
-    for (const [id, m] of Object.entries(melodies)) {
-      const ref = `melody:${id}`;
-      const opt = soundSelect.createEl('option', {
-        value: ref,
-        text: `♪ ${m.name || id}`,
-      });
-      if (this.draft.sound === ref) opt.selected = true;
-    }
+    const options = buildSoundOptions({
+      defaultSound: this.options.defaultSound || 'beep',
+      melodies,
+      configuredFile: this.getConfiguredFile(),
+      vaultFiles: this.getVaultFiles(),
+      current: this.draft.sound,
+    });
 
-    // 4. Custom file or existing custom reference
-    const currentSound = this.draft.sound;
-    const knownValues = new Set([
-      'default',
-      ...BUILTIN_SOUND_PROFILES,
-      ...Object.keys(melodies).map((k) => `melody:${k}`),
-    ]);
-    if (currentSound && !knownValues.has(currentSound)) {
-      const opt = soundSelect.createEl('option', {
-        value: currentSound,
-        text: `📁 ${currentSound}`,
+    for (const opt of options) {
+      const optionEl = soundSelect.createEl('option', {
+        value: opt.value,
+        text: opt.label,
       });
-      opt.selected = true;
+      optionEl.setAttribute('data-group', opt.group);
+      if (this.draft.sound === opt.value) {
+        optionEl.selected = true;
+      }
     }
-  }
-
-  private syncSoundSelect(): void {
-    if (!this.soundSelectEl) return;
-    this.rebuildSoundSelectOptions();
-    this.soundSelectEl.value = this.draft.sound;
+    soundSelect.value = this.draft.sound;
   }
 
   private async togglePreview(): Promise<void> {

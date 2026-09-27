@@ -1,6 +1,7 @@
 import { setIcon, type App } from 'obsidian';
 import type { PomodoroClock, PomodoroSnapshot } from './pomodoro';
 import { t } from './i18n';
+import { getRingAndHourglassState } from './progressRing';
 
 export interface WidgetCallbacks {
   onToggleAlarms: () => void;
@@ -39,6 +40,44 @@ export interface WidgetTrainingInfo {
 
 const RESIZE_HANDLES = ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw'] as const;
 type ResizeHandle = (typeof RESIZE_HANDLES)[number];
+interface DomSvgParent {
+  createSvg?: (tag: string, opts?: { cls?: string; attr?: Record<string, string> }) => SVGElement;
+  createEl?: (tag: string, opts?: { cls?: string; attr?: Record<string, string> }) => HTMLElement;
+}
+
+function appendSvgNode(
+  parent: DomSvgParent,
+  tag: string,
+  opts?: { cls?: string; attr?: Record<string, string> },
+): SVGElement {
+  // `createSvg` puts `cls` straight into classList.add, which rejects a token containing a
+  // space — and every call site here passes more than one class. So the element is created
+  // with exactly one class and the rest are added one at a time, which is also what
+  // Obsidian's own DOM helpers do.
+  const classes = (opts?.cls || '').split(/\s+/).filter(Boolean);
+  const [first, ...rest] = classes;
+  const createOpts = { ...opts, cls: first };
+
+  let el: SVGElement;
+  if (typeof parent.createSvg === 'function') {
+    el = parent.createSvg(tag, createOpts);
+  } else if (typeof parent.createEl === 'function') {
+    // SAFETY: Obsidian/DOM createEl returns Element compatible with SVGElement when tag is an SVG tag
+    el = parent.createEl(tag, createOpts) as unknown as SVGElement;
+  } else {
+    throw new Error('Container does not support creating elements');
+  }
+
+  for (const cls of rest) {
+    // Obsidian's own elements have classList; the test double exposes addClass instead, so
+    // both are accepted rather than assuming the DOM shape.
+    const withList = el as unknown as { classList?: { add(c: string): void }; addClass?: (...c: string[]) => void };
+    if (withList.classList) withList.classList.add(cls);
+    else if (typeof withList.addClass === 'function') withList.addClass(cls);
+  }
+  return el;
+}
+
 export class TempoWidget {
   private containerEl: HTMLElement;
   private timeEl!: HTMLElement;
@@ -49,6 +88,13 @@ export class TempoWidget {
   private startPauseBtn!: HTMLButtonElement;
   private scheduleBtn?: HTMLButtonElement;
   private trainingInfo: WidgetTrainingInfo | null = null;
+  private ringWrapEl!: HTMLElement;
+  private ringSvg!: SVGElement;
+  private ringFillEl!: SVGElement;
+  private hourglassEl!: HTMLElement;
+  private hourglassSandTop!: SVGElement;
+  private hourglassSandBottom!: SVGElement;
+  private hourglassTrickle!: SVGElement;
   private unsubscribeClock?: () => void;
   private isMounted = false;
   private currentSize: WidgetSize = { ...WIDGET_DEFAULT_SIZE };
@@ -87,7 +133,21 @@ export class TempoWidget {
     this.cycleEl = headerEl.createSpan({ cls: 'tempo-widget-cycle', text: '1/4' });
 
     // Time display
-    this.timeEl = bodyEl.createDiv({ cls: 'tempo-widget-time', text: '50:00' });
+    // Timer display row with Hourglass, Ring and Time digits
+    const timeRowEl = bodyEl.createDiv({ cls: 'tempo-widget-ring-row' });
+
+    // 1. Hourglass
+    this.hourglassEl = timeRowEl.createDiv({ cls: 'tempo-widget-hourglass' });
+    this.hourglassEl.setAttribute('aria-label', strings.widgetHourglassLabel);
+    this.buildHourglassSvg();
+
+    // 2. Progress Ring
+    this.ringWrapEl = timeRowEl.createDiv({ cls: 'tempo-widget-ring-wrap' });
+    this.ringWrapEl.setAttribute('aria-label', strings.widgetRingLabel);
+    this.buildRingSvg();
+
+    // 3. Time display digits
+    this.timeEl = timeRowEl.createDiv({ cls: 'tempo-widget-time', text: '50:00' });
     // Training line (R12)
     this.trainingEl = bodyEl.createDiv({ cls: 'tempo-widget-training' });
     this.trainingEl.style.display = 'none';
@@ -176,6 +236,81 @@ export class TempoWidget {
     // Update with current snapshot
     this.update(this.clock.snapshot());
   }
+
+  private buildHourglassSvg(): void {
+    const svg = appendSvgNode(this.hourglassEl as DomSvgParent, 'svg', {
+      cls: 'tempo-widget-hourglass-svg',
+      attr: { viewBox: '0 0 24 32' },
+    });
+
+    // Caps & Pillars
+    appendSvgNode(svg as DomSvgParent, 'rect', { cls: 'tempo-widget-hourglass-frame', attr: { x: '2', y: '2', width: '20', height: '2', rx: '1' } });
+    appendSvgNode(svg as DomSvgParent, 'rect', { cls: 'tempo-widget-hourglass-frame', attr: { x: '2', y: '28', width: '20', height: '2', rx: '1' } });
+    appendSvgNode(svg as DomSvgParent, 'line', { cls: 'tempo-widget-hourglass-frame', attr: { x1: '3', y1: '3', x2: '3', y2: '29' } });
+    appendSvgNode(svg as DomSvgParent, 'line', { cls: 'tempo-widget-hourglass-frame', attr: { x1: '21', y1: '3', x2: '21', y2: '29' } });
+
+    // Outer glass body
+    appendSvgNode(svg as DomSvgParent, 'path', {
+      cls: 'tempo-widget-hourglass-glass',
+      attr: { d: 'M 4 4 Q 4 13, 11 16 Q 4 19, 4 28 L 20 28 Q 20 19, 13 16 Q 20 13, 20 4 Z' },
+    });
+
+    // Top chamber sand
+    this.hourglassSandTop = appendSvgNode(svg as DomSvgParent, 'rect', {
+      cls: 'tempo-widget-hourglass-sand-top',
+      attr: { x: '5', y: '5', width: '14', height: '10', rx: '1' },
+    });
+
+    // Trickle stream (falling sand)
+    this.hourglassTrickle = appendSvgNode(svg as DomSvgParent, 'line', {
+      cls: 'tempo-widget-hourglass-trickle',
+      attr: { x1: '12', y1: '15', x2: '12', y2: '26' },
+    });
+
+    // Bottom chamber sand
+    this.hourglassSandBottom = appendSvgNode(svg as DomSvgParent, 'rect', {
+      cls: 'tempo-widget-hourglass-sand-bottom',
+      attr: { x: '5', y: '27', width: '14', height: '0', rx: '1' },
+    });
+  }
+
+  private buildRingSvg(): void {
+    const svg = appendSvgNode(this.ringWrapEl as DomSvgParent, 'svg', {
+      cls: 'tempo-widget-ring tempo-widget-ring-focus',
+      attr: { viewBox: '0 0 36 36' },
+    });
+    this.ringSvg = svg;
+
+    appendSvgNode(svg as DomSvgParent, 'circle', {
+      cls: 'tempo-widget-ring-bg',
+      attr: { cx: '18', cy: '18', r: '14', fill: 'none' },
+    });
+
+    this.ringFillEl = appendSvgNode(svg as DomSvgParent, 'circle', {
+      cls: 'tempo-widget-ring-fill',
+      attr: {
+        cx: '18',
+        cy: '18',
+        r: '14',
+        fill: 'none',
+        'stroke-dasharray': '87.96',
+        'stroke-dashoffset': '87.96',
+      },
+    });
+  }
+
+  getRingEl(): HTMLElement {
+    return this.ringWrapEl;
+  }
+
+  getHourglassEl(): HTMLElement {
+    return this.hourglassEl;
+  }
+
+  getTimeEl(): HTMLElement {
+    return this.timeEl;
+  }
+
 
   private setupResizeHandle(el: HTMLElement, handle: ResizeHandle): void {
     el.addEventListener('mousedown', (e: unknown) => {
@@ -295,6 +430,55 @@ export class TempoWidget {
     } else {
       this.setIconButton(this.startPauseBtn, 'play', strings.widgetBtnStart);
       this.containerEl.removeClass('is-running');
+    }
+
+    // Update Ring & Hourglass from snapshot
+    const visual = getRingAndHourglassState(snap, 14);
+
+    if (this.ringSvg) {
+      this.ringSvg.removeClass('tempo-widget-ring-focus', 'tempo-widget-ring-short-rest', 'tempo-widget-ring-long-rest');
+      this.ringSvg.addClass(visual.phaseClass);
+    }
+    if (this.ringFillEl) {
+      this.ringFillEl.setAttribute('stroke-dashoffset', String(visual.ringDashOffset));
+      this.ringFillEl.setAttribute('stroke-dasharray', String(visual.ringCircumference));
+    }
+    if (this.ringWrapEl) {
+      this.ringWrapEl.setAttribute('data-progress', String(visual.progressFraction));
+      this.ringWrapEl.setAttribute('data-phase', snap.phase);
+      this.ringWrapEl.setAttribute('title', strings.ringProgress(Math.round(visual.progressFraction * 100)));
+    }
+
+    if (this.hourglassEl) {
+      if (visual.isFlipped) {
+        this.hourglassEl.addClass('is-flipped');
+      } else {
+        this.hourglassEl.removeClass('is-flipped');
+      }
+      this.hourglassEl.setAttribute('data-sand-level', String(visual.sandLevel));
+      this.hourglassEl.setAttribute('data-idle', String(visual.isIdle));
+      this.hourglassEl.setAttribute('data-flipped', String(visual.isFlipped));
+      this.hourglassEl.setAttribute('data-flowing', String(visual.isFlowing));
+      this.hourglassEl.setAttribute('title', strings.hourglassPhaseDesc(phaseText));
+    }
+
+    if (this.hourglassSandTop) {
+      const topHeight = Math.max(0, Math.round(visual.sandLevel * 10 * 100) / 100);
+      const topY = Math.round((5 + (10 - topHeight)) * 100) / 100;
+      this.hourglassSandTop.setAttribute('y', String(topY));
+      this.hourglassSandTop.setAttribute('height', String(topHeight));
+    }
+
+    if (this.hourglassSandBottom) {
+      const bottomHeight = Math.max(0, Math.round((1 - visual.sandLevel) * 10 * 100) / 100);
+      const bottomY = Math.round((27 - bottomHeight) * 100) / 100;
+      this.hourglassSandBottom.setAttribute('y', String(bottomY));
+      this.hourglassSandBottom.setAttribute('height', String(bottomHeight));
+    }
+
+    if (this.hourglassTrickle) {
+      this.hourglassTrickle.style.display = visual.isFlowing ? '' : 'none';
+      this.hourglassTrickle.setAttribute('visibility', visual.isFlowing ? 'visible' : 'hidden');
     }
   }
   /** Вызывается из main.ts: данные считает summariseDay, виджет только рисует. */

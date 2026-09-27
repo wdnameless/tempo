@@ -203,6 +203,19 @@ export class MockHTMLElement {
     return this.createEl('span', opts);
   }
 
+  createSvg(tag: string, opts?: MockElementOptions): MockHTMLElement {
+    // Obsidian's `createSvg` runs `cls` through classList.add, which throws on a token
+    // containing a space. The mock used to accept it, so a widget that passed
+    // 'a b' crashed in Obsidian while every test stayed green — that is exactly how the
+    // ring and hourglass shipped broken. Reproduced here so it cannot happen again.
+    if (opts?.cls && /\s/.test(opts.cls)) {
+      throw new Error(
+        `InvalidCharacterError: Failed to execute 'add' on 'DOMTokenList': The token provided ('${opts.cls}') contains HTML space characters, which are not valid in tokens.`,
+      );
+    }
+    return this.createEl(tag, opts);
+  }
+
   createEl(tag: string, opts?: MockElementOptions): MockHTMLElement {
     const child = new MockHTMLElement(tag, opts);
     this.children.push(child);
@@ -492,6 +505,9 @@ if (!g.createSpan) {
 }
 if (!g.createEl) {
   g.createEl = (tag: string, opts?: MockElementOptions) => new MockHTMLElement(tag, opts);
+}
+if (!g.createSvg) {
+  g.createSvg = (tag: string, opts?: MockElementOptions) => new MockHTMLElement(tag, opts);
 }
 if (!g.addEventListener) {
   const windowListeners: Record<string, ((ev: unknown) => void)[]> = {};

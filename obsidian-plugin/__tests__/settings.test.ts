@@ -2,10 +2,12 @@ import { describe, expect, it, vi } from 'vitest';
 import { App } from 'obsidian';
 import type { MockHTMLElement } from './obsidianMock';
 import {
+  applyPomodoroPreset,
   describeCycle,
   DEFAULT_SETTINGS,
   normalizeSettings,
   normalizeUiPrefs,
+  POMODORO_PRESETS,
   TempoSettingTab,
   type TempoPluginAccess,
 } from '../src/settings';
@@ -123,7 +125,8 @@ describe('TempoSettingTab', () => {
     const tabsStrip = tab.containerEl.querySelector('.tempo-set-tabs');
     expect(tabsStrip).not.toBeNull();
     const tabBtns = tabsStrip?.querySelectorAll('.tempo-set-tab-btn');
-    expect(tabBtns?.length).toBe(5);
+    expect(tabBtns?.length).toBe(4);
+    expect(tabsStrip?.querySelector('.tempo-set-tab-customSounds')).toBeNull();
 
     // Default tab is timings: timings header is present
     const content = tab.containerEl.querySelector('.tempo-set-tab-content');
@@ -152,11 +155,11 @@ describe('TempoSettingTab', () => {
     expect(mock.plugin.settings.ui?.settingsTab).toBe('audio');
     expect(mock.saveSettings).toHaveBeenCalled();
 
-    // Content now shows Audio header and does not show Timings header
-    const content = tab.containerEl.querySelector('.tempo-set-tab-content');
-    const h3 = content?.querySelector('h3');
-    expect(h3?.getText()).toBe(t().secAudio);
-
+    // Content now shows Audio header AND Custom Sounds section + melody controls on the same tab
+    const content = tab.containerEl.querySelector('.tempo-set-tab-content') as unknown as MockHTMLElement | null;
+    const headings = content?.querySelectorAll('h3').map((h) => h.getText()) ?? [];
+    expect(headings).toContain(t().secAudio);
+    expect(headings).toContain(t().soundSecCustom);
     // Switching to Journal tab
     const journalBtn = tab.containerEl.querySelector('.tempo-set-tab-journal');
     expect(journalBtn).not.toBeNull();
@@ -175,14 +178,6 @@ describe('TempoSettingTab', () => {
     const statsH3 = tab.containerEl.querySelector('.tempo-set-tab-content h3');
     expect(statsH3?.getText()).toBe(t().statsTitle);
 
-    // Switching to Custom Sounds tab
-    const customBtn = tab.containerEl.querySelector('.tempo-set-tab-customSounds');
-    expect(customBtn).not.toBeNull();
-    await (customBtn as unknown as MockHTMLElement)?.onclick?.();
-
-    expect(mock.plugin.settings.ui?.settingsTab).toBe('customSounds');
-    const customH3 = tab.containerEl.querySelector('.tempo-set-tab-content h3');
-    expect(customH3?.getText()).toBe(t().soundSecCustom);
   });
 
   it('restores the remembered tab on next display()', () => {
@@ -222,6 +217,103 @@ describe('TempoSettingTab', () => {
     const importBtn = tab.containerEl.querySelector('.tempo-set-import-btn');
     (importBtn as unknown as MockHTMLElement)?.onclick?.();
     expect(mock.onImport).toHaveBeenCalledTimes(1);
+  });
+  it('renders profile picker, vault file control, and melody editor controls on the Audio tab', () => {
+    const app = new App();
+    const mock = createMockPlugin();
+    mock.plugin.settings.ui = { settingsTab: 'audio', collapsedGroups: [] };
+    mock.plugin.settings.customSounds = {
+      filePath: '0. Files/tick.mp3',
+      melodies: {
+        m1: {
+          id: 'm1',
+          name: 'Morning Tune',
+          cadence: 2.5,
+          notes: [{ freq: 440, durationSecs: 0.3 }],
+        },
+      },
+    };
+
+    const tab = new TempoSettingTab(app, mock.plugin);
+    tab.display();
+
+    const content = tab.containerEl.querySelector('.tempo-set-tab-content') as unknown as MockHTMLElement | null;
+    expect(content).not.toBeNull();
+
+    const settingNames = content?.querySelectorAll('.setting-item-name').map((el) => el.getText()) ?? [];
+    expect(settingNames).toContain(t().defaultSound);
+    expect(settingNames).toContain(t().soundVaultFile);
+    expect(settingNames).toContain(t().soundMelodyNew);
+
+    const melodyItems = content?.querySelectorAll('.tempo-sound-item') ?? [];
+    expect(melodyItems.length).toBe(1);
+    expect(melodyItems[0].querySelector('.tempo-sound-item-name')?.getText()).toBe('Morning Tune');
+  });
+
+  it('normalises a stored customSounds tab to audio and opens Audio on display()', () => {
+    const normalized = normalizeUiPrefs({ settingsTab: 'customSounds' as never });
+    expect(normalized.settingsTab).toBe('audio');
+
+    const app = new App();
+    const mock = createMockPlugin();
+    mock.plugin.settings.ui = { settingsTab: 'customSounds' as never, collapsedGroups: [] };
+
+    const tab = new TempoSettingTab(app, mock.plugin);
+    tab.display();
+
+    expect(mock.plugin.settings.ui?.settingsTab).toBe('audio');
+    const rootEl = tab.containerEl as unknown as MockHTMLElement;
+    const audioBtn = rootEl.querySelector('.tempo-set-tab-audio');
+    expect(audioBtn?.hasClass('is-active')).toBe(true);
+    const headings = rootEl.querySelectorAll('.tempo-set-tab-content h3').map((h) => h.getText());
+    expect(headings).toContain(t().secAudio);
+    expect(headings).toContain(t().soundSecCustom);
+  });
+
+  it('applies a pomodoro preset and keeps a subsequent manual edit to a single field', async () => {
+    expect(POMODORO_PRESETS.length).toBeGreaterThanOrEqual(3);
+
+    const app = new App();
+    const mock = createMockPlugin();
+    const tab = new TempoSettingTab(app, mock.plugin);
+    tab.display();
+
+    const content = tab.containerEl.querySelector('.tempo-set-tab-content') as unknown as MockHTMLElement | null;
+    const hint = content?.querySelector('.tempo-set-hint');
+    const classicBtn = content?.querySelector('.tempo-set-preset-classic25');
+    expect(classicBtn).toBeTruthy();
+
+    await classicBtn?.onclick?.();
+
+    expect(mock.plugin.settings.focusMin).toBe(25);
+    expect(mock.plugin.settings.shortRestMin).toBe(5);
+    expect(mock.plugin.settings.longRestMin).toBe(15);
+    expect(mock.plugin.settings.longBreakEvery).toBe(4);
+    expect(hint?.getText()).toContain('25');
+    expect(hint?.getText()).toContain('5');
+    expect(mock.saveSettings).toHaveBeenCalled();
+    expect(mock.onSettingsChanged).toHaveBeenCalled();
+
+    // Manually edit only focusMin afterwards — other three preset numbers must stay intact
+    const textInputs = content?.querySelectorAll('.setting-item-control input') ?? [];
+    const focusInput = textInputs[0];
+    expect(focusInput.value).toBe('25');
+    focusInput.value = '35';
+    await focusInput.onchange?.();
+
+    expect(mock.plugin.settings.focusMin).toBe(35);
+    expect(mock.plugin.settings.shortRestMin).toBe(5);
+    expect(mock.plugin.settings.longRestMin).toBe(15);
+    expect(mock.plugin.settings.longBreakEvery).toBe(4);
+    expect(hint?.getText()).toContain('35');
+
+    // Direct pure call check
+    const shortPreset = POMODORO_PRESETS.find((p) => p.focus === 15)!;
+    applyPomodoroPreset(mock.plugin.settings, shortPreset);
+    expect(mock.plugin.settings.focusMin).toBe(15);
+    expect(mock.plugin.settings.shortRestMin).toBe(3);
+    expect(mock.plugin.settings.longRestMin).toBe(10);
+    expect(mock.plugin.settings.longBreakEvery).toBe(4);
   });
 });
 

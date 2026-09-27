@@ -38,7 +38,6 @@ describe('TempoWidget training line', () => {
     expect((trainingEl as HTMLElement).style.display).toBe('none');
     expect(trainingEl?.textContent?.trim()).toBe('');
   });
-
   it('renders the training line for given info', () => {
     const { widget } = createWidget();
     const info: WidgetTrainingInfo = {
@@ -446,5 +445,232 @@ describe('TempoWidget controls reflow fix (R01, R06)', () => {
       const btnRect = (buttons[i] as HTMLElement).getBoundingClientRect();
       expect(btnRect.bottom).toBeLessThanOrEqual(frameRect.bottom);
     }
+  });
+});
+
+describe('TempoWidget progress ring and hourglass (R08–R13)', () => {
+
+  function createWidget() {
+    const app = new App();
+    const clock = new PomodoroClock({
+      focusMin: 25,
+      shortRestMin: 5,
+      longRestMin: 15,
+      longBreakEvery: 4,
+      autoStart: false,
+    });
+    const widget = new TempoWidget(app, clock, {
+      onToggleAlarms: vi.fn(),
+      onOpenStats: vi.fn(),
+      onOpenSettings: vi.fn(),
+      onToggleSchedule: vi.fn(),
+    });
+    return { widget, clock };
+  }
+
+  it('creates SVG elements with split classes, never one spaced token', () => {
+    // Obsidian's `createSvg` feeds `cls` to classList.add, which throws on any token with a
+    // space. Passing 'a b' crashed the widget's constructor and took the whole plugin with it,
+    // while every test stayed green because the mock accepted the spaced string. The mock now
+    // throws too, so this fails the moment a call site passes more than one class again.
+    const { widget } = createWidget();
+    expect(() => widget.applySize({ width: 280, height: 240 })).not.toThrow();
+
+    const ring = widget.getRingEl().querySelector('svg');
+    expect(ring).not.toBeNull();
+    expect(ring!.className).toContain('tempo-widget-ring');
+    expect(ring!.className).toContain('tempo-widget-ring-focus');
+    expect(widget.getHourglassEl().querySelector('svg')).not.toBeNull();
+  });
+
+
+  it('proves the ring and hourglass elements exist in the widget', () => {
+    const { widget } = createWidget();
+    const container = widget.getContainerEl();
+
+    const ringWrap = container.querySelector('.tempo-widget-ring-wrap');
+    expect(ringWrap).not.toBeNull();
+
+    const ringSvg = container.querySelector('.tempo-widget-ring');
+    expect(ringSvg).not.toBeNull();
+
+    const hourglass = container.querySelector('.tempo-widget-hourglass');
+    expect(hourglass).not.toBeNull();
+
+    const hourglassSvg = container.querySelector('.tempo-widget-hourglass-svg');
+    expect(hourglassSvg).not.toBeNull();
+  });
+
+  it('updates ring progress and hourglass sand level when snapshot changes', () => {
+    const { widget } = createWidget();
+    const container = widget.getContainerEl();
+    const ringWrap = container.querySelector('.tempo-widget-ring-wrap');
+    const hourglass = container.querySelector('.tempo-widget-hourglass');
+
+    // 1. Initial snapshot: 25 min remaining of 25 min (focus, idle)
+    widget.update({
+      phase: 'focus',
+      running: false,
+      remainingSeconds: 1500,
+      totalSeconds: 1500,
+      cycleIndex: 1,
+      completedToday: 0,
+      phaseEndsAt: null,
+    });
+    expect(ringWrap?.getAttribute('data-progress')).toBe('0');
+    expect(hourglass?.getAttribute('data-sand-level')).toBe('1');
+    expect(hourglass?.getAttribute('data-idle')).toBe('true');
+
+    // 2. 10 minutes remaining of 25 min (running focus phase) -> 60% progress, 40% sand
+    widget.update({
+      phase: 'focus',
+      running: true,
+      remainingSeconds: 600,
+      totalSeconds: 1500,
+      cycleIndex: 1,
+      completedToday: 0,
+      phaseEndsAt: Date.now() + 600000,
+    });
+    expect(ringWrap?.getAttribute('data-progress')).toBe('0.6');
+    expect(hourglass?.getAttribute('data-sand-level')).toBe('0.4');
+    expect(hourglass?.getAttribute('data-idle')).toBe('false');
+    expect(hourglass?.getAttribute('data-flowing')).toBe('true');
+  });
+
+  it('does not change ring or hourglass when snapshot does not change (frozen on pause)', () => {
+    const { widget } = createWidget();
+    const container = widget.getContainerEl();
+    const ringWrap = container.querySelector('.tempo-widget-ring-wrap');
+    const hourglass = container.querySelector('.tempo-widget-hourglass');
+
+    const pausedSnap = {
+      phase: 'focus' as const,
+      running: false,
+      remainingSeconds: 600,
+      totalSeconds: 1500,
+      cycleIndex: 1,
+      completedToday: 0,
+      phaseEndsAt: null,
+    };
+
+    widget.update(pausedSnap);
+    const progress1 = ringWrap?.getAttribute('data-progress');
+    const sand1 = hourglass?.getAttribute('data-sand-level');
+    const flowing1 = hourglass?.getAttribute('data-flowing');
+
+    // Re-feeding identical snapshot must produce identical values without drift
+    widget.update(pausedSnap);
+    const progress2 = ringWrap?.getAttribute('data-progress');
+    const sand2 = hourglass?.getAttribute('data-sand-level');
+    const flowing2 = hourglass?.getAttribute('data-flowing');
+
+    expect(progress1).toBe('0.6');
+    expect(progress1).toBe(progress2);
+    expect(sand1).toBe('0.4');
+    expect(sand1).toBe(sand2);
+    expect(flowing1).toBe('false');
+    expect(flowing2).toBe('false');
+  });
+
+  it('distinguishes focus, shortRest, and longRest on the ring', () => {
+    const { widget } = createWidget();
+    const container = widget.getContainerEl();
+    const ringSvg = container.querySelector('.tempo-widget-ring');
+
+    widget.update({
+      phase: 'focus',
+      running: true,
+      remainingSeconds: 600,
+      totalSeconds: 1500,
+      cycleIndex: 1,
+      completedToday: 0,
+      phaseEndsAt: null,
+    });
+    expect(ringSvg?.hasClass('tempo-widget-ring-focus')).toBe(true);
+    expect(ringSvg?.hasClass('tempo-widget-ring-short-rest')).toBe(false);
+
+    widget.update({
+      phase: 'shortRest',
+      running: true,
+      remainingSeconds: 200,
+      totalSeconds: 300,
+      cycleIndex: 1,
+      completedToday: 0,
+      phaseEndsAt: null,
+    });
+    expect(ringSvg?.hasClass('tempo-widget-ring-short-rest')).toBe(true);
+    expect(ringSvg?.hasClass('tempo-widget-ring-focus')).toBe(false);
+
+    widget.update({
+      phase: 'longRest',
+      running: true,
+      remainingSeconds: 600,
+      totalSeconds: 900,
+      cycleIndex: 4,
+      completedToday: 4,
+      phaseEndsAt: null,
+    });
+    expect(ringSvg?.hasClass('tempo-widget-ring-long-rest')).toBe(true);
+    expect(ringSvg?.hasClass('tempo-widget-ring-short-rest')).toBe(false);
+  });
+
+  it('turns the hourglass over when phase changes from focus to rest', () => {
+    const { widget } = createWidget();
+    const container = widget.getContainerEl();
+    const hourglass = container.querySelector('.tempo-widget-hourglass');
+
+    // Focus phase: not flipped
+    widget.update({
+      phase: 'focus',
+      running: true,
+      remainingSeconds: 1000,
+      totalSeconds: 1500,
+      cycleIndex: 1,
+      completedToday: 0,
+      phaseEndsAt: null,
+    });
+    expect(hourglass?.hasClass('is-flipped')).toBe(false);
+    expect(hourglass?.getAttribute('data-flipped')).toBe('false');
+
+    // Short rest phase: flipped!
+    widget.update({
+      phase: 'shortRest',
+      running: true,
+      remainingSeconds: 300,
+      totalSeconds: 300,
+      cycleIndex: 1,
+      completedToday: 0,
+      phaseEndsAt: null,
+    });
+    expect(hourglass?.hasClass('is-flipped')).toBe(true);
+    expect(hourglass?.getAttribute('data-flipped')).toBe('true');
+
+    // Return to focus: right side up
+    widget.update({
+      phase: 'focus',
+      running: true,
+      remainingSeconds: 1500,
+      totalSeconds: 1500,
+      cycleIndex: 2,
+      completedToday: 0,
+      phaseEndsAt: null,
+    });
+    expect(hourglass?.hasClass('is-flipped')).toBe(false);
+    expect(hourglass?.getAttribute('data-flipped')).toBe('false');
+  });
+
+  it('preserves geometry invariants with ring and hourglass at MIN and DEFAULT size', () => {
+    const { widget } = createWidget();
+    const container = widget.getContainerEl();
+    const body = container.querySelector('.tempo-widget-body') as HTMLElement | null;
+
+    // At WIDGET_DEFAULT_SIZE (280x240)
+    widget.applySize(WIDGET_DEFAULT_SIZE);
+    expect(body?.scrollHeight).toBeLessThanOrEqual(body?.clientHeight ?? 0);
+
+    // At WIDGET_MIN_SIZE (180x235)
+    widget.applySize(WIDGET_MIN_SIZE);
+    expect(body?.scrollTop).toBe(0);
+    expect(body?.scrollHeight).toBeLessThanOrEqual(body?.clientHeight ?? 0);
   });
 });

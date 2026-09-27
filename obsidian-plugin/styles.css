@@ -714,25 +714,10 @@
   color: var(--text-on-accent);
 }
 
-.tempo-ed-file-container {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  margin-top: 4px;
-}
-
-.tempo-ed-file-row {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-}
-
-.tempo-ed-file-input {
-  flex: 1;
-}
-
-.tempo-ed-file-select {
-  flex: 1;
+.tempo-ed-sound-usecurrent {
+  white-space: nowrap;
+  font-size: var(--font-ui-smaller, 12px);
+  padding: 6px 10px;
 }
 
 .tempo-widget-stats-btn {
@@ -778,6 +763,10 @@
 .tempo-alarm-snoozed {
   color: var(--text-accent);
   font-weight: 500;
+}
+
+.tempo-alarm-sound {
+  color: var(--text-muted);
 }
 
 /* Settings Tabs & Actions (.tempo-set-*) */
@@ -828,6 +817,43 @@
   margin-top: 6px;
   font-size: var(--font-ui-smaller, 12px);
   color: var(--text-muted);
+}
+
+.tempo-set-presets {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 10px 0 14px 0;
+  padding: 8px 10px;
+  background: var(--background-secondary);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-s, 6px);
+}
+
+.tempo-set-presets-label {
+  font-size: var(--font-ui-smaller, 12px);
+  color: var(--text-muted);
+  font-weight: 500;
+  margin-right: 4px;
+}
+
+.tempo-set-preset-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.tempo-set-preset-btn {
+  font-size: var(--font-ui-smaller, 12px);
+  padding: 4px 10px;
+  cursor: pointer;
+}
+
+.tempo-set-preset-btn.is-active {
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+  border-color: var(--interactive-accent);
 }
 
 /* Widget Training Line (.tempo-widget-training*) */
@@ -1096,4 +1122,94 @@
 .tempo-alarm-done-btn.is-done {
   background: var(--interactive-accent);
   color: var(--text-on-accent);
+}
+
+/* Widget Progress Ring & Hourglass (Builder B) */
+.tempo-widget-ring-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  user-select: none;
+}
+
+.tempo-widget-ring-wrap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 32px;
+  height: 32px;
+}
+
+.tempo-widget-ring {
+  width: 32px;
+  height: 32px;
+  transform: rotate(-90deg);
+  overflow: visible;
+}
+
+.tempo-widget-ring-bg {
+  stroke: var(--background-modifier-border);
+  stroke-width: 3;
+}
+
+.tempo-widget-ring-fill {
+  stroke-width: 3;
+  stroke-linecap: round;
+  transition: stroke-dashoffset 0.3s ease, stroke 0.3s ease;
+}
+
+.tempo-widget-ring-focus .tempo-widget-ring-fill {
+  stroke: var(--interactive-accent);
+}
+
+.tempo-widget-ring-short-rest .tempo-widget-ring-fill {
+  stroke: var(--text-success, #2ea043);
+}
+
+.tempo-widget-ring-long-rest .tempo-widget-ring-fill {
+  stroke: var(--text-accent, #58a6ff);
+}
+
+.tempo-widget-hourglass {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 24px;
+  height: 32px;
+  transition: transform 0.5s ease-in-out;
+}
+
+.tempo-widget-hourglass.is-flipped {
+  transform: rotate(180deg);
+}
+
+.tempo-widget-hourglass-svg {
+  width: 24px;
+  height: 32px;
+  overflow: visible;
+}
+
+.tempo-widget-hourglass-frame {
+  fill: var(--text-muted);
+  stroke: var(--text-muted);
+}
+
+.tempo-widget-hourglass-glass {
+  fill: var(--background-secondary);
+  stroke: var(--text-muted);
+}
+
+.tempo-widget-hourglass-sand-top,
+.tempo-widget-hourglass-sand-bottom {
+  fill: var(--interactive-accent);
+  transition: height 0.3s ease, y 0.3s ease;
+}
+
+.tempo-widget-hourglass-trickle {
+  stroke: var(--interactive-accent);
+  stroke-width: 1.5;
+  stroke-linecap: round;
 }

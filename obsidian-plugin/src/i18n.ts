@@ -114,6 +114,14 @@ const STRINGS = {
     statsByAlarmTitle: 'По тренировкам (7 дней)',
     statsByAlarmEmpty: 'Нет завершённых тренировок за 7 дней',
 
+    // Ring & Hourglass (Builder B)
+    widgetRingLabel: 'Кольцо прогресса',
+    widgetHourglassLabel: 'Песочные часы',
+    widgetRingPhaseFocus: 'Фокус',
+    widgetRingPhaseShortRest: 'Короткий отдых',
+    widgetRingPhaseLongRest: 'Длинный отдых',
+    ringProgress: (percent: number) => `Прогресс: ${percent}%`,
+    hourglassPhaseDesc: (phase: string) => `Песочные часы: ${phase}`,
     // Notices & Dialogs
     confirmImportTitle: 'Заменить будильники?',
     confirmImportMsg: (count: number) =>
@@ -226,6 +234,15 @@ const STRINGS = {
     widgetSizeMin: 'Минимальный размер',
     widgetSizeMax: 'Максимальный размер',
     widgetScheduleOff: 'Расписание выключено',
+    soundGroupDefault: 'По умолчанию',
+    soundGroupProfiles: 'Профиль',
+    soundGroupMelodies: 'Мелодия',
+    soundGroupFiles: 'Файл',
+    soundUseCurrent: 'Как в настройках',
+    soundUseCurrentNone: 'В настройках не выбран аудиофайл',
+    soundCurrentNone: 'В настройках не выбран аудиофайл',
+    pomoPresets: 'Наборы Помодоро',
+    pomoPresetApplied: (name: string) => `Применён набор: ${name}`,
   },
   en: {
     pluginName: 'Tempo Companion',
@@ -358,6 +375,14 @@ const STRINGS = {
     // Stats By Alarm (Builder B)
     statsByAlarmTitle: 'By training (7 days)',
     statsByAlarmEmpty: 'No completed trainings in the last 7 days',
+    // Ring & Hourglass (Builder B)
+    widgetRingLabel: 'Progress ring',
+    widgetHourglassLabel: 'Hourglass',
+    widgetRingPhaseFocus: 'Focus',
+    widgetRingPhaseShortRest: 'Short rest',
+    widgetRingPhaseLongRest: 'Long rest',
+    ringProgress: (percent: number) => `Progress: ${percent}%`,
+    hourglassPhaseDesc: (phase: string) => `Hourglass: ${phase}`,
     soundMelodyNew: 'Create Melody',
     soundMelodyName: 'Melody name',
     soundAddNote: 'Add Note',
@@ -454,6 +479,15 @@ const STRINGS = {
     widgetSizeMin: 'Minimum size',
     widgetSizeMax: 'Maximum size',
     widgetScheduleOff: 'Schedule is off',
+    soundGroupDefault: 'Default',
+    soundGroupProfiles: 'Profile',
+    soundGroupMelodies: 'Melody',
+    soundGroupFiles: 'File',
+    soundUseCurrent: 'Same as in settings',
+    soundUseCurrentNone: 'No audio file configured in settings',
+    soundCurrentNone: 'No audio file configured in settings',
+    pomoPresets: 'Pomodoro presets',
+    pomoPresetApplied: (name: string) => `Preset applied: ${name}`,
   },
 } as const;
 

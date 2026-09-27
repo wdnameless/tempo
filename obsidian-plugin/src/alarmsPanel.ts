@@ -2,6 +2,7 @@ import { App, Modal } from 'obsidian';
 import type { SetupAlarm } from './model';
 import { describeRepeat, nextRing } from './scheduler';
 import { t } from './i18n';
+import { describeSound, type Melody } from './sounds';
 import {
   type AlarmToday,
   dayPartOf,
@@ -33,6 +34,29 @@ export interface AlarmsPanelOptions {
   /** Состояние свёрнутых групп: сохраняется в settings.ui.collapsedGroups. */
   getCollapsedGroups?: () => string[];
   onToggleGroup?: (group: DayPart) => Promise<void> | void;
+  /** Мелодии для подписи звука будильника в строке. */
+  melodies?: Record<string, { name?: string }>;
+  getMelodies?: () => Record<string, { name?: string }>;
+}
+
+/** Подпись звука для строки: имя профиля, имя мелодии или имя файла. */
+export function describeAlarmSound(
+  sound: string,
+  melodies: Record<string, { name?: string }> = {},
+): string {
+  const strings = t();
+  const resolved = describeSound(sound, {
+    melodies: melodies as Record<string, Melody>,
+    defaultSound: 'beep',
+  });
+  if (resolved.kind === 'melody') {
+    const name = melodies?.[resolved.ref]?.name?.trim() || resolved.ref;
+    return `♪ ${strings.soundGroupMelodies}: ${name}`;
+  }
+  if (resolved.kind === 'file') {
+    return `📁 ${strings.soundGroupFiles}: ${resolved.ref}`;
+  }
+  return `🔔 ${strings.soundGroupProfiles}: ${resolved.ref}`;
 }
 
 function sortByAtTodayOrTime(a: AlarmToday, b: AlarmToday): number {
@@ -353,6 +377,13 @@ export class AlarmsPanelModal extends Modal {
     } else {
       subtextEl.createSpan({ cls: 'tempo-alarm-countdown', text: ` • ${countdownText}` });
     }
+
+    const melodies = this.options.getMelodies?.() ?? this.options.melodies ?? {};
+    const soundDesc = describeAlarmSound(alarm.sound, melodies);
+    subtextEl.createSpan({
+      cls: 'tempo-alarm-sound',
+      text: ` • ${soundDesc}`,
+    });
 
     // Exercise note text: at least two lines by default, expandable in place
     if (alarm.note && alarm.note.trim().length > 0) {

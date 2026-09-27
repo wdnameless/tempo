@@ -355,6 +355,16 @@ export default class TempoCompanionPlugin extends Plugin implements TempoPluginA
     this.saveData(this.settings);
   }
 
+  /** Every audio file in the vault, for the editor's sound list. */
+  private audioFilesInVault(): string[] {
+    const AUDIO = /\.(mp3|wav|ogg|m4a|3gp|flac)$/i;
+    return this.app.vault
+      .getFiles()
+      .map((f) => f.path)
+      .filter((p) => AUDIO.test(p))
+      .sort();
+  }
+
   /** Reads a vault audio file, or null when it is missing — the caller falls back. */
   private async readVaultFile(path: string): Promise<ArrayBuffer | null> {
     // A path copied from the OS is absolute while Obsidian resolves against the vault
@@ -428,12 +438,15 @@ export default class TempoCompanionPlugin extends Plugin implements TempoPluginA
 
   /** Opens this plugin's settings directly, without the plugin list. */
   private openPluginSettings(): void {
-    // `app.setting` is real at runtime but absent from the public typings, so it is
-    // narrowed here rather than casting the whole app object.
-    const setting = (this.app as unknown as {
-      setting?: { open(): void; openTabById(id: string): void };
-    }).setting;
-    if (!setting) return;
+    // `app.setting` exists at runtime but is absent from the public typings. Narrowed by
+    // shape (`in` + `typeof`) instead of asserting a type: if Obsidian ever renames it, the
+    // guard fails and nothing happens, rather than a cast making the call anyway.
+    const app = this.app as unknown;
+    if (!app || typeof app !== 'object' || !('setting' in app)) return;
+    const setting = app.setting;
+    if (typeof setting !== 'object' || setting === null) return;
+    if (!('open' in setting) || typeof setting.open !== 'function') return;
+    if (!('openTabById' in setting) || typeof setting.openTabById !== 'function') return;
     setting.open();
     setting.openTabById(this.manifest.id);
   }
@@ -480,6 +493,8 @@ export default class TempoCompanionPlugin extends Plugin implements TempoPluginA
       melodies: this.settings.customSounds.melodies,
       defaultSound: this.settings.defaultAlarmSound,
       volume: this.settings.alarmVolume,
+      configuredFile: this.settings.customSounds.filePath ?? null,
+      vaultFiles: this.audioFilesInVault(),
       // The editor previews through the plugin's single player, so a preview and a
       // ring can never hold two AudioContexts at once.
       previewPlayer: this.soundPlayer,
@@ -497,6 +512,7 @@ export default class TempoCompanionPlugin extends Plugin implements TempoPluginA
     const modal = new AlarmsPanelModal(this.app, this.settings.alarms, {
       scheduleEnabled: this.settings.scheduleEnabled !== false,
       onToggleSchedule: () => this.toggleSchedule(),
+      getMelodies: () => this.settings.customSounds.melodies,
       onToggleAlarm: async (id, enabled) => {
         const found = this.settings.alarms.find((a) => a.id === id);
         if (found) {
