@@ -1,5 +1,6 @@
 import { setIcon, type App } from 'obsidian';
 import type { PomodoroClock, PomodoroSnapshot } from './pomodoro';
+import type { PomodoroPreset } from './settings';
 import { t } from './i18n';
 import { getRingAndHourglassState } from './progressRing';
 
@@ -12,6 +13,10 @@ export interface WidgetCallbacks {
   onToggleSchedule?: () => Promise<void> | void;
   /** Текущее состояние расписания, чтобы кнопка показывала верное направление. */
   getScheduleEnabled?: () => boolean;
+  /** Применить помодоро-пресет. Реализация пишет те же поля, что ручная правка. */
+  onApplyPreset?: (preset: PomodoroPreset) => Promise<void> | void;
+  /** Пресеты для отрисовки кнопок; отсутствие — кнопок нет. */
+  getPresets?: () => PomodoroPreset[];
 }
 
 export interface WidgetSize {
@@ -19,9 +24,9 @@ export interface WidgetSize {
   height: number;
 }
 
-export const WIDGET_MIN_SIZE: WidgetSize = { width: 180, height: 235 };
+export const WIDGET_MIN_SIZE: WidgetSize = { width: 180, height: 260 };
 export const WIDGET_MAX_SIZE: WidgetSize = { width: 640, height: 480 };
-export const WIDGET_DEFAULT_SIZE: WidgetSize = { width: 280, height: 240 };
+export const WIDGET_DEFAULT_SIZE: WidgetSize = { width: 280, height: 260 };
 
 export function clampWidgetSize(size?: Partial<WidgetSize> | null): WidgetSize {
   const rawWidth = typeof size?.width === 'number' && !isNaN(size.width) ? size.width : WIDGET_DEFAULT_SIZE.width;
@@ -70,7 +75,7 @@ function appendSvgNode(
 
   for (const cls of rest) {
     // Obsidian's own elements have classList; the test double exposes addClass instead, so
-    // both are accepted rather than assuming the DOM shape.
+    // SAFETY: Obsidian elements have classList; mock elements have addClass.
     const withList = el as unknown as { classList?: { add(c: string): void }; addClass?: (...c: string[]) => void };
     if (withList.classList) withList.classList.add(cls);
     else if (typeof withList.addClass === 'function') withList.addClass(cls);
@@ -148,6 +153,25 @@ export class TempoWidget {
 
     // 3. Time display digits
     this.timeEl = timeRowEl.createDiv({ cls: 'tempo-widget-time', text: '50:00' });
+
+    // Presets row (R04–R07)
+    const presets = this.callbacks.getPresets?.();
+    if (presets && presets.length > 0) {
+      const presetsEl = bodyEl.createDiv({ cls: 'tempo-widget-presets' });
+      presetsEl.setAttribute('aria-label', strings.widgetPresetsLabel);
+      for (const preset of presets) {
+        const label = `${preset.focus}/${preset.short}`;
+        const btn = presetsEl.createEl('button', {
+          cls: 'tempo-btn tempo-widget-preset-btn',
+          text: label,
+        });
+        btn.setAttribute('aria-label', strings.widgetPresetsAria(preset.focus, preset.short));
+        btn.setAttribute('title', label);
+        btn.onclick = () => {
+          void this.callbacks.onApplyPreset?.(preset);
+        };
+      }
+    }
     // Training line (R12)
     this.trainingEl = bodyEl.createDiv({ cls: 'tempo-widget-training' });
     this.trainingEl.style.display = 'none';

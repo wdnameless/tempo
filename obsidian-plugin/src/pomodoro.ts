@@ -58,6 +58,8 @@ export class PomodoroClock {
   private completedToday: number = 0;
   private todayDate: string;
   private phaseEndsAt: number | null = null;
+  /** Total the running phase started with, so a mid-phase config change cannot rewrite it. */
+  private phaseTotalForRunningPhase: number | null = null;
 
   private onPhaseCompleteListeners: PhaseCompleteListener[] = [];
   private onPhaseMissedListeners: PhaseMissedListener[] = [];
@@ -82,7 +84,18 @@ export class PomodoroClock {
 
     if (!this.running && this.remainingSeconds === prevPhaseTotal) {
       this.remainingSeconds = newPhaseTotal;
+    } else if (this.running) {
+      // A preset applied mid-phase must not make the current phase longer than it started:
+      // the deadline is fixed, so `remaining` stays and only the *fraction already elapsed*
+      // changes. The displayed totals would otherwise claim a phase the user is not in, and
+      // the progress ring would jump (measured: total 1500 -> 3000 mid-run, ring 0% -> 50%).
+      this.phaseTotalForRunningPhase = Math.max(this.remainingSeconds, prevPhaseTotal);
     }
+
+    // Subscribers (the widget's digits, ring and hourglass) render from a snapshot; without
+    // this they kept showing the previous durations until the next tick or a restart, which
+    // is exactly what happened when a preset was applied from the widget while idle.
+    this.notifyTick();
   }
 
   getConfig(): PomodoroConfig {
@@ -139,6 +152,7 @@ export class PomodoroClock {
 
     this.running = true;
     this.phaseEndsAt = nowMs + this.remainingSeconds * 1000;
+    this.phaseTotalForRunningPhase = this.remainingSeconds;
     this.notifyTick();
   }
 
@@ -152,6 +166,7 @@ export class PomodoroClock {
 
     this.running = false;
     this.phaseEndsAt = null;
+    this.phaseTotalForRunningPhase = null;
     this.notifyTick();
   }
 
@@ -225,9 +240,11 @@ export class PomodoroClock {
     if (this.config.autoStart) {
       this.running = true;
       this.phaseEndsAt = nowMs + nextDuration * 1000;
+      this.phaseTotalForRunningPhase = nextDuration;
     } else {
       this.running = false;
       this.phaseEndsAt = null;
+      this.phaseTotalForRunningPhase = null;
     }
 
     this.notifyTick();
@@ -238,7 +255,11 @@ export class PomodoroClock {
       phase: this.phase,
       running: this.running,
       remainingSeconds: this.remainingSeconds,
-      totalSeconds: this.phaseTotalSeconds(this.phase),
+      // While a phase is running its total is fixed at the moment it started; a config change
+      // mid-phase applies to the NEXT phase, not retroactively to this one.
+      totalSeconds: this.running
+        ? Math.max(this.remainingSeconds, this.phaseTotalForRunningPhase ?? this.phaseTotalSeconds(this.phase))
+        : this.phaseTotalSeconds(this.phase),
       cycleIndex: this.cycleIndex,
       completedToday: this.completedToday,
       phaseEndsAt: this.phaseEndsAt,

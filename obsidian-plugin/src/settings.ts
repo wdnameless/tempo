@@ -1,7 +1,17 @@
 import type { App, Plugin } from 'obsidian';
 import { Modal, Notice, PluginSettingTab, Setting, TFile } from 'obsidian';
 import type { SetupAlarm } from './model';
-import { BUILTIN_SOUND_PROFILES, toVaultRelativePath, vaultBasePathOf } from './model';
+import {
+  BUILTIN_SOUND_PROFILES,
+  type BuiltinSoundProfile,
+  isBuiltinSound,
+  isFileRef,
+  isMelodyRef,
+  melodyRefId,
+  toVaultRelativePath,
+  vaultBasePathOf,
+} from './model';
+import { buildSoundOptions } from './editor';
 import type { PomodoroSavedState } from './pomodoro';
 import { t, resolveLanguage, type I18nStrings } from './i18n';
 import type { Melody, MelodyNote } from './sounds';
@@ -174,6 +184,8 @@ export interface TempoPluginAccess {
   onOpenStats?(): void;
   onExport?(): Promise<void> | void;
   onImport?(): Promise<void> | void;
+  /** Audio files in the vault, so the sound lists can offer them. */
+  audioFilesInVault?(): string[];
 }
 
 export function describeCycle(
@@ -187,6 +199,71 @@ export function describeCycle(
     return `focus ${focus} → rest ${short}, long ${long} after every ${every}`;
   }
   return `фокус ${focus} → отдых ${short}, длинный ${long} после ${every}-го`;
+}
+
+/** Подпись выбранного звука по умолчанию + причина, если он неиграбелен. */
+export function describeDefaultSound(
+  sound: string,
+  melodies: Record<string, { name?: string; id?: string }>,
+  vaultFiles?: string[] | { vaultFiles?: string[] },
+): { label: string; kind: 'default' | 'profile' | 'melody' | 'file'; warning?: string } {
+  const strings = t();
+  const raw = (sound || '').trim();
+
+  if (!raw || raw === 'default') {
+    return {
+      label: strings.soundGroupDefault,
+      kind: 'default',
+    };
+  }
+
+  if (isBuiltinSound(raw) || BUILTIN_SOUND_PROFILES.includes(raw.toLowerCase() as BuiltinSoundProfile)) {
+    return {
+      label: raw,
+      kind: 'profile',
+    };
+  }
+
+  if (isMelodyRef(raw) || (melodies && raw in melodies)) {
+    const id = melodyRefId(raw) ?? raw;
+    const melody = melodies ? melodies[id] : undefined;
+    if (melody) {
+      return {
+        label: melody.name?.trim() || id,
+        kind: 'melody',
+      };
+    }
+    return {
+      label: id,
+      kind: 'melody',
+      warning: strings.defaultSoundMelodyMissing(id),
+    };
+  }
+
+  if (isFileRef(raw)) {
+    const list = Array.isArray(vaultFiles)
+      ? vaultFiles
+      : vaultFiles && Array.isArray(vaultFiles.vaultFiles)
+        ? vaultFiles.vaultFiles
+        : [];
+
+    const norm = toVaultRelativePath(raw);
+    const exists = list.some((f) => {
+      const normF = toVaultRelativePath(f);
+      return f === raw || normF === norm || f.toLowerCase() === raw.toLowerCase();
+    });
+
+    return {
+      label: raw,
+      kind: 'file',
+      warning: exists ? undefined : strings.defaultSoundMissing(raw),
+    };
+  }
+
+  return {
+    label: raw,
+    kind: 'profile',
+  };
 }
 
 export class MelodyEditorModal extends Modal {
@@ -605,19 +682,78 @@ export class TempoSettingTab extends PluginSettingTab {
       }),
     );
   }
+  private getVaultFiles(): string[] {
+    // Declared on the access interface above, so this needs no cast: the plugin provides it
+    // and a settings tab built against a stub simply gets the vault fallback below.
+    if (typeof this.plugin.audioFilesInVault === 'function') {
+      return this.plugin.audioFilesInVault();
+    }
+    const vault = this.app?.vault;
+    if (vault && typeof vault.getFiles === 'function') {
+      return vault.getFiles().map((f) => f.path).filter((p) => /\.(mp3|wav|ogg|m4a|3gp|flac)$/i.test(p));
+    }
+    return [];
+  }
+
+  private createVaultFileReader(): (path: string) => Promise<ArrayBuffer | null> {
+    return async (path: string) => {
+      try {
+        if (!this.app?.vault) return null;
+        const norm = toVaultRelativePath(path, vaultBasePathOf(this.app.vault?.adapter));
+        const file = norm ? this.app.vault.getAbstractFileByPath(norm) : null;
+        if (!(file instanceof TFile)) return null;
+        return await this.app.vault.readBinary(file);
+      } catch {
+        return null;
+      }
+    };
+  }
 
   private renderAudio(containerEl: HTMLElement, strings: I18nStrings): void {
     containerEl.createEl('h3', { text: strings.secAudio });
 
-    new Setting(containerEl)
-      .setName(strings.defaultSound)
+    const melodies = (this.plugin.settings.customSounds?.melodies ?? {}) as Record<string, Melody>;
+    const configuredFile = this.plugin.settings.customSounds?.filePath ?? null;
+    const vaultFiles = this.getVaultFiles();
+    const current = this.plugin.settings.defaultAlarmSound;
+
+    const soundOptions = buildSoundOptions({
+      defaultSound: this.plugin.settings.defaultAlarmSound || 'beep',
+      melodies,
+      configuredFile,
+      vaultFiles,
+      current,
+    });
+
+    const defaultSoundSetting = new Setting(containerEl).setName(strings.defaultSound);
+
+    const warningEl = defaultSoundSetting.descEl.createDiv({
+      cls: 'tempo-set-defaultsound-warning',
+    });
+
+    const updateWarning = (val: string) => {
+      const desc = describeDefaultSound(val, melodies, vaultFiles);
+      if (desc.warning) {
+        warningEl.setText(`⚠ ${desc.warning}`);
+        warningEl.style.display = 'block';
+      } else {
+        warningEl.setText('');
+        warningEl.style.display = 'none';
+      }
+    };
+
+    updateWarning(this.plugin.settings.defaultAlarmSound);
+
+    defaultSoundSetting
       .addDropdown((dropdown) => {
-        for (const p of BUILTIN_SOUND_PROFILES) {
-          dropdown.addOption(p, p);
+        for (const opt of soundOptions) {
+          dropdown.addOption(opt.value, opt.label);
         }
         dropdown.setValue(this.plugin.settings.defaultAlarmSound);
         dropdown.onChange(async (val) => {
+          this.soundPlayer.stop();
           this.plugin.settings.defaultAlarmSound = val;
+          updateWarning(val);
           await this.plugin.saveSettings();
         });
       })
@@ -631,10 +767,26 @@ export class TempoSettingTab extends PluginSettingTab {
           } else {
             isPlaying = true;
             btn.setButtonText(strings.soundStopPreview);
-            await this.soundPlayer.playSource(
-              { kind: 'profile', id: this.plugin.settings.defaultAlarmSound || 'beep' },
-              this.plugin.settings.alarmVolume,
-            );
+            try {
+              const res = await this.soundPlayer.playAlarm(
+                this.plugin.settings.defaultAlarmSound,
+                {
+                  volume: this.plugin.settings.alarmVolume,
+                  defaultSound: 'beep',
+                  melodies,
+                  readFile: this.createVaultFileReader(),
+                },
+              );
+              if (res.fallback && res.reason) {
+                try {
+                  new Notice(res.reason);
+                } catch {
+                  // outside obsidian
+                }
+              }
+            } catch {
+              // ignore preview playback errors
+            }
           }
         });
       });

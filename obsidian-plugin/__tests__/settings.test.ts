@@ -4,6 +4,7 @@ import type { MockHTMLElement } from './obsidianMock';
 import {
   applyPomodoroPreset,
   describeCycle,
+  describeDefaultSound,
   DEFAULT_SETTINGS,
   normalizeSettings,
   normalizeUiPrefs,
@@ -11,6 +12,7 @@ import {
   TempoSettingTab,
   type TempoPluginAccess,
 } from '../src/settings';
+import { buildSoundOptions } from '../src/editor';
 import { t } from '../src/i18n';
 
 describe('describeCycle', () => {
@@ -41,6 +43,59 @@ describe('describeCycle', () => {
     expect(first).toContain('25');
     expect(second).toContain('45');
     expect(second).toContain('2');
+  });
+});
+
+describe('describeDefaultSound', () => {
+  const melodies: Record<string, { id?: string; name?: string }> = {
+    morning: { id: 'morning', name: 'Morning Chime' },
+    synth: { id: 'synth', name: 'synth' },
+  };
+  const vaultFiles = ['audio/alarm.mp3', 'tracks/wake.wav'];
+
+  it('resolves built-in profiles without warning', () => {
+    const res = describeDefaultSound('chime', melodies, vaultFiles);
+    expect(res).toEqual({ label: 'chime', kind: 'profile', warning: undefined });
+  });
+
+  it('keeps pre-change beep value unaffected without warning', () => {
+    const res = describeDefaultSound('beep', melodies, vaultFiles);
+    expect(res).toEqual({ label: 'beep', kind: 'profile', warning: undefined });
+  });
+
+  it('resolves default keyword to default kind', () => {
+    const res = describeDefaultSound('default', melodies, vaultFiles);
+    expect(res.kind).toBe('default');
+    expect(res.warning).toBeUndefined();
+  });
+
+  it('resolves configured melody and uses melody name when available', () => {
+    const res1 = describeDefaultSound('melody:morning', melodies, vaultFiles);
+    expect(res1).toEqual({ label: 'Morning Chime', kind: 'melody', warning: undefined });
+
+    const res2 = describeDefaultSound('melody:synth', melodies, vaultFiles);
+    expect(res2).toEqual({ label: 'synth', kind: 'melody', warning: undefined });
+  });
+
+  it('returns a warning for a melody id that no longer exists', () => {
+    const res = describeDefaultSound('melody:deleted', melodies, vaultFiles);
+    expect(res.kind).toBe('melody');
+    expect(res.label).toBe('deleted');
+    expect(res.warning).toBeDefined();
+    expect(res.warning).toContain('deleted');
+  });
+
+  it('resolves a vault audio file when it exists in vault', () => {
+    const res = describeDefaultSound('audio/alarm.mp3', melodies, vaultFiles);
+    expect(res).toEqual({ label: 'audio/alarm.mp3', kind: 'file', warning: undefined });
+  });
+
+  it('returns a warning for a missing audio file not in vault', () => {
+    const res = describeDefaultSound('audio/missing.mp3', melodies, vaultFiles);
+    expect(res.kind).toBe('file');
+    expect(res.label).toBe('audio/missing.mp3');
+    expect(res.warning).toBeDefined();
+    expect(res.warning).toContain('audio/missing.mp3');
   });
 });
 
@@ -314,6 +369,113 @@ describe('TempoSettingTab', () => {
     expect(mock.plugin.settings.shortRestMin).toBe(3);
     expect(mock.plugin.settings.longRestMin).toBe(10);
     expect(mock.plugin.settings.longBreakEvery).toBe(4);
+  });
+
+  it('default sound options equal editor sound options for the same settings', () => {
+    const app = new App();
+    const mock = createMockPlugin();
+    mock.plugin.settings.ui = { settingsTab: 'audio', collapsedGroups: [] };
+    mock.plugin.settings.defaultAlarmSound = 'beep';
+    mock.plugin.settings.customSounds = {
+      filePath: '0. Files/custom-alarm.mp3',
+      melodies: {
+        wake: { id: 'wake', name: 'Wake Up Tune', cadence: 2, notes: [] },
+      },
+    };
+    const vaultFiles = ['audio/other.mp3'];
+    // SAFETY: test assigns audioFilesInVault mock to plugin instance
+    (mock.plugin as unknown as { audioFilesInVault?: () => string[] }).audioFilesInVault = () => vaultFiles;
+
+    const tab = new TempoSettingTab(app, mock.plugin);
+    tab.display();
+
+    const content = tab.containerEl.querySelector('.tempo-set-tab-content') as unknown as MockHTMLElement;
+    const defaultSoundSetting = content.querySelectorAll('.setting-item').find((item) =>
+      item.querySelector('.setting-item-name')?.getText() === t().defaultSound,
+    );
+    expect(defaultSoundSetting).toBeDefined();
+
+    const selectEl = defaultSoundSetting?.querySelector('select') as unknown as MockHTMLElement;
+    expect(selectEl).toBeDefined();
+
+    const renderedValues = selectEl.querySelectorAll('option').map((o) => o.value);
+
+    const expectedOptions = buildSoundOptions({
+      defaultSound: 'beep',
+      melodies: mock.plugin.settings.customSounds.melodies,
+      configuredFile: '0. Files/custom-alarm.mp3',
+      vaultFiles,
+      current: 'beep',
+    });
+    const expectedValues = expectedOptions.map((o) => o.value);
+
+    expect(renderedValues).toEqual(expectedValues);
+    // Crucial requirement assertion: default list contains the configured file's path
+    expect(renderedValues).toContain('0. Files/custom-alarm.mp3');
+  });
+
+  it('picking a file writes it to defaultAlarmSound and picking a melody writes melody:<id>', async () => {
+    const app = new App();
+    const mock = createMockPlugin();
+    mock.plugin.settings.ui = { settingsTab: 'audio', collapsedGroups: [] };
+    mock.plugin.settings.defaultAlarmSound = 'beep';
+    mock.plugin.settings.customSounds = {
+      filePath: '0. Files/custom.mp3',
+      melodies: {
+        chime: { id: 'chime', name: 'Soft Chime', cadence: 2, notes: [] },
+      },
+    };
+    // SAFETY: test assigns audioFilesInVault mock to plugin instance
+    (mock.plugin as unknown as { audioFilesInVault?: () => string[] }).audioFilesInVault = () => ['0. Files/custom.mp3'];
+    const tab = new TempoSettingTab(app, mock.plugin);
+    tab.display();
+
+    const content = tab.containerEl.querySelector('.tempo-set-tab-content') as unknown as MockHTMLElement;
+    const defaultSoundSetting = content.querySelectorAll('.setting-item').find((item) =>
+      item.querySelector('.setting-item-name')?.getText() === t().defaultSound,
+    );
+    const selectEl = defaultSoundSetting?.querySelector('select') as unknown as MockHTMLElement;
+
+    // Pick custom file
+    selectEl.value = '0. Files/custom.mp3';
+    selectEl.onchange?.();
+    expect(mock.plugin.settings.defaultAlarmSound).toBe('0. Files/custom.mp3');
+    expect(mock.saveSettings).toHaveBeenCalled();
+
+    // Pick melody
+    selectEl.value = 'melody:chime';
+    selectEl.onchange?.();
+    expect(mock.plugin.settings.defaultAlarmSound).toBe('melody:chime');
+  });
+
+  it('shows warning next to control when default sound cannot be played and clears when fixed', async () => {
+    const app = new App();
+    const mock = createMockPlugin();
+    mock.plugin.settings.ui = { settingsTab: 'audio', collapsedGroups: [] };
+    mock.plugin.settings.defaultAlarmSound = 'missing/track.mp3';
+    mock.plugin.settings.customSounds = {
+      filePath: null,
+      melodies: {},
+    };
+    // SAFETY: test assigns audioFilesInVault mock to plugin instance
+    (mock.plugin as unknown as { audioFilesInVault?: () => string[] }).audioFilesInVault = () => ['audio/valid.mp3'];
+
+    const tab = new TempoSettingTab(app, mock.plugin);
+    tab.display();
+
+    const content = tab.containerEl.querySelector('.tempo-set-tab-content') as unknown as MockHTMLElement;
+    const warningEl = content.querySelector('.tempo-set-defaultsound-warning') as unknown as MockHTMLElement;
+    expect(warningEl).not.toBeNull();
+    expect(warningEl.getText()).toContain('missing/track.mp3');
+    expect(warningEl.style.display).not.toBe('none');
+
+    // Switch to a valid sound
+    const selectEl = content.querySelector('select') as unknown as MockHTMLElement;
+    selectEl.value = 'beep';
+    selectEl.onchange?.();
+
+    expect(warningEl.getText()).toBe('');
+    expect(warningEl.style.display).toBe('none');
   });
 });
 

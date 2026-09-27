@@ -80,6 +80,9 @@ const STRINGS = {
     autoStart: 'Автостарт отдыха',
     secAudio: 'Звук и громкость',
     defaultSound: 'Звуковой профиль по умолчанию',
+    defaultSoundCustom: 'Свой звук',
+    defaultSoundMissing: (path: string) => `Файл не найден в хранилище: ${path}`,
+    defaultSoundMelodyMissing: (id: string) => `Мелодия «${id}» не найдена`,
     alarmVolume: 'Громкость будильника',
     secJournal: 'Журнал активности',
     journalFolder: 'Папка журнала в хранилище',
@@ -122,6 +125,11 @@ const STRINGS = {
     widgetRingPhaseLongRest: 'Длинный отдых',
     ringProgress: (percent: number) => `Прогресс: ${percent}%`,
     hourglassPhaseDesc: (phase: string) => `Песочные часы: ${phase}`,
+    // Widget Presets (Builder B)
+    widgetPresetsLabel: 'Пресеты помодоро',
+    widgetPresetApplied: (name: string) => `Применён пресет: ${name}`,
+    widgetPresetsApplied: (name: string) => `Применён пресет: ${name}`,
+    widgetPresetsAria: (focus: number, short: number) => `Фокус ${focus} мин, отдых ${short} мин`,
     // Notices & Dialogs
     confirmImportTitle: 'Заменить будильники?',
     confirmImportMsg: (count: number) =>
@@ -325,6 +333,9 @@ const STRINGS = {
     autoStart: 'Auto-start breaks',
     secAudio: 'Audio & Volume',
     defaultSound: 'Default sound profile',
+    defaultSoundCustom: 'Custom sound',
+    defaultSoundMissing: (path: string) => `File not found in vault: ${path}`,
+    defaultSoundMelodyMissing: (id: string) => `Melody "${id}" not found`,
     alarmVolume: 'Alarm volume',
     secJournal: 'Activity Journal',
     journalFolder: 'Journal folder in vault',
@@ -383,6 +394,11 @@ const STRINGS = {
     widgetRingPhaseLongRest: 'Long rest',
     ringProgress: (percent: number) => `Progress: ${percent}%`,
     hourglassPhaseDesc: (phase: string) => `Hourglass: ${phase}`,
+    // Widget Presets (Builder B)
+    widgetPresetsLabel: 'Pomodoro presets',
+    widgetPresetApplied: (name: string) => `Preset applied: ${name}`,
+    widgetPresetsApplied: (name: string) => `Preset applied: ${name}`,
+    widgetPresetsAria: (focus: number, short: number) => `Focus ${focus} min, rest ${short} min`,
     soundMelodyNew: 'Create Melody',
     soundMelodyName: 'Melody name',
     soundAddNote: 'Add Note',

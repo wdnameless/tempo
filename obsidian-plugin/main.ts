@@ -11,6 +11,9 @@ import { JournalManager, type VaultAdapter } from './src/journal';
 import {
   DEFAULT_SETTINGS,
   normalizeSettings,
+  POMODORO_PRESETS,
+  applyPomodoroPreset,
+  type PomodoroPreset,
   type TempoCompanionSettings,
   type TempoPluginAccess,
   TempoSettingTab,
@@ -186,6 +189,8 @@ export default class TempoCompanionPlugin extends Plugin implements TempoPluginA
       onOpenSettings: () => this.openPluginSettings(),
       onToggleSchedule: () => this.toggleSchedule(),
       getScheduleEnabled: () => this.settings.scheduleEnabled !== false,
+      getPresets: () => POMODORO_PRESETS,
+      onApplyPreset: (preset) => this.applyPresetFromWidget(preset),
     });
     // The size is written when the drag ends, never during it.
     this.widget.onResizeEnd = (size) => {
@@ -355,8 +360,8 @@ export default class TempoCompanionPlugin extends Plugin implements TempoPluginA
     this.saveData(this.settings);
   }
 
-  /** Every audio file in the vault, for the editor's sound list. */
-  private audioFilesInVault(): string[] {
+  /** Every audio file in the vault, for the sound lists (editor and settings). */
+  audioFilesInVault(): string[] {
     const AUDIO = /\.(mp3|wav|ogg|m4a|3gp|flac)$/i;
     return this.app.vault
       .getFiles()
@@ -434,6 +439,18 @@ export default class TempoCompanionPlugin extends Plugin implements TempoPluginA
       done: progress.done,
       total: progress.total,
     });
+  }
+
+  /**
+   * Applies a pomodoro preset from the widget. It writes the same fields and calls the same
+   * update a manual edit does, so a preset cannot become a separate mode.
+   */
+  private async applyPresetFromWidget(preset: PomodoroPreset): Promise<void> {
+    applyPomodoroPreset(this.settings, preset);
+    await this.saveSettings();
+    this.onSettingsChanged();
+    this.refreshTrainingInfo();
+    new Notice(t().widgetPresetApplied(preset.id));
   }
 
   /** Opens this plugin's settings directly, without the plugin list. */

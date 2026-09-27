@@ -228,3 +228,54 @@ describe('pomodoro clock', () => {
     }
   });
 });
+
+describe('config change while the clock is idle or running (the stale widget)', () => {
+  const config = { focusMin: 25, shortRestMin: 5, longRestMin: 15, longBreakEvery: 4, autoStart: false };
+
+  it('notifies subscribers when the config changes while idle, so the shown time updates', () => {
+    // Regression: `updateConfig` wrote the new durations but told nobody, so the widget kept
+    // showing the old time until the next tick or a restart — a preset applied from the widget
+    // appeared to do nothing.
+    const clock = new PomodoroClock({ ...config });
+    const snaps: number[] = [];
+    clock.onTick((s) => snaps.push(s.remainingSeconds));
+    snaps.length = 0;
+
+    clock.updateConfig({ ...config, focusMin: 50 });
+
+    expect(snaps.length).toBe(1);
+    expect(snaps[0]).toBe(50 * 60);
+    expect(clock.snapshot().remainingSeconds).toBe(50 * 60);
+  });
+
+  it('does not stretch a phase that is already running', () => {
+    // A preset applied mid-phase must apply to the NEXT phase: the running phase's deadline is
+    // already fixed, so its total cannot be rewritten without the ring jumping.
+    const clock = new PomodoroClock({ ...config });
+    clock.start();
+    clock.tick(Date.now() + 60_000); // one minute in
+    const midPhase = clock.snapshot();
+    expect(midPhase.totalSeconds).toBe(25 * 60);
+    expect(midPhase.remainingSeconds).toBe(24 * 60);
+
+    clock.updateConfig({ ...config, focusMin: 50 });
+
+    const after = clock.snapshot();
+    expect(after.running).toBe(true);
+    expect(after.totalSeconds).toBe(25 * 60); // unchanged for this phase
+    expect(after.remainingSeconds).toBe(24 * 60); // still counting down
+  });
+
+  it('uses the new duration for the next phase', () => {
+    const clock = new PomodoroClock({ ...config });
+    clock.start();
+    clock.updateConfig({ ...config, focusMin: 50 });
+    clock.skip(); // finish this focus
+
+    // The next focus (after the short rest) carries the new length; the rest itself is unchanged.
+    expect(clock.snapshot().phase).toBe('shortRest');
+    clock.skip();
+    expect(clock.snapshot().phase).toBe('focus');
+    expect(clock.snapshot().totalSeconds).toBe(50 * 60);
+  });
+});
