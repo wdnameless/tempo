@@ -35,6 +35,8 @@ export type SettingsTabId = 'timings' | 'audio' | 'journal' | 'stats' | 'customS
 export interface UiPrefs {
   settingsTab?: SettingsTabId;
   collapsedGroups?: string[];
+  /** Size chosen by dragging the widget; absent means the default size. */
+  widgetSize?: { width: number; height: number };
 }
 
 export interface TempoCompanionSettings {
@@ -60,6 +62,7 @@ export interface TempoCompanionSettings {
   stats: StatsData;
   customSounds: CustomSounds;
   ui?: UiPrefs;
+  scheduleEnabled?: boolean;
 }
 
 export const DEFAULT_SETTINGS: TempoCompanionSettings = {
@@ -89,7 +92,34 @@ export const DEFAULT_SETTINGS: TempoCompanionSettings = {
     settingsTab: 'timings',
     collapsedGroups: [],
   },
+  scheduleEnabled: true,
 };
+
+/**
+ * Repairs the persisted UI preferences.
+ *
+ * Every field is carried through explicitly and unknown ones are preserved by spreading
+ * the input first: an earlier version rebuilt this object from a fixed pair of fields, so
+ * any other preference (the widget size) vanished on the next load and the user's chosen
+ * size was lost at every restart.
+ */
+export function normalizeUiPrefs(raw?: Partial<UiPrefs> | null): UiPrefs {
+  const result: UiPrefs = {
+    settingsTab: raw?.settingsTab || 'timings',
+    collapsedGroups: Array.isArray(raw?.collapsedGroups) ? [...raw.collapsedGroups] : [],
+  };
+  // Only a size with both numbers is accepted: spreading the input through would let a
+  // half-written `{ width }` reach the widget and produce a broken one.
+  const size = raw?.widgetSize;
+  if (
+    size &&
+    typeof size.width === 'number' &&
+    typeof size.height === 'number'
+  ) {
+    result.widgetSize = { width: size.width, height: size.height };
+  }
+  return result;
+}
 
 export function normalizeSettings(
   loaded?: Partial<TempoCompanionSettings> | null,
@@ -97,16 +127,8 @@ export function normalizeSettings(
   const merged = Object.assign({}, DEFAULT_SETTINGS, loaded);
   merged.stats = normalizeStats(merged.stats);
   merged.customSounds = normalizeCustomSounds(merged.customSounds);
-  if (!merged.ui || typeof merged.ui !== 'object') {
-    merged.ui = { settingsTab: 'timings', collapsedGroups: [] };
-  } else {
-    merged.ui = {
-      settingsTab: merged.ui.settingsTab || 'timings',
-      collapsedGroups: Array.isArray(merged.ui.collapsedGroups)
-        ? [...merged.ui.collapsedGroups]
-        : [],
-    };
-  }
+  merged.ui = normalizeUiPrefs(merged.ui);
+  merged.scheduleEnabled = typeof loaded?.scheduleEnabled === 'boolean' ? loaded.scheduleEnabled : true;
   return merged;
 }
 

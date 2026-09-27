@@ -14,6 +14,7 @@ export class RingEngine {
   private timer: ReturnType<typeof setInterval> | null = null;
   private snoozedUntil: Map<string, number> = new Map();
   private lastRungMinute: Map<string, string> = new Map();
+  private scheduleEnabled: boolean = true;
 
   private lastTickTime: number | null = null;
   private onRingListeners: RingListener[] = [];
@@ -78,8 +79,21 @@ export class RingEngine {
   snoozeTarget(id: string): number | null {
     return this.snoozedUntil.get(id) ?? null;
   }
+  /** Пока false — ни один звонок не выдаётся: ни обычный, ни отложенный, ни восстановленный. */
+  setScheduleEnabled(enabled: boolean): void {
+    this.scheduleEnabled = enabled;
+  }
+
+  isScheduleEnabled(): boolean {
+    return this.scheduleEnabled;
+  }
+
 
   due(now: Date = new Date()): SetupAlarm[] {
+    if (!this.scheduleEnabled) {
+      return [];
+    }
+
     const alarms = this.getAlarms();
     const nowTime = now.getTime();
     const currentMinuteEpoch = Math.floor(nowTime / 60000);
@@ -125,11 +139,15 @@ export class RingEngine {
     const nowMs = now.getTime();
     if (this.lastTickTime !== null) {
       const gapMs = nowMs - this.lastTickTime;
-      if (gapMs > 90 * 1000) {
+      if (gapMs > 90 * 1000 && this.scheduleEnabled) {
         this.checkMissedAlarms(this.lastTickTime, now);
       }
     }
     this.lastTickTime = nowMs;
+    if (!this.scheduleEnabled) {
+      return;
+    }
+
 
     const dueAlarms = this.due(now);
     const minuteKey = `${now.getFullYear()}-${now.getMonth() + 1}-${now.getDate()} ${now.getHours()}:${now.getMinutes()}`;
@@ -150,6 +168,10 @@ export class RingEngine {
   }
 
   private checkMissedAlarms(lastClosedAt: number, now: Date): void {
+    if (!this.scheduleEnabled) {
+      return;
+    }
+
     const from = new Date(lastClosedAt);
     const missedList: MissedAlarmInfo[] = [];
 

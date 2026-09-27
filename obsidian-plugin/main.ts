@@ -73,6 +73,8 @@ export default class TempoCompanionPlugin extends Plugin implements TempoPluginA
   ringEngine!: RingEngine;
   journalManager!: JournalManager;
   widget!: TempoWidget;
+  /** The alarms panel while it is open, so the schedule switch can refresh it. */
+  private openPanel: AlarmsPanelModal | null = null;
 
   async onload(): Promise<void> {
     await this.loadSettings();
@@ -181,7 +183,15 @@ export default class TempoCompanionPlugin extends Plugin implements TempoPluginA
     this.widget = new TempoWidget(this.app, this.clock, {
       onToggleAlarms: () => this.openAlarmsPanel(),
       onOpenStats: () => this.openStatistics(),
+      onOpenSettings: () => this.openPluginSettings(),
+      onToggleSchedule: () => this.toggleSchedule(),
+      getScheduleEnabled: () => this.settings.scheduleEnabled !== false,
     });
+    // The size is written when the drag ends, never during it.
+    this.widget.onResizeEnd = (size) => {
+      this.settings.ui = { ...this.settings.ui, widgetSize: size };
+      void this.saveSettings();
+    };
 
     // The training line is derived from the same progress function the panel uses.
     // This interval must be registered AFTER the widget exists: refreshTrainingInfo()
@@ -193,8 +203,14 @@ export default class TempoCompanionPlugin extends Plugin implements TempoPluginA
       }, 30_000),
     );
 
+    // The engine refuses to ring while the schedule is off; the setting is the only
+    // source of that fact, so it is pushed once here and on every toggle.
+    this.ringEngine.setScheduleEnabled(this.settings.scheduleEnabled !== false);
+
     this.app.workspace.onLayoutReady(() => {
       this.widget.mount();
+      this.widget.applySize(this.settings.ui?.widgetSize);
+      this.widget.setScheduleEnabled(this.settings.scheduleEnabled !== false);
       // Fill the training line on the first paint rather than waiting for the interval.
       this.refreshTrainingInfo();
     });
@@ -410,6 +426,34 @@ export default class TempoCompanionPlugin extends Plugin implements TempoPluginA
     });
   }
 
+  /** Opens this plugin's settings directly, without the plugin list. */
+  private openPluginSettings(): void {
+    // `app.setting` is real at runtime but absent from the public typings, so it is
+    // narrowed here rather than casting the whole app object.
+    const setting = (this.app as unknown as {
+      setting?: { open(): void; openTabById(id: string): void };
+    }).setting;
+    if (!setting) return;
+    setting.open();
+    setting.openTabById(this.manifest.id);
+  }
+
+  /** One switch for every alarm: nothing rings while it is off, and no alarm is edited. */
+  private async toggleSchedule(): Promise<void> {
+    const next = !(this.settings.scheduleEnabled !== false);
+    this.settings.scheduleEnabled = next;
+    this.ringEngine.setScheduleEnabled(next);
+    await this.saveSettings();
+
+    this.widget.setScheduleEnabled(next);
+    this.widget.refreshScheduleButton();
+    this.refreshTrainingInfo();
+
+    const panel = this.openPanel;
+    panel?.setScheduleEnabled(next);
+    new Notice(next ? t().scheduleOn : t().scheduleOff);
+  }
+
   onCreateAlarm(): void {
     this.openAlarmEditor();
   }
@@ -451,6 +495,8 @@ export default class TempoCompanionPlugin extends Plugin implements TempoPluginA
 
   openAlarmsPanel(): void {
     const modal = new AlarmsPanelModal(this.app, this.settings.alarms, {
+      scheduleEnabled: this.settings.scheduleEnabled !== false,
+      onToggleSchedule: () => this.toggleSchedule(),
       onToggleAlarm: async (id, enabled) => {
         const found = this.settings.alarms.find((a) => a.id === id);
         if (found) {
@@ -490,6 +536,8 @@ export default class TempoCompanionPlugin extends Plugin implements TempoPluginA
       onUnmarkDone: (alarm, at) => this.unmarkDoneFromList(alarm, at),
       onStatsClick: () => this.openStatistics(),
     });
+    // Held so toggling the schedule from the widget updates the open panel too.
+    this.openPanel = modal;
     modal.open();
   }
 

@@ -1,7 +1,17 @@
 import { describe, expect, it, vi } from 'vitest';
 import { App } from 'obsidian';
 import { PomodoroClock } from '../src/pomodoro';
-import { TempoWidget, type WidgetTrainingInfo } from '../src/widget';
+import {
+  TempoWidget,
+  clampWidgetSize,
+  WIDGET_MIN_SIZE,
+  WIDGET_MAX_SIZE,
+  WIDGET_DEFAULT_SIZE,
+  type WidgetTrainingInfo,
+} from '../src/widget';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import type { MockHTMLElement } from './obsidianMock';
 import { StatsView } from '../src/statsView';
 import { EMPTY_STATS, type StatsData } from '../src/stats';
 import { t } from '../src/i18n';
@@ -160,5 +170,281 @@ describe('StatsView 7-day per-alarm breakdown', () => {
     expect(count2?.getText()).toBe('1');
     const activeDots2 = secondRow.querySelectorAll('.is-done');
     expect(activeDots2.length).toBe(1);
+  });
+});
+
+describe('clampWidgetSize and sizing logic', () => {
+  it('clamps below minimum width and height', () => {
+    const size = clampWidgetSize({ width: 50, height: 50 });
+    expect(size).toEqual(WIDGET_MIN_SIZE);
+    expect(size.width).toBe(180);
+    expect(size.height).toBe(235);
+  });
+
+  it('clamps above maximum width and height', () => {
+    const size = clampWidgetSize({ width: 1000, height: 900 });
+    expect(size).toEqual(WIDGET_MAX_SIZE);
+    expect(size.width).toBe(640);
+    expect(size.height).toBe(480);
+  });
+
+  it('passes a valid size through untouched', () => {
+    const size = clampWidgetSize({ width: 300, height: 250 });
+    expect(size).toEqual({ width: 300, height: 250 });
+  });
+
+  it('handles empty or missing size using default values', () => {
+    expect(clampWidgetSize(null)).toEqual(WIDGET_DEFAULT_SIZE);
+    expect(clampWidgetSize(undefined)).toEqual(WIDGET_DEFAULT_SIZE);
+    expect(clampWidgetSize({})).toEqual(WIDGET_DEFAULT_SIZE);
+  });
+
+  it('clamps 0 or negative numbers without producing a broken widget', () => {
+    const size = clampWidgetSize({ width: 0, height: -100 });
+    expect(size.width).toBe(WIDGET_MIN_SIZE.width);
+    expect(size.height).toBe(WIDGET_MIN_SIZE.height);
+  });
+
+  it('applySize writes the clamped size onto the container styles', () => {
+    const app = new App();
+    const clock = new PomodoroClock({ focusMin: 25, shortRestMin: 5, longRestMin: 15, longBreakEvery: 4, autoStart: false });
+    const widget = new TempoWidget(app, clock, { onToggleAlarms: vi.fn() });
+
+    widget.applySize({ width: 350, height: 250 });
+    const container = widget.getContainerEl();
+    expect(container.style.width).toBe('350px');
+    expect(container.style.height).toBe('250px');
+    expect(widget.getSize()).toEqual({ width: 350, height: 250 });
+
+    widget.applySize({ width: -50, height: 0 });
+    expect(container.style.width).toBe('180px');
+    expect(container.style.height).toBe('235px');
+    expect(widget.getSize()).toEqual(WIDGET_MIN_SIZE);
+  });
+});
+
+describe('TempoWidget resizing handles and onResizeEnd', () => {
+  function makeMouseEvent(type: string, opts: { button?: number; clientX?: number; clientY?: number } = {}): Event {
+    // SAFETY: Node vitest mock environment simulates mouse events without jsdom/browser constructors
+    return {
+      type,
+      button: opts.button ?? 0,
+      clientX: opts.clientX ?? 0,
+      clientY: opts.clientY ?? 0,
+      preventDefault: () => {},
+      stopPropagation: () => {},
+    } as unknown as Event;
+  }
+
+  function createWidgetWithCallbacks() {
+    const app = new App();
+    const clock = new PomodoroClock({ focusMin: 25, shortRestMin: 5, longRestMin: 15, longBreakEvery: 4, autoStart: false });
+    const onResizeEnd = vi.fn();
+    const widget = new TempoWidget(app, clock, { onToggleAlarms: vi.fn() });
+    widget.onResizeEnd = onResizeEnd;
+    return { widget, onResizeEnd };
+  }
+
+  it('renders all eight resize handles with accessible labels', () => {
+    const { widget } = createWidgetWithCallbacks();
+    const container = widget.getContainerEl();
+    const expectedHandles = ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw'];
+
+    for (const h of expectedHandles) {
+      const handleEl = container.querySelector(`.tempo-widget-resize-${h}`);
+      expect(handleEl).not.toBeNull();
+      expect(handleEl?.getAttribute('aria-label')).toBeTruthy();
+      expect(handleEl?.getAttribute('title')).toBeTruthy();
+    }
+  });
+
+  it('fires onResizeEnd on mouseup only, never on mousemove', () => {
+    const { widget, onResizeEnd } = createWidgetWithCallbacks();
+    widget.applySize({ width: 240, height: 240 });
+    const container = widget.getContainerEl();
+    const seHandle = container.querySelector('.tempo-widget-resize-se');
+    expect(seHandle).not.toBeNull();
+
+    // 1. Mousedown on SE handle
+    seHandle?.dispatchEvent(makeMouseEvent('mousedown', { button: 0, clientX: 100, clientY: 100 }));
+    expect(onResizeEnd).not.toHaveBeenCalled();
+
+    // 2. Mousemove adjusts size without calling onResizeEnd
+    window.dispatchEvent(makeMouseEvent('mousemove', { clientX: 150, clientY: 140 }));
+    expect(onResizeEnd).not.toHaveBeenCalled();
+    expect(widget.getSize()).toEqual({ width: 290, height: 280 });
+
+    // 3. Mouseup completes drag and fires onResizeEnd once with final size
+    window.dispatchEvent(makeMouseEvent('mouseup'));
+    expect(onResizeEnd).toHaveBeenCalledTimes(1);
+    expect(onResizeEnd).toHaveBeenCalledWith({ width: 290, height: 280 });
+  });
+
+  it('stops at bounds when dragging beyond minimum or maximum', () => {
+    const { widget, onResizeEnd } = createWidgetWithCallbacks();
+    widget.applySize({ width: 200, height: 240 });
+    const container = widget.getContainerEl();
+    const nwHandle = container.querySelector('.tempo-widget-resize-nw');
+
+    // Dragging NW handle far to the right and down shrinks widget beyond minimum
+    nwHandle?.dispatchEvent(makeMouseEvent('mousedown', { button: 0, clientX: 100, clientY: 100 }));
+    window.dispatchEvent(makeMouseEvent('mousemove', { clientX: 500, clientY: 500 }));
+    window.dispatchEvent(makeMouseEvent('mouseup'));
+
+    expect(onResizeEnd).toHaveBeenCalledWith(WIDGET_MIN_SIZE);
+    expect(widget.getSize()).toEqual(WIDGET_MIN_SIZE);
+  });
+});
+
+describe('TempoWidget controls icon buttons, settings, and schedule toggle', () => {
+  it('every icon button has a non-empty aria-label and title', () => {
+    const app = new App();
+    const clock = new PomodoroClock({ focusMin: 25, shortRestMin: 5, longRestMin: 15, longBreakEvery: 4, autoStart: false });
+    const widget = new TempoWidget(app, clock, {
+      onToggleAlarms: vi.fn(),
+      onOpenStats: vi.fn(),
+      onOpenSettings: vi.fn(),
+      onToggleSchedule: vi.fn(),
+    });
+
+    const container = widget.getContainerEl();
+    const buttons = container.querySelectorAll('.tempo-widget-icon-btn');
+    // start/pause, skip, reset, alarms, stats, settings, schedule = 7 buttons
+    expect(buttons.length).toBe(7);
+
+    for (let i = 0; i < buttons.length; i++) {
+      const btn = buttons[i];
+      const ariaLabel = btn.getAttribute('aria-label');
+      const title = btn.getAttribute('title');
+      expect(ariaLabel).toBeTruthy();
+      expect(title).toBeTruthy();
+      expect(ariaLabel?.trim().length).toBeGreaterThan(0);
+      expect(title?.trim().length).toBeGreaterThan(0);
+    }
+  });
+
+  it('opens plugin settings when settings button is pressed', () => {
+    const app = new App();
+    const clock = new PomodoroClock({ focusMin: 25, shortRestMin: 5, longRestMin: 15, longBreakEvery: 4, autoStart: false });
+    const onOpenSettings = vi.fn();
+    const widget = new TempoWidget(app, clock, {
+      onToggleAlarms: vi.fn(),
+      onOpenSettings,
+    });
+
+    const container = widget.getContainerEl();
+    const settingsBtn = container.querySelector('.tempo-widget-settings-btn') as MockHTMLElement | null;
+    expect(settingsBtn).not.toBeNull();
+    settingsBtn?.onclick?.();
+    expect(onOpenSettings).toHaveBeenCalledTimes(1);
+  });
+
+  it('toggles schedule when schedule button is pressed', async () => {
+    const app = new App();
+    const clock = new PomodoroClock({ focusMin: 25, shortRestMin: 5, longRestMin: 15, longBreakEvery: 4, autoStart: false });
+    const onToggleSchedule = vi.fn();
+    const widget = new TempoWidget(app, clock, {
+      onToggleAlarms: vi.fn(),
+      onToggleSchedule,
+    });
+
+    const container = widget.getContainerEl();
+    const scheduleBtn = container.querySelector('.tempo-widget-schedule-btn') as MockHTMLElement | null;
+    expect(scheduleBtn).not.toBeNull();
+    await scheduleBtn?.onclick?.();
+    expect(onToggleSchedule).toHaveBeenCalledTimes(1);
+  });
+
+  it('with schedule off the training line reads schedule off and with it on returns to training text', () => {
+    const app = new App();
+    const clock = new PomodoroClock({ focusMin: 25, shortRestMin: 5, longRestMin: 15, longBreakEvery: 4, autoStart: false });
+    const widget = new TempoWidget(app, clock, { onToggleAlarms: vi.fn() });
+    const strings = t();
+
+    // Set training info initially
+    widget.setTrainingInfo({
+      next: { time: '16:00', label: 'Растяжка' },
+      done: 3,
+      total: 6,
+    });
+
+    const container = widget.getContainerEl();
+    const trainingEl = container.querySelector('.tempo-widget-training');
+    expect(trainingEl?.getText()).toContain('16:00');
+    expect(trainingEl?.getText()).toContain('Растяжка');
+
+    // Turn schedule OFF
+    widget.setScheduleEnabled(false);
+    expect(trainingEl?.getText()).toContain(strings.scheduleOff);
+
+    // Schedule button tooltip indicates turning schedule back ON
+    const scheduleBtn = container.querySelector('.tempo-widget-schedule-btn');
+    expect(scheduleBtn?.getAttribute('aria-label')).toBe(strings.widgetBtnScheduleOn);
+
+    // Turn schedule back ON
+    widget.setScheduleEnabled(true);
+    expect(trainingEl?.getText()).toContain('16:00');
+    expect(trainingEl?.getText()).toContain('Растяжка');
+    expect(scheduleBtn?.getAttribute('aria-label')).toBe(strings.widgetBtnScheduleOff);
+  });
+});
+
+describe('TempoWidget controls reflow fix (R01, R06)', () => {
+  it('asserts the controls row has flex-wrap: wrap and buttons have min-width: 0', () => {
+    const css = fs.readFileSync(path.resolve(__dirname, '../styles.css'), 'utf-8');
+
+    // Controls row MUST wrap
+    const controlsMatch = css.match(/\.tempo-widget-controls\s*\{([^}]+)\}/);
+    expect(controlsMatch).not.toBeNull();
+    expect(controlsMatch![1]).toMatch(/flex-wrap:\s*wrap/);
+
+    // Buttons inside controls MUST allow shrinking (min-width: 0)
+    const btnMatch = css.match(/\.tempo-widget-controls\s+\.tempo-btn\s*\{([^}]+)\}/);
+    expect(btnMatch).not.toBeNull();
+    expect(btnMatch![1]).toMatch(/min-width:\s*0/);
+
+    // Hard max-width: 240px ceiling MUST be removed from .tempo-widget so resizing works
+    const widgetMatch = css.match(/\.tempo-widget\s*\{([^}]+)\}/);
+    expect(widgetMatch).not.toBeNull();
+    expect(widgetMatch![1]).not.toMatch(/max-width:\s*240px/);
+  });
+
+  it('at WIDGET_DEFAULT_SIZE the body does not scroll (scrollHeight <= clientHeight) and every button is within frame', () => {
+    const app = new App();
+    const clock = new PomodoroClock({ focusMin: 25, shortRestMin: 5, longRestMin: 15, longBreakEvery: 4, autoStart: false });
+    const widget = new TempoWidget(app, clock, { onToggleAlarms: vi.fn(), onOpenStats: vi.fn(), onOpenSettings: vi.fn(), onToggleSchedule: vi.fn() });
+    widget.applySize(WIDGET_DEFAULT_SIZE);
+
+    const container = widget.getContainerEl();
+    const body = container.querySelector('.tempo-widget-body') as HTMLElement | null;
+    expect(body).not.toBeNull();
+    expect(body?.scrollHeight).toBeLessThanOrEqual(body?.clientHeight ?? 0);
+
+    const frameRect = container.getBoundingClientRect();
+    const buttons = container.querySelectorAll('.tempo-widget-icon-btn');
+    for (let i = 0; i < buttons.length; i++) {
+      const btnRect = (buttons[i] as HTMLElement).getBoundingClientRect();
+      expect(btnRect.bottom).toBeLessThanOrEqual(frameRect.bottom);
+    }
+  });
+
+  it('at WIDGET_MIN_SIZE every button is within frame without scrolling the body (body.scrollTop === 0)', () => {
+    const app = new App();
+    const clock = new PomodoroClock({ focusMin: 25, shortRestMin: 5, longRestMin: 15, longBreakEvery: 4, autoStart: false });
+    const widget = new TempoWidget(app, clock, { onToggleAlarms: vi.fn(), onOpenStats: vi.fn(), onOpenSettings: vi.fn(), onToggleSchedule: vi.fn() });
+    widget.applySize(WIDGET_MIN_SIZE);
+
+    const container = widget.getContainerEl();
+    const body = container.querySelector('.tempo-widget-body') as HTMLElement | null;
+    expect(body).not.toBeNull();
+    expect(body?.scrollTop).toBe(0);
+    expect(body?.scrollHeight).toBeLessThanOrEqual(body?.clientHeight ?? 0);
+
+    const frameRect = container.getBoundingClientRect();
+    const buttons = container.querySelectorAll('.tempo-widget-icon-btn');
+    for (let i = 0; i < buttons.length; i++) {
+      const btnRect = (buttons[i] as HTMLElement).getBoundingClientRect();
+      expect(btnRect.bottom).toBeLessThanOrEqual(frameRect.bottom);
+    }
   });
 });

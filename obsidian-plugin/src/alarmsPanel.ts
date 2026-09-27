@@ -20,6 +20,9 @@ export interface AlarmsPanelOptions {
   onStatsClick?: () => void;
   getSnoozedUntil?: (id: string) => number | null | undefined;
   getAlarms?: () => SetupAlarm[];
+  /** Переключатель всего расписания в шапке панели. */
+  scheduleEnabled?: boolean;
+  onToggleSchedule?: () => Promise<void> | void;
 
   /** Отметить «сделано» из строки. Пишет статистику и журнал теми же функциями, что экран звонка. */
   onMarkDone?: (alarm: SetupAlarm, at: Date) => Promise<void> | void;
@@ -48,6 +51,7 @@ export class AlarmsPanelModal extends Modal {
   private openSnoozeAlarmId: string | null = null;
   private localCollapsedGroups: Set<string> = new Set();
   private expandedNoteAlarmIds: Set<string> = new Set();
+  private scheduleToggleBtn: HTMLElement | null = null;
 
   constructor(
     app: App,
@@ -77,6 +81,19 @@ export class AlarmsPanelModal extends Modal {
     headerEl.createEl('h2', { text: strings.alarmsPanelTitle });
 
     const headerActions = headerEl.createDiv({ cls: 'tempo-alarms-header-actions' });
+
+    this.scheduleToggleBtn = headerActions.createEl('button', {
+      cls: 'tempo-btn tempo-alarms-schedule-toggle',
+    });
+    this.updateScheduleToggleButton();
+    this.scheduleToggleBtn.onclick = async () => {
+      const next = !(this.options.scheduleEnabled !== false);
+      this.options.scheduleEnabled = next;
+      this.updateScheduleToggleButton();
+      if (this.options.onToggleSchedule) {
+        await this.options.onToggleSchedule();
+      }
+    };
 
     if (this.options.onCreateClick) {
       const createBtn = headerActions.createEl('button', {
@@ -120,6 +137,20 @@ export class AlarmsPanelModal extends Modal {
     this.alarms = alarms;
     this.renderList();
   }
+  setScheduleEnabled(enabled: boolean): void {
+    this.options.scheduleEnabled = enabled;
+    this.updateScheduleToggleButton();
+  }
+
+  private updateScheduleToggleButton(): void {
+    if (!this.scheduleToggleBtn) return;
+    const strings = t();
+    const isEnabled = this.options.scheduleEnabled !== false;
+    this.scheduleToggleBtn.className = `tempo-btn tempo-alarms-schedule-toggle ${isEnabled ? 'is-enabled' : 'is-disabled'}`;
+    this.scheduleToggleBtn.setText(isEnabled ? strings.scheduleOn : strings.scheduleOff);
+    this.scheduleToggleBtn.title = strings.scheduleToggleTitle;
+  }
+
 
   refresh(): void {
     this.renderList();

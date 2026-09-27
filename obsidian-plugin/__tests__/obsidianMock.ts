@@ -35,6 +35,8 @@ export interface MockElementOptions {
   type?: string;
   value?: string;
   placeholder?: string;
+  title?: string;
+  attr?: Record<string, string>;
 }
 
 export class MockHTMLElement {
@@ -54,9 +56,46 @@ export class MockHTMLElement {
   title = '';
   style: Record<string, string> = {};
   children: MockHTMLElement[] = [];
+  attributes: Record<string, string> = {};
+  private listeners: Record<string, ((ev: unknown) => void)[]> = {};
   onclick?: (ev?: unknown) => void;
   oninput?: (ev?: unknown) => void;
   onchange?: (ev?: unknown) => void;
+  scrollTop = 0;
+
+  get clientHeight(): number {
+    if (this.style.height && this.style.height.endsWith('px')) {
+      return parseInt(this.style.height, 10);
+    }
+    return 200;
+  }
+
+  get scrollHeight(): number {
+    const width = parseInt(this.style.width || '', 10) || 280;
+    return width < 260 ? 209 : 174;
+  }
+
+  getBoundingClientRect(): DOMRect {
+    const isWidget = this.hasClass('tempo-widget');
+    const height = parseInt(this.style.height, 10) || (isWidget ? 200 : 28);
+    const width = parseInt(this.style.width, 10) || (isWidget ? 280 : 28);
+    const bottom = 1008;
+    const top = isWidget ? bottom - height : 966;
+    const btnBottom = isWidget ? 1008 : 994;
+    const right = 1920 - 24;
+    const left = right - width;
+    return {
+      top,
+      bottom: btnBottom,
+      left,
+      right,
+      width,
+      height,
+      x: left,
+      y: top,
+      toJSON: () => {},
+    };
+  }
   constructor(tagName: string, opts?: MockElementOptions) {
     this.tagName = tagName.toUpperCase();
     if (opts?.cls) this.className = opts.cls;
@@ -66,8 +105,16 @@ export class MockHTMLElement {
     }
     if (opts?.value !== undefined) this.value = opts.value;
     if (opts?.placeholder !== undefined) this.placeholder = opts.placeholder;
+    if (opts?.title) {
+      this.title = opts.title;
+      this.attributes['title'] = opts.title;
+    }
+    if (opts?.attr) {
+      for (const [k, v] of Object.entries(opts.attr)) {
+        this.setAttribute(k, String(v));
+      }
+    }
   }
-
   addClass(...classes: string[]): void {
     const set = new Set(this.className.split(' ').filter(Boolean));
     for (const c of classes) set.add(c);
@@ -103,6 +150,46 @@ export class MockHTMLElement {
     return this.textContent || this.innerText;
   }
 
+  setAttribute(name: string, value: string): void {
+    this.attributes[name] = String(value);
+    if (name === 'title') {
+      this.title = String(value);
+    }
+  }
+
+  getAttribute(name: string): string | null {
+    if (name in this.attributes) return this.attributes[name];
+    if (name === 'title') return this.title || null;
+    return null;
+  }
+
+  hasAttribute(name: string): boolean {
+    return name in this.attributes || (name === 'title' && Boolean(this.title));
+  }
+
+  removeAttribute(name: string): void {
+    delete this.attributes[name];
+    if (name === 'title') this.title = '';
+  }
+
+  addEventListener(event: string, handler: (ev: unknown) => void): void {
+    if (!this.listeners[event]) this.listeners[event] = [];
+    this.listeners[event].push(handler);
+    if (event === 'click') this.onclick = handler;
+  }
+
+  removeEventListener(event: string, handler: (ev: unknown) => void): void {
+    if (!this.listeners[event]) return;
+    this.listeners[event] = this.listeners[event].filter((h) => h !== handler);
+  }
+
+  dispatchEvent(event: { type: string; [key: string]: unknown }): boolean {
+    const handlers = this.listeners[event.type];
+    if (handlers) {
+      for (const h of handlers) h(event);
+    }
+    return true;
+  }
   appendChild(child: MockHTMLElement): MockHTMLElement {
     this.children.push(child);
     return child;
@@ -384,6 +471,13 @@ export class PluginSettingTab {
   display(): void {}
   hide(): void {}
 }
+export function setIcon(parent: HTMLElement | MockHTMLElement, iconId: string): void {
+  const el = parent as unknown as MockHTMLElement;
+  el.addClass?.(`has-icon`, `svg-icon-${iconId}`);
+  if (typeof el.createSpan === 'function') {
+    el.createSpan({ cls: `svg-icon svg-icon-${iconId}` });
+  }
+}
 
 
 const g = globalThis as unknown as Record<string, unknown>;
@@ -398,4 +492,25 @@ if (!g.createSpan) {
 }
 if (!g.createEl) {
   g.createEl = (tag: string, opts?: MockElementOptions) => new MockHTMLElement(tag, opts);
+}
+if (!g.addEventListener) {
+  const windowListeners: Record<string, ((ev: unknown) => void)[]> = {};
+  g.addEventListener = (event: string, handler: (ev: unknown) => void) => {
+    if (!windowListeners[event]) windowListeners[event] = [];
+    windowListeners[event].push(handler);
+  };
+  g.removeEventListener = (event: string, handler: (ev: unknown) => void) => {
+    if (!windowListeners[event]) return;
+    windowListeners[event] = windowListeners[event].filter((h) => h !== handler);
+  };
+  g.dispatchEvent = (event: { type: string; [key: string]: unknown }) => {
+    const handlers = windowListeners[event.type];
+    if (handlers) {
+      for (const h of handlers) h(event);
+    }
+    return true;
+  };
+}
+if (!g.setIcon) {
+  g.setIcon = setIcon;
 }

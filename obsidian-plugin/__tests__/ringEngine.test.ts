@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { SetupAlarm } from '../src/model';
 import { type MissedAlarmInfo, RingEngine } from '../src/ringEngine';
-
+import { normalizeSettings } from '../src/settings';
 describe('ringEngine', () => {
   const dummyAlarm: SetupAlarm = {
     id: 'a1',
@@ -219,5 +219,116 @@ describe('ring deferral (R04, R05)', () => {
     // a cleared deferral puts the alarm straight back on its own schedule
     engine.clearSnooze('a1');
     expect(engine.snoozeTarget('a1')).toBeNull();
+  });
+});
+
+describe('global schedule switch (R07, R08, R09, R10, R11, R13)', () => {
+  const at = (h: number, m: number, s = 0) => new Date(2026, 8, 25, h, m, s);
+
+  const makeAlarm = (over: Partial<SetupAlarm> = {}): SetupAlarm => ({
+    id: 'a1',
+    label: 'Сет на стуле',
+    time: '11:15',
+    repeat: 'daily',
+    days: [],
+    date: null,
+    intervalMinutes: null,
+    windowStart: null,
+    windowEnd: null,
+    enabled: true,
+    sound: 'beep',
+    voicePrompt: null,
+    note: null,
+    ...over,
+  });
+
+  it('defaults to schedule enabled when setScheduleEnabled was never called', () => {
+    const engine = new RingEngine(() => [makeAlarm()]);
+    expect(engine.isScheduleEnabled()).toBe(true);
+    const exactMinute = new Date(2026, 8, 25, 11, 15, 0);
+    expect(engine.due(exactMinute).map((a) => a.id)).toEqual(['a1']);
+  });
+
+  it('due() is empty for an alarm exact minute while off and non-empty while on', () => {
+    const exactMinute = new Date(2026, 8, 25, 11, 15, 0);
+    const engine = new RingEngine(() => [makeAlarm()]);
+
+    engine.setScheduleEnabled(false);
+    expect(engine.isScheduleEnabled()).toBe(false);
+    // Critical acceptance assertion: must be red if gate is removed
+    expect(engine.due(exactMinute)).toEqual([]);
+
+    engine.setScheduleEnabled(true);
+    expect(engine.isScheduleEnabled()).toBe(true);
+    expect(engine.due(exactMinute).map((a) => a.id)).toEqual(['a1']);
+  });
+
+  it('a deferred target does not ring while off and does ring while on if switched on before target', () => {
+    const engine = new RingEngine(() => [makeAlarm({ id: 'a1', time: '10:00' })]);
+    engine.snooze('a1', 5, at(9, 59, 0)); // target = 10:04:00
+    const targetTime = at(10, 4, 0);
+
+    // Turn schedule off before target
+    engine.setScheduleEnabled(false);
+
+    // At target time while schedule is off: nothing rings
+    expect(engine.due(targetTime)).toEqual([]);
+    // Deferral map in engine is preserved (not cleared or lost)
+    expect(engine.snoozeTarget('a1')).toBe(targetTime.getTime());
+
+    // Switch back on before target: simulate deferral ringing on schedule
+    const engine2 = new RingEngine(() => [makeAlarm({ id: 'a1', time: '10:00' })]);
+    engine2.snooze('a1', 5, at(9, 59, 0)); // target = 10:04:00
+    engine2.setScheduleEnabled(false);
+    // Switch on at 10:02 (before target 10:04)
+    engine2.setScheduleEnabled(true);
+    // At target time, it rings!
+    expect(engine2.due(targetTime).map((x) => x.id)).toEqual(['a1']);
+  });
+
+  it('a blackout gap while off reports nothing and fires no missed alarms', () => {
+    const engine = new RingEngine(() => [makeAlarm({ time: '11:15' })]);
+    const missed: MissedAlarmInfo[] = [];
+    const rings: SetupAlarm[] = [];
+    engine.onMissed((m) => missed.push(...m));
+    engine.onRing((a) => rings.push(a));
+
+    engine.setScheduleEnabled(false);
+
+    // Tick at 11:00, then tick at 11:20 (gap of 20 minutes > 90s, during which 11:15 occurred)
+    engine.tick(at(11, 0, 0));
+    engine.tick(at(11, 20, 0));
+
+    expect(missed).toHaveLength(0);
+    expect(rings).toHaveLength(0);
+  });
+
+  it('preserves the full set of (id, enabled) pairs across an off and on cycle', () => {
+    const alarms: SetupAlarm[] = [
+      makeAlarm({ id: 'a1', enabled: true }),
+      makeAlarm({ id: 'a2', enabled: false }),
+      makeAlarm({ id: 'a3', enabled: true }),
+      makeAlarm({ id: 'a4', enabled: false }),
+    ];
+    const initialPairs = alarms.map((a) => ({ id: a.id, enabled: a.enabled }));
+    const engine = new RingEngine(() => alarms);
+
+    engine.setScheduleEnabled(false);
+    engine.tick(at(11, 15, 0));
+    expect(alarms.map((a) => ({ id: a.id, enabled: a.enabled }))).toEqual(initialPairs);
+
+    engine.setScheduleEnabled(true);
+    expect(alarms.map((a) => ({ id: a.id, enabled: a.enabled }))).toEqual(initialPairs);
+  });
+
+  it('data.json written before scheduleEnabled exists loads as schedule on (normalizeSettings)', () => {
+    const fromLegacyData = normalizeSettings({});
+    expect(fromLegacyData.scheduleEnabled).toBe(true);
+
+    const fromExplicitFalse = normalizeSettings({ scheduleEnabled: false });
+    expect(fromExplicitFalse.scheduleEnabled).toBe(false);
+
+    const fromExplicitTrue = normalizeSettings({ scheduleEnabled: true });
+    expect(fromExplicitTrue.scheduleEnabled).toBe(true);
   });
 });

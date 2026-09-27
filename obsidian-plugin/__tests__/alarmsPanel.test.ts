@@ -4,7 +4,7 @@ import type { MockHTMLElement } from './obsidianMock';
 import type { SetupAlarm } from '../src/model';
 import { AlarmsPanelModal, type AlarmsPanelOptions } from '../src/alarmsPanel';
 import { toLocalDateKey } from '../src/stats';
-
+import { t } from '../src/i18n';
 describe('AlarmsPanelModal', () => {
   const createAlarm = (overrides: Partial<SetupAlarm>): SetupAlarm => ({
     id: 'a1',
@@ -36,32 +36,38 @@ describe('AlarmsPanelModal', () => {
   };
 
   it('renders note text for an alarm that has one and stays compact for an alarm without note', () => {
+    // Times far from "now" on purpose: the panel orders by what is still ahead today, so a
+    // fixture pinned to the current minute sorts unpredictably between runs. Each row is
+    // looked up by its own label instead of by index for the same reason.
     const alarmWithNote = createAlarm({
       id: 'a1',
       label: 'Пресс и кор',
-      time: '11:15',
+      time: '03:15',
       note: 'Планка на предплечьях 60с, подъемы ног 15 раз, боковая планка по 30с на каждую сторону.',
     });
     const alarmWithoutNote = createAlarm({
       id: 'a2',
       label: 'Вода',
-      time: '12:00',
+      time: '04:00',
       note: null,
     });
 
     const { modal } = setupModal([alarmWithNote, alarmWithoutNote]);
-    const rows = modal.contentEl.querySelectorAll('.tempo-alarm-row');
+    const rows = Array.from(modal.contentEl.querySelectorAll('.tempo-alarm-row'));
     expect(rows.length).toBe(2);
 
-    // First row has .tempo-alarm-note with note text
-    const noteEl1 = rows[0].querySelector('.tempo-alarm-note');
-    expect(noteEl1).not.toBeNull();
-    const noteText1 = rows[0].querySelector('.tempo-alarm-note-text');
-    expect(noteText1?.textContent).toContain('Планка на предплечьях 60с');
+    const rowWithNote = rows.find((r) => r.querySelector('.tempo-alarm-label')?.textContent === 'Пресс и кор');
+    const rowWithoutNote = rows.find((r) => r.querySelector('.tempo-alarm-label')?.textContent === 'Вода');
+    expect(rowWithNote).toBeDefined();
+    expect(rowWithoutNote).toBeDefined();
 
-    // Second row has no note element (stays compact)
-    const noteEl2 = rows[1].querySelector('.tempo-alarm-note');
-    expect(noteEl2).toBeNull();
+    const noteEl = rowWithNote!.querySelector('.tempo-alarm-note');
+    expect(noteEl).not.toBeNull();
+    const noteText = rowWithNote!.querySelector('.tempo-alarm-note-text');
+    expect(noteText?.textContent).toContain('Планка на предплечьях 60с');
+
+    // The alarm without a note reserves no space for text that does not exist.
+    expect(rowWithoutNote!.querySelector('.tempo-alarm-note')).toBeNull();
 
     modal.close();
   });
@@ -193,6 +199,48 @@ describe('AlarmsPanelModal', () => {
       expect(labels[0]?.textContent).toBe('Ahead Alarm');
       expect(labels[1]?.textContent).toBe('Passed Alarm');
     }
+
+    modal.close();
+  });
+
+  it('renders schedule toggle in header with enabled state by default', () => {
+    const { modal } = setupModal([createAlarm({ id: 'a1' })]);
+    const strings = t();
+    const toggleBtn = modal.contentEl.querySelector('.tempo-alarms-schedule-toggle') as MockHTMLElement | null;
+    expect(toggleBtn).not.toBeNull();
+    expect(toggleBtn?.hasClass('is-enabled')).toBe(true);
+    expect(toggleBtn?.textContent).toBe(strings.scheduleOn);
+    modal.close();
+  });
+
+  it('renders schedule toggle in header with disabled state when scheduleEnabled is false', () => {
+    const { modal } = setupModal([createAlarm({ id: 'a1' })], { scheduleEnabled: false });
+    const strings = t();
+    const toggleBtn = modal.contentEl.querySelector('.tempo-alarms-schedule-toggle') as MockHTMLElement | null;
+    expect(toggleBtn).not.toBeNull();
+    expect(toggleBtn?.hasClass('is-disabled')).toBe(true);
+    expect(toggleBtn?.textContent).toBe(strings.scheduleOff);
+    modal.close();
+  });
+
+  it('clicking schedule toggle calls onToggleSchedule and updates toggle label and classes', async () => {
+    const onToggleSchedule = vi.fn();
+    const { modal } = setupModal([createAlarm({ id: 'a1' })], { onToggleSchedule });
+    const strings = t();
+    const toggleBtn = modal.contentEl.querySelector('.tempo-alarms-schedule-toggle') as MockHTMLElement | null;
+    expect(toggleBtn?.hasClass('is-enabled')).toBe(true);
+    expect(toggleBtn?.textContent).toBe(strings.scheduleOn);
+
+    // Click to toggle off
+    await toggleBtn?.onclick?.();
+    expect(onToggleSchedule).toHaveBeenCalledTimes(1);
+    expect(toggleBtn?.hasClass('is-disabled')).toBe(true);
+    expect(toggleBtn?.textContent).toBe(strings.scheduleOff);
+
+    // Programmatic setScheduleEnabled updates button state
+    modal.setScheduleEnabled(true);
+    expect(toggleBtn?.hasClass('is-enabled')).toBe(true);
+    expect(toggleBtn?.textContent).toBe(strings.scheduleOn);
 
     modal.close();
   });

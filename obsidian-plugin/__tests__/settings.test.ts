@@ -5,6 +5,7 @@ import {
   describeCycle,
   DEFAULT_SETTINGS,
   normalizeSettings,
+  normalizeUiPrefs,
   TempoSettingTab,
   type TempoPluginAccess,
 } from '../src/settings';
@@ -221,5 +222,36 @@ describe('TempoSettingTab', () => {
     const importBtn = tab.containerEl.querySelector('.tempo-set-import-btn');
     (importBtn as unknown as MockHTMLElement)?.onclick?.();
     expect(mock.onImport).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('normalizeUiPrefs keeps every preference (the lost widget size)', () => {
+  it('carries the widget size through a load', () => {
+    // Regression: rebuilding `ui` from a fixed pair of fields dropped `widgetSize`, so the
+    // size the user dragged was lost at every restart.
+    const restored = normalizeUiPrefs({
+      settingsTab: 'audio',
+      collapsedGroups: ['night'],
+      widgetSize: { width: 340, height: 260 },
+    });
+    expect(restored.widgetSize).toEqual({ width: 340, height: 260 });
+    expect(restored.settingsTab).toBe('audio');
+    expect(restored.collapsedGroups).toEqual(['night']);
+  });
+
+  it('defaults the known fields and tolerates a missing or partial ui', () => {
+    expect(normalizeUiPrefs(null)).toEqual({ settingsTab: 'timings', collapsedGroups: [] });
+    expect(normalizeUiPrefs({}).settingsTab).toBe('timings');
+    // A half-written size is dropped rather than producing a broken widget.
+    expect(normalizeUiPrefs({ widgetSize: { width: 300 } as never }).widgetSize).toBeUndefined();
+  });
+
+  it('survives a full settings round trip with the size intact', () => {
+    const loaded = normalizeSettings({
+      ui: { widgetSize: { width: 300, height: 240 } },
+      scheduleEnabled: false,
+    });
+    expect(loaded.ui?.widgetSize).toEqual({ width: 300, height: 240 });
+    expect(loaded.scheduleEnabled).toBe(false);
   });
 });

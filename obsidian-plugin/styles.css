@@ -12,13 +12,24 @@
   border-radius: var(--radius-m, 8px);
   padding: 12px 14px;
   min-width: 180px;
-  max-width: 240px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
+  min-height: 235px;
+  box-sizing: border-box;
   font-family: var(--font-interface);
   user-select: none;
   backdrop-filter: blur(8px);
+  overflow: hidden;
+}
+
+.tempo-widget-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+  height: 100%;
+  overflow-y: auto;
+  overflow-x: hidden;
+  box-sizing: border-box;
+  scrollbar-width: thin;
 }
 
 .tempo-widget-header {
@@ -57,6 +68,100 @@
   display: flex;
   gap: 4px;
   justify-content: center;
+  flex-wrap: wrap;
+}
+
+.tempo-widget-controls .tempo-btn {
+  min-width: 0;
+}
+
+.tempo-widget-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px;
+  width: 28px;
+  height: 28px;
+  min-width: 0;
+  box-sizing: border-box;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.tempo-widget-icon-btn svg {
+  width: 16px;
+  height: 16px;
+}
+
+/* Widget Resize Handles (.tempo-widget-resize-*) */
+.tempo-widget-resize-handle {
+  position: absolute;
+  z-index: 10;
+  box-sizing: border-box;
+}
+
+.tempo-widget-resize-n {
+  top: 0;
+  left: 8px;
+  right: 8px;
+  height: 6px;
+  cursor: ns-resize;
+}
+
+.tempo-widget-resize-s {
+  bottom: 0;
+  left: 8px;
+  right: 8px;
+  height: 6px;
+  cursor: ns-resize;
+}
+
+.tempo-widget-resize-w {
+  top: 8px;
+  bottom: 8px;
+  left: 0;
+  width: 6px;
+  cursor: ew-resize;
+}
+
+.tempo-widget-resize-e {
+  top: 8px;
+  bottom: 8px;
+  right: 0;
+  width: 6px;
+  cursor: ew-resize;
+}
+
+.tempo-widget-resize-nw {
+  top: 0;
+  left: 0;
+  width: 10px;
+  height: 10px;
+  cursor: nwse-resize;
+}
+
+.tempo-widget-resize-ne {
+  top: 0;
+  right: 0;
+  width: 10px;
+  height: 10px;
+  cursor: nesw-resize;
+}
+
+.tempo-widget-resize-sw {
+  bottom: 0;
+  left: 0;
+  width: 10px;
+  height: 10px;
+  cursor: nesw-resize;
+}
+
+.tempo-widget-resize-se {
+  bottom: 0;
+  right: 0;
+  width: 10px;
+  height: 10px;
+  cursor: nwse-resize;
 }
 
 /* Generic Tempo Buttons */
@@ -175,6 +280,30 @@
 
 .tempo-alarms-header h2 {
   margin: 0;
+}
+
+.tempo-alarms-schedule-toggle {
+  font-size: var(--font-ui-smaller);
+  cursor: pointer;
+}
+
+.tempo-alarms-schedule-toggle.is-enabled {
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+}
+
+.tempo-alarms-schedule-toggle.is-enabled:hover {
+  background: var(--interactive-accent-hover);
+}
+
+.tempo-alarms-schedule-toggle.is-disabled {
+  background: var(--background-modifier-form-field);
+  color: var(--text-muted);
+}
+
+.tempo-alarms-schedule-toggle.is-disabled:hover {
+  background: var(--background-modifier-hover);
+  color: var(--text-normal);
 }
 
 .tempo-alarms-list {
