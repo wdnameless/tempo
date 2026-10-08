@@ -143,6 +143,7 @@ const STRINGS = {
     missedAlarmNotice: (label: string, time: string) =>
       `Пропущен будильник: "${label}" (${time})`,
     journalWriteError: (file: string) => `Не удалось записать в журнал: ${file}`,
+    completionJournalFailed: 'Отметка не сохранена: не удалось записать в журнал',
 
     // Custom Sounds
     soundSecCustom: 'Свои звуки',
@@ -385,6 +386,7 @@ const STRINGS = {
     missedAlarmNotice: (label: string, time: string) =>
       `Missed alarm: "${label}" (${time})`,
     journalWriteError: (file: string) => `Failed to write to journal: ${file}`,
+    completionJournalFailed: 'Not saved: failed to write to the journal',
 
     // Custom Sounds
     soundSecCustom: 'Custom Sounds',

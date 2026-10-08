@@ -332,3 +332,143 @@ describe('global schedule switch (R07, R08, R09, R10, R11, R13)', () => {
     expect(fromExplicitTrue.scheduleEnabled).toBe(true);
   });
 });
+
+describe('lastRung deduplication and persistence', () => {
+  const at = (h: number, m: number, s = 0) => new Date(2026, 9, 8, h, m, s);
+  const makeAlarm = (over: Partial<SetupAlarm> = {}): SetupAlarm => ({
+    id: 'test-alarm-1',
+    label: 'Test Alarm',
+    time: '10:30',
+    repeat: 'daily',
+    days: [],
+    date: null,
+    intervalMinutes: null,
+    windowStart: null,
+    windowEnd: null,
+    enabled: true,
+    sound: 'beep',
+    voicePrompt: null,
+    note: null,
+    ...over,
+  });
+
+  it('hydrate-then-tick does NOT re-ring same minute (reload simulation)', () => {
+    const alarm = makeAlarm({ id: 'a1', time: '10:30' });
+    const alarms = [alarm];
+    const engine1 = new RingEngine(() => alarms);
+
+    let rings1 = 0;
+    engine1.onRing(() => { rings1++; });
+    engine1.tick(at(10, 30, 5));
+    expect(rings1).toBe(1);
+
+    const serialized = engine1.serializeLastRung();
+
+    // engine2 reload simulation
+    const engine2 = new RingEngine(() => alarms);
+    engine2.hydrateLastRung(serialized);
+
+    let rings2 = 0;
+    engine2.onRing(() => { rings2++; });
+    engine2.tick(at(10, 30, 45)); // same minute
+    expect(rings2).toBe(0);
+  });
+
+  it('hook fires on ring with the minute entry', () => {
+    const alarm = makeAlarm({ id: 'hook-alarm', time: '10:30' });
+    const engine = new RingEngine(() => [alarm]);
+
+    let capturedState: Record<string, string> | null = null;
+    engine.onLastRungChanged = (state) => {
+      capturedState = state;
+    };
+
+    const tickTime = at(10, 30, 0);
+    engine.tick(tickTime);
+
+    const expectedKey = `${tickTime.getFullYear()}-${tickTime.getMonth() + 1}-${tickTime.getDate()} 10:30`;
+    expect(capturedState).toEqual({ 'hook-alarm': expectedKey });
+  });
+
+  it('hook throwing does not crash ringEngine', () => {
+    const alarm = makeAlarm({ id: 'throw-alarm', time: '10:30' });
+    const engine = new RingEngine(() => [alarm]);
+    engine.onLastRungChanged = () => {
+      throw new Error('Listener crash');
+    };
+    expect(() => engine.tick(at(10, 30, 0))).not.toThrow();
+    expect(engine.serializeLastRung()).toHaveProperty('throw-alarm');
+  });
+
+  it('checkMissedAlarms records lastRung and fires hook', () => {
+    const alarm = makeAlarm({ id: 'missed-1', time: '10:00', repeat: 'daily' });
+    const engine = new RingEngine(() => [alarm]);
+
+    let hookCalls = 0;
+    let lastState: Record<string, string> | null = null;
+    engine.onLastRungChanged = (state) => {
+      hookCalls++;
+      lastState = state;
+    };
+
+    // simulate Obsidian startup with lastClosedAt before the 10:00 alarm
+    const lastClosedAt = at(9, 50, 0).getTime();
+    engine.start(lastClosedAt, at(10, 5, 0));
+
+    expect(hookCalls).toBe(1);
+    expect(lastState).toHaveProperty('missed-1');
+    expect(engine.serializeLastRung()).toHaveProperty('missed-1');
+  });
+
+  it('prune drops a 3-day-old entry but keeps today\'s', () => {
+    const now = new Date(2026, 9, 8, 12, 0);
+    const oldKey = '2026-10-5 12:00'; // 3 days ago
+    const todayKey = '2026-10-8 9:00'; // today
+    const engine = new RingEngine(() => []);
+
+    engine.hydrateLastRung({
+      oldAlarm: oldKey,
+      todayAlarm: todayKey,
+      garbageAlarm: 'not-a-valid-date',
+    });
+
+    engine.prune(now);
+    const state = engine.serializeLastRung();
+    expect(state).toHaveProperty('todayAlarm', todayKey);
+    expect(state).not.toHaveProperty('oldAlarm');
+    expect(state).not.toHaveProperty('garbageAlarm');
+  });
+
+  it('garbage hydrate (null/array/numbers) ignored', () => {
+    const engine = new RingEngine(() => []);
+    engine.hydrateLastRung(null as unknown as Record<string, string>);
+    engine.hydrateLastRung(undefined);
+    engine.hydrateLastRung([1, 2, 3] as unknown as Record<string, string>);
+    engine.hydrateLastRung(12345 as unknown as Record<string, string>);
+    engine.hydrateLastRung({ a: 123, b: null } as unknown as Record<string, string>);
+    expect(engine.serializeLastRung()).toEqual({});
+  });
+
+  it('settings normalization keeps lastRung plain object, drops garbage, caps 500 entries', () => {
+    // Absent stays absent
+    const empty = normalizeSettings({});
+    expect(empty.lastRung).toBeUndefined();
+
+    // Garbage types dropped
+    expect(normalizeSettings({ lastRung: null as unknown as Record<string, string> }).lastRung).toBeUndefined();
+    expect(normalizeSettings({ lastRung: [1, 2] as unknown as Record<string, string> }).lastRung).toBeUndefined();
+    expect(normalizeSettings({ lastRung: 'str' as unknown as Record<string, string> }).lastRung).toBeUndefined();
+
+    // Partial garbage inside object cleaned
+    const withGarbage = normalizeSettings({
+      lastRung: { valid: '2026-10-8 10:00', num: 123, nil: null } as unknown as Record<string, string>,
+    });
+    expect(withGarbage.lastRung).toEqual({ valid: '2026-10-8 10:00' });
+    const large: Record<string, string> = {};
+    for (let i = 0; i < 600; i++) {
+      large[`alarm-${i}`] = '2026-10-8 10:00';
+    }
+    const normalizedLarge = normalizeSettings({ lastRung: large });
+    expect(Object.keys(normalizedLarge.lastRung!).length).toBe(500);
+  });
+});

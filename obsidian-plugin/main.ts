@@ -28,6 +28,7 @@ import { t } from './src/i18n';
 import { IntakeModal } from './src/intakeModal';
 import { INTAKE_SYSTEM_PROMPT, parseModelJson } from './src/aiIntake';
 import { requestModelJson } from './src/aiClient';
+import { completeWithJournal } from './src/completion';
 
 class ConfirmReplaceModal extends Modal {
 
@@ -92,10 +93,7 @@ export default class TempoCompanionPlugin extends Plugin implements TempoPluginA
     this.clock = new PomodoroClock(this.getPomodoroConfig(), this.settings.pomodoroState);
 
     this.clock.onPhaseComplete(async (event) => {
-      if (this.settings.journalEnabled) {
-        await this.journalManager.appendSession(event.durationMinutes, event.completedAt);
-      }
-      this.recordSession(event.completedAt, event.durationMinutes);
+      await this.recordSession(event.completedAt, event.durationMinutes);
       const soundId = this.settings.defaultAlarmSound;
       this.soundPlayer.play(soundId, this.settings.alarmVolume);
       new Notice(`${t().phaseFocus} завершен! Отдыхайте.`);
@@ -164,10 +162,7 @@ export default class TempoCompanionPlugin extends Plugin implements TempoPluginA
         readFile: (path) => this.readVaultFile(path),
         onSnooze: (minutes) => this.ringEngine.snooze(alarm.id, minutes),
         onDone: async (a) => {
-          if (this.settings.journalEnabled) {
-            await this.journalManager.appendAlarmDone(a);
-          }
-          this.recordDone(new Date(), a.id, a.label);
+          await this.recordDone(new Date(), a);
         },
       });
       modal.open();
@@ -178,10 +173,17 @@ export default class TempoCompanionPlugin extends Plugin implements TempoPluginA
         new Notice(t().missedAlarmNotice(info.alarm.label, info.alarm.time));
       }
     });
-
     this.ringEngine.onConsumed(async () => {
       await this.saveSettings();
     });
+
+    // Survives reload within the same minute: without this, a restart re-rings
+    // daily/days alarms (once/date are saved by consumeIfOnceOrDate instead).
+    this.ringEngine.hydrateLastRung(this.settings.lastRung);
+    this.ringEngine.onLastRungChanged = (state) => {
+      this.settings.lastRung = state;
+      void this.saveSettings();
+    };
 
     this.ringEngine.start(this.settings.lastClosedAt);
 
@@ -395,31 +397,41 @@ export default class TempoCompanionPlugin extends Plugin implements TempoPluginA
     }
   }
 
-  private recordSession(at: Date, minutes: number): void {
-    this.settings.stats = pruneStats(recordSession(this.settings.stats, at, minutes), new Date());
+  private async recordSession(at: Date, minutes: number): Promise<void> {
+    const { stats, journalOk } = await completeWithJournal({
+      stats: this.settings.stats,
+      journalEnabled: this.settings.journalEnabled,
+      writeJournal: () => this.journalManager.appendSession(minutes, at),
+      recordStats: (s) => pruneStats(recordSession(s, at, minutes), new Date()),
+    });
+    this.settings.stats = stats;
+    if (!journalOk) {
+      new Notice(t().completionJournalFailed);
+    }
     void this.saveSettings();
   }
 
-  private recordDone(at: Date, id: string, label: string): void {
-    this.settings.stats = pruneStats(recordDone(this.settings.stats, at, id, label), new Date());
-    void this.saveSettings();
+  private async recordDone(at: Date, alarm: SetupAlarm): Promise<void> {
+    const { stats, journalOk } = await completeWithJournal({
+      stats: this.settings.stats,
+      journalEnabled: this.settings.journalEnabled,
+      writeJournal: () => this.journalManager.appendAlarmDone(alarm, at),
+      recordStats: (s) => pruneStats(recordDone(s, at, alarm.id, alarm.label), new Date()),
+    });
+    this.settings.stats = stats;
+    if (!journalOk) {
+      new Notice(t().completionJournalFailed);
+    }
+    await this.saveSettings();
     this.refreshTrainingInfo();
   }
 
   /**
-   * Marking from the alarm list. Uses the same two writers as the ring screen, so
+   * Marking from the alarm list. Delegates to the same writer as the ring screen, so
    * statistics and the journal cannot diverge between the two paths.
    */
   private async markDoneFromList(alarm: SetupAlarm, at: Date): Promise<void> {
-    this.settings.stats = pruneStats(
-      recordDone(this.settings.stats, at, alarm.id, alarm.label),
-      new Date(),
-    );
-    if (this.settings.journalEnabled) {
-      await this.journalManager.appendAlarmDone(alarm, at);
-    }
-    await this.saveSettings();
-    this.refreshTrainingInfo();
+    await this.recordDone(at, alarm);
   }
 
   /** Undoing a mark is scoped to (alarm, today) in both stores. */

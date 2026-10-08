@@ -119,6 +119,7 @@ export interface TempoCompanionSettings {
   ui?: UiPrefs;
   scheduleEnabled?: boolean;
   ai: AISettings;
+  lastRung?: Record<string, string>;
 }
 
 export const DEFAULT_SETTINGS: TempoCompanionSettings = {
@@ -194,6 +195,25 @@ export function normalizeSettings(
   merged.ui = normalizeUiPrefs(merged.ui);
   merged.scheduleEnabled = typeof loaded?.scheduleEnabled === 'boolean' ? loaded.scheduleEnabled : true;
   merged.ai = normalizeAiSettings(loaded?.ai);
+  if (
+    loaded?.lastRung &&
+    typeof loaded.lastRung === 'object' &&
+    !Array.isArray(loaded.lastRung) &&
+    Object.prototype.toString.call(loaded.lastRung) === '[object Object]'
+  ) {
+    const cleaned: Record<string, string> = {};
+    let count = 0;
+    for (const [k, v] of Object.entries(loaded.lastRung)) {
+      if (typeof v === 'string') {
+        cleaned[k] = v;
+        count++;
+        if (count >= 500) break;
+      }
+    }
+    merged.lastRung = cleaned;
+  } else {
+    delete merged.lastRung;
+  }
   return merged;
 }
 
