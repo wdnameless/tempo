@@ -530,3 +530,19 @@ if (!g.addEventListener) {
 if (!g.setIcon) {
   g.setIcon = setIcon;
 }
+
+export async function requestUrl(request: unknown): Promise<{
+  status: number;
+  headers: Record<string, string>;
+  json: unknown;
+  text: string;
+  arrayBuffer: ArrayBuffer;
+}> {
+  return {
+    status: 200,
+    headers: {},
+    json: {},
+    text: '',
+    arrayBuffer: new ArrayBuffer(0),
+  };
+}

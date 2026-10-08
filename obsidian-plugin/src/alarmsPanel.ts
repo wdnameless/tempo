@@ -16,6 +16,7 @@ export interface AlarmsPanelOptions {
   onDeleteAlarm?: (id: string) => Promise<void> | void;
   onImportClick?: () => void;
   onCreateClick?: () => void;
+  onIntakeClick?: () => void;
   onEditClick?: (alarm: SetupAlarm) => void;
   onSnoozeRequest?: (id: string, minutes: number) => Promise<void> | void;
   onStatsClick?: () => void;
@@ -147,6 +148,16 @@ export class AlarmsPanelModal extends Modal {
       importBtn.onclick = () => {
         this.close();
         this.options.onImportClick?.();
+      };
+    }
+    if (this.options.onIntakeClick) {
+      const intakeBtn = headerActions.createEl('button', {
+        cls: 'tempo-btn tempo-intake-quick-btn',
+        text: strings.intakeBtn,
+      });
+      intakeBtn.onclick = () => {
+        this.close();
+        this.options.onIntakeClick?.();
       };
     }
 

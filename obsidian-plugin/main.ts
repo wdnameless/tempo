@@ -25,6 +25,9 @@ import { StatsView } from './src/statsView';
 import { recordDone, recordSession, pruneStats, unrecordDone } from './src/stats';
 import { summariseDay, localDayKey, type DayPart } from './src/progress';
 import { t } from './src/i18n';
+import { IntakeModal } from './src/intakeModal';
+import { INTAKE_SYSTEM_PROMPT, parseModelJson } from './src/aiIntake';
+import { requestModelJson } from './src/aiClient';
 
 class ConfirmReplaceModal extends Modal {
 
@@ -297,6 +300,12 @@ export default class TempoCompanionPlugin extends Plugin implements TempoPluginA
       callback: () => this.openStatistics(),
     });
 
+    this.addCommand({
+      id: 'tempo-ai-intake',
+      name: strings.cmdAiIntake,
+      callback: () => this.openIntake(),
+    });
+
     // 8. Settings tab
     this.addSettingTab(new TempoSettingTab(this.app, this));
 
@@ -545,6 +554,7 @@ export default class TempoCompanionPlugin extends Plugin implements TempoPluginA
       onImportClick: () => {
         this.triggerImport();
       },
+      onIntakeClick: () => this.openIntake(),
       onCreateClick: () => this.openAlarmEditor(),
       onEditClick: (alarm) => this.openAlarmEditor(alarm),
       onSnoozeRequest: (id, minutes) => {
@@ -571,6 +581,34 @@ export default class TempoCompanionPlugin extends Plugin implements TempoPluginA
     });
     // Held so toggling the schedule from the widget updates the open panel too.
     this.openPanel = modal;
+    modal.open();
+  }
+
+  openIntake(): void {
+    const modal = new IntakeModal(
+      this.app,
+      {
+        hasKey: () => Boolean(this.settings.ai.apiKey && this.settings.ai.apiKey.trim().length > 0),
+        parseWithModel: async (text: string) => {
+          const raw = await requestModelJson({
+            baseUrl: this.settings.ai.baseUrl,
+            model: this.settings.ai.model,
+            apiKey: this.settings.ai.apiKey,
+            system: INTAKE_SYSTEM_PROMPT,
+            user: text,
+          });
+          return parseModelJson(raw);
+        },
+        onCreate: async (alarms: SetupAlarm[]) => {
+          this.settings.alarms = [...this.settings.alarms, ...alarms];
+          await this.saveSettings();
+          new Notice(t().intakeAlarmsCreated(alarms.length));
+          this.openPanel?.setAlarms(this.settings.alarms);
+          return alarms.length;
+        },
+      },
+      this.settings.defaultAlarmSound,
+    );
     modal.open();
   }
 

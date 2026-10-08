@@ -42,6 +42,26 @@ export function normalizeCustomSounds(raw?: Partial<CustomSounds> | null): Custo
 
 export type SettingsTabId = 'timings' | 'audio' | 'journal' | 'stats';
 
+export interface AISettings {
+  apiKey: string;
+  baseUrl: string;
+  model: string;
+}
+
+export const DEFAULT_AI_SETTINGS: AISettings = {
+  apiKey: '',
+  baseUrl: 'https://openrouter.ai/api/v1',
+  model: 'gpt-4o-mini',
+};
+
+export function normalizeAiSettings(raw?: Partial<AISettings> | null): AISettings {
+  return {
+    apiKey: typeof raw?.apiKey === 'string' ? raw.apiKey : DEFAULT_AI_SETTINGS.apiKey,
+    baseUrl: typeof raw?.baseUrl === 'string' && raw.baseUrl.trim() ? raw.baseUrl.trim() : DEFAULT_AI_SETTINGS.baseUrl,
+    model: typeof raw?.model === 'string' && raw.model.trim() ? raw.model.trim() : DEFAULT_AI_SETTINGS.model,
+  };
+}
+
 export interface PomodoroPreset {
   id: string;
   focus: number;
@@ -98,6 +118,7 @@ export interface TempoCompanionSettings {
   customSounds: CustomSounds;
   ui?: UiPrefs;
   scheduleEnabled?: boolean;
+  ai: AISettings;
 }
 
 export const DEFAULT_SETTINGS: TempoCompanionSettings = {
@@ -128,6 +149,7 @@ export const DEFAULT_SETTINGS: TempoCompanionSettings = {
     collapsedGroups: [],
   },
   scheduleEnabled: true,
+  ai: DEFAULT_AI_SETTINGS,
 };
 
 /**
@@ -171,6 +193,7 @@ export function normalizeSettings(
   merged.customSounds = normalizeCustomSounds(merged.customSounds);
   merged.ui = normalizeUiPrefs(merged.ui);
   merged.scheduleEnabled = typeof loaded?.scheduleEnabled === 'boolean' ? loaded.scheduleEnabled : true;
+  merged.ai = normalizeAiSettings(loaded?.ai);
   return merged;
 }
 
@@ -681,6 +704,8 @@ export class TempoSettingTab extends PluginSettingTab {
         this.plugin.onSettingsChanged?.();
       }),
     );
+
+    this.renderAi(containerEl, strings);
   }
   private getVaultFiles(): string[] {
     // Declared on the access interface above, so this needs no cast: the plugin provides it
@@ -969,5 +994,49 @@ export class TempoSettingTab extends PluginSettingTab {
         }).open();
       }),
     );
+  }
+
+  private renderAi(containerEl: HTMLElement, strings: I18nStrings): void {
+    containerEl.createEl('h3', { text: strings.secAi });
+
+    new Setting(containerEl)
+      .setName(strings.aiApiKeyTitle)
+      .setDesc(strings.aiApiKeyDesc)
+      .addText((text) => {
+        text
+          .setPlaceholder(strings.aiApiKeyPlaceholder)
+          .setValue(this.plugin.settings.ai.apiKey)
+          .onChange(async (val) => {
+            this.plugin.settings.ai.apiKey = val;
+            await this.plugin.saveSettings();
+          });
+        text.inputEl.type = 'password';
+      });
+
+    new Setting(containerEl)
+      .setName(strings.aiBaseUrlTitle)
+      .setDesc(strings.aiBaseUrlDesc)
+      .addText((text) => {
+        text
+          .setPlaceholder(DEFAULT_AI_SETTINGS.baseUrl)
+          .setValue(this.plugin.settings.ai.baseUrl)
+          .onChange(async (val) => {
+            this.plugin.settings.ai.baseUrl = val.trim() || DEFAULT_AI_SETTINGS.baseUrl;
+            await this.plugin.saveSettings();
+          });
+      });
+
+    new Setting(containerEl)
+      .setName(strings.aiModelTitle)
+      .setDesc(strings.aiModelDesc)
+      .addText((text) => {
+        text
+          .setPlaceholder(DEFAULT_AI_SETTINGS.model)
+          .setValue(this.plugin.settings.ai.model)
+          .onChange(async (val) => {
+            this.plugin.settings.ai.model = val.trim() || DEFAULT_AI_SETTINGS.model;
+            await this.plugin.saveSettings();
+          });
+      });
   }
 }
