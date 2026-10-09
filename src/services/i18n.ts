@@ -857,6 +857,67 @@ export interface Translations {
   timerPomodoroMode: string;
   timerStopwatchMode: string;
   paletteDialogLabel: string;
+  // Billing Core (U1-U4)
+  billingTitle: string;
+  billingWeek: string;
+  billingPrevWeek: string;
+  billingNextWeek: string;
+  billingThisWeek: string;
+  billingAddEntry: string;
+  billingEditEntry: string;
+  billingDeleteEntry: string;
+  billingGenerateInvoice: string;
+  billingNoEntries: string;
+  billingTotalHours: string;
+  billingBillableHours: string;
+  billingTotalAmount: string;
+  billingBillable: string;
+  billingDate: string;
+  billingProject: string;
+  billingDescription: string;
+  billingHours: string;
+  billingRate: string;
+  billingAmount: string;
+  billingActions: string;
+  billingStart: string;
+  billingEnd: string;
+  billingDuration: string;
+  billingProjectPlaceholder: string;
+  billingNotePlaceholder: string;
+  billingConfirmDelete: string;
+  billingLemonStatus: string;
+  billingLemonConfigured: string;
+  billingLemonNotConfigured: string;
+  billingLemonKeyLabel: string;
+  billingLemonKeyPlaceholder: string;
+  billingPaymentUrlLabel: string;
+  billingPaymentUrlPlaceholder: string;
+  billingSaveSettings: string;
+  billingSaved: string;
+  billingSettingsTitle: string;
+  billingCreatePaymentLink: string;
+  invoiceTitle: string;
+  invoiceRef: string;
+  invoiceDate: string;
+  invoicePeriod: string;
+  invoiceBilledTo: string;
+  invoiceFrom: string;
+  invoiceItem: string;
+  invoiceHours: string;
+  invoiceRate: string;
+  invoiceAmount: string;
+  invoiceTotalDue: string;
+  invoicePaymentDetails: string;
+  invoicePaymentLink: string;
+  invoicePrint: string;
+  invoiceClose: string;
+  invoiceCurrency: string;
+  invoiceLanguage: string;
+  invoiceLangRu: string;
+  invoiceLangEn: string;
+  invoiceMarkInvoiced: string;
+  invoiceMarkedSuccess: string;
+  invoiceNoBillableLines: string;
 }
 
 export const TRANSLATIONS: Record<Language, Translations> = {
@@ -1708,6 +1769,67 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     timerPomodoroMode: 'Режим «Помодоро»',
     timerStopwatchMode: 'Режим секундомера',
     paletteDialogLabel: 'Командная палитра',
+    // Billing Core (U1-U4)
+    billingTitle: 'Биллинг и таймшит',
+    billingWeek: 'Неделя',
+    billingPrevWeek: 'Предыдущая неделя',
+    billingNextWeek: 'Следующая неделя',
+    billingThisWeek: 'Текущая неделя',
+    billingAddEntry: 'Добавить запись',
+    billingEditEntry: 'Редактировать запись',
+    billingDeleteEntry: 'Удалить',
+    billingGenerateInvoice: 'Выставить счёт за неделю',
+    billingNoEntries: 'Нет записей за выбранную неделю',
+    billingTotalHours: 'Всего часов',
+    billingBillableHours: 'Оплачиваемые часы',
+    billingTotalAmount: 'К оплате',
+    billingBillable: 'Оплачиваемый',
+    billingDate: 'Дата',
+    billingProject: 'Проект',
+    billingDescription: 'Описание',
+    billingHours: 'Часы',
+    billingRate: 'Ставка/ч',
+    billingAmount: 'Сумма',
+    billingActions: 'Действия',
+    billingStart: 'Начало',
+    billingEnd: 'Конец',
+    billingDuration: 'Длительность (ч)',
+    billingProjectPlaceholder: 'Название проекта',
+    billingNotePlaceholder: 'Что было сделано',
+    billingConfirmDelete: 'Удалить эту запись времени?',
+    billingLemonStatus: 'Lemon Squeezy',
+    billingLemonConfigured: 'Настроен',
+    billingLemonNotConfigured: 'не настроен',
+    billingLemonKeyLabel: 'API-ключ Lemon Squeezy',
+    billingLemonKeyPlaceholder: 'Введите API-ключ',
+    billingPaymentUrlLabel: 'Ссылка на оплату',
+    billingPaymentUrlPlaceholder: 'https://...',
+    billingSaveSettings: 'Сохранить',
+    billingSaved: 'Сохранено',
+    billingSettingsTitle: 'Настройки оплаты',
+    billingCreatePaymentLink: 'Создать ссылку на оплату',
+    invoiceTitle: 'СЧЁТ НА ОПЛАТУ',
+    invoiceRef: 'Счёт №',
+    invoiceDate: 'Дата счёта',
+    invoicePeriod: 'Период',
+    invoiceBilledTo: 'Плательщик',
+    invoiceFrom: 'Исполнитель',
+    invoiceItem: 'Услуга / Проект',
+    invoiceHours: 'Часы',
+    invoiceRate: 'Ставка',
+    invoiceAmount: 'Сумма',
+    invoiceTotalDue: 'Итого к оплате',
+    invoicePaymentDetails: 'Реквизиты и оплата',
+    invoicePaymentLink: 'Оплатить по ссылке',
+    invoicePrint: 'Печать / PDF',
+    invoiceClose: 'Закрыть',
+    invoiceCurrency: 'Валюта',
+    invoiceLanguage: 'Язык шаблона',
+    invoiceLangRu: 'Русский',
+    invoiceLangEn: 'English',
+    invoiceMarkInvoiced: 'Пометить как выставленный',
+    invoiceMarkedSuccess: 'Записи помечены выставленными',
+    invoiceNoBillableLines: 'Нет оплачиваемых записей для выставления счёта',
   },
 
   en: {
@@ -2558,6 +2680,67 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     timerPomodoroMode: 'Pomodoro mode',
     timerStopwatchMode: 'Stopwatch mode',
     paletteDialogLabel: 'Command Palette',
+    // Billing Core (U1-U4)
+    billingTitle: 'Billing & Timesheet',
+    billingWeek: 'Week',
+    billingPrevWeek: 'Previous week',
+    billingNextWeek: 'Next week',
+    billingThisWeek: 'This week',
+    billingAddEntry: 'Add entry',
+    billingEditEntry: 'Edit entry',
+    billingDeleteEntry: 'Delete',
+    billingGenerateInvoice: 'Generate invoice from this week',
+    billingNoEntries: 'No entries for this week',
+    billingTotalHours: 'Total hours',
+    billingBillableHours: 'Billable hours',
+    billingTotalAmount: 'Total amount',
+    billingBillable: 'Billable',
+    billingDate: 'Date',
+    billingProject: 'Project',
+    billingDescription: 'Description',
+    billingHours: 'Hours',
+    billingRate: 'Rate/h',
+    billingAmount: 'Amount',
+    billingActions: 'Actions',
+    billingStart: 'Start',
+    billingEnd: 'End',
+    billingDuration: 'Duration (h)',
+    billingProjectPlaceholder: 'Project name',
+    billingNotePlaceholder: 'What was done',
+    billingConfirmDelete: 'Delete this time entry?',
+    billingLemonStatus: 'Lemon Squeezy',
+    billingLemonConfigured: 'Configured',
+    billingLemonNotConfigured: 'not configured',
+    billingLemonKeyLabel: 'Lemon Squeezy API Key',
+    billingLemonKeyPlaceholder: 'Enter API key',
+    billingPaymentUrlLabel: 'Payment link',
+    billingPaymentUrlPlaceholder: 'https://...',
+    billingSaveSettings: 'Save',
+    billingSaved: 'Saved',
+    billingSettingsTitle: 'Payment Settings',
+    billingCreatePaymentLink: 'Create payment link',
+    invoiceTitle: 'INVOICE',
+    invoiceRef: 'Invoice #',
+    invoiceDate: 'Invoice Date',
+    invoicePeriod: 'Period',
+    invoiceBilledTo: 'Billed To',
+    invoiceFrom: 'From',
+    invoiceItem: 'Item / Project',
+    invoiceHours: 'Hours',
+    invoiceRate: 'Rate',
+    invoiceAmount: 'Amount',
+    invoiceTotalDue: 'Total Due',
+    invoicePaymentDetails: 'Payment Details',
+    invoicePaymentLink: 'Pay via link',
+    invoicePrint: 'Print / PDF',
+    invoiceClose: 'Close',
+    invoiceCurrency: 'Currency',
+    invoiceLanguage: 'Template Language',
+    invoiceLangRu: 'Russian',
+    invoiceLangEn: 'English',
+    invoiceMarkInvoiced: 'Mark as invoiced',
+    invoiceMarkedSuccess: 'Entries marked as invoiced',
+    invoiceNoBillableLines: 'No billable entries to invoice',
   },
 };
 
