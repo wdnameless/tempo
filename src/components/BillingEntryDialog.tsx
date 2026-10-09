@@ -1,8 +1,13 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { X, Clock, FileText, Check } from 'lucide-react';
 import { I18nService } from '../services/i18n';
 import { Toggle, Field } from './ui';
-import type { TimeEntryInput, LineItem } from '../services/billing';
+import {
+  type TimeEntryInput,
+  type LineItem,
+  type ProjectRow,
+  listProjects,
+} from '../services/billing';
 
 export interface BillingEntryDialogProps {
   isOpen: boolean;
@@ -25,7 +30,79 @@ export const BillingEntryDialog: React.FC<BillingEntryDialogProps> = ({
     return today.toISOString().split('T')[0];
   };
 
-  const [projectId, setProjectId] = useState(initialEntry?.projectId || initialEntry?.projectName || '');
+  const [projects, setProjects] = useState<ProjectRow[]>([]);
+  const [selectedProjectId, setSelectedProjectId] = useState<string>(initialEntry?.projectId || '');
+  const [projectText, setProjectText] = useState(
+    initialEntry?.projectName || initialEntry?.projectId || ''
+  );
+
+  useEffect(() => {
+    if (!isOpen) return;
+    let active = true;
+    void listProjects()
+      .then((list) => {
+        if (!active) return;
+        const projs = list || [];
+        setProjects(projs);
+        if (initialEntry?.projectId) {
+          const match = projs.find(
+            (p) => p.id === initialEntry.projectId || p.name === initialEntry.projectName
+          );
+          if (match) {
+            setSelectedProjectId(match.id);
+            setProjectText(match.name);
+          }
+        }
+      })
+      .catch((err) => {
+        console.error('Failed to load projects for entry dialog:', err);
+      });
+    return () => {
+      active = false;
+    };
+  }, [isOpen, initialEntry]);
+
+  const activeProject = useMemo(() => {
+    if (selectedProjectId) {
+      return projects.find((p) => p.id === selectedProjectId) || null;
+    }
+    if (projectText.trim()) {
+      return (
+        projects.find(
+          (p) =>
+            p.name.toLowerCase() === projectText.trim().toLowerCase() ||
+            p.id === projectText.trim()
+        ) || null
+      );
+    }
+    return null;
+  }, [selectedProjectId, projectText, projects]);
+
+  const handleSelectProject = (e: React.ChangeEvent<HTMLSelectElement>) => {
+    const val = e.target.value;
+    if (val === '__custom__') {
+      setSelectedProjectId('');
+    } else {
+      setSelectedProjectId(val);
+      const match = projects.find((p) => p.id === val);
+      if (match) {
+        setProjectText(match.name);
+      }
+    }
+  };
+
+  const handleProjectTextChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const val = e.target.value;
+    setProjectText(val);
+    const match = projects.find(
+      (p) => p.name.toLowerCase() === val.trim().toLowerCase() || p.id === val.trim()
+    );
+    if (match) {
+      setSelectedProjectId(match.id);
+    } else {
+      setSelectedProjectId('');
+    }
+  };
   const [date, setDate] = useState(getInitialDate());
   const [startTime, setStartTime] = useState(
     initialEntry?.startedAt ? new Date(initialEntry.startedAt).toTimeString().substring(0, 5) : '09:00'
@@ -50,7 +127,9 @@ export const BillingEntryDialog: React.FC<BillingEntryDialogProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!projectId.trim()) {
+    const resolvedProjectId =
+      selectedProjectId || activeProject?.id || projectText.trim();
+    if (!resolvedProjectId) {
       setError(t.billingProjectPlaceholder);
       return;
     }
@@ -67,7 +146,7 @@ export const BillingEntryDialog: React.FC<BillingEntryDialogProps> = ({
       }
 
       const input: TimeEntryInput = {
-        projectId: projectId.trim(),
+        projectId: resolvedProjectId,
         startedAt: startDateTime.toISOString(),
         endedAt: endDateTime.toISOString(),
         seconds: diffSeconds,
@@ -116,15 +195,44 @@ export const BillingEntryDialog: React.FC<BillingEntryDialogProps> = ({
           )}
 
           <Field label={t.billingProject} required className="text-xs">
-            <input
-              type="text"
-              data-testid="entry-project-input"
-              value={projectId}
-              placeholder={t.billingProjectPlaceholder}
-              onChange={(e) => setProjectId(e.target.value)}
-              className="w-full px-3 py-1.5 text-xs bg-[var(--elevated)] border border-[var(--border)] rounded text-[var(--text)] placeholder-[var(--text-faint)] focus:outline-none focus:border-[var(--accent)]"
-              autoFocus
-            />
+            <div className="space-y-2">
+              <select
+                data-testid="entry-project-select"
+                value={selectedProjectId || (activeProject ? activeProject.id : '')}
+                onChange={handleSelectProject}
+                className="w-full px-3 py-1.5 text-xs bg-[var(--elevated)] border border-[var(--border)] rounded text-[var(--text)] focus:outline-none focus:border-[var(--accent)]"
+              >
+                <option value="">{t.billingSelectProject}</option>
+                {projects.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name} ({(p.rate_cents / 100).toFixed(2)} {p.currency}/h)
+                  </option>
+                ))}
+                <option value="__custom__">{t.billingCustomProject}</option>
+              </select>
+
+              <input
+                type="text"
+                data-testid="entry-project-input"
+                value={projectText}
+                placeholder={t.billingProjectPlaceholder}
+                onChange={handleProjectTextChange}
+                className="w-full px-3 py-1.5 text-xs bg-[var(--elevated)] border border-[var(--border)] rounded text-[var(--text)] placeholder-[var(--text-faint)] focus:outline-none focus:border-[var(--accent)]"
+                autoFocus
+              />
+
+              {activeProject && (
+                <div
+                  data-testid="entry-project-rate"
+                  className="text-[11px] text-[var(--accent)] font-medium flex items-center gap-1"
+                >
+                  <span>{t.billingRateLabel}:</span>
+                  <span className="font-mono">
+                    {(activeProject.rate_cents / 100).toFixed(2)} {activeProject.currency}/h
+                  </span>
+                </div>
+              )}
+            </div>
           </Field>
 
           <Field label={t.billingDate} required className="text-xs">

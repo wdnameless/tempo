@@ -896,6 +896,23 @@ export interface Translations {
   billingSaved: string;
   billingSettingsTitle: string;
   billingCreatePaymentLink: string;
+  billingProjects: string;
+  billingProjectsTitle: string;
+  billingAddProject: string;
+  billingEditProject: string;
+  billingDeleteProject: string;
+  billingProjectName: string;
+  billingClient: string;
+  billingClientPlaceholder: string;
+  billingRatePerHour: string;
+  billingCurrency: string;
+  billingNoProjects: string;
+  billingConfirmDeleteProject: string;
+  billingSelectProject: string;
+  billingCustomProject: string;
+  billingRateLabel: string;
+  billingCancel: string;
+  billingSave: string;
   invoiceTitle: string;
   invoiceRef: string;
   invoiceDate: string;
@@ -1808,6 +1825,23 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     billingSaved: 'Сохранено',
     billingSettingsTitle: 'Настройки оплаты',
     billingCreatePaymentLink: 'Создать ссылку на оплату',
+    billingProjects: 'Проекты',
+    billingProjectsTitle: 'Проекты и клиенты',
+    billingAddProject: 'Новый проект',
+    billingEditProject: 'Редактировать проект',
+    billingDeleteProject: 'Удалить проект',
+    billingProjectName: 'Название проекта',
+    billingClient: 'Клиент',
+    billingClientPlaceholder: 'Имя клиента',
+    billingRatePerHour: 'Ставка в час',
+    billingCurrency: 'Валюта',
+    billingNoProjects: 'Нет созданных проектов',
+    billingConfirmDeleteProject: 'Удалить этот проект?',
+    billingSelectProject: 'Выберите проект',
+    billingCustomProject: 'Вручную / другой',
+    billingRateLabel: 'Ставка',
+    billingCancel: 'Отмена',
+    billingSave: 'Сохранить',
     invoiceTitle: 'СЧЁТ НА ОПЛАТУ',
     invoiceRef: 'Счёт №',
     invoiceDate: 'Дата счёта',
@@ -2719,6 +2753,23 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     billingSaved: 'Saved',
     billingSettingsTitle: 'Payment Settings',
     billingCreatePaymentLink: 'Create payment link',
+    billingProjects: 'Projects',
+    billingProjectsTitle: 'Projects & Clients',
+    billingAddProject: 'New project',
+    billingEditProject: 'Edit project',
+    billingDeleteProject: 'Delete project',
+    billingProjectName: 'Project name',
+    billingClient: 'Client',
+    billingClientPlaceholder: 'Client name',
+    billingRatePerHour: 'Rate per hour',
+    billingCurrency: 'Currency',
+    billingNoProjects: 'No projects created yet',
+    billingConfirmDeleteProject: 'Delete this project?',
+    billingSelectProject: 'Select project',
+    billingCustomProject: 'Custom / free text',
+    billingRateLabel: 'Rate',
+    billingCancel: 'Cancel',
+    billingSave: 'Save',
     invoiceTitle: 'INVOICE',
     invoiceRef: 'Invoice #',
     invoiceDate: 'Invoice Date',
