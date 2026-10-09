@@ -149,10 +149,10 @@ export const StatsView: React.FC<StatsViewProps> = ({ tasks: tasksProp, alarmSta
     return (
       <div
         data-testid="stats-empty-state"
-        className="flex-1 flex flex-col items-center justify-center p-8 text-center bg-[var(--bg)] text-[var(--text)] relative h-full w-full select-none"
+        className="relative flex-1 h-full w-full overflow-hidden bg-[var(--bg)] text-[var(--text)] select-none"
       >
         <WinterCanvas className="absolute inset-0" />
-        <div className="z-10 w-full max-w-md">
+        <div className="w-full max-w-[430px] ml-auto h-full overflow-y-auto p-6 space-y-3.5 relative z-10 select-none no-scrollbar pb-24">
           <EmptyState
             icon={<BarChart3 className="w-8 h-8 text-[var(--text-faint)]" />}
             title={t.statsEmptyTitle}
@@ -164,6 +164,10 @@ export const StatsView: React.FC<StatsViewProps> = ({ tasks: tasksProp, alarmSta
               </div>
             }
           />
+          {/* Billing & Timesheet Section (R03, R04, R05) */}
+          <div data-testid="stats-billing-section">
+            <BillingSection />
+          </div>
         </div>
         <WinterBottomPlayer />
       </div>

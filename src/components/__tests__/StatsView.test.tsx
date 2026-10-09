@@ -46,6 +46,41 @@ describe('StatsView', () => {
 
     expect(screen.getByText('Статистика пока пуста')).toBeDefined();
     expect(screen.getByText('Завершите сессию таймера для старта')).toBeDefined();
+    expect(screen.getByTestId('stats-billing-section')).toBeDefined();
+  });
+
+  it('renders stats-billing-section on empty database and when sessions exist', async () => {
+    vi.mocked(sessionStore.listSessions).mockResolvedValue([]);
+    vi.mocked(tasksService.listTasks).mockResolvedValue([]);
+
+    const { unmount } = render(<StatsView />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('stats-billing-section')).toBeDefined();
+    });
+    expect(screen.getByTestId('stats-empty-state')).toBeDefined();
+
+    unmount();
+
+    const now = new Date();
+    vi.mocked(sessionStore.listSessions).mockResolvedValue([
+      {
+        id: 's1',
+        kind: 'pomodoro',
+        duration_sec: 1500,
+        started_at: now.toISOString(),
+        ended_at: now.toISOString(),
+        completed: true,
+        task_id: null,
+      },
+    ]);
+
+    render(<StatsView />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('stats-billing-section')).toBeDefined();
+    });
+    expect(screen.queryByTestId('stats-empty-state')).toBeNull();
   });
 
   it('renders stats with a fixed set of sessions and calculates totals, pomodoro count and streak', async () => {
