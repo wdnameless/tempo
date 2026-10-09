@@ -181,6 +181,73 @@ static ALARM_EVENTS_COLS: &[(&str, ColType)] = &[
     ("deleted_at", ColType::Text),
 ];
 
+static CLIENTS_COLS: &[(&str, ColType)] = &[
+    ("id", ColType::Text),
+    ("name", ColType::Text),
+    ("email", ColType::Text),
+    ("note", ColType::Text),
+    ("updated_at", ColType::Text),
+    ("deleted_at", ColType::Text),
+];
+
+static PROJECTS_COLS: &[(&str, ColType)] = &[
+    ("id", ColType::Text),
+    ("client_id", ColType::Text),
+    ("name", ColType::Text),
+    ("rate_cents", ColType::Integer),
+    ("currency", ColType::Text),
+    ("color", ColType::Text),
+    ("archived", ColType::Integer),
+    ("updated_at", ColType::Text),
+    ("deleted_at", ColType::Text),
+];
+
+static ROLES_COLS: &[(&str, ColType)] = &[
+    ("id", ColType::Text),
+    ("name", ColType::Text),
+    ("permissions", ColType::Text),
+    ("updated_at", ColType::Text),
+    ("deleted_at", ColType::Text),
+];
+
+static MEMBERS_COLS: &[(&str, ColType)] = &[
+    ("id", ColType::Text),
+    ("name", ColType::Text),
+    ("email", ColType::Text),
+    ("role_id", ColType::Text),
+    ("default_rate_cents", ColType::Integer),
+    ("currency", ColType::Text),
+    ("updated_at", ColType::Text),
+    ("deleted_at", ColType::Text),
+];
+
+static RATES_COLS: &[(&str, ColType)] = &[
+    ("id", ColType::Text),
+    ("project_id", ColType::Text),
+    ("member_id", ColType::Text),
+    ("rate_cents", ColType::Integer),
+    ("currency", ColType::Text),
+    ("effective_from", ColType::Text),
+    ("effective_to", ColType::Text),
+    ("updated_at", ColType::Text),
+    ("deleted_at", ColType::Text),
+];
+
+static TIME_ENTRIES_COLS: &[(&str, ColType)] = &[
+    ("id", ColType::Text),
+    ("project_id", ColType::Text),
+    ("member_id", ColType::Text),
+    ("session_id", ColType::Text),
+    ("started_at", ColType::Text),
+    ("ended_at", ColType::Text),
+    ("seconds", ColType::Integer),
+    ("note", ColType::Text),
+    ("billable", ColType::Integer),
+    ("invoice_ref", ColType::Text),
+    ("updated_at", ColType::Text),
+    ("deleted_at", ColType::Text),
+];
+
 pub static SCHEMAS: &[TableSchema] = &[
     TableSchema {
         name: "tasks",
@@ -255,6 +322,36 @@ pub static SCHEMAS: &[TableSchema] = &[
     TableSchema {
         name: "alarm_events",
         columns: ALARM_EVENTS_COLS,
+        soft_delete: true,
+    },
+    TableSchema {
+        name: "clients",
+        columns: CLIENTS_COLS,
+        soft_delete: true,
+    },
+    TableSchema {
+        name: "projects",
+        columns: PROJECTS_COLS,
+        soft_delete: true,
+    },
+    TableSchema {
+        name: "roles",
+        columns: ROLES_COLS,
+        soft_delete: true,
+    },
+    TableSchema {
+        name: "members",
+        columns: MEMBERS_COLS,
+        soft_delete: true,
+    },
+    TableSchema {
+        name: "rates",
+        columns: RATES_COLS,
+        soft_delete: true,
+    },
+    TableSchema {
+        name: "time_entries",
+        columns: TIME_ENTRIES_COLS,
         soft_delete: true,
     },
 ];

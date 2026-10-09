@@ -15,7 +15,13 @@ export type Table =
   | 'sync_outbox'
   | 'events'
   | 'sessions'
-  | 'alarm_events';
+  | 'alarm_events'
+  | 'clients'
+  | 'projects'
+  | 'roles'
+  | 'members'
+  | 'rates'
+  | 'time_entries';
 
 const VALID_TABLES: ReadonlySet<Table> = new Set<Table>([
   'tasks',
@@ -30,6 +36,12 @@ const VALID_TABLES: ReadonlySet<Table> = new Set<Table>([
   'events',
   'sessions',
   'alarm_events',
+  'clients',
+  'projects',
+  'roles',
+  'members',
+  'rates',
+  'time_entries',
 ]);
 
 function assertValidTable(table: string): asserts table is Table {
