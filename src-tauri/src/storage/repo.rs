@@ -127,6 +127,72 @@ static ALARM_EVENTS_SQL: TableSql = TableSql {
     changed_since: "SELECT id, alarm_id, label, kind, fired_at, updated_at, deleted_at FROM alarm_events WHERE updated_at > ?1",
 };
 
+static CLIENTS_SQL: TableSql = TableSql {
+    list_active: "SELECT id, name, email, note, updated_at, deleted_at FROM clients WHERE deleted_at IS NULL",
+    list_all: "SELECT id, name, email, note, updated_at, deleted_at FROM clients",
+    get_by_id: "SELECT id, name, email, note, updated_at, deleted_at FROM clients WHERE id = ?1",
+    soft_delete: "UPDATE clients SET deleted_at = ?1, updated_at = ?1 WHERE id = ?2",
+    changed_since: "SELECT id, name, email, note, updated_at, deleted_at FROM clients WHERE updated_at > ?1",
+};
+
+static PROJECTS_SQL: TableSql = TableSql {
+    list_active: "SELECT id, client_id, name, rate_cents, currency, color, archived, updated_at, deleted_at FROM projects WHERE deleted_at IS NULL",
+    list_all: "SELECT id, client_id, name, rate_cents, currency, color, archived, updated_at, deleted_at FROM projects",
+    get_by_id: "SELECT id, client_id, name, rate_cents, currency, color, archived, updated_at, deleted_at FROM projects WHERE id = ?1",
+    soft_delete: "UPDATE projects SET deleted_at = ?1, updated_at = ?1 WHERE id = ?2",
+    changed_since: "SELECT id, client_id, name, rate_cents, currency, color, archived, updated_at, deleted_at FROM projects WHERE updated_at > ?1",
+};
+
+static ROLES_SQL: TableSql = TableSql {
+    list_active: "SELECT id, name, permissions, updated_at, deleted_at FROM roles WHERE deleted_at IS NULL",
+    list_all: "SELECT id, name, permissions, updated_at, deleted_at FROM roles",
+    get_by_id: "SELECT id, name, permissions, updated_at, deleted_at FROM roles WHERE id = ?1",
+    soft_delete: "UPDATE roles SET deleted_at = ?1, updated_at = ?1 WHERE id = ?2",
+    changed_since: "SELECT id, name, permissions, updated_at, deleted_at FROM roles WHERE updated_at > ?1",
+};
+
+static MEMBERS_SQL: TableSql = TableSql {
+    list_active: "SELECT id, name, email, role_id, default_rate_cents, currency, updated_at, deleted_at FROM members WHERE deleted_at IS NULL",
+    list_all: "SELECT id, name, email, role_id, default_rate_cents, currency, updated_at, deleted_at FROM members",
+    get_by_id: "SELECT id, name, email, role_id, default_rate_cents, currency, updated_at, deleted_at FROM members WHERE id = ?1",
+    soft_delete: "UPDATE members SET deleted_at = ?1, updated_at = ?1 WHERE id = ?2",
+    changed_since: "SELECT id, name, email, role_id, default_rate_cents, currency, updated_at, deleted_at FROM members WHERE updated_at > ?1",
+};
+
+static RATES_SQL: TableSql = TableSql {
+    list_active: "SELECT id, project_id, member_id, rate_cents, currency, effective_from, effective_to, updated_at, deleted_at FROM rates WHERE deleted_at IS NULL",
+    list_all: "SELECT id, project_id, member_id, rate_cents, currency, effective_from, effective_to, updated_at, deleted_at FROM rates",
+    get_by_id: "SELECT id, project_id, member_id, rate_cents, currency, effective_from, effective_to, updated_at, deleted_at FROM rates WHERE id = ?1",
+    soft_delete: "UPDATE rates SET deleted_at = ?1, updated_at = ?1 WHERE id = ?2",
+    changed_since: "SELECT id, project_id, member_id, rate_cents, currency, effective_from, effective_to, updated_at, deleted_at FROM rates WHERE updated_at > ?1",
+};
+
+static TIME_ENTRIES_SQL: TableSql = TableSql {
+    list_active: "SELECT id, project_id, member_id, session_id, started_at, ended_at, seconds, note, billable, invoice_ref, updated_at, deleted_at FROM time_entries WHERE deleted_at IS NULL",
+    list_all: "SELECT id, project_id, member_id, session_id, started_at, ended_at, seconds, note, billable, invoice_ref, updated_at, deleted_at FROM time_entries",
+    get_by_id: "SELECT id, project_id, member_id, session_id, started_at, ended_at, seconds, note, billable, invoice_ref, updated_at, deleted_at FROM time_entries WHERE id = ?1",
+    soft_delete: "UPDATE time_entries SET deleted_at = ?1, updated_at = ?1 WHERE id = ?2",
+    changed_since: "SELECT id, project_id, member_id, session_id, started_at, ended_at, seconds, note, billable, invoice_ref, updated_at, deleted_at FROM time_entries WHERE updated_at > ?1",
+};
+
+static TIME_ENTRIES_BY_PROJECT_WEEK_SQL: &str =
+    "SELECT id, project_id, member_id, session_id, started_at, ended_at, seconds, note, billable, invoice_ref, updated_at, deleted_at FROM time_entries WHERE deleted_at IS NULL AND started_at BETWEEN ?1 AND ?2 AND project_id = ?3 ORDER BY started_at ASC";
+
+static TIME_ENTRIES_BY_WEEK_SQL: &str =
+    "SELECT id, project_id, member_id, session_id, started_at, ended_at, seconds, note, billable, invoice_ref, updated_at, deleted_at FROM time_entries WHERE deleted_at IS NULL AND started_at BETWEEN ?1 AND ?2 ORDER BY started_at ASC";
+
+static TIME_ENTRIES_UNBILLED_ALL_SQL: &str =
+    "SELECT id, project_id, member_id, session_id, started_at, ended_at, seconds, note, billable, invoice_ref, updated_at, deleted_at FROM time_entries WHERE deleted_at IS NULL AND billable = 1 AND (invoice_ref IS NULL OR invoice_ref = '') ORDER BY started_at ASC";
+
+static TIME_ENTRIES_UNBILLED_RANGE_SQL: &str =
+    "SELECT id, project_id, member_id, session_id, started_at, ended_at, seconds, note, billable, invoice_ref, updated_at, deleted_at FROM time_entries WHERE deleted_at IS NULL AND billable = 1 AND (invoice_ref IS NULL OR invoice_ref = '') AND started_at BETWEEN ?1 AND ?2 ORDER BY started_at ASC";
+
+static TIME_ENTRIES_UNBILLED_PROJECT_RANGE_SQL: &str =
+    "SELECT id, project_id, member_id, session_id, started_at, ended_at, seconds, note, billable, invoice_ref, updated_at, deleted_at FROM time_entries WHERE deleted_at IS NULL AND billable = 1 AND (invoice_ref IS NULL OR invoice_ref = '') AND started_at BETWEEN ?1 AND ?2 AND project_id = ?3 ORDER BY started_at ASC";
+
+static TIME_ENTRIES_UNBILLED_PROJECT_SQL: &str =
+    "SELECT id, project_id, member_id, session_id, started_at, ended_at, seconds, note, billable, invoice_ref, updated_at, deleted_at FROM time_entries WHERE deleted_at IS NULL AND billable = 1 AND (invoice_ref IS NULL OR invoice_ref = '') AND project_id = ?1 ORDER BY started_at ASC";
+
 /// Syncable tables that participate in cross-device synchronization journal.
 /// Devices-local preferences, sync_outbox, and internal tables are strictly excluded.
 pub const SYNCABLE_TABLES: &[&str] = &[
@@ -195,6 +261,12 @@ fn get_table_sql(table: &str) -> Option<&'static TableSql> {
         "preferences" => Some(&PREFERENCES_SQL),
         "sync_outbox" => Some(&SYNC_OUTBOX_SQL),
         "alarm_events" => Some(&ALARM_EVENTS_SQL),
+        "clients" => Some(&CLIENTS_SQL),
+        "projects" => Some(&PROJECTS_SQL),
+        "roles" => Some(&ROLES_SQL),
+        "members" => Some(&MEMBERS_SQL),
+        "rates" => Some(&RATES_SQL),
+        "time_entries" => Some(&TIME_ENTRIES_SQL),
         _ => None,
     }
 }
@@ -693,6 +765,29 @@ pub fn reindex_fts(conn: &Connection, kind: Option<&str>) -> Result<u32, String>
 }
 
 pub fn changed_since(conn: &Connection, table_name: &str, iso: &str) -> Result<Vec<Value>, String> {
+    if table_name == "time_entries:range" || table_name == "time_entries:unbilled" {
+        #[derive(Deserialize)]
+        struct RangeQuerySpec {
+            #[serde(alias = "startISO", default)]
+            start_iso: Option<String>,
+            #[serde(alias = "endISO", default)]
+            end_iso: Option<String>,
+            #[serde(alias = "projectId", default)]
+            project_id: Option<String>,
+        }
+        let spec: RangeQuerySpec = serde_json::from_str(iso)
+            .map_err(|e| format!("Invalid range query spec: {e}"))?;
+        let pid = spec.project_id.as_deref().filter(|s| !s.is_empty());
+        let s_iso = spec.start_iso.as_deref().filter(|s| !s.is_empty());
+        let e_iso = spec.end_iso.as_deref().filter(|s| !s.is_empty());
+        if table_name == "time_entries:range" {
+            let start = s_iso.ok_or_else(|| "Missing startISO for time_entries:range".to_string())?;
+            let end = e_iso.ok_or_else(|| "Missing endISO for time_entries:range".to_string())?;
+            return time_entries_by_range(conn, start, end, pid);
+        } else {
+            return unbilled_time_entries(conn, s_iso, e_iso, pid);
+        }
+    }
     let schema = schema::table(table_name)
         .ok_or_else(|| format!("Unknown table: {table_name}"))?;
 
@@ -711,6 +806,116 @@ pub fn changed_since(conn: &Connection, table_name: &str, iso: &str) -> Result<V
     let mut result = Vec::new();
     for row in rows {
         result.push(row.map_err(|e| e.to_string())?);
+    }
+    Ok(result)
+}
+
+/// Ranged query: active time entries for a specific project within `[start_iso, end_iso]`.
+pub fn time_entries_by_project_week(
+    conn: &Connection,
+    project_id: &str,
+    start_iso: &str,
+    end_iso: &str,
+) -> Result<Vec<Value>, String> {
+    time_entries_by_range(conn, start_iso, end_iso, Some(project_id))
+}
+
+/// Ranged query: active time entries within `[start_iso, end_iso]`, optionally filtered by `project_id`.
+pub fn time_entries_by_range(
+    conn: &Connection,
+    start_iso: &str,
+    end_iso: &str,
+    project_id: Option<&str>,
+) -> Result<Vec<Value>, String> {
+    let schema = schema::table("time_entries")
+        .ok_or_else(|| "Missing time_entries schema".to_string())?;
+
+    let mut result = Vec::new();
+    if let Some(pid) = project_id.filter(|s| !s.is_empty()) {
+        let mut stmt = conn
+            .prepare(TIME_ENTRIES_BY_PROJECT_WEEK_SQL)
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![start_iso, end_iso, pid], |row| row_to_json(row, schema))
+            .map_err(|e| e.to_string())?;
+        for row in rows {
+            result.push(row.map_err(|e| e.to_string())?);
+        }
+    } else {
+        let mut stmt = conn
+            .prepare(TIME_ENTRIES_BY_WEEK_SQL)
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![start_iso, end_iso], |row| row_to_json(row, schema))
+            .map_err(|e| e.to_string())?;
+        for row in rows {
+            result.push(row.map_err(|e| e.to_string())?);
+        }
+    }
+    Ok(result)
+}
+
+/// Ranged query: active unbilled billable time entries (`billable = 1` and empty/null `invoice_ref`),
+/// optionally bounded by `[start_iso, end_iso]` and/or `project_id`.
+pub fn unbilled_time_entries(
+    conn: &Connection,
+    start_iso: Option<&str>,
+    end_iso: Option<&str>,
+    project_id: Option<&str>,
+) -> Result<Vec<Value>, String> {
+    let schema = schema::table("time_entries")
+        .ok_or_else(|| "Missing time_entries schema".to_string())?;
+
+    let s_iso = start_iso.filter(|s| !s.is_empty());
+    let e_iso = end_iso.filter(|s| !s.is_empty());
+    let pid = project_id.filter(|s| !s.is_empty());
+
+    let mut result = Vec::new();
+    match (s_iso, e_iso, pid) {
+        (Some(start), Some(end), Some(p)) => {
+            let mut stmt = conn
+                .prepare(TIME_ENTRIES_UNBILLED_PROJECT_RANGE_SQL)
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map(params![start, end, p], |row| row_to_json(row, schema))
+                .map_err(|e| e.to_string())?;
+            for row in rows {
+                result.push(row.map_err(|e| e.to_string())?);
+            }
+        }
+        (Some(start), Some(end), None) => {
+            let mut stmt = conn
+                .prepare(TIME_ENTRIES_UNBILLED_RANGE_SQL)
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map(params![start, end], |row| row_to_json(row, schema))
+                .map_err(|e| e.to_string())?;
+            for row in rows {
+                result.push(row.map_err(|e| e.to_string())?);
+            }
+        }
+        (_, _, Some(p)) => {
+            let mut stmt = conn
+                .prepare(TIME_ENTRIES_UNBILLED_PROJECT_SQL)
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map(params![p], |row| row_to_json(row, schema))
+                .map_err(|e| e.to_string())?;
+            for row in rows {
+                result.push(row.map_err(|e| e.to_string())?);
+            }
+        }
+        _ => {
+            let mut stmt = conn
+                .prepare(TIME_ENTRIES_UNBILLED_ALL_SQL)
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map([], |row| row_to_json(row, schema))
+                .map_err(|e| e.to_string())?;
+            for row in rows {
+                result.push(row.map_err(|e| e.to_string())?);
+            }
+        }
     }
     Ok(result)
 }
@@ -1706,5 +1911,278 @@ mod tests {
         let remaining = list_note_paths(&conn).unwrap();
         assert_eq!(remaining.len(), 1);
         assert_eq!(remaining[0]["path"], "Journal/2026/09/2026-09-22.md");
+    }
+
+    fn check_sql_columns_match_schema(conn: &Connection, sql: &str, schema: &TableSchema) -> Result<(), String> {
+        let stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
+        let actual_cols: Vec<&str> = stmt.column_names();
+        let expected_cols: Vec<&str> = schema.columns.iter().map(|(c, _)| *c).collect();
+        if actual_cols != expected_cols {
+            return Err(format!(
+                "Column drift in table '{}': SELECT has {:?}, schema has {:?}",
+                schema.name, actual_cols, expected_cols
+            ));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn test_row_to_json_positional_order_locked_to_select_order() {
+        let conn = setup_test_db();
+
+        // 1. Verify every table in SCHEMAS with TableSql has SELECT columns in exact lockstep with schema.columns
+        for tbl_schema in schema::SCHEMAS {
+            if let Some(sql_set) = get_table_sql(tbl_schema.name) {
+                check_sql_columns_match_schema(&conn, sql_set.list_active, tbl_schema)
+                    .expect("list_active column order must match schema");
+                check_sql_columns_match_schema(&conn, sql_set.list_all, tbl_schema)
+                    .expect("list_all column order must match schema");
+                if !sql_set.get_by_id.is_empty() {
+                    check_sql_columns_match_schema(&conn, sql_set.get_by_id, tbl_schema)
+                        .expect("get_by_id column order must match schema");
+                }
+                if !sql_set.changed_since.is_empty() {
+                    check_sql_columns_match_schema(&conn, sql_set.changed_since, tbl_schema)
+                        .expect("changed_since column order must match schema");
+                }
+            }
+        }
+
+        // 2. Verify all ranged time_entries SQL statements match TIME_ENTRIES_COLS order
+        let te_schema = schema::table("time_entries").expect("time_entries schema");
+        for ranged_sql in [
+            TIME_ENTRIES_BY_PROJECT_WEEK_SQL,
+            TIME_ENTRIES_BY_WEEK_SQL,
+            TIME_ENTRIES_UNBILLED_ALL_SQL,
+            TIME_ENTRIES_UNBILLED_RANGE_SQL,
+            TIME_ENTRIES_UNBILLED_PROJECT_RANGE_SQL,
+            TIME_ENTRIES_UNBILLED_PROJECT_SQL,
+        ] {
+            check_sql_columns_match_schema(&conn, ranged_sql, te_schema)
+                .expect("ranged time_entries SQL column order must match schema");
+        }
+
+        // 3. Prove the detector fails if SELECT order drifts from schema.columns
+        let drifted_sql = "SELECT project_id, id, member_id, session_id, started_at, ended_at, seconds, note, billable, invoice_ref, updated_at, deleted_at FROM time_entries";
+        assert!(
+            check_sql_columns_match_schema(&conn, drifted_sql, te_schema).is_err(),
+            "Drifted SELECT order must be rejected"
+        );
+    }
+
+    #[test]
+    fn test_billing_tables_positional_roundtrip_and_ranged_queries() {
+        let conn = setup_test_db();
+
+        let client = insert(
+            &conn,
+            "clients",
+            &json!({
+                "name": "Acme Corp",
+                "email": "billing@acme.example",
+                "note": "Enterprise client"
+            }),
+        )
+        .expect("insert client");
+        assert_eq!(client["name"], "Acme Corp");
+        assert_eq!(client["email"], "billing@acme.example");
+        assert_eq!(client["note"], "Enterprise client");
+
+        let role = insert(
+            &conn,
+            "roles",
+            &json!({
+                "name": "Owner",
+                "permissions": "all"
+            }),
+        )
+        .expect("insert role");
+        assert_eq!(role["name"], "Owner");
+        assert_eq!(role["permissions"], "all");
+
+        let member = insert(
+            &conn,
+            "members",
+            &json!({
+                "name": "Alice",
+                "email": "alice@acme.example",
+                "role_id": role["id"],
+                "default_rate_cents": 8500,
+                "currency": "EUR"
+            }),
+        )
+        .expect("insert member");
+        assert_eq!(member["name"], "Alice");
+        assert_eq!(member["default_rate_cents"], 8500);
+
+        let proj_a = insert(
+            &conn,
+            "projects",
+            &json!({
+                "client_id": client["id"],
+                "name": "Acme Site",
+                "rate_cents": 10000,
+                "currency": "EUR",
+                "color": "#3b82f6",
+                "archived": 0
+            }),
+        )
+        .expect("insert project A");
+        let pid_a = proj_a["id"].as_str().unwrap();
+        assert_eq!(proj_a["rate_cents"], 10000);
+        assert_eq!(proj_a["currency"], "EUR");
+
+        let proj_b = insert(
+            &conn,
+            "projects",
+            &json!({
+                "client_id": client["id"],
+                "name": "Beta App",
+                "rate_cents": 12000,
+                "currency": "USD",
+                "archived": 0
+            }),
+        )
+        .expect("insert project B");
+        let pid_b = proj_b["id"].as_str().unwrap();
+
+        let rate_row = insert(
+            &conn,
+            "rates",
+            &json!({
+                "project_id": pid_a,
+                "member_id": member["id"],
+                "rate_cents": 10000,
+                "currency": "EUR",
+                "effective_from": "2026-10-01T00:00:00Z",
+                "effective_to": null
+            }),
+        )
+        .expect("insert rate");
+        assert_eq!(rate_row["project_id"], pid_a);
+        assert_eq!(rate_row["rate_cents"], 10000);
+
+        // Insert time entries:
+        // e1: proj_a, inside week, billable, unbilled, linked to session-1
+        let e1 = insert(
+            &conn,
+            "time_entries",
+            &json!({
+                "project_id": pid_a,
+                "member_id": member["id"],
+                "session_id": "sess-1",
+                "started_at": "2026-10-06T09:00:00Z",
+                "ended_at": "2026-10-06T11:30:00Z",
+                "seconds": 9000,
+                "note": "Landing layout",
+                "billable": 1,
+                "invoice_ref": null
+            }),
+        )
+        .expect("insert e1");
+        assert_eq!(e1["project_id"], pid_a);
+        assert_eq!(e1["session_id"], "sess-1");
+        assert_eq!(e1["seconds"], 9000);
+        assert_eq!(e1["note"], "Landing layout");
+        assert_eq!(e1["billable"], 1);
+        assert!(e1["invoice_ref"].is_null());
+
+        // e2: proj_a, inside week, non-billable
+        insert(
+            &conn,
+            "time_entries",
+            &json!({
+                "project_id": pid_a,
+                "started_at": "2026-10-07T10:00:00Z",
+                "ended_at": "2026-10-07T11:00:00Z",
+                "seconds": 3600,
+                "note": "Internal sync",
+                "billable": 0,
+                "invoice_ref": null
+            }),
+        )
+        .expect("insert e2");
+
+        // e3: proj_a, inside week, billable but already invoiced
+        insert(
+            &conn,
+            "time_entries",
+            &json!({
+                "project_id": pid_a,
+                "started_at": "2026-10-08T10:00:00Z",
+                "ended_at": "2026-10-08T12:00:00Z",
+                "seconds": 7200,
+                "note": "Already billed",
+                "billable": 1,
+                "invoice_ref": "INV-001"
+            }),
+        )
+        .expect("insert e3");
+
+        // e4: proj_b, inside week, billable, unbilled
+        insert(
+            &conn,
+            "time_entries",
+            &json!({
+                "project_id": pid_b,
+                "started_at": "2026-10-08T14:00:00Z",
+                "ended_at": "2026-10-08T15:00:00Z",
+                "seconds": 3600,
+                "note": "Beta work",
+                "billable": 1,
+                "invoice_ref": null
+            }),
+        )
+        .expect("insert e4");
+
+        // e5: proj_a, outside week (previous week), billable, unbilled
+        insert(
+            &conn,
+            "time_entries",
+            &json!({
+                "project_id": pid_a,
+                "started_at": "2026-09-28T09:00:00Z",
+                "ended_at": "2026-09-28T10:00:00Z",
+                "seconds": 3600,
+                "note": "Old week",
+                "billable": 1,
+                "invoice_ref": null
+            }),
+        )
+        .expect("insert e5");
+
+        let week_start = "2026-10-05T00:00:00Z";
+        let week_end = "2026-10-11T23:59:59Z";
+
+        // Project A + week: should return e1, e2, e3 (3 entries)
+        let by_proj_week = time_entries_by_project_week(&conn, pid_a, week_start, week_end).unwrap();
+        assert_eq!(by_proj_week.len(), 3);
+
+        // All projects + week: should return e1, e2, e3, e4 (4 entries)
+        let by_week = time_entries_by_range(&conn, week_start, week_end, None).unwrap();
+        assert_eq!(by_week.len(), 4);
+
+        // Unbilled in week (all projects): should return e1 and e4 (2 entries)
+        let unbilled_week = unbilled_time_entries(&conn, Some(week_start), Some(week_end), None).unwrap();
+        assert_eq!(unbilled_week.len(), 2);
+
+        // Unbilled in week for project A: should return only e1 (1 entry)
+        let unbilled_proj_a = unbilled_time_entries(&conn, Some(week_start), Some(week_end), Some(pid_a)).unwrap();
+        assert_eq!(unbilled_proj_a.len(), 1);
+        assert_eq!(unbilled_proj_a[0]["id"], e1["id"]);
+
+        // IPC bridge via changed_since("time_entries:range", ...) and ("time_entries:unbilled", ...)
+        let range_spec = json!({
+            "startISO": week_start,
+            "endISO": week_end,
+            "projectId": pid_a
+        })
+        .to_string();
+        let via_ipc_range = changed_since(&conn, "time_entries:range", &range_spec).unwrap();
+        assert_eq!(via_ipc_range.len(), 3);
+
+        let via_ipc_unbilled = changed_since(&conn, "time_entries:unbilled", &range_spec).unwrap();
+        assert_eq!(via_ipc_unbilled.len(), 1);
+        assert_eq!(via_ipc_unbilled[0]["id"], e1["id"]);
     }
 }
