@@ -3,7 +3,7 @@
 
 use rusqlite::{params, Connection};
 
-pub const SCHEMA_VERSION_LATEST: u32 = 7;
+pub const SCHEMA_VERSION_LATEST: u32 = 8;
 pub fn migrate(conn: &Connection) -> Result<u32, String> {
     // 1. Ensure schema_version table exists
     conn.execute_batch(
@@ -41,6 +41,9 @@ pub fn migrate(conn: &Connection) -> Result<u32, String> {
     }
     if current_version < 7 {
         apply_migration_0007(conn)?;
+    }
+    if current_version < 8 {
+        apply_migration_0008(conn)?;
     }
     // Return the latest applied version
     let latest_version: u32 = conn
@@ -484,6 +487,99 @@ CREATE INDEX IF NOT EXISTS idx_alarm_events_fired_at ON alarm_events(fired_at DE
     Ok(())
 }
 
+fn apply_migration_0008(conn: &Connection) -> Result<(), String> {
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|e| format!("Failed to start transaction for migration 0008: {e}"))?;
+
+    tx.execute_batch(
+        "
+CREATE TABLE IF NOT EXISTS clients (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  email TEXT,
+  note TEXT,
+  updated_at TEXT NOT NULL,
+  deleted_at TEXT
+);
+CREATE TABLE IF NOT EXISTS projects (
+  id TEXT PRIMARY KEY,
+  client_id TEXT,
+  name TEXT NOT NULL,
+  rate_cents INTEGER NOT NULL DEFAULT 0,
+  currency TEXT NOT NULL DEFAULT 'EUR',
+  color TEXT,
+  archived INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL,
+  deleted_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_projects_client_id ON projects(client_id);
+
+CREATE TABLE IF NOT EXISTS roles (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  permissions TEXT,
+  updated_at TEXT NOT NULL,
+  deleted_at TEXT
+);
+CREATE TABLE IF NOT EXISTS members (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  email TEXT,
+  role_id TEXT,
+  default_rate_cents INTEGER NOT NULL DEFAULT 0,
+  currency TEXT NOT NULL DEFAULT 'EUR',
+  updated_at TEXT NOT NULL,
+  deleted_at TEXT
+);
+CREATE TABLE IF NOT EXISTS rates (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL,
+  member_id TEXT,
+  rate_cents INTEGER NOT NULL,
+  currency TEXT NOT NULL DEFAULT 'EUR',
+  effective_from TEXT NOT NULL,
+  effective_to TEXT,
+  updated_at TEXT NOT NULL,
+  deleted_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_rates_project_member ON rates(project_id, member_id, effective_from);
+
+CREATE TABLE IF NOT EXISTS time_entries (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL,
+  member_id TEXT,
+  session_id TEXT,
+  started_at TEXT NOT NULL,
+  ended_at TEXT NOT NULL,
+  seconds INTEGER NOT NULL DEFAULT 0,
+  note TEXT,
+  billable INTEGER NOT NULL DEFAULT 1,
+  invoice_ref TEXT,
+  updated_at TEXT NOT NULL,
+  deleted_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_time_entries_started_project ON time_entries(started_at, project_id);
+CREATE INDEX IF NOT EXISTS idx_time_entries_project_started ON time_entries(project_id, started_at);
+CREATE INDEX IF NOT EXISTS idx_time_entries_unbilled ON time_entries(invoice_ref, billable, started_at);
+CREATE INDEX IF NOT EXISTS idx_time_entries_session_id ON time_entries(session_id);
+        ",
+    )
+    .map_err(|e| format!("Migration 0008 DDL failed: {e}"))?;
+
+    let now = chrono::Utc::now().to_rfc3339();
+    tx.execute(
+        "INSERT INTO schema_version (version, applied_at) VALUES (?1, ?2);",
+        params![8, now],
+    )
+    .map_err(|e| format!("Failed to record schema version 8: {e}"))?;
+
+    tx.commit()
+        .map_err(|e| format!("Failed to commit migration 0008: {e}"))?;
+
+    Ok(())
+}
+
 
 
 #[cfg(test)]
@@ -517,6 +613,7 @@ mod tests {
         if up_to >= 5 { apply_migration_0005(&conn).unwrap(); }
         if up_to >= 6 { apply_migration_0006(&conn).unwrap(); }
         if up_to >= 7 { apply_migration_0007(&conn).unwrap(); }
+        if up_to >= 8 { apply_migration_0008(&conn).unwrap(); }
         conn
     }
 
@@ -530,7 +627,7 @@ mod tests {
     #[test]
     fn test_migration_0003_creates_stt_history_table() {
         let (conn, version) = migrated_db();
-        assert_eq!(version, 7);
+        assert_eq!(version, SCHEMA_VERSION_LATEST);
         let cols = table_columns(&conn, "stt_history");
         assert!(cols.contains(&"id".to_string()));
         assert!(cols.contains(&"text".to_string()));
@@ -548,7 +645,7 @@ mod tests {
     #[test]
     fn test_migration_0004_adds_alarm_columns() {
         let (conn, version) = migrated_db();
-        assert_eq!(version, 7);
+        assert_eq!(version, SCHEMA_VERSION_LATEST);
         let cols = table_columns(&conn, "alarms");
         assert!(cols.contains(&"date".to_string()));
         assert!(cols.contains(&"interval_minutes".to_string()));
@@ -568,7 +665,7 @@ mod tests {
 
         // Migrate to v4
         let version = migrate(&conn).unwrap();
-        assert_eq!(version, 7);
+        assert_eq!(version, SCHEMA_VERSION_LATEST);
 
         // Read back via repo
         let loaded = crate::storage::repo::get(&conn, "alarms", "old1").unwrap().expect("alarm exists");
@@ -584,7 +681,7 @@ mod tests {
     #[test]
     fn test_migration_0005_adds_notes_path_column() {
         let (conn, version) = migrated_db();
-        assert_eq!(version, 7);
+        assert_eq!(version, SCHEMA_VERSION_LATEST);
         let cols = table_columns(&conn, "notes");
         assert!(cols.contains(&"path".to_string()), "notes must contain path column");
     }
@@ -592,7 +689,7 @@ mod tests {
     #[test]
     fn test_migration_0006_adds_session_id_column() {
         let (conn, version) = migrated_db();
-        assert_eq!(version, 7);
+        assert_eq!(version, SCHEMA_VERSION_LATEST);
         let cols = table_columns(&conn, "chat_messages");
         assert!(cols.contains(&"session_id".to_string()), "chat_messages must contain session_id column");
     }
@@ -607,7 +704,7 @@ mod tests {
         ).unwrap();
 
         let version = migrate(&conn).unwrap();
-        assert_eq!(version, 7);
+        assert_eq!(version, SCHEMA_VERSION_LATEST);
 
         let loaded = crate::storage::repo::get(&conn, "chat_messages", "old_msg").unwrap().expect("msg exists");
         assert_eq!(loaded["id"], "old_msg");
@@ -617,7 +714,7 @@ mod tests {
     #[test]
     fn test_migration_0007_creates_alarm_events_table() {
         let (conn, version) = migrated_db();
-        assert_eq!(version, 7);
+        assert_eq!(version, SCHEMA_VERSION_LATEST);
         let cols = table_columns(&conn, "alarm_events");
         assert!(cols.contains(&"id".to_string()));
         assert!(cols.contains(&"alarm_id".to_string()));
@@ -626,5 +723,51 @@ mod tests {
         assert!(cols.contains(&"fired_at".to_string()));
         assert!(cols.contains(&"updated_at".to_string()));
         assert!(cols.contains(&"deleted_at".to_string()));
+    }
+
+    #[test]
+    fn test_migration_0008_applies_on_v7_db_and_is_idempotent_noop_on_rerun() {
+        let conn = db_up_to(7);
+        let v_before: u32 = conn
+            .query_row("SELECT COALESCE(MAX(version), 0) FROM schema_version;", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(v_before, 7);
+
+        let v_after = migrate(&conn).unwrap();
+        assert_eq!(v_after, 8);
+        assert_eq!(v_after, SCHEMA_VERSION_LATEST);
+
+        for tbl in ["clients", "projects", "roles", "members", "rates", "time_entries"] {
+            let cols = table_columns(&conn, tbl);
+            assert!(!cols.is_empty(), "table {tbl} must exist after migration 0008");
+        }
+        let te_cols = table_columns(&conn, "time_entries");
+        assert_eq!(
+            te_cols,
+            vec![
+                "id",
+                "project_id",
+                "member_id",
+                "session_id",
+                "started_at",
+                "ended_at",
+                "seconds",
+                "note",
+                "billable",
+                "invoice_ref",
+                "updated_at",
+                "deleted_at",
+            ]
+        );
+
+        let count_rows_before: u32 = conn
+            .query_row("SELECT COUNT(*) FROM schema_version;", [], |r| r.get(0))
+            .unwrap();
+        let v_rerun = migrate(&conn).unwrap();
+        assert_eq!(v_rerun, 8);
+        let count_rows_after: u32 = conn
+            .query_row("SELECT COUNT(*) FROM schema_version;", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count_rows_before, count_rows_after, "re-running migrate must be a no-op");
     }
 }
