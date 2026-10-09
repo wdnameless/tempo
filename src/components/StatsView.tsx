@@ -28,6 +28,7 @@ import { Card, ScreenHeader, EmptyState } from './ui';
 import type { TaskItem } from '../types';
 import { WinterCanvas } from './WinterCanvas';
 import { WinterBottomPlayer } from './WinterBottomPlayer';
+import { BillingSection } from './BillingSection';
 export interface StatsViewProps {
   tasks?: TaskItem[];
   alarmStatsProp?: AlarmStats;
@@ -475,6 +476,10 @@ export const StatsView: React.FC<StatsViewProps> = ({ tasks: tasksProp, alarmSta
             </div>
           )}
           </Card>
+        </div>
+        {/* Billing & Timesheet Section (R03, R04, R05) */}
+        <div data-testid="stats-billing-section">
+          <BillingSection />
         </div>
         {/* Hidden test and compatibility elements for StatsView.test.tsx */}
         <div className="sr-only" aria-hidden="true">
