@@ -34,7 +34,6 @@ export const BillingProjects: React.FC<BillingProjectsProps> = ({
   const [currency, setCurrency] = useState('EUR');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-
   const loadData = useCallback(async () => {
     try {
       const [projList, clientList] = await Promise.all([listProjects(), listClients()]);
@@ -46,8 +45,23 @@ export const BillingProjects: React.FC<BillingProjectsProps> = ({
   }, []);
 
   useEffect(() => {
-    void loadData();
-  }, [loadData]);
+    let active = true;
+    const fetchItems = async () => {
+      try {
+        const [projList, clientList] = await Promise.all([listProjects(), listClients()]);
+        if (active) {
+          setProjects(projList || []);
+          setClients(clientList || []);
+        }
+      } catch (err) {
+        console.error('Failed to load projects/clients:', err);
+      }
+    };
+    void fetchItems();
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const clientMap = useMemo(() => new Map(clients.map((c) => [c.id, c])), [clients]);
 

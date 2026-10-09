@@ -616,9 +616,7 @@ export function lemonStatusText(): 'configured' | 'not-configured' {
   return getLemonApiKey().length > 0 ? 'configured' : 'not-configured';
 }
 
-export async function createPaymentLink(
-  _opts?: { amountCents?: number; currency?: string; description?: string },
-): Promise<never> {
+export async function createPaymentLink(): Promise<never> {
   const hasKey = await lemonConfigured();
   if (!hasKey) {
     throw new LemonSqueezyNotConfigured(
