@@ -37,3 +37,18 @@ dist-ssr
 obsidian-plugin/node_modules
 obsidian-plugin/main.js
 obsidian-plugin/*.log
+
+# Local secrets — NEVER committed. Template with empty values ships as .env.example.
+.env
+.env.*
+!.env.example
+
+# Local-only data and build outputs: databases, test DBs, backups, portable
+# checkouts, compiled binaries. They are per-machine and must not bloat history.
+.vitest/
+backups/
+data/
+portable/
+target/
+*.exe
+*.zip
