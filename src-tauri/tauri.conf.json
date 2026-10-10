@@ -45,7 +45,7 @@
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IENEQzNDREZEQTZGNzU0QUIKUldTclZQZW0vYzNEemNvRlMzRnduSml1b3AvTjNqalZjenJZeWNhTDZLZlk3WXc0cTl1Zk93YlcK",
       "endpoints": [
-        "https://github.com/wdnameless/tempo/releases/latest/download/latest.json"
+        "https://get-tempo.space/dl/latest.json"
       ],
       "windows": {
         "installMode": "passive"

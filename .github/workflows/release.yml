@@ -114,8 +114,7 @@ jobs:
           const root = 'artifacts';
           const tag = process.env.GITHUB_REF_NAME;
           const version = tag.replace(/^v/, '');
-          const repo = process.env.GITHUB_REPOSITORY;
-          const base = `https://github.com/${repo}/releases/download/${tag}`;
+          const base = 'https://get-tempo.space/dl';
 
           const files = [];
           (function walk(dir) {
@@ -175,7 +174,11 @@ jobs:
           NODE
         env:
           GITHUB_REF_NAME: ${{ github.ref_name }}
-          GITHUB_REPOSITORY: ${{ github.repository }}
+      - name: Upload latest.json artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: tempo-manifest
+          path: latest.json
 
       - name: Publish release
         uses: softprops/action-gh-release@v2
@@ -184,3 +187,32 @@ jobs:
             artifacts/**
             latest.json
           fail_on_unmatched_files: false
+
+  deploy-dl:
+    needs: publish
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/')
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Upload binaries and latest.json to VPS
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_KEY: ${{ secrets.VPS_KEY }}
+          DL_PATH: ${{ secrets.DL_PATH }}
+        run: |
+          install -m 600 /dev/null ~/.ssh_key
+          printf '%s\n' "$VPS_KEY" > ~/.ssh_key
+          trap 'rm -f ~/.ssh_key' EXIT
+          SETUP_EXE=$(find artifacts -type f -name '*-setup.exe' | head -n 1)
+          PORTABLE_ZIP="artifacts/tempo-${{ github.ref_name }}-portable-windows.zip"
+          scp -i ~/.ssh_key -o StrictHostKeyChecking=accept-new \
+            "$SETUP_EXE" "$PORTABLE_ZIP" \
+            "$VPS_USER@$VPS_HOST:$DL_PATH/"
+          scp -i ~/.ssh_key -o StrictHostKeyChecking=accept-new \
+            artifacts/latest.json \
+            "$VPS_USER@$VPS_HOST:$DL_PATH/latest.json"

@@ -244,7 +244,7 @@ const PUBLIC_KEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IE
 /// repository no longer exists, so a portable build pointed at it would never
 /// see an update again.
 const MANIFEST_URL: &str =
-    "https://github.com/wdnameless/tempo/releases/latest/download/latest.json";
+    "https://get-tempo.space/dl/latest.json";
 /// Decodes the public key Tauri ships (base64 of a minisign `key` file).
 fn decode_public_key() -> Result<minisign_verify::PublicKey, String> {
     let raw = base64::engine::general_purpose::STANDARD
@@ -574,5 +574,21 @@ mod tests {
             portable: std::collections::HashMap::new(),
         };
         assert!(manifest.portable_entry().is_none());
+    }
+
+    #[test]
+    fn manifest_url_points_to_site_origin_and_matches_tauri_conf() {
+        assert_eq!(MANIFEST_URL, "https://get-tempo.space/dl/latest.json");
+        let conf: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let endpoints = conf["plugins"]["updater"]["endpoints"]
+            .as_array()
+            .expect("plugins.updater.endpoints array");
+        assert_eq!(endpoints.len(), 1);
+        assert_eq!(endpoints[0].as_str(), Some(MANIFEST_URL));
+        assert_eq!(
+            conf["plugins"]["updater"]["pubkey"].as_str(),
+            Some(PUBLIC_KEY)
+        );
     }
 }

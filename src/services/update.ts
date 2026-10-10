@@ -24,7 +24,7 @@ import { StoreService } from './store';
  * `wdnameless/Alarmer` name is gone, and an update check against it would 404.
  */
 export const UPDATE_ENDPOINT =
-  'https://github.com/wdnameless/tempo/releases/latest/download/latest.json';
+  'https://get-tempo.space/dl/latest.json';
 
 /** What an update looks like to the UI. */
 export interface UpdateInfo {
