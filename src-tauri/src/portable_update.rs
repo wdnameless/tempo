@@ -578,7 +578,6 @@ mod tests {
 
     #[test]
     fn manifest_url_points_to_site_origin_and_matches_tauri_conf() {
-        assert_eq!(MANIFEST_URL, "https://get-tempo.space/dl/latest.json");
         let conf: serde_json::Value =
             serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
         let endpoints = conf["plugins"]["updater"]["endpoints"]

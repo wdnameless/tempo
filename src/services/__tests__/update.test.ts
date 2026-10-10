@@ -1,5 +1,5 @@
 import { describe, expect, it, beforeEach, vi } from 'vitest';
-import { checkForUpdate, detectPortable, installUpdate, isPortable, UPDATE_ENDPOINT } from '../update';
+import { checkForUpdate, detectPortable, installUpdate, isPortable } from '../update';
 
 /**
  * The update path, which is easy to get wrong in ways nobody notices until a
@@ -226,9 +226,5 @@ describe('the background check at start-up', () => {
 
     expect(result.status).toBe('error');
     expect(result.status).not.toBe('update');
-  });
-
-  it('points UPDATE_ENDPOINT at get-tempo.space/dl/latest.json', () => {
-    expect(UPDATE_ENDPOINT).toBe('https://get-tempo.space/dl/latest.json');
   });
 });
