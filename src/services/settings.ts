@@ -76,3 +76,206 @@ export function resetSettingsCacheForTesting(): void {
   prefCache.clear();
   listeners.clear();
 }
+
+/**
+ * Interfaces.md §3: Settings Allow-List & Red Zone Guard
+ */
+export const SETTINGS_ALLOW_LIST = [
+  'tempo_accent',
+  'tempo_theme_mode',
+  'tempo_font_size',
+  'tempo_sound_enabled',
+  'tempo_sound_volume',
+  'tempo_alarm_default_sound',
+  'tempo_pomodoro_work',
+  'tempo_pomodoro_short_break',
+  'tempo_pomodoro_long_break',
+  'tempo_stt_default_language',
+  'tempo_stt_auto_punctuation',
+  'tempo_default_calendar_view',
+  'tempo_week_start_day',
+  'tempo_shortcuts_enabled',
+] as const;
+
+export type AllowedSettingKey = (typeof SETTINGS_ALLOW_LIST)[number];
+
+export const RED_ZONE_PREFIXES = [
+  'tempo_vault_path',
+  'tempo_backup_path',
+  'tempo_sync_',
+  'tempo_gcal_token',
+  'tempo_device_id',
+  'ai-api-key',
+  'translate_key_',
+  'lemonSqueezy',
+] as const;
+
+export type RedZonePrefix = (typeof RED_ZONE_PREFIXES)[number];
+
+export const RED_ZONE_REDIRECT_MESSAGE =
+  'Доступ к конфиденциальным настройкам заблокирован политикой безопасности (Red Zone). Для изменения этих параметров перейдите в SettingsView.';
+
+export function isRedZoneKey(key: string): boolean {
+  if (typeof key !== 'string') return false;
+  return RED_ZONE_PREFIXES.some((prefix) => key === prefix || key.startsWith(prefix));
+}
+
+export function isAllowedSettingKey(key: string): key is AllowedSettingKey {
+  return (SETTINGS_ALLOW_LIST as readonly string[]).includes(key);
+}
+
+export interface SettingValidationRule {
+  expected: string;
+  example: unknown;
+  validate: (val: unknown) => boolean;
+}
+
+export const SETTING_RULES: Record<AllowedSettingKey, SettingValidationRule> = {
+  tempo_accent: {
+    expected: 'enum: white, amber, orange, red, pink, violet, blue, teal, green',
+    example: 'amber',
+    validate: (val) =>
+      typeof val === 'string' &&
+      ['white', 'amber', 'orange', 'red', 'pink', 'violet', 'blue', 'teal', 'green'].includes(val),
+  },
+  tempo_theme_mode: {
+    expected: 'enum: dark, light, system',
+    example: 'dark',
+    validate: (val) => typeof val === 'string' && ['dark', 'light', 'system'].includes(val),
+  },
+  tempo_font_size: {
+    expected: 'number > 0',
+    example: 14,
+    validate: (val) => typeof val === 'number' && Number.isFinite(val) && val > 0,
+  },
+  tempo_sound_enabled: {
+    expected: 'boolean (true or false)',
+    example: true,
+    validate: (val) => typeof val === 'boolean',
+  },
+  tempo_sound_volume: {
+    expected: 'number > 0 and <= 1',
+    example: 0.8,
+    validate: (val) => typeof val === 'number' && Number.isFinite(val) && val > 0 && val <= 1,
+  },
+  tempo_alarm_default_sound: {
+    expected: 'enum: gentle, chime, arpeggio, bell, radar, energetic, beep',
+    example: 'chime',
+    validate: (val) =>
+      typeof val === 'string' &&
+      ['gentle', 'chime', 'arpeggio', 'bell', 'radar', 'energetic', 'beep'].includes(val),
+  },
+  tempo_pomodoro_work: {
+    expected: 'number > 0 (minutes)',
+    example: 25,
+    validate: (val) => typeof val === 'number' && Number.isFinite(val) && val > 0,
+  },
+  tempo_pomodoro_short_break: {
+    expected: 'number > 0 (minutes)',
+    example: 5,
+    validate: (val) => typeof val === 'number' && Number.isFinite(val) && val > 0,
+  },
+  tempo_pomodoro_long_break: {
+    expected: 'number > 0 (minutes)',
+    example: 15,
+    validate: (val) => typeof val === 'number' && Number.isFinite(val) && val > 0,
+  },
+  tempo_stt_default_language: {
+    expected: 'enum: ru, en, auto',
+    example: 'ru',
+    validate: (val) => typeof val === 'string' && ['ru', 'en', 'auto'].includes(val),
+  },
+  tempo_stt_auto_punctuation: {
+    expected: 'boolean (true or false)',
+    example: true,
+    validate: (val) => typeof val === 'boolean',
+  },
+  tempo_default_calendar_view: {
+    expected: 'enum: day, week, month',
+    example: 'week',
+    validate: (val) => typeof val === 'string' && ['day', 'week', 'month'].includes(val),
+  },
+  tempo_week_start_day: {
+    expected: '0, 1, "sunday", or "monday"',
+    example: 1,
+    validate: (val) =>
+      (typeof val === 'number' && (val === 0 || val === 1)) ||
+      (typeof val === 'string' && ['sunday', 'monday'].includes(val.toLowerCase())),
+  },
+  tempo_shortcuts_enabled: {
+    expected: 'boolean (true or false)',
+    example: true,
+    validate: (val) => typeof val === 'boolean',
+  },
+};
+
+export function guardSettingKey(
+  key: string,
+): { allowed: true; key: AllowedSettingKey } | { allowed: false; error: string } {
+  if (isRedZoneKey(key)) {
+    return { allowed: false, error: RED_ZONE_REDIRECT_MESSAGE };
+  }
+  if (!isAllowedSettingKey(key)) {
+    return { allowed: false, error: `Настройка «${key}» не входит в список разрешённых настроек.` };
+  }
+  return { allowed: true, key };
+}
+
+export function validateSetting(
+  key: string,
+  value: unknown,
+): { valid: true } | { valid: false; error: string; expected?: string; example?: unknown } {
+  const guard = guardSettingKey(key);
+  if (!guard.allowed) {
+    return { valid: false, error: guard.error };
+  }
+  const rule = SETTING_RULES[guard.key];
+  if (!rule.validate(value)) {
+    return {
+      valid: false,
+      error: `Недопустимое значение для настройки «${key}». Ожидается: ${rule.expected}. Пример: ${JSON.stringify(rule.example)}.`,
+      expected: rule.expected,
+      example: rule.example,
+    };
+  }
+  return { valid: true };
+}
+
+export async function getSetting(
+  key: string,
+): Promise<{ success: boolean; key: string; value?: unknown; error?: string }> {
+  const guard = guardSettingKey(key);
+  if (!guard.allowed) {
+    return { success: false, key, error: guard.error };
+  }
+  return { success: true, key, value: getPref(guard.key, undefined) };
+}
+
+export async function setSetting(
+  key: string,
+  value: unknown,
+): Promise<{
+  success: boolean;
+  key: string;
+  value?: unknown;
+  error?: string;
+  expected?: string;
+  example?: unknown;
+}> {
+  const guard = guardSettingKey(key);
+  if (!guard.allowed) {
+    return { success: false, key, error: guard.error };
+  }
+  const validation = validateSetting(guard.key, value);
+  if (!validation.valid) {
+    return {
+      success: false,
+      key,
+      error: validation.error,
+      expected: validation.expected,
+      example: validation.example,
+    };
+  }
+  await setPref(guard.key, value);
+  return { success: true, key, value };
+}

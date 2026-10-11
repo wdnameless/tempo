@@ -11,6 +11,7 @@ import { SpeechDebug } from '../speech/SpeechDebug';
 import { SpeechOnboarding } from '../speech/SpeechOnboarding';
 import { HotkeyRecorder } from '../speech/HotkeyRecorder';
 import { ModelLibrary } from '../speech/ModelLibrary';
+import { sortModelsFastToAccurate } from '../speech/utils';
 import { I18nService } from '../../services/i18n';
 
 vi.mock('../../services/stt', () => ({
@@ -854,7 +855,7 @@ describe('Handy STT Engines - Display, Grouping, Support, and Archives', () => {
     expect(onChange).toHaveBeenCalledWith({ modelId: 'gigaam-v3' });
   });
 });
-describe('Handy STT Detected Models and Handy-style Model Library Layout', () => {
+describe('STT Loaded Models and Model Library Layout', () => {
   const customCatalog: stt.ModelInfo[] = [
     {
       id: 'nemotron-streaming',
@@ -865,14 +866,16 @@ describe('Handy STT Detected Models and Handy-style Model Library Layout', () =>
       speedScore: 0.95,
       accuracyScore: 0.88,
       installed: true,
-      source: 'detected',
-      origin: 'Handy',
-      deletable: false,
+      source: 'catalog',
+      origin: 'Tempo',
+      deletable: true,
       streaming: true,
-      description: 'Russian streaming ASR model detected from Handy',
+      loaded: true,
+      loadedLocation: 'vram',
+      description: 'Russian streaming ASR model loaded in memory',
     },
     {
-      id: 'parakeet-detected',
+      id: 'parakeet-custom',
       name: 'Parakeet TDT 0.6B v3',
       engine: 'transcribecpp',
       bytes: 650_000_000,
@@ -880,11 +883,12 @@ describe('Handy STT Detected Models and Handy-style Model Library Layout', () =>
       speedScore: 0.9,
       accuracyScore: 0.92,
       installed: true,
-      source: 'detected',
-      origin: 'HuggingFace cache',
+      source: 'custom',
       deletable: false,
       streaming: false,
-      description: 'Parakeet found in HF cache',
+      loaded: true,
+      loadedLocation: 'ram',
+      description: 'Parakeet custom model loaded in RAM',
     },
     {
       id: 'whisper-small-own',
@@ -899,6 +903,7 @@ describe('Handy STT Detected Models and Handy-style Model Library Layout', () =>
       origin: 'Tempo',
       deletable: true,
       streaming: false,
+      loaded: false,
       description: 'Installed local whisper',
     },
     {
@@ -912,6 +917,7 @@ describe('Handy STT Detected Models and Handy-style Model Library Layout', () =>
       installed: false,
       source: 'catalog',
       streaming: false,
+      loaded: false,
       description: 'Available to download model',
     },
   ];
@@ -974,30 +980,35 @@ describe('Handy STT Detected Models and Handy-style Model Library Layout', () =>
     expect(available.textContent).toContain('Whisper Large v3');
   });
 
-  it('detected model displays its origin and offers no delete button', async () => {
-    render(<ModelLibrary activeModelId="parakeet-detected" onSelectModel={vi.fn()} />);
+  it('loaded model displays loaded badge with memory location and respects deletable flag', async () => {
+    render(<ModelLibrary activeModelId="whisper-small-own" onSelectModel={vi.fn()} />);
 
     await waitFor(() => {
       expect(screen.getByTestId('model-card-nemotron-streaming')).toBeDefined();
     });
 
     const nemotronCard = screen.getByTestId('model-card-nemotron-streaming');
-    const parakeetCard = screen.getByTestId('model-card-parakeet-detected');
+    const parakeetCard = screen.getByTestId('model-card-parakeet-custom');
+    const whisperCard = screen.getByTestId('model-card-whisper-small-own');
 
-    // Shows detected origin chip
-    const nemotronOrigin = nemotronCard.querySelector('[data-testid="model-detected-badge"]');
-    expect(nemotronOrigin).toBeDefined();
-    expect(nemotronOrigin?.textContent).toContain('Handy');
+    // Shows loaded badge with location
+    const nemotronLoaded = nemotronCard.querySelector('[data-testid="model-loaded-badge"]');
+    expect(nemotronLoaded).toBeDefined();
+    expect(nemotronLoaded?.textContent).toContain('В памяти · VRAM');
 
-    const parakeetOrigin = parakeetCard.querySelector('[data-testid="model-detected-badge"]');
-    expect(parakeetOrigin).toBeDefined();
-    expect(parakeetOrigin?.textContent).toContain('HuggingFace cache');
+    const parakeetLoaded = parakeetCard.querySelector('[data-testid="model-loaded-badge"]');
+    expect(parakeetLoaded).toBeDefined();
+    expect(parakeetLoaded?.textContent).toContain('В памяти · RAM');
 
-    // Offers NO delete button
-    expect(nemotronCard.querySelector('[data-testid="model-delete-nemotron-streaming"]')).toBeNull();
-    expect(parakeetCard.querySelector('[data-testid="model-delete-parakeet-detected"]')).toBeNull();
+    // Whisper is not loaded
+    expect(whisperCard.querySelector('[data-testid="model-loaded-badge"]')).toBeNull();
+
+    // Delete rule: canDelete = isInstalled && deletable !== false
+    // Nemotron is installed & deletable !== false -> offers delete button
+    expect(nemotronCard.querySelector('[data-testid="model-delete-nemotron-streaming"]')).toBeDefined();
+    // Parakeet has deletable: false -> no delete button
+    expect(parakeetCard.querySelector('[data-testid="model-delete-parakeet-custom"]')).toBeNull();
   });
-
   it('own installed model offers delete button and handles deletion', async () => {
     render(<ModelLibrary activeModelId="nemotron-streaming" onSelectModel={vi.fn()} />);
 
@@ -1032,7 +1043,7 @@ describe('Handy STT Detected Models and Handy-style Model Library Layout', () =>
   });
 
   it('shows Streaming badge, Russian badge, accuracy/speed bars, and size', async () => {
-    render(<ModelLibrary activeModelId="parakeet-detected" onSelectModel={vi.fn()} />);
+    render(<ModelLibrary activeModelId="parakeet-custom" onSelectModel={vi.fn()} />);
 
     await waitFor(() => {
       expect(screen.getByTestId('model-card-nemotron-streaming')).toBeDefined();
@@ -1054,5 +1065,40 @@ describe('Handy STT Detected Models and Handy-style Model Library Layout', () =>
     expect(nemotronCard.textContent).toContain('95%');
     expect(nemotronCard.textContent).toContain('Точность');
     expect(nemotronCard.textContent).toContain('88%');
+  });
+
+  it('sorts models prioritizing recommendedRank asc, then fast-to-accurate', () => {
+    const m1: stt.ModelInfo = {
+      id: 'm1',
+      name: 'Model Rank 2',
+      engine: 'whisper',
+      bytes: 500_000_000,
+      languages: ['en'],
+      installed: true,
+      recommendedRank: 2,
+      speedScore: 0.9,
+    };
+    const m2: stt.ModelInfo = {
+      id: 'm2',
+      name: 'Model Rank 1',
+      engine: 'whisper',
+      bytes: 600_000_000,
+      languages: ['en'],
+      installed: true,
+      recommendedRank: 1,
+      speedScore: 0.5,
+    };
+    const m3: stt.ModelInfo = {
+      id: 'm3',
+      name: 'Model Unranked Fast',
+      engine: 'whisper',
+      bytes: 200_000_000,
+      languages: ['en'],
+      installed: true,
+      recommendedRank: null,
+      speedScore: 0.95,
+    };
+    const sorted = sortModelsFastToAccurate([m3, m1, m2]);
+    expect(sorted.map((m: stt.ModelInfo) => m.id)).toEqual(['m2', 'm1', 'm3']);
   });
 });

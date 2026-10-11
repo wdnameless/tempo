@@ -900,10 +900,30 @@ impl DictationDriver for TempoDictationDriver {
 // ----------------------------------------------------------------------------
 // Tauri Commands
 // ----------------------------------------------------------------------------
+async fn annotate_loaded_models(engine: &EngineManager, list: &mut [ModelInfo]) {
+    if let Some(loaded) = engine.loaded_model().await {
+        let loaded_canon = std::fs::canonicalize(&loaded.path).unwrap_or(loaded.path);
+        for m in list.iter_mut() {
+            if m.installed {
+                if let Some(p_str) = &m.path {
+                    let m_path = PathBuf::from(p_str);
+                    let m_canon = std::fs::canonicalize(&m_path).unwrap_or(m_path);
+                    if m_canon == loaded_canon {
+                        m.loaded = true;
+                        m.loaded_location = Some(loaded.location.clone());
+                    }
+                }
+            }
+        }
+    }
+}
+
 
 #[tauri::command]
 pub async fn stt_catalog(state: State<'_, SttState>) -> Result<Vec<ModelInfo>, String> {
-    Ok(state.models.list().await)
+    let mut list = state.models.list().await;
+    annotate_loaded_models(&state.engine, &mut list).await;
+    Ok(list)
 }
 
 #[tauri::command]
@@ -1083,7 +1103,9 @@ pub async fn stt_transcribe_cloud(
 
 #[tauri::command]
 pub async fn stt_rescan_models(state: State<'_, SttState>) -> Result<Vec<ModelInfo>, String> {
-    state.models.rescan().await
+    let mut list = state.models.rescan().await?;
+    annotate_loaded_models(&state.engine, &mut list).await;
+    Ok(list)
 }
 
 #[tauri::command]

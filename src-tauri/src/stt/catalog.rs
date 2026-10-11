@@ -29,6 +29,7 @@ pub struct CatalogModel {
     pub language_count: u32,
     pub supports_translation: bool,
     pub supports_language_detect: bool,
+    pub streaming: bool,
     pub speed_score: f32,      // 0..1
     pub accuracy_score: f32,   // 0..1
     pub recommended: bool,
@@ -47,6 +48,8 @@ struct RawCatalogCaps {
     translate: bool,
     #[serde(default)]
     lang_detect: bool,
+    #[serde(default)]
+    streaming: bool,
 }
 
 #[derive(Deserialize)]
@@ -55,6 +58,7 @@ struct RawCatalogModel {
     revision: Option<String>,
     slug: Option<String>,
     name: String,
+    architecture: Option<String>,
     engine: Option<String>,
     family: Option<String>,
     parameters: Option<String>,
@@ -98,7 +102,13 @@ pub static CATALOG: LazyLock<Vec<CatalogModel>> = LazyLock::new(|| {
                 .unwrap_or(&repo_id)
                 .to_string()
         });
-        let engine = raw.engine.clone().unwrap_or_else(|| "whisper".to_string());
+        let engine = raw.engine.clone().unwrap_or_else(|| {
+            if raw.architecture.as_deref() == Some("whisper") {
+                "whisper".to_string()
+            } else {
+                "transcribecpp".to_string()
+            }
+        });
         let archive = raw.archive.clone();
         let filename = raw.filename.clone().unwrap_or_else(|| {
             raw.files.first().map(|f| f.filename.clone()).unwrap_or_else(|| id.clone())
@@ -138,6 +148,7 @@ pub static CATALOG: LazyLock<Vec<CatalogModel>> = LazyLock::new(|| {
             language_count: raw.language_count.unwrap_or(0),
             supports_translation: caps.map(|c| c.translate).unwrap_or(false),
             supports_language_detect: caps.map(|c| c.lang_detect).unwrap_or(false),
+            streaming: caps.map(|c| c.streaming).unwrap_or(false),
             speed_score: normalized_speed,
             accuracy_score: normalized_acc,
             recommended: raw.recommended.unwrap_or(false),
@@ -194,27 +205,36 @@ mod tests {
 
     #[test]
     fn catalog_loads_and_meets_invariants() {
-        assert_eq!(CATALOG.len(), 24, "expected 24 models in catalog (13 whisper + 11 handy)");
+        assert_eq!(CATALOG.len(), 75, "expected 75 models in catalog (69 handy + 6 onnx extras)");
 
         let mut seen_ids = HashSet::new();
         let mut total_quants = 0;
+
+        let onnx_extra_slugs: HashSet<&str> = [
+            "cohere-int8",
+            "gigaam-v3",
+            "moonshine-medium-streaming-en",
+            "moonshine-small-streaming-en",
+            "moonshine-tiny-streaming-en",
+            "sense-voice-int8",
+        ]
+        .into_iter()
+        .collect();
 
         for m in CATALOG.iter() {
             assert!(seen_ids.insert(&m.id), "duplicate model id: {}", m.id);
             assert!(!m.name.is_empty(), "model name is empty");
             assert!(!m.engine.is_empty(), "engine is empty");
-            if m.engine == "whisper" {
-                assert!(!m.repo_id.is_empty(), "repo_id is empty");
-                assert!(!m.revision.is_empty(), "revision is empty");
-                assert!(
-                    m.files.len() >= 2,
-                    "model {} has {} quants, expected at least 2",
-                    m.id,
-                    m.files.len()
-                );
+            if onnx_extra_slugs.contains(m.id.as_str()) {
+                assert!(m.archive.is_some(), "archive missing for onnx extra: {}", m.id);
+                assert!(!m.files.is_empty(), "files empty for onnx extra: {}", m.id);
             } else {
-                assert!(m.archive.is_some(), "archive missing for non-whisper model");
-                assert!(!m.files.is_empty(), "files empty for non-whisper model");
+                assert!(m.archive.is_none(), "archive should be None for GGUF model: {}", m.id);
+                assert!(!m.files.is_empty(), "files empty for GGUF model: {}", m.id);
+                if m.engine == "whisper" {
+                    assert!(!m.repo_id.is_empty(), "repo_id is empty");
+                    assert!(!m.revision.is_empty(), "revision is empty");
+                }
             }
 
             total_quants += m.files.len();

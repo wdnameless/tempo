@@ -5994,7 +5994,7 @@ dependencies = [
 
 [[package]]
 name = "tempo"
-version = "0.23.12"
+version = "0.23.13"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -6032,6 +6032,7 @@ dependencies = [
  "transcribe-rs",
  "uuid",
  "wasapi",
+ "windows 0.62.2",
  "windows-capture",
  "windows-sys 0.59.0",
  "zip",

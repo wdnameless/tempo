@@ -3,7 +3,7 @@
 
 use rusqlite::{params, Connection};
 
-pub const SCHEMA_VERSION_LATEST: u32 = 8;
+pub const SCHEMA_VERSION_LATEST: u32 = 9;
 pub fn migrate(conn: &Connection) -> Result<u32, String> {
     // 1. Ensure schema_version table exists
     conn.execute_batch(
@@ -44,6 +44,9 @@ pub fn migrate(conn: &Connection) -> Result<u32, String> {
     }
     if current_version < 8 {
         apply_migration_0008(conn)?;
+    }
+    if current_version < 9 {
+        apply_migration_0009(conn)?;
     }
     // Return the latest applied version
     let latest_version: u32 = conn
@@ -580,6 +583,41 @@ CREATE INDEX IF NOT EXISTS idx_time_entries_session_id ON time_entries(session_i
     Ok(())
 }
 
+fn apply_migration_0009(conn: &Connection) -> Result<(), String> {
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|e| format!("Failed to start transaction for migration 0009: {e}"))?;
+
+    tx.execute_batch(
+        "
+CREATE TABLE IF NOT EXISTS translate_history (
+  id TEXT PRIMARY KEY,
+  source TEXT NOT NULL,
+  target TEXT NOT NULL,
+  src_text TEXT NOT NULL,
+  trans TEXT NOT NULL,
+  translated_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  deleted_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_translate_history_translated_at ON translate_history(translated_at DESC);
+        ",
+    )
+    .map_err(|e| format!("Migration 0009 DDL failed: {e}"))?;
+
+    let now = chrono::Utc::now().to_rfc3339();
+    tx.execute(
+        "INSERT INTO schema_version (version, applied_at) VALUES (?1, ?2);",
+        params![9, now],
+    )
+    .map_err(|e| format!("Failed to record schema version 9: {e}"))?;
+
+    tx.commit()
+        .map_err(|e| format!("Failed to commit migration 0009: {e}"))?;
+
+    Ok(())
+}
+
 
 
 #[cfg(test)]
@@ -614,6 +652,7 @@ mod tests {
         if up_to >= 6 { apply_migration_0006(&conn).unwrap(); }
         if up_to >= 7 { apply_migration_0007(&conn).unwrap(); }
         if up_to >= 8 { apply_migration_0008(&conn).unwrap(); }
+        if up_to >= 9 { apply_migration_0009(&conn).unwrap(); }
         conn
     }
 
@@ -734,7 +773,6 @@ mod tests {
         assert_eq!(v_before, 7);
 
         let v_after = migrate(&conn).unwrap();
-        assert_eq!(v_after, 8);
         assert_eq!(v_after, SCHEMA_VERSION_LATEST);
 
         for tbl in ["clients", "projects", "roles", "members", "rates", "time_entries"] {
@@ -764,10 +802,30 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM schema_version;", [], |r| r.get(0))
             .unwrap();
         let v_rerun = migrate(&conn).unwrap();
-        assert_eq!(v_rerun, 8);
+        assert_eq!(v_rerun, SCHEMA_VERSION_LATEST);
         let count_rows_after: u32 = conn
             .query_row("SELECT COUNT(*) FROM schema_version;", [], |r| r.get(0))
             .unwrap();
         assert_eq!(count_rows_before, count_rows_after, "re-running migrate must be a no-op");
+    }
+
+    #[test]
+    fn test_migration_0009_creates_translate_history_table() {
+        let (conn, version) = migrated_db();
+        assert_eq!(version, SCHEMA_VERSION_LATEST);
+        let cols = table_columns(&conn, "translate_history");
+        assert_eq!(
+            cols,
+            vec![
+                "id",
+                "source",
+                "target",
+                "src_text",
+                "trans",
+                "translated_at",
+                "updated_at",
+                "deleted_at",
+            ]
+        );
     }
 }

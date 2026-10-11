@@ -175,6 +175,14 @@ static TIME_ENTRIES_SQL: TableSql = TableSql {
     changed_since: "SELECT id, project_id, member_id, session_id, started_at, ended_at, seconds, note, billable, invoice_ref, updated_at, deleted_at FROM time_entries WHERE updated_at > ?1",
 };
 
+static TRANSLATE_HISTORY_SQL: TableSql = TableSql {
+    list_active: "SELECT id, source, target, src_text, trans, translated_at, updated_at, deleted_at FROM translate_history WHERE deleted_at IS NULL",
+    list_all: "SELECT id, source, target, src_text, trans, translated_at, updated_at, deleted_at FROM translate_history",
+    get_by_id: "SELECT id, source, target, src_text, trans, translated_at, updated_at, deleted_at FROM translate_history WHERE id = ?1",
+    soft_delete: "UPDATE translate_history SET deleted_at = ?1, updated_at = ?1 WHERE id = ?2",
+    changed_since: "SELECT id, source, target, src_text, trans, translated_at, updated_at, deleted_at FROM translate_history WHERE updated_at > ?1",
+};
+
 static TIME_ENTRIES_BY_PROJECT_WEEK_SQL: &str =
     "SELECT id, project_id, member_id, session_id, started_at, ended_at, seconds, note, billable, invoice_ref, updated_at, deleted_at FROM time_entries WHERE deleted_at IS NULL AND started_at BETWEEN ?1 AND ?2 AND project_id = ?3 ORDER BY started_at ASC";
 
@@ -267,6 +275,7 @@ fn get_table_sql(table: &str) -> Option<&'static TableSql> {
         "members" => Some(&MEMBERS_SQL),
         "rates" => Some(&RATES_SQL),
         "time_entries" => Some(&TIME_ENTRIES_SQL),
+        "translate_history" => Some(&TRANSLATE_HISTORY_SQL),
         _ => None,
     }
 }
@@ -405,6 +414,11 @@ pub fn insert(conn: &Connection, table_name: &str, data: &Value) -> Result<Value
     let payload_json = serde_json::to_string(&inserted_val).ok();
     journal_outbox(conn, table_name, row_id_str, "insert", payload_json.as_deref(), created_at_str)?;
 
+
+    // Cap translate_history to 200 entries FIFO
+    if table_name == "translate_history" {
+        let _ = prune_translate_history(conn, 200);
+    }
     Ok(inserted_val)
 }
 
@@ -917,7 +931,42 @@ pub fn unbilled_time_entries(
             }
         }
     }
+
     Ok(result)
+}
+
+/// Query translate history ordered by translated_at DESC with optional limit.
+#[allow(dead_code)]
+pub fn list_translate_history(conn: &Connection, limit: Option<usize>) -> Result<Vec<Value>, String> {
+    let schema = schema::table("translate_history")
+        .ok_or_else(|| "Missing translate_history schema".to_string())?;
+    let sql = if let Some(lim) = limit {
+        format!(
+            "SELECT id, source, target, src_text, trans, translated_at, updated_at, deleted_at FROM translate_history WHERE deleted_at IS NULL ORDER BY translated_at DESC LIMIT {lim}"
+        )
+    } else {
+        "SELECT id, source, target, src_text, trans, translated_at, updated_at, deleted_at FROM translate_history WHERE deleted_at IS NULL ORDER BY translated_at DESC".to_string()
+    };
+    let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([], |row| row_to_json(row, schema))
+        .map_err(|e| e.to_string())?;
+    let mut result = Vec::new();
+    for row in rows {
+        result.push(row.map_err(|e| e.to_string())?);
+    }
+    Ok(result)
+}
+
+/// Prune translate history beyond `cap` entries (FIFO pruning oldest).
+pub fn prune_translate_history(conn: &Connection, cap: usize) -> Result<usize, String> {
+    let sql = "DELETE FROM translate_history WHERE id IN (
+        SELECT id FROM translate_history WHERE deleted_at IS NULL
+        ORDER BY translated_at DESC
+        LIMIT -1 OFFSET ?1
+    )";
+    let count = conn.execute(sql, params![cap]).map_err(|e| e.to_string())?;
+    Ok(count)
 }
 
 // Preferences helpers

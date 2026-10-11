@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { isTauri } from './platform';
+import { getPref, setPref } from './settings';
 
 export const SCHEMA_VERSION = 1;
 
@@ -21,7 +22,8 @@ export type Table =
   | 'roles'
   | 'members'
   | 'rates'
-  | 'time_entries';
+  | 'time_entries'
+  | 'translate_history';
 
 const VALID_TABLES: ReadonlySet<Table> = new Set<Table>([
   'tasks',
@@ -42,6 +44,7 @@ const VALID_TABLES: ReadonlySet<Table> = new Set<Table>([
   'members',
   'rates',
   'time_entries',
+  'translate_history',
 ]);
 
 function assertValidTable(table: string): asserts table is Table {
@@ -54,6 +57,14 @@ export interface EntityMeta {
   id: string;
   updated_at: string;
   deleted_at: string | null;
+}
+
+export interface TranslateHistoryRow extends EntityMeta {
+  source: string;
+  target: string;
+  src_text: string;
+  trans: string;
+  translated_at: string;
 }
 
 export interface SearchHit {
@@ -167,6 +178,12 @@ export async function dbReady(): Promise<number> {
       } catch (err) {
         console.error('Task rollover failed during dbReady:', err);
       }
+      // Run translate history table migration / setup
+      try {
+        await migrateTranslateHistory();
+      } catch (err) {
+        console.error('Translate history migration failed during dbReady:', err);
+      }
       return SCHEMA_VERSION;
     })();
   }
@@ -184,4 +201,110 @@ export async function search(query: string, limit?: number): Promise<SearchHit[]
   if (!isTauri()) return [];
   const hits = await invoke<SearchHit[] | undefined>('db_search', { query, limit });
   return hits ?? [];
+}
+
+export const TRANSLATE_HISTORY_CAP = 200;
+export const PREF_TRANSLATE_HISTORY_MIGRATED = 'tempo_translate_history_migrated';
+export const PREF_TRANSLATE_HISTORY_BACKUP = 'tempo_translate_history';
+
+const translateHistoryRepo = repo<TranslateHistoryRow>('translate_history');
+
+/** In-memory fallback if SQLite backend table is not yet mapped or in testing */
+let inMemoryTranslateHistory: TranslateHistoryRow[] = [];
+
+export async function migrateTranslateHistory(): Promise<void> {
+  if (getPref<boolean>(PREF_TRANSLATE_HISTORY_MIGRATED, false)) {
+    return;
+  }
+  const backup = getPref<TranslateHistoryRow[]>(PREF_TRANSLATE_HISTORY_BACKUP, []);
+  if (Array.isArray(backup) && backup.length > 0) {
+    if (isTauri()) {
+      for (const item of backup.slice(0, TRANSLATE_HISTORY_CAP)) {
+        await translateHistoryRepo.insert(item).catch(() => {});
+      }
+    } else {
+      inMemoryTranslateHistory = [...backup].slice(0, TRANSLATE_HISTORY_CAP);
+    }
+  }
+  await setPref(PREF_TRANSLATE_HISTORY_MIGRATED, true);
+}
+
+export async function listTranslateHistory(limit = TRANSLATE_HISTORY_CAP): Promise<TranslateHistoryRow[]> {
+  if (isTauri()) {
+    const res = await translateHistoryRepo.all();
+    return [...res]
+      .reverse()
+      .sort((a, b) => new Date(b.translated_at || b.updated_at).getTime() - new Date(a.translated_at || a.updated_at).getTime())
+      .slice(0, limit);
+  }
+
+  const rows = inMemoryTranslateHistory.length > 0
+    ? inMemoryTranslateHistory
+    : getPref<TranslateHistoryRow[]>(PREF_TRANSLATE_HISTORY_BACKUP, []);
+  return [...rows]
+    .sort((a, b) => new Date(b.translated_at || b.updated_at).getTime() - new Date(a.translated_at || a.updated_at).getTime())
+    .slice(0, limit);
+}
+
+export async function insertTranslateHistory(
+  entry: Omit<TranslateHistoryRow, 'id' | 'updated_at' | 'deleted_at'> & { id?: string },
+): Promise<TranslateHistoryRow> {
+  const now = new Date().toISOString();
+  const id = entry.id || `th-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const fullRow: TranslateHistoryRow = {
+    id,
+    source: entry.source,
+    target: entry.target,
+    src_text: entry.src_text,
+    trans: entry.trans,
+    translated_at: entry.translated_at || now,
+    updated_at: now,
+    deleted_at: null,
+  };
+
+  if (isTauri()) {
+    const created = await translateHistoryRepo.insert(fullRow);
+    const all = await translateHistoryRepo.all();
+    if (all.length > TRANSLATE_HISTORY_CAP) {
+      const sorted = all.sort(
+        (a, b) => new Date(a.translated_at || a.updated_at).getTime() - new Date(b.translated_at || b.updated_at).getTime(),
+      );
+      const excess = sorted.slice(0, all.length - TRANSLATE_HISTORY_CAP);
+      for (const item of excess) {
+        await translateHistoryRepo.remove(item.id).catch(() => {});
+      }
+    }
+    return created;
+  }
+
+  // !isTauri fallback: maintain in-memory and pref backup with strict FIFO cap 200
+  inMemoryTranslateHistory = [
+    fullRow,
+    ...inMemoryTranslateHistory.filter((item) => item.id !== id),
+  ].slice(0, TRANSLATE_HISTORY_CAP);
+
+  await setPref(PREF_TRANSLATE_HISTORY_BACKUP, inMemoryTranslateHistory).catch(() => {});
+
+  return fullRow;
+}
+
+export async function deleteTranslateHistory(id: string): Promise<void> {
+  if (isTauri()) {
+    await translateHistoryRepo.remove(id);
+    return;
+  }
+  inMemoryTranslateHistory = inMemoryTranslateHistory.filter((r) => r.id !== id);
+  await setPref(PREF_TRANSLATE_HISTORY_BACKUP, inMemoryTranslateHistory).catch(() => {});
+}
+
+export async function clearTranslateHistory(): Promise<void> {
+  if (isTauri()) {
+    const all = await translateHistoryRepo.all();
+    for (const r of all) {
+      await translateHistoryRepo.remove(r.id).catch(() => {});
+    }
+    return;
+  }
+  inMemoryTranslateHistory = [];
+  await setPref(PREF_TRANSLATE_HISTORY_BACKUP, []).catch(() => {});
 }

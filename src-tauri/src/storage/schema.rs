@@ -248,6 +248,17 @@ static TIME_ENTRIES_COLS: &[(&str, ColType)] = &[
     ("deleted_at", ColType::Text),
 ];
 
+static TRANSLATE_HISTORY_COLS: &[(&str, ColType)] = &[
+    ("id", ColType::Text),
+    ("source", ColType::Text),
+    ("target", ColType::Text),
+    ("src_text", ColType::Text),
+    ("trans", ColType::Text),
+    ("translated_at", ColType::Text),
+    ("updated_at", ColType::Text),
+    ("deleted_at", ColType::Text),
+];
+
 pub static SCHEMAS: &[TableSchema] = &[
     TableSchema {
         name: "tasks",
@@ -352,6 +363,11 @@ pub static SCHEMAS: &[TableSchema] = &[
     TableSchema {
         name: "time_entries",
         columns: TIME_ENTRIES_COLS,
+        soft_delete: true,
+    },
+    TableSchema {
+        name: "translate_history",
+        columns: TRANSLATE_HISTORY_COLS,
         soft_delete: true,
     },
 ];

@@ -321,7 +321,7 @@ export interface Translations {
   settingsSpeechModelsGroupEnglishOnly: string;
   settingsSpeechModelsGroupDownloaded: string;
   settingsSpeechModelsGroupAvailable: string;
-  settingsSpeechModelsDetectedFrom: string;
+  settingsSpeechModelLoaded: string;
   settingsSpeechModelsStreamingBadge: string;
   settingsSpeechModelsNoMatches: string;
   settingsSpeechPasteMethod: string;
@@ -935,6 +935,157 @@ export interface Translations {
   invoiceMarkInvoiced: string;
   invoiceMarkedSuccess: string;
   invoiceNoBillableLines: string;
+  // Translation / Quick Translate
+  tempo_translate_err_empty: string;
+  tempo_translate_err_offline: string;
+  tempo_translate_err_auth: string;
+  tempo_translate_err_timeout: string;
+  tempo_translate_err_model: string;
+  tempo_translate_err_no_selection: string;
+  tempo_translate_err_elevated: string;
+  tempo_translate_err_ocr_empty: string;
+  tempo_translate_err_cancelled: string;
+  tempo_translate_title: string;
+  tempo_translate_source: string;
+  tempo_translate_target: string;
+  tempo_translate_replace: string;
+  tempo_translate_speak: string;
+  tempo_translate_speaking: string;
+  tempo_translate_copy: string;
+  tempo_translate_copied: string;
+  tempo_translate_close: string;
+  tempo_translate_translating: string;
+  tempo_translate_detected: string;
+  tempo_translate_swap: string;
+  tempo_translate_retry: string;
+  tempo_translate_hotkey_quick: string;
+  tempo_translate_hotkey_replace: string;
+  shortcutTranslateQuick: string;
+  shortcutTranslateReplace: string;
+  // Translation Panel & History (T3)
+  tempo_translate_panel_title: string;
+  tempo_translate_panel_source_label: string;
+  tempo_translate_panel_target_label: string;
+  tempo_translate_panel_back_trans: string;
+  tempo_translate_panel_unwrap: string;
+  tempo_translate_panel_copy: string;
+  tempo_translate_panel_paste: string;
+  tempo_translate_panel_speak: string;
+  tempo_translate_panel_clear: string;
+  tempo_translate_panel_swap: string;
+  tempo_translate_panel_pinned: string;
+  tempo_translate_panel_cycle_hint: string;
+  tempo_translate_panel_translating: string;
+  tempo_translate_hist_title: string;
+  tempo_translate_hist_empty: string;
+  tempo_translate_hist_clear: string;
+  tempo_translate_hist_restore: string;
+  tempo_translate_hist_delete: string;
+  tempo_translate_hist_count: string;
+  tempo_translate_panel_source_auto: string;
+  tempo_translate_panel_stop_speak: string;
+  tempo_translate_panel_source_placeholder: string;
+  tempo_translate_panel_target_placeholder: string;
+  // Translation Comparison & Presets (T4)
+  tempo_translate_cmp_title: string;
+  tempo_translate_cmp_subtitle: string;
+  tempo_translate_cmp_primary: string;
+  tempo_translate_cmp_secondary: string;
+  tempo_translate_cmp_translating: string;
+  tempo_translate_cmp_error: string;
+  tempo_translate_cmp_no_presets: string;
+  tempo_translate_cmp_copy: string;
+  tempo_translate_cmp_copied: string;
+  tempo_translate_cmp_empty_input: string;
+  tempo_translate_cmp_diff: string;
+  tempo_translate_cmp_active_pair: string;
+  tempo_translate_preset_title: string;
+  tempo_translate_preset_name: string;
+  tempo_translate_preset_base_url: string;
+  tempo_translate_preset_model: string;
+  tempo_translate_preset_api_key: string;
+  tempo_translate_preset_api_key_stored: string;
+  tempo_translate_preset_api_key_placeholder: string;
+  tempo_translate_preset_add: string;
+  tempo_translate_preset_edit: string;
+  tempo_translate_preset_delete: string;
+  tempo_translate_preset_save: string;
+  tempo_translate_preset_cancel: string;
+  tempo_translate_preset_is_primary: string;
+  tempo_translate_preset_primary_badge: string;
+  tempo_translate_preset_active: string;
+  tempo_translate_preset_empty: string;
+  tempo_translate_preset_id_invalid: string;
+  // Reference & Glossary (T6)
+  tempo_translate_ref_title: string;
+  tempo_translate_ref_term_placeholder: string;
+  tempo_translate_ref_tab_dict: string;
+  tempo_translate_ref_tab_wiki: string;
+  tempo_translate_ref_tab_images: string;
+  tempo_translate_ref_tab_glossary: string;
+  tempo_translate_ref_lookup: string;
+  tempo_translate_ref_loading: string;
+  tempo_translate_ref_empty: string;
+  tempo_translate_ref_empty_prompt: string;
+  tempo_translate_ref_license: string;
+  tempo_translate_ref_source: string;
+  tempo_translate_ref_open_link: string;
+  tempo_translate_ref_glossary_file: string;
+  tempo_translate_ref_glossary_browse: string;
+  tempo_translate_ref_glossary_term_col: string;
+  tempo_translate_ref_glossary_def_col: string;
+  tempo_translate_ref_glossary_save: string;
+  tempo_translate_ref_glossary_saved: string;
+  tempo_translate_ref_glossary_not_configured: string;
+  tempo_translate_ref_close_preview: string;
+  tempo_translate_ref_error: string;
+  // OCR Screen Region (T5)
+  tempo_translate_ocr_title: string;
+  tempo_translate_ocr_hint: string;
+  tempo_translate_ocr_copy_text: string;
+  tempo_translate_ocr_copy_trans: string;
+  tempo_translate_ocr_inject: string;
+  tempo_translate_ocr_empty: string;
+  tempo_translate_ocr_recognizing: string;
+  tempo_translate_ocr_recrop: string;
+  tempo_translate_ocr_cancel: string;
+  // AI-Text & Rules (T7)
+  tempo_translate_ai_title: string;
+  tempo_translate_ai_tab_summarize: string;
+  tempo_translate_ai_tab_rewrite: string;
+  tempo_translate_ai_tab_rules: string;
+  tempo_translate_ai_len_short: string;
+  tempo_translate_ai_len_medium: string;
+  tempo_translate_ai_len_detailed: string;
+  tempo_translate_ai_style_formal: string;
+  tempo_translate_ai_style_casual: string;
+  tempo_translate_ai_style_concise: string;
+  tempo_translate_ai_style_detailed: string;
+  tempo_translate_ai_style_simplified: string;
+  tempo_translate_ai_btn_summarize: string;
+  tempo_translate_ai_btn_rewrite: string;
+  tempo_translate_ai_processing: string;
+  tempo_translate_ai_result_placeholder: string;
+  tempo_translate_ai_copy: string;
+  tempo_translate_ai_speak: string;
+  tempo_translate_ai_to_cabinet: string;
+  tempo_translate_ai_rules_title: string;
+  tempo_translate_ai_rules_applied: string;
+  tempo_translate_ai_rules_add: string;
+  tempo_translate_ai_rules_find: string;
+  tempo_translate_ai_rules_replace: string;
+  tempo_translate_ai_rules_empty: string;
+  // Document Translation (T8)
+  tempo_translate_doc_title: string;
+  tempo_translate_doc_select_file: string;
+  tempo_translate_doc_no_file: string;
+  tempo_translate_doc_start: string;
+  tempo_translate_doc_cancel: string;
+  tempo_translate_doc_progress: string;
+  tempo_translate_doc_open_result: string;
+  tempo_translate_doc_completed: string;
+  tempo_translate_doc_error: string;
+  tempo_translate_doc_supported_formats: string;
 }
 
 export const TRANSLATIONS: Record<Language, Translations> = {
@@ -1257,7 +1408,7 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     settingsSpeechModelsGroupEnglishOnly: 'Только английский',
     settingsSpeechModelsGroupDownloaded: 'Загруженные',
     settingsSpeechModelsGroupAvailable: 'Доступные для скачивания',
-    settingsSpeechModelsDetectedFrom: 'Обнаружена: {origin}',
+    settingsSpeechModelLoaded: 'В памяти · {location}',
     settingsSpeechModelsStreamingBadge: 'Streaming',
     settingsSpeechModelsNoMatches: 'Нет моделей, соответствующих поиску или фильтрам.',
     settingsSpeechPasteMethod: 'Метод вставки',
@@ -1864,6 +2015,157 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     invoiceMarkInvoiced: 'Пометить как выставленный',
     invoiceMarkedSuccess: 'Записи помечены выставленными',
     invoiceNoBillableLines: 'Нет оплачиваемых записей для выставления счёта',
+    // Translation / Quick Translate
+    tempo_translate_err_empty: 'Текст для перевода пуст',
+    tempo_translate_err_offline: 'Нет подключения к сервису перевода',
+    tempo_translate_err_auth: 'Ошибка авторизации: проверьте API-ключ',
+    tempo_translate_err_timeout: 'Время ожидания ответа истекло',
+    tempo_translate_err_model: 'Ошибка модели или некорректный целевой язык',
+    tempo_translate_err_no_selection: 'Текст не выделен',
+    tempo_translate_err_elevated: 'Окно запущено с повышенными правами; текст скопирован в буфер',
+    tempo_translate_err_ocr_empty: 'В выделенной области текст не найден',
+    tempo_translate_err_cancelled: 'Перевод отменён',
+    tempo_translate_title: 'Быстрый перевод',
+    tempo_translate_source: 'Исходный язык',
+    tempo_translate_target: 'Целевой язык',
+    tempo_translate_replace: 'Заменить в окне',
+    tempo_translate_speak: 'Озвучить',
+    tempo_translate_speaking: 'Озвучивание...',
+    tempo_translate_copy: 'Копировать',
+    tempo_translate_copied: 'Скопировано!',
+    tempo_translate_close: 'Закрыть',
+    tempo_translate_translating: 'Перевод...',
+    tempo_translate_detected: 'Определён язык',
+    tempo_translate_swap: 'Поменять языки местами',
+    tempo_translate_retry: 'Повторить',
+    tempo_translate_hotkey_quick: 'Быстрый перевод выделения',
+    tempo_translate_hotkey_replace: 'Замена выделения переводом',
+    shortcutTranslateQuick: 'Быстрый перевод выделения',
+    shortcutTranslateReplace: 'Замена выделения переводом',
+    // Translation Panel & History (T3)
+    tempo_translate_panel_title: 'Переводчик',
+    tempo_translate_panel_source_label: 'Исходный текст',
+    tempo_translate_panel_target_label: 'Перевод',
+    tempo_translate_panel_back_trans: 'Обратный перевод',
+    tempo_translate_panel_unwrap: 'Убрать переносы',
+    tempo_translate_panel_copy: 'Копировать',
+    tempo_translate_panel_paste: 'Вставить из буфера',
+    tempo_translate_panel_speak: 'Озвучить',
+    tempo_translate_panel_clear: 'Очистить',
+    tempo_translate_panel_swap: 'Поменять языки местами',
+    tempo_translate_panel_pinned: 'Быстрые языки',
+    tempo_translate_panel_cycle_hint: 'Ctrl+L — переключить пин',
+    tempo_translate_panel_translating: 'Перевод...',
+    tempo_translate_hist_title: 'История переводов',
+    tempo_translate_hist_empty: 'История переводов пуста',
+    tempo_translate_hist_clear: 'Очистить историю',
+    tempo_translate_hist_restore: 'Восстановить',
+    tempo_translate_hist_delete: 'Удалить из истории',
+    tempo_translate_hist_count: 'записей (макс. 200)',
+    tempo_translate_panel_source_auto: 'Авто',
+    tempo_translate_panel_stop_speak: 'Остановить',
+    tempo_translate_panel_source_placeholder: 'Введите текст для перевода...',
+    tempo_translate_panel_target_placeholder: 'Перевод появится здесь...',
+    // Translation Comparison & Presets (T4)
+    tempo_translate_cmp_title: 'Сравнение движков',
+    tempo_translate_cmp_subtitle: 'Сравнение перевода на нескольких моделях',
+    tempo_translate_cmp_primary: 'Основной движок',
+    tempo_translate_cmp_secondary: 'Вторичный движок',
+    tempo_translate_cmp_translating: 'Сравнение движков...',
+    tempo_translate_cmp_error: 'Ошибка движка',
+    tempo_translate_cmp_no_presets: 'Добавьте пресеты для сравнения движков',
+    tempo_translate_cmp_copy: 'Скопировать перевод',
+    tempo_translate_cmp_copied: 'Скопировано!',
+    tempo_translate_cmp_empty_input: 'Введите текст выше для сравнения перевода',
+    tempo_translate_cmp_diff: 'Различия',
+    tempo_translate_cmp_active_pair: 'Пара для сравнения',
+    tempo_translate_preset_title: 'Пресеты перевода',
+    tempo_translate_preset_name: 'Название пресета',
+    tempo_translate_preset_base_url: 'Базовый URL',
+    tempo_translate_preset_model: 'Модель',
+    tempo_translate_preset_api_key: 'API-ключ',
+    tempo_translate_preset_api_key_stored: 'Сохранён в хранилище системы',
+    tempo_translate_preset_api_key_placeholder: 'sk-...',
+    tempo_translate_preset_add: 'Добавить пресет',
+    tempo_translate_preset_edit: 'Редактировать пресет',
+    tempo_translate_preset_delete: 'Удалить',
+    tempo_translate_preset_save: 'Сохранить',
+    tempo_translate_preset_cancel: 'Отмена',
+    tempo_translate_preset_is_primary: 'Основной движок',
+    tempo_translate_preset_primary_badge: 'Основной',
+    tempo_translate_preset_active: 'Активный пресет',
+    tempo_translate_preset_empty: 'Нет настроенных пресетов',
+    tempo_translate_preset_id_invalid: 'ID пресета может содержать только a-z, 0-9 и дефисы',
+    // Reference & Glossary (T6)
+    tempo_translate_ref_title: 'Справочник',
+    tempo_translate_ref_term_placeholder: 'Введите слово или выделите в тексте...',
+    tempo_translate_ref_tab_dict: 'Определение',
+    tempo_translate_ref_tab_wiki: 'Википедия',
+    tempo_translate_ref_tab_images: 'Картинки',
+    tempo_translate_ref_tab_glossary: 'Глоссарий',
+    tempo_translate_ref_lookup: 'Найти',
+    tempo_translate_ref_loading: 'Поиск...',
+    tempo_translate_ref_empty: 'Ничего не найдено',
+    tempo_translate_ref_empty_prompt: 'Введите слово для поиска в словарях и справочниках',
+    tempo_translate_ref_license: 'Лицензия',
+    tempo_translate_ref_source: 'Источник',
+    tempo_translate_ref_open_link: 'Открыть страницу',
+    tempo_translate_ref_glossary_file: 'CSV-файл глоссария',
+    tempo_translate_ref_glossary_browse: 'Обзор...',
+    tempo_translate_ref_glossary_term_col: 'Колонка слова (0-based)',
+    tempo_translate_ref_glossary_def_col: 'Колонка значения (0-based)',
+    tempo_translate_ref_glossary_save: 'Сохранить глоссарий',
+    tempo_translate_ref_glossary_saved: 'Настройки глоссария сохранены',
+    tempo_translate_ref_glossary_not_configured: 'Глоссарий не настроен. Укажите CSV-файл и колонки.',
+    tempo_translate_ref_close_preview: 'Закрыть просмотр',
+    tempo_translate_ref_error: 'Ошибка поиска',
+    // OCR Screen Region (T5)
+    tempo_translate_ocr_title: 'Экранный OCR',
+    tempo_translate_ocr_hint: 'Выделите область экрана мышью. Esc — закрыть, повторное выделение — изменить область.',
+    tempo_translate_ocr_copy_text: 'Копировать текст',
+    tempo_translate_ocr_copy_trans: 'Скопировать перевод',
+    tempo_translate_ocr_inject: 'Заменить в окне',
+    tempo_translate_ocr_empty: 'В выделенной области текст не найден',
+    tempo_translate_ocr_recognizing: 'Распознавание и перевод...',
+    tempo_translate_ocr_recrop: 'Перевыделить',
+    tempo_translate_ocr_cancel: 'Отмена',
+    // AI-Text & Rules (T7)
+    tempo_translate_ai_title: 'AI-текст',
+    tempo_translate_ai_tab_summarize: 'Суммаризация',
+    tempo_translate_ai_tab_rewrite: 'Рерайт',
+    tempo_translate_ai_tab_rules: 'Правила автозамены',
+    tempo_translate_ai_len_short: 'Кратко',
+    tempo_translate_ai_len_medium: 'Средне',
+    tempo_translate_ai_len_detailed: 'Подробно',
+    tempo_translate_ai_style_formal: 'Деловой',
+    tempo_translate_ai_style_casual: 'Разговорный',
+    tempo_translate_ai_style_concise: 'Лаконичный',
+    tempo_translate_ai_style_detailed: 'Развёрнутый',
+    tempo_translate_ai_style_simplified: 'Упрощённый',
+    tempo_translate_ai_btn_summarize: 'Суммаризировать',
+    tempo_translate_ai_btn_rewrite: 'Переписать',
+    tempo_translate_ai_processing: 'Обработка AI...',
+    tempo_translate_ai_result_placeholder: 'Результат AI появится здесь...',
+    tempo_translate_ai_copy: 'Копировать результат',
+    tempo_translate_ai_speak: 'Озвучить результат',
+    tempo_translate_ai_to_cabinet: 'В кабинет',
+    tempo_translate_ai_rules_title: 'Правила автозамены',
+    tempo_translate_ai_rules_applied: 'Применено правил',
+    tempo_translate_ai_rules_add: 'Добавить правило',
+    tempo_translate_ai_rules_find: 'Найти',
+    tempo_translate_ai_rules_replace: 'Заменить на',
+    tempo_translate_ai_rules_empty: 'Нет правил автозамены',
+    // Document Translation (T8)
+    tempo_translate_doc_title: 'Документы',
+    tempo_translate_doc_select_file: 'Выбрать файл...',
+    tempo_translate_doc_no_file: 'Файл не выбран',
+    tempo_translate_doc_start: 'Перевести документ',
+    tempo_translate_doc_cancel: 'Отменить',
+    tempo_translate_doc_progress: 'Перевод документа...',
+    tempo_translate_doc_open_result: 'Открыть результат',
+    tempo_translate_doc_completed: 'Перевод завершён!',
+    tempo_translate_doc_error: 'Ошибка перевода документа',
+    tempo_translate_doc_supported_formats: 'Поддерживаются форматы: TXT, MD, SRT, VTT, DOCX',
   },
 
   en: {
@@ -2048,7 +2350,7 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     settingsSpeechModelsGroupEnglishOnly: 'English only models',
     settingsSpeechModelsGroupDownloaded: 'Downloaded models',
     settingsSpeechModelsGroupAvailable: 'Available to download',
-    settingsSpeechModelsDetectedFrom: 'Detected: {origin}',
+    settingsSpeechModelLoaded: 'In memory · {location}',
     settingsSpeechModelsStreamingBadge: 'Streaming',
     settingsSpeechModelsNoMatches: 'No models match current search or filters.',
     settingsSpeechPasteMethod: 'Paste Method',
@@ -2792,6 +3094,157 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     invoiceMarkInvoiced: 'Mark as invoiced',
     invoiceMarkedSuccess: 'Entries marked as invoiced',
     invoiceNoBillableLines: 'No billable entries to invoice',
+    // Translation / Quick Translate
+    tempo_translate_err_empty: 'Text for translation is empty',
+    tempo_translate_err_offline: 'No connection to translation service',
+    tempo_translate_err_auth: 'Authentication error: check your API key',
+    tempo_translate_err_timeout: 'Translation request timed out',
+    tempo_translate_err_model: 'Model error or invalid target language',
+    tempo_translate_err_no_selection: 'No text selected',
+    tempo_translate_err_elevated: 'Target window is elevated; translation copied to clipboard',
+    tempo_translate_err_ocr_empty: 'No text found in selected region',
+    tempo_translate_err_cancelled: 'Translation cancelled',
+    tempo_translate_title: 'Quick Translate',
+    tempo_translate_source: 'Source Language',
+    tempo_translate_target: 'Target Language',
+    tempo_translate_replace: 'Replace in window',
+    tempo_translate_speak: 'Speak',
+    tempo_translate_speaking: 'Speaking...',
+    tempo_translate_copy: 'Copy',
+    tempo_translate_copied: 'Copied!',
+    tempo_translate_close: 'Close',
+    tempo_translate_translating: 'Translating...',
+    tempo_translate_detected: 'Detected language',
+    tempo_translate_swap: 'Swap languages',
+    tempo_translate_retry: 'Retry',
+    tempo_translate_hotkey_quick: 'Quick translate selection',
+    tempo_translate_hotkey_replace: 'Replace selection with translation',
+    shortcutTranslateQuick: 'Quick translate selection',
+    shortcutTranslateReplace: 'Replace selection with translation',
+    // Translation Panel & History (T3)
+    tempo_translate_panel_title: 'Translator',
+    tempo_translate_panel_source_label: 'Source text',
+    tempo_translate_panel_target_label: 'Translation',
+    tempo_translate_panel_back_trans: 'Back translation',
+    tempo_translate_panel_unwrap: 'Remove line breaks',
+    tempo_translate_panel_copy: 'Copy',
+    tempo_translate_panel_paste: 'Paste from clipboard',
+    tempo_translate_panel_speak: 'Listen',
+    tempo_translate_panel_clear: 'Clear',
+    tempo_translate_panel_swap: 'Swap languages',
+    tempo_translate_panel_pinned: 'Pinned languages',
+    tempo_translate_panel_cycle_hint: 'Ctrl+L to cycle pinned',
+    tempo_translate_panel_translating: 'Translating...',
+    tempo_translate_hist_title: 'Translation history',
+    tempo_translate_hist_empty: 'Translation history is empty',
+    tempo_translate_hist_clear: 'Clear history',
+    tempo_translate_hist_restore: 'Restore',
+    tempo_translate_hist_delete: 'Delete from history',
+    tempo_translate_hist_count: 'entries (max 200)',
+    tempo_translate_panel_source_auto: 'Auto',
+    tempo_translate_panel_stop_speak: 'Stop speaking',
+    tempo_translate_panel_source_placeholder: 'Enter text to translate...',
+    tempo_translate_panel_target_placeholder: 'Translation will appear here...',
+    // Translation Comparison & Presets (T4)
+    tempo_translate_cmp_title: 'Engine Comparison',
+    tempo_translate_cmp_subtitle: 'Compare translations across multiple models',
+    tempo_translate_cmp_primary: 'Primary Engine',
+    tempo_translate_cmp_secondary: 'Secondary Engine',
+    tempo_translate_cmp_translating: 'Comparing engines...',
+    tempo_translate_cmp_error: 'Engine error',
+    tempo_translate_cmp_no_presets: 'Add presets to compare engines',
+    tempo_translate_cmp_copy: 'Copy translation',
+    tempo_translate_cmp_copied: 'Copied!',
+    tempo_translate_cmp_empty_input: 'Enter text above to compare translations',
+    tempo_translate_cmp_diff: 'Differences',
+    tempo_translate_cmp_active_pair: 'Comparison Pair',
+    tempo_translate_preset_title: 'Translation Presets',
+    tempo_translate_preset_name: 'Preset Name',
+    tempo_translate_preset_base_url: 'Base URL',
+    tempo_translate_preset_model: 'Model',
+    tempo_translate_preset_api_key: 'API Key',
+    tempo_translate_preset_api_key_stored: 'Saved in OS credential store',
+    tempo_translate_preset_api_key_placeholder: 'sk-...',
+    tempo_translate_preset_add: 'Add Preset',
+    tempo_translate_preset_edit: 'Edit Preset',
+    tempo_translate_preset_delete: 'Delete',
+    tempo_translate_preset_save: 'Save',
+    tempo_translate_preset_cancel: 'Cancel',
+    tempo_translate_preset_is_primary: 'Primary Engine',
+    tempo_translate_preset_primary_badge: 'Primary',
+    tempo_translate_preset_active: 'Active Preset',
+    tempo_translate_preset_empty: 'No presets configured',
+    tempo_translate_preset_id_invalid: 'Preset ID can only contain a-z, 0-9 and hyphens',
+    // Reference & Glossary (T6)
+    tempo_translate_ref_title: 'Reference',
+    tempo_translate_ref_term_placeholder: 'Enter a term or select in text...',
+    tempo_translate_ref_tab_dict: 'Definition',
+    tempo_translate_ref_tab_wiki: 'Wikipedia',
+    tempo_translate_ref_tab_images: 'Images',
+    tempo_translate_ref_tab_glossary: 'Glossary',
+    tempo_translate_ref_lookup: 'Lookup',
+    tempo_translate_ref_loading: 'Searching...',
+    tempo_translate_ref_empty: 'No results found',
+    tempo_translate_ref_empty_prompt: 'Enter a word to look up definitions and references',
+    tempo_translate_ref_license: 'License',
+    tempo_translate_ref_source: 'Source',
+    tempo_translate_ref_open_link: 'Open page',
+    tempo_translate_ref_glossary_file: 'Glossary CSV file',
+    tempo_translate_ref_glossary_browse: 'Browse...',
+    tempo_translate_ref_glossary_term_col: 'Term column (0-based)',
+    tempo_translate_ref_glossary_def_col: 'Definition column (0-based)',
+    tempo_translate_ref_glossary_save: 'Save Glossary',
+    tempo_translate_ref_glossary_saved: 'Glossary settings saved',
+    tempo_translate_ref_glossary_not_configured: 'Glossary not configured. Specify CSV file and columns.',
+    tempo_translate_ref_close_preview: 'Close preview',
+    tempo_translate_ref_error: 'Lookup error',
+    // OCR Screen Region (T5)
+    tempo_translate_ocr_title: 'Screen OCR',
+    tempo_translate_ocr_hint: 'Drag mouse to select an area. Esc to close, re-drag to crop again.',
+    tempo_translate_ocr_copy_text: 'Copy text',
+    tempo_translate_ocr_copy_trans: 'Copy translation',
+    tempo_translate_ocr_inject: 'Replace in window',
+    tempo_translate_ocr_empty: 'No text found in selected region',
+    tempo_translate_ocr_recognizing: 'Recognizing and translating...',
+    tempo_translate_ocr_recrop: 'Re-crop',
+    tempo_translate_ocr_cancel: 'Cancel',
+    // AI-Text & Rules (T7)
+    tempo_translate_ai_title: 'AI Text',
+    tempo_translate_ai_tab_summarize: 'Summarize',
+    tempo_translate_ai_tab_rewrite: 'Rewrite',
+    tempo_translate_ai_tab_rules: 'Auto-replace Rules',
+    tempo_translate_ai_len_short: 'Short',
+    tempo_translate_ai_len_medium: 'Medium',
+    tempo_translate_ai_len_detailed: 'Detailed',
+    tempo_translate_ai_style_formal: 'Formal',
+    tempo_translate_ai_style_casual: 'Casual',
+    tempo_translate_ai_style_concise: 'Concise',
+    tempo_translate_ai_style_detailed: 'Detailed',
+    tempo_translate_ai_style_simplified: 'Simplified',
+    tempo_translate_ai_btn_summarize: 'Summarize',
+    tempo_translate_ai_btn_rewrite: 'Rewrite',
+    tempo_translate_ai_processing: 'Processing AI...',
+    tempo_translate_ai_result_placeholder: 'AI result will appear here...',
+    tempo_translate_ai_copy: 'Copy result',
+    tempo_translate_ai_speak: 'Speak result',
+    tempo_translate_ai_to_cabinet: 'To cabinet',
+    tempo_translate_ai_rules_title: 'Auto-replace Rules',
+    tempo_translate_ai_rules_applied: 'Rules applied',
+    tempo_translate_ai_rules_add: 'Add rule',
+    tempo_translate_ai_rules_find: 'Find',
+    tempo_translate_ai_rules_replace: 'Replace with',
+    tempo_translate_ai_rules_empty: 'No auto-replace rules',
+    // Document Translation (T8)
+    tempo_translate_doc_title: 'Documents',
+    tempo_translate_doc_select_file: 'Select file...',
+    tempo_translate_doc_no_file: 'No file selected',
+    tempo_translate_doc_start: 'Translate document',
+    tempo_translate_doc_cancel: 'Cancel',
+    tempo_translate_doc_progress: 'Translating document...',
+    tempo_translate_doc_open_result: 'Open result',
+    tempo_translate_doc_completed: 'Translation completed!',
+    tempo_translate_doc_error: 'Document translation error',
+    tempo_translate_doc_supported_formats: 'Supported formats: TXT, MD, SRT, VTT, DOCX',
   },
 };
 

@@ -61,6 +61,39 @@ pub fn has() -> bool {
     get().is_some()
 }
 
+/// Validates that a preset key id contains only `[a-z0-9-]` to prevent injection into credential account names.
+pub fn validate_key_id(id: &str) -> Result<(), String> {
+    if id.is_empty() {
+        return Err("preset key id cannot be empty".to_string());
+    }
+    if !id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-') {
+        return Err(format!("invalid key id '{id}': only [a-z0-9-] allowed"));
+    }
+    Ok(())
+}
+
+fn translate_account_for(id: &str) -> Result<String, String> {
+    validate_key_id(id)?;
+    Ok(format!("translate_key_{id}"))
+}
+
+/// Stores the API key for a translation preset, or clears it when `key` is empty.
+pub fn translate_key_set(id: &str, key: &str) -> Result<(), String> {
+    let account = translate_account_for(id)?;
+    set_for(&account, key)
+}
+
+/// Reads the API key stored for a translation preset. `None` when absent or invalid id.
+pub fn translate_key_get(id: &str) -> Option<String> {
+    let account = translate_account_for(id).ok()?;
+    get_for(&account)
+}
+
+/// True when an API key is available for a translation preset, without exposing it.
+pub fn translate_key_has(id: &str) -> bool {
+    translate_key_get(id).is_some()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -115,5 +148,48 @@ mod tests {
         let _ = set_for(&account, "");
 
         assert_eq!(get(), before, "the application's key must be left alone");
+    }
+
+    #[test]
+    fn translate_key_id_sanitization_accepts_valid() {
+        assert!(validate_key_id("default").is_ok());
+        assert!(validate_key_id("openai-4o").is_ok());
+        assert!(validate_key_id("engine-123").is_ok());
+        assert!(validate_key_id("a-b-c").is_ok());
+    }
+
+    #[test]
+    fn translate_key_id_sanitization_rejects_invalid_and_injections() {
+        assert!(validate_key_id("").is_err());
+        assert!(validate_key_id("UPPERCASE").is_err());
+        assert!(validate_key_id("key_underscore").is_err());
+        assert!(validate_key_id("key with space").is_err());
+        assert!(validate_key_id("../traversal").is_err());
+        assert!(validate_key_id("key:colon").is_err());
+        assert!(validate_key_id("key/slash").is_err());
+        assert!(validate_key_id("key\0null").is_err());
+        assert!(validate_key_id("русский").is_err());
+    }
+
+    #[test]
+    fn translate_key_set_rejects_invalid_id() {
+        assert!(translate_key_set("INVALID_ID", "secret").is_err());
+        assert!(translate_key_set("../bad", "secret").is_err());
+        assert_eq!(translate_key_get("INVALID_ID"), None);
+        assert!(!translate_key_has("INVALID_ID"));
+    }
+
+    #[test]
+    fn translate_key_round_trip() {
+        let id = format!("test-{}", std::process::id());
+        if translate_key_set(&id, "secret-test-key").is_err() {
+            return;
+        }
+        assert!(translate_key_has(&id));
+        assert_eq!(translate_key_get(&id).as_deref(), Some("secret-test-key"));
+
+        translate_key_set(&id, "").expect("clearing must succeed");
+        assert!(!translate_key_has(&id));
+        assert_eq!(translate_key_get(&id), None);
     }
 }

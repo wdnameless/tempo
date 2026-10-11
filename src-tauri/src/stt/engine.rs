@@ -19,6 +19,13 @@ pub struct TranscribeOptions {
     pub custom_words: Vec<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoadedModel {
+    pub path: PathBuf,
+    pub engine: String,
+    pub location: String, // "ram" | "vram" | "auto"
+}
+
 /// Builds transcribe-cpp [`RunOptions`] from high-level speech configuration.
 ///
 /// Maps:
@@ -430,6 +437,24 @@ impl EngineManager {
     pub async fn is_loaded(&self) -> bool {
         let state = self.inner.lock().await;
         state.loaded_model_path.is_some() || state.session.is_some() || state.model.is_some() || state.onnx_model.is_some()
+    }
+
+    /// Returns information about the currently loaded model in memory, if any.
+    pub async fn loaded_model(&self) -> Option<LoadedModel> {
+        let state = self.inner.lock().await;
+        let path = state.loaded_model_path.clone()?;
+        let engine = state.loaded_engine.clone().unwrap_or_default();
+        let location = match state.accelerator.to_ascii_lowercase().as_str() {
+            "cpu" => "ram",
+            "gpu" => "vram",
+            _ => "auto",
+        }
+        .to_string();
+        Some(LoadedModel {
+            path,
+            engine,
+            location,
+        })
     }
 
     /// Background janitor check: if idle for > unload_secs, unloads the model.

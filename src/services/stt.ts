@@ -54,11 +54,13 @@ export interface ModelInfo {
   partial_bytes?: number;
   isCustom?: boolean;
   is_custom?: boolean;
-  source?: 'catalog' | 'custom' | 'detected' | string;
+  source?: 'catalog' | 'custom' | string;
   origin?: string;
   deletable?: boolean;
   streaming?: boolean;
   wer?: number;
+  loaded?: boolean;
+  loadedLocation?: 'ram' | 'vram' | 'auto' | null;
 }
 
 export interface DownloadProgress {

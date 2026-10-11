@@ -646,7 +646,7 @@ mod tests {
         let json_str = build_setup_document_internal(&conn, "0.23.12", Some(&timer_file)).unwrap();
         let doc: SetupDocument = serde_json::from_str(&json_str).unwrap();
 
-        assert_eq!(doc.pomodoro.auto_start, true, "autoStart must be true from timer state file");
+        assert!(doc.pomodoro.auto_start, "autoStart must be true from timer state file");
         assert_eq!(doc.pomodoro.focus_min, 35, "focusMin must match state file");
         assert_eq!(doc.pomodoro.short_rest_min, 7, "shortRestMin must match state file");
         assert_eq!(doc.pomodoro.long_rest_min, 25, "longRestMin must match state file");

@@ -311,3 +311,19 @@ export function subscribeGeneralSettings(callback: (settings: GeneralSettings) =
     }
   });
 }
+
+export {
+  SETTINGS_ALLOW_LIST,
+  RED_ZONE_PREFIXES,
+  type AllowedSettingKey,
+  type RedZonePrefix,
+  type SettingValidationRule,
+  SETTING_RULES,
+  RED_ZONE_REDIRECT_MESSAGE,
+  isRedZoneKey,
+  isAllowedSettingKey,
+  guardSettingKey,
+  validateSetting,
+  getSetting,
+  setSetting,
+} from './settings';

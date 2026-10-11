@@ -2,17 +2,26 @@ import React, { useEffect, useState } from "react";
 import ReactDOM from "react-dom/client";
 import App from "./App";
 import { MiniOverlay, useOverlayDismiss } from "./components/MiniOverlay";
+import { QuickPopup } from "./components/translate/QuickPopup";
+import { OcrOverlay } from "./components/translate/OcrOverlay";
 import { dbReady } from "./services/db";
 import { isTauri } from "./services/platform";
 import { installSearchRegistry } from "./services/searchRegistry";
 import "./index.css";
 
-/** Routes the webview to the right root: main app or the mini overlay window. */
+/** Routes the webview to the right root: main app, mini overlay, or quick translate popup. */
 function Root() {
+  const isTranslatePopup = window.location.search.includes('window=translate-popup');
+  if (isTranslatePopup) {
+    return <QuickPopup />;
+  }
+  const isTranslateOcr = window.location.search.includes('window=translate-ocr');
+  if (isTranslateOcr) {
+    return <OcrOverlay />;
+  }
   const isOverlay = window.location.search.includes('window=mini-overlay');
   return isOverlay ? <MiniOverlayWindow /> : <App />;
 }
-
 function MiniOverlayWindow() {
   useOverlayDismiss();
   return <MiniOverlay />;

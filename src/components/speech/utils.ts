@@ -161,6 +161,16 @@ export function getModelAccuracyScore(m: ModelInfo): number {
 
 export function sortModelsFastToAccurate(models: ModelInfo[]): ModelInfo[] {
   return [...models].sort((a, b) => {
+    const rankA = a.recommendedRank != null ? a.recommendedRank : null;
+    const rankB = b.recommendedRank != null ? b.recommendedRank : null;
+    if (rankA !== null && rankB !== null) {
+      if (rankA !== rankB) return rankA - rankB;
+    } else if (rankA !== null) {
+      return -1;
+    } else if (rankB !== null) {
+      return 1;
+    }
+
     const speedA = getModelSpeedScore(a);
     const speedB = getModelSpeedScore(b);
     if (speedA !== speedB && (speedA > 0 || speedB > 0)) {

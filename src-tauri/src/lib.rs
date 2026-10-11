@@ -23,6 +23,7 @@ pub mod stt;
 pub mod sync;
 pub mod vault;
 pub mod setup_export;
+pub mod translate;
 
 /// Whether this build keeps its data beside the executable.
 #[tauri::command]
@@ -149,9 +150,27 @@ async fn ai_complete(
     base_url: String,
     model: String,
     messages: Vec<ai::ChatMessage>,
+    api_key: Option<String>,
+    plain: Option<bool>,
 ) -> Result<ai::ChatOutcome, String> {
-    let key = credentials::get().unwrap_or_default();
-    Ok(ai::complete(&base_url, &key, &model, messages).await)
+    let key = api_key
+        .filter(|k| !k.trim().is_empty())
+        .or_else(credentials::get)
+        .unwrap_or_default();
+    if plain.unwrap_or(false) {
+        let mut system = String::new();
+        let mut user = String::new();
+        for msg in &messages {
+            if msg.role == "system" {
+                system.push_str(&msg.content);
+            } else if msg.role == "user" {
+                user.push_str(&msg.content);
+            }
+        }
+        Ok(ai::complete_plain(&base_url, &key, &model, &system, &user).await)
+    } else {
+        Ok(ai::complete(&base_url, &key, &model, messages).await)
+    }
 }
 /// Lists models available from the provider's `/models` endpoint.
 #[tauri::command]
@@ -392,6 +411,571 @@ async fn toggle_mini_overlay(app: tauri::AppHandle, open: Option<bool>) -> Resul
     Ok(())
 }
 
+#[cfg(windows)]
+fn get_cursor_position_logical(app: &tauri::AppHandle) -> (f64, f64) {
+    use windows_sys::Win32::Foundation::POINT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
+    let mut pt = POINT { x: 0, y: 0 };
+    let (phys_x, phys_y) = unsafe {
+        if GetCursorPos(&mut pt) != 0 {
+            (pt.x as f64, pt.y as f64)
+        } else {
+            return (100.0, 100.0);
+        }
+    };
+
+    let scale = app
+        .available_monitors()
+        .ok()
+        .and_then(|monitors| {
+            monitors.into_iter().find(|m| {
+                let pos = m.position();
+                let size = m.size();
+                let px = phys_x as i32;
+                let py = phys_y as i32;
+                px >= pos.x
+                    && px < pos.x + size.width as i32
+                    && py >= pos.y
+                    && py < pos.y + size.height as i32
+            })
+        })
+        .or_else(|| app.primary_monitor().ok().flatten())
+        .map(|m| m.scale_factor())
+        .filter(|&s| s > 0.0)
+        .unwrap_or(1.0);
+
+    (phys_x / scale, phys_y / scale)
+}
+
+#[cfg(not(windows))]
+fn get_cursor_position_logical(_app: &tauri::AppHandle) -> (f64, f64) {
+    (100.0, 100.0)
+}
+
+fn open_translate_popup(
+    app: &tauri::AppHandle,
+    text: Option<&str>,
+    error: Option<&str>,
+) -> Result<(), String> {
+    const LABEL: &str = "translate-popup";
+    let (mut x, mut y) = get_cursor_position_logical(app);
+    x += 10.0;
+    y += 10.0;
+
+    if let Some(win) = app.get_webview_window(LABEL) {
+        let _ = win.set_position(tauri::Position::Logical(tauri::LogicalPosition::new(x, y)));
+        let _ = win.show();
+        let _ = win.set_focus();
+        if let Some(t) = text {
+            let _ = win.emit("translate://set-text", t);
+        } else if let Some(err) = error {
+            let _ = win.emit("translate://set-error", err);
+        }
+        return Ok(());
+    }
+
+    let mut query = "window=translate-popup".to_string();
+    if let Some(t) = text {
+        query.push_str("&text=");
+        query.push_str(&percent_encoding::utf8_percent_encode(t, percent_encoding::NON_ALPHANUMERIC).to_string());
+    }
+    if let Some(err) = error {
+        query.push_str("&error=");
+        query.push_str(&percent_encoding::utf8_percent_encode(err, percent_encoding::NON_ALPHANUMERIC).to_string());
+    }
+    let url_query = format!("index.html?{query}");
+
+    tauri::WebviewWindowBuilder::new(
+        app,
+        LABEL,
+        tauri::WebviewUrl::App(url_query.into()),
+    )
+    .title("Tempo — Перевод")
+    .inner_size(440.0, 320.0)
+    .position(x, y)
+    .resizable(true)
+    .decorations(false)
+    .transparent(true)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .shadow(true)
+    .build()
+    .map_err(|e| format!("Failed to create translate popup: {e}"))?;
+
+    Ok(())
+}
+fn open_ocr_overlay(app: &tauri::AppHandle) -> Result<(), String> {
+    const LABEL: &str = "translate-ocr";
+    if let Some(win) = app.get_webview_window(LABEL) {
+        let _ = win.show();
+        let _ = win.set_focus();
+        return Ok(());
+    }
+
+    tauri::WebviewWindowBuilder::new(
+        app,
+        LABEL,
+        tauri::WebviewUrl::App("index.html?window=translate-ocr".into()),
+    )
+    .title("Tempo — OCR")
+    .fullscreen(true)
+    .resizable(false)
+    .decorations(false)
+    .transparent(true)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .shadow(false)
+    .build()
+    .map_err(|e| format!("Failed to create OCR overlay: {e}"))?;
+
+    Ok(())
+}
+
+fn resolve_translate_endpoint(app: &tauri::AppHandle) -> translate::Endpoint {
+    let base_url = crate::storage::with_db(app, |conn| {
+        let u = crate::storage::repo::pref_get(conn, "tempo_ai_base_url")?
+            .or_else(|| crate::storage::repo::pref_get(conn, "alarmer_ai_base_url").ok().flatten())
+            .unwrap_or_else(|| "https://api.openai.com/v1".to_string());
+        Ok(u)
+    })
+    .unwrap_or_else(|_| "https://api.openai.com/v1".to_string());
+
+    let model = crate::storage::with_db(app, |conn| {
+        let m = crate::storage::repo::pref_get(conn, "tempo_ai_model")?
+            .or_else(|| crate::storage::repo::pref_get(conn, "alarmer_ai_model").ok().flatten())
+            .unwrap_or_else(|| "gpt-4o-mini".to_string());
+        Ok(m)
+    })
+    .unwrap_or_else(|_| "gpt-4o-mini".to_string());
+
+    let api_key = credentials::get().unwrap_or_default();
+    translate::Endpoint {
+        base_url,
+        model,
+        api_key,
+    }
+}
+fn resolve_translate_pair(app: &tauri::AppHandle) -> (String, String) {
+    let source = crate::storage::with_db(app, |conn| {
+        crate::storage::repo::pref_get(conn, "tempo_translate_source")
+    })
+    .ok()
+    .flatten()
+    .unwrap_or_else(|| "auto".to_string());
+
+    let target = crate::storage::with_db(app, |conn| {
+        crate::storage::repo::pref_get(conn, "tempo_translate_target")
+    })
+    .ok()
+    .flatten()
+    .unwrap_or_else(|| "ru".to_string());
+
+    (source, target)
+}
+
+#[tauri::command]
+async fn translate_text(
+    app: tauri::AppHandle,
+    text: String,
+    source: String,
+    target: String,
+) -> Result<translate::TranslateResponse, String> {
+    let endpoint = resolve_translate_endpoint(&app);
+    let req = translate::TranslateRequest {
+        text,
+        source,
+        target,
+    };
+    translate::translate_text(req, &endpoint)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn translate_back(
+    app: tauri::AppHandle,
+    text: String,
+    source: String,
+    target: String,
+) -> Result<translate::TranslateResponse, String> {
+    if source.trim().eq_ignore_ascii_case("auto") {
+        return Err("model: cannot reverse translation when source is auto".to_string());
+    }
+    let endpoint = resolve_translate_endpoint(&app);
+    let req = translate::TranslateRequest {
+        text,
+        source: target,
+        target: source,
+    };
+    translate::translate_text(req, &endpoint)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[derive(serde::Serialize)]
+struct SelectionResponse {
+    text: String,
+}
+
+#[tauri::command]
+async fn capture_selection() -> Result<SelectionResponse, String> {
+    tauri::async_runtime::spawn_blocking(translate::capture_selection)
+        .await
+        .map_err(|e| e.to_string())?
+        .map(|text| SelectionResponse { text })
+        .map_err(|e| e.to_string())
+}
+
+#[derive(serde::Serialize)]
+struct InjectResponse {
+    outcome: stt::dictation::InjectionOutcome,
+}
+
+#[tauri::command]
+async fn inject_translation(text: String) -> Result<InjectResponse, String> {
+    let outcome = stt::dictation::deliver_text(&text, &stt::dictation::PasteOptions::default());
+    Ok(InjectResponse { outcome })
+}
+
+#[tauri::command]
+async fn translate_key_set(id: String, key: String) -> Result<(), String> {
+    credentials::translate_key_set(&id, &key)
+}
+
+#[tauri::command]
+async fn translate_key_has(id: String) -> Result<bool, String> {
+    credentials::validate_key_id(&id)?;
+    Ok(credentials::translate_key_has(&id))
+}
+
+#[tauri::command]
+async fn translate_key_get(id: String) -> Result<Option<String>, String> {
+    credentials::validate_key_id(&id)?;
+    Ok(credentials::translate_key_get(&id))
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct DefineTermResponse {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wiktionary: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wikipedia: Option<String>,
+    pub images: Vec<translate::reference::RefImage>,
+}
+
+#[tauri::command]
+async fn define_term(
+    term: String,
+    lang: Option<String>,
+) -> Result<DefineTermResponse, String> {
+    let clean_term = term.trim();
+    if clean_term.is_empty() {
+        return Err("empty: term is empty".to_string());
+    }
+    let eff_lang = lang.as_deref().unwrap_or("en");
+
+    let (def_res, images_res) = tokio::join!(
+        translate::reference::define(clean_term, eff_lang),
+        translate::reference::commons_images(clean_term),
+    );
+
+    let (wiktionary, wikipedia) = match def_res {
+        Ok(d) => (d.wiktionary, d.wikipedia),
+        Err(e) => {
+            if images_res.is_err() {
+                return Err(e.to_string());
+            }
+            (None, None)
+        }
+    };
+
+    let images = images_res.unwrap_or_default();
+
+    Ok(DefineTermResponse {
+        wiktionary,
+        wikipedia,
+        images,
+    })
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct GlossaryLookupResponse {
+    pub meaning: Option<String>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+struct GlossaryConfigPref {
+    pub path: String,
+    #[serde(default)]
+    pub term_col: usize,
+    #[serde(default = "default_glossary_def_col")]
+    pub def_col: usize,
+}
+
+fn default_glossary_def_col() -> usize {
+    1
+}
+
+#[tauri::command]
+async fn glossary_lookup(
+    app: tauri::AppHandle,
+    term: String,
+    path: Option<String>,
+    term_col: Option<usize>,
+    def_col: Option<usize>,
+) -> Result<GlossaryLookupResponse, String> {
+    let clean_term = term.trim();
+    if clean_term.is_empty() {
+        return Ok(GlossaryLookupResponse { meaning: None });
+    }
+
+    let (csv_path, t_col, d_col) = if let Some(p) = path {
+        (p, term_col.unwrap_or(0), def_col.unwrap_or(1))
+    } else {
+        let pref_val = crate::storage::with_db(&app, |conn| {
+            crate::storage::repo::pref_get(conn, "tempo_translate_glossary")
+        })
+        .ok()
+        .flatten();
+
+        if let Some(raw_json) = pref_val {
+            if let Ok(cfg) = serde_json::from_str::<GlossaryConfigPref>(&raw_json) {
+                (cfg.path, term_col.unwrap_or(cfg.term_col), def_col.unwrap_or(cfg.def_col))
+            } else {
+                return Ok(GlossaryLookupResponse { meaning: None });
+            }
+        } else {
+            return Ok(GlossaryLookupResponse { meaning: None });
+        }
+    };
+
+    let meaning = translate::reference::glossary_lookup(&csv_path, t_col, d_col, clean_term);
+    Ok(GlossaryLookupResponse { meaning })
+}
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct OcrTranslateResponse {
+    pub text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub translated_text: Option<String>,
+}
+
+#[tauri::command]
+async fn ocr_translate_region(
+    app: tauri::AppHandle,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+) -> Result<OcrTranslateResponse, String> {
+    if w <= 0.0 || h <= 0.0 {
+        return Err("ocr_empty: region dimensions must be positive".to_string());
+    }
+
+    let scale = if let Some(win) = app.get_webview_window("translate-ocr") {
+        win.scale_factor().unwrap_or(1.0)
+    } else {
+        1.0
+    };
+
+    let phys_x = (x * scale).round() as i32;
+    let phys_y = (y * scale).round() as i32;
+    let phys_w = (w * scale).round().max(1.0) as u32;
+    let phys_h = (h * scale).round().max(1.0) as u32;
+
+    let img_bytes = translate::ocr::capture_screen_region(phys_x, phys_y, phys_w, phys_h)
+        .map_err(|e| e.to_string())?;
+
+    let text = translate::ocr::ocr_region(&img_bytes)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Err("ocr_empty: no text detected in region".to_string());
+    }
+
+    let (source, target) = resolve_translate_pair(&app);
+
+    let endpoint = resolve_translate_endpoint(&app);
+    let req = translate::TranslateRequest {
+        text: trimmed.to_string(),
+        source,
+        target,
+    };
+
+    let translated_text = match translate::translate_text(req, &endpoint).await {
+        Ok(resp) => Some(resp.translated_text),
+        Err(e) => {
+            eprintln!("OCR translation error: {e}");
+            None
+        }
+    };
+
+    Ok(OcrTranslateResponse {
+        text: trimmed.to_string(),
+        translated_text,
+    })
+}
+
+#[tauri::command]
+async fn translate_summarize(
+    app: tauri::AppHandle,
+    text: String,
+    length: String,
+) -> Result<translate::TranslateAiResponse, String> {
+    let endpoint = resolve_translate_endpoint(&app);
+    let summarized = translate::summarize(&text, &length, &endpoint)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(translate::TranslateAiResponse { text: summarized })
+}
+
+#[tauri::command]
+async fn translate_rewrite(
+    app: tauri::AppHandle,
+    text: String,
+    style: String,
+) -> Result<translate::TranslateAiResponse, String> {
+    let endpoint = resolve_translate_endpoint(&app);
+    let rewritten = translate::rewrite(&text, &style, &endpoint)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(translate::TranslateAiResponse { text: rewritten })
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct TranslateDocResponse {
+    pub job_id: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct DocProgressPayload {
+    pub job_id: String,
+    pub done: usize,
+    pub total: usize,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct DocDonePayload {
+    pub job_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+static DOC_JOBS: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<std::sync::atomic::AtomicBool>>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+#[tauri::command]
+async fn translate_document(
+    app: tauri::AppHandle,
+    path: String,
+    source: String,
+    target: String,
+) -> Result<TranslateDocResponse, String> {
+    use tauri::Emitter;
+
+    let cancel_flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let job_id = uuid::Uuid::new_v4().to_string();
+
+    {
+        let mut jobs = DOC_JOBS.lock().unwrap_or_else(|e| e.into_inner());
+        if jobs.len() >= 4 {
+            return Err("model: too many jobs".to_string());
+        }
+        jobs.insert(job_id.clone(), cancel_flag.clone());
+    }
+
+    let endpoint = resolve_translate_endpoint(&app);
+    let app_clone = app.clone();
+    let job_id_clone = job_id.clone();
+    let cancel_flag_clone = cancel_flag.clone();
+
+    tokio::spawn(async move {
+        let app_prog = app_clone.clone();
+        let jid = job_id_clone.clone();
+        let job = translate::docs::JobHandle::with_progress(
+            jid.clone(),
+            cancel_flag_clone,
+            move |done, total| {
+                let _ = app_prog.emit(
+                    "translate-doc-progress",
+                    DocProgressPayload {
+                        job_id: jid.clone(),
+                        done,
+                        total,
+                    },
+                );
+            },
+        );
+
+        let res = translate::docs::translate_document(&path, &source, &target, job, &endpoint).await;
+
+        {
+            let mut jobs = DOC_JOBS.lock().unwrap_or_else(|e| e.into_inner());
+            jobs.remove(&job_id_clone);
+        }
+
+        match res {
+            Ok(out_path) => {
+                let _ = app_clone.emit(
+                    "translate-doc-done",
+                    DocDonePayload {
+                        job_id: job_id_clone,
+                        path: Some(out_path),
+                        error: None,
+                    },
+                );
+            }
+            Err(translate::docs::DocError::Cancelled) => {
+                let _ = app_clone.emit(
+                    "translate-doc-done",
+                    DocDonePayload {
+                        job_id: job_id_clone,
+                        path: None,
+                        error: Some("cancelled: job was cancelled".to_string()),
+                    },
+                );
+            }
+            Err(e) => {
+                let _ = app_clone.emit(
+                    "translate-doc-done",
+                    DocDonePayload {
+                        job_id: job_id_clone,
+                        path: None,
+                        error: Some(e.to_string()),
+                    },
+                );
+            }
+        }
+    });
+
+    Ok(TranslateDocResponse { job_id })
+}
+
+#[tauri::command]
+async fn translate_doc_cancel(job_id: String) -> Result<(), String> {
+    let jobs = DOC_JOBS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(flag) = jobs.get(&job_id) {
+        flag.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn pick_document_file(app: tauri::AppHandle) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.dialog()
+        .file()
+        .add_filter("Documents", &["txt", "md", "srt", "vtt", "docx", "pdf"])
+        .pick_file(move |file_path| {
+            let path_str = file_path.map(|p| p.to_string());
+            let _ = tx.send(path_str);
+        });
+    rx.await.map_err(|e| format!("dialog cancelled or failed: {e}"))
+}
+
 /// Registers process-wide shortcuts so the timer can be driven from any app.
 ///
 /// These act on the backend timer directly. They used to emit events into the
@@ -430,6 +1014,107 @@ async fn register_shortcuts(app: tauri::AppHandle) -> Result<(), String> {
             Ok(()) => bound += 1,
             Err(e) => eprintln!("shortcut unavailable: {e}"),
         }
+    }
+
+    #[derive(Debug, serde::Deserialize, Default)]
+    struct TranslateHotkeysPref {
+        #[serde(default)]
+        translate: Option<String>,
+        #[serde(default)]
+        replace: Option<String>,
+        #[serde(default)]
+        ocr: Option<String>,
+    }
+
+    let hotkeys_pref: TranslateHotkeysPref = crate::storage::with_db(&app, |conn| {
+        crate::storage::repo::pref_get(conn, "tempo_translate_hotkeys")
+    })
+    .ok()
+    .flatten()
+    .and_then(|raw| serde_json::from_str(&raw).ok())
+    .unwrap_or_default();
+
+    let ctrl_q = hotkeys_pref
+        .translate
+        .as_deref()
+        .and_then(|s| crate::stt::shortcuts::parse_accelerator(s).ok())
+        .unwrap_or_else(|| Shortcut::new(Some(Modifiers::CONTROL), Code::KeyQ));
+
+    match app.global_shortcut().on_shortcut(ctrl_q, move |app, _shortcut, press| {
+        if press.state() == ShortcutState::Pressed {
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                let res = tauri::async_runtime::spawn_blocking(translate::capture_selection).await;
+                match res {
+                    Ok(Ok(text)) => {
+                        let _ = open_translate_popup(&app, Some(&text), None);
+                    }
+                    Ok(Err(translate::SelectionError::Elevated)) => {
+                        let _ = open_translate_popup(&app, None, Some("elevated"));
+                    }
+                    Ok(Err(translate::SelectionError::NoChange)) => {
+                        let _ = open_translate_popup(&app, None, Some("no_selection"));
+                    }
+                    Err(_) => {}
+                }
+            });
+        }
+    }) {
+        Ok(()) => bound += 1,
+        Err(e) => eprintln!("shortcut unavailable: {e}"),
+    }
+
+    let ctrl_shift_t = hotkeys_pref
+        .replace
+        .as_deref()
+        .and_then(|s| crate::stt::shortcuts::parse_accelerator(s).ok())
+        .unwrap_or_else(|| Shortcut::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::KeyT));
+
+    match app.global_shortcut().on_shortcut(ctrl_shift_t, move |app, _shortcut, press| {
+        if press.state() == ShortcutState::Pressed {
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                let res = tauri::async_runtime::spawn_blocking(translate::capture_selection).await;
+                let text = match res {
+                    Ok(Ok(t)) if !t.trim().is_empty() => t,
+                    _ => return,
+                };
+                let (source, target) = resolve_translate_pair(&app);
+                let endpoint = resolve_translate_endpoint(&app);
+                let req = translate::TranslateRequest {
+                    text,
+                    source,
+                    target,
+                };
+                if let Ok(resp) = translate::translate_text(req, &endpoint).await {
+                    let _ = stt::dictation::deliver_text(
+                        &resp.translated_text,
+                        &stt::dictation::PasteOptions::default(),
+                    );
+                }
+            });
+        }
+    }) {
+        Ok(()) => bound += 1,
+        Err(e) => eprintln!("shortcut unavailable: {e}"),
+    }
+
+    let ctrl_i = hotkeys_pref
+        .ocr
+        .as_deref()
+        .and_then(|s| crate::stt::shortcuts::parse_accelerator(s).ok())
+        .unwrap_or_else(|| Shortcut::new(Some(Modifiers::CONTROL), Code::KeyI));
+
+    match app.global_shortcut().on_shortcut(ctrl_i, move |app, _shortcut, press| {
+        if press.state() == ShortcutState::Pressed {
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                let _ = open_ocr_overlay(&app);
+            });
+        }
+    }) {
+        Ok(()) => bound += 1,
+        Err(e) => eprintln!("shortcut unavailable: {e}"),
     }
 
     if bound == 0 {
@@ -746,6 +1431,21 @@ pub fn run() {
             sync::sync_set_media,
             sync::sync_now,
             sync::sync_pending,
+            translate_text,
+            translate_back,
+            capture_selection,
+            inject_translation,
+            translate_key_set,
+            translate_key_has,
+            translate_key_get,
+            define_term,
+            glossary_lookup,
+            ocr_translate_region,
+            translate_summarize,
+            translate_rewrite,
+            translate_document,
+            translate_doc_cancel,
+            pick_document_file,
         ])
         .setup(|app| {
             // Build Tray Menu

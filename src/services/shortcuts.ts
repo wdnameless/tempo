@@ -479,6 +479,7 @@ export function registerDefaultShortcuts(): void {
     description: 'shortcutNavSettings',
     run: () => dispatchNavigate('settings'),
   });
+
 }
 
 /**

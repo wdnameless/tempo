@@ -39,11 +39,12 @@ const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 /// Returns `ChatOutcome` rather than a hard error: a failed request is a normal
 /// outcome the UI must report, not an exception to swallow and paper over with
 /// a canned local reply.
-pub async fn complete(
+async fn send_chat_completion(
     base_url: &str,
     api_key: &str,
     model: &str,
     messages: Vec<ChatMessage>,
+    json_object: bool,
 ) -> ChatOutcome {
     let url = format!("{}/chat/completions", base_url.trim_end_matches('/'));
     let key = api_key.trim();
@@ -51,7 +52,7 @@ pub async fn complete(
     if key.is_empty() {
         return ChatOutcome {
             content: String::new(),
-            error: Some("Не задан API-ключ. Откройте «Настройки → Нейросеть».".into()),
+            error: Some("auth: Не задан API-ключ. Откройте «Настройки → Нейросеть».".into()),
         };
     }
 
@@ -60,17 +61,19 @@ pub async fn complete(
         Err(e) => {
             return ChatOutcome {
                 content: String::new(),
-                error: Some(format!("Не удалось создать HTTP-клиент: {e}")),
+                error: Some(format!("offline: Не удалось создать HTTP-клиент: {e}")),
             }
         }
     };
 
-    let body = serde_json::json!({
+    let mut body = serde_json::json!({
         "model": model,
         "messages": messages,
         "temperature": 0.3,
-        "response_format": { "type": "json_object" },
     });
+    if json_object {
+        body["response_format"] = serde_json::json!({ "type": "json_object" });
+    }
 
     let response = match client
         .post(&url)
@@ -85,11 +88,11 @@ pub async fn complete(
             return ChatOutcome {
                 content: String::new(),
                 error: Some(if e.is_timeout() {
-                    format!("Модель не ответила за {} с ({url}).", TIMEOUT.as_secs())
+                    format!("timeout: Модель не ответила за {} с ({url}).", TIMEOUT.as_secs())
                 } else if e.is_connect() {
-                    format!("Не удалось подключиться к {url}. Проверьте Base URL и сеть.")
+                    format!("offline: Не удалось подключиться к {url}. Проверьте Base URL и сеть.")
                 } else {
-                    format!("Ошибка сети: {e}")
+                    format!("offline: Ошибка сети: {e}")
                 }),
             }
         }
@@ -99,8 +102,6 @@ pub async fn complete(
     let text = response.text().await.unwrap_or_default();
 
     if !status.is_success() {
-        // Providers put the useful part ("model not found", "insufficient
-        // quota") in the body; showing it beats a bare status code.
         let detail = serde_json::from_str::<serde_json::Value>(&text)
             .ok()
             .and_then(|v| {
@@ -110,9 +111,14 @@ pub async fn complete(
             })
             .unwrap_or_else(|| text.chars().take(300).collect());
 
+        let prefix = if status.as_u16() == 401 || status.as_u16() == 403 {
+            "auth"
+        } else {
+            "model"
+        };
         return ChatOutcome {
             content: String::new(),
-            error: Some(format!("Модель вернула ошибку {status}: {detail}")),
+            error: Some(format!("{prefix}: Модель вернула ошибку {status}: {detail}")),
         };
     }
 
@@ -121,7 +127,7 @@ pub async fn complete(
         Err(e) => {
             return ChatOutcome {
                 content: String::new(),
-                error: Some(format!("Ответ модели не является JSON: {e}")),
+                error: Some(format!("model: Ответ модели не является JSON: {e}")),
             }
         }
     };
@@ -135,11 +141,42 @@ pub async fn complete(
     if content.trim().is_empty() {
         return ChatOutcome {
             content: String::new(),
-            error: Some("Модель вернула пустой ответ.".into()),
+            error: Some("model: Модель вернула пустой ответ.".into()),
         };
     }
 
     ChatOutcome { content, error: None }
+}
+
+pub async fn complete(
+    base_url: &str,
+    api_key: &str,
+    model: &str,
+    messages: Vec<ChatMessage>,
+) -> ChatOutcome {
+    send_chat_completion(base_url, api_key, model, messages, true).await
+}
+
+/// Plain-text completion without JSON object formatting constraint.
+pub async fn complete_plain(
+    base_url: &str,
+    api_key: &str,
+    model: &str,
+    system_prompt: &str,
+    user_prompt: &str,
+) -> ChatOutcome {
+    let mut messages = Vec::new();
+    if !system_prompt.trim().is_empty() {
+        messages.push(ChatMessage {
+            role: "system".into(),
+            content: system_prompt.to_string(),
+        });
+    }
+    messages.push(ChatMessage {
+        role: "user".into(),
+        content: user_prompt.to_string(),
+    });
+    send_chat_completion(base_url, api_key, model, messages, false).await
 }
 /// Queries an OpenAI-compatible endpoint for available models (`GET /models`).
 pub async fn list_models(base_url: &str, api_key: &str) -> Result<Vec<String>, String> {

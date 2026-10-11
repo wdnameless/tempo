@@ -64,8 +64,7 @@ export const ModelCard: React.FC<ModelCardProps> = ({
   const unsupportedReason = getUnsupportedReason(model, t.settingsSpeechModelEngineUnsupported);
   const isRussian = isRussianModel(model);
   const isStreaming = isStreamingModel(model);
-  const isDetected = model.source === 'detected';
-  const canDelete = isInstalled && (model.deletable !== false) && !isDetected;
+  const canDelete = isInstalled && model.deletable !== false;
   const speedScore = model.speedScore ?? model.speed_score ?? 0.5;
   const accuracyScore = model.accuracyScore ?? model.accuracy_score ?? 0.5;
 
@@ -149,12 +148,19 @@ export const ModelCard: React.FC<ModelCardProps> = ({
                 {t.settingsSpeechModelsStreamingBadge}
               </span>
             )}
-            {isDetected && (
+            {model.loaded && (
               <span
-                data-testid="model-detected-badge"
-                className="inline-flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded-full bg-purple-500/15 text-purple-400 border border-purple-500/30"
+                data-testid="model-loaded-badge"
+                className="inline-flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30"
               >
-                {t.settingsSpeechModelsDetectedFrom.replace('{origin}', model.origin || 'disk')}
+                {t.settingsSpeechModelLoaded.replace(
+                  '{location}',
+                  model.loadedLocation?.toLowerCase() === 'vram'
+                    ? 'VRAM'
+                    : model.loadedLocation?.toLowerCase() === 'auto'
+                    ? 'Auto'
+                    : 'RAM'
+                )}
               </span>
             )}
             {model.archive && (

@@ -1,5 +1,5 @@
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { CalendarView } from '../CalendarView';
 import * as eventsService from '../../services/events';
 import * as tasksService from '../../services/tasks';
@@ -62,9 +62,17 @@ describe('CalendarView Component (Wave 8 / R18)', () => {
   ];
 
   beforeEach(() => {
+    // Фикстуры на сентябрь 2026. Подменяем только Date — setTimeout и
+    // очередь промисов не трогаем, их использует waitFor.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date(2026, 8, 20, 12, 0, 0));
     vi.clearAllMocks();
     vi.mocked(eventsService.listEvents).mockResolvedValue(mockEvents);
     vi.mocked(tasksService.listTasks).mockResolvedValue(mockTasks);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
   });
 
   it('renders header with navigation, view mode switcher, and new event button', async () => {
