@@ -298,7 +298,7 @@ describe('AIChatDrawer & formatChatTimestamp', () => {
       const pickerBtn = screen.getByTestId('chat-model-picker-button');
       fireEvent.click(pickerBtn);
 
-      const optGpt4 = screen.getByTestId('model-option-gpt-4o');
+      const optGpt4 = await screen.findByTestId('model-option-gpt-4o');
       fireEvent.click(optGpt4);
 
       await waitFor(() => {

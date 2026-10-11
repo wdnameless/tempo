@@ -100,6 +100,7 @@ export const SETTINGS_ALLOW_LIST = [
 export type AllowedSettingKey = (typeof SETTINGS_ALLOW_LIST)[number];
 
 export const RED_ZONE_PREFIXES = [
+  'billing.',
   'tempo_vault_path',
   'tempo_backup_path',
   'tempo_sync_',
