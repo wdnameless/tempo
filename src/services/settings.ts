@@ -159,9 +159,9 @@ export const SETTING_RULES: Record<AllowedSettingKey, SettingValidationRule> = {
     validate: (val) => typeof val === 'boolean',
   },
   tempo_sound_volume: {
-    expected: 'number > 0 and <= 1',
+    expected: 'number >= 0 and <= 1',
     example: 0.8,
-    validate: (val) => typeof val === 'number' && Number.isFinite(val) && val > 0 && val <= 1,
+    validate: (val) => typeof val === 'number' && Number.isFinite(val) && val >= 0 && val <= 1,
   },
   tempo_alarm_default_sound: {
     expected: 'enum: gentle, chime, arpeggio, bell, radar, energetic, beep',

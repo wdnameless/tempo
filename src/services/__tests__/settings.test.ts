@@ -148,11 +148,11 @@ describe('Settings Allow-List & Red Zone Guard (R02, R05)', () => {
       expect(validateSetting('tempo_shortcuts_enabled', 1).valid).toBe(false);
     });
 
-    it('validates tempo_sound_volume as number > 0 and <= 1', async () => {
+    it('validates tempo_sound_volume as number >= 0 and <= 1 (0 = mute)', async () => {
       expect(validateSetting('tempo_sound_volume', 0.8).valid).toBe(true);
       expect(validateSetting('tempo_sound_volume', 1).valid).toBe(true);
+      expect(validateSetting('tempo_sound_volume', 0).valid).toBe(true);
 
-      expect(validateSetting('tempo_sound_volume', 0).valid).toBe(false);
       expect(validateSetting('tempo_sound_volume', -0.2).valid).toBe(false);
       expect(validateSetting('tempo_sound_volume', 2).valid).toBe(false);
     });
