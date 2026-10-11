@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import { NotesView } from '../NotesView';
@@ -7,28 +8,92 @@ import * as vaultService from '../../services/vault';
 import { I18nService } from '../../services/i18n';
 import type { NoteItem } from '../../types';
 
+export const mockScrollTo = vi.fn();
+
 vi.mock('../NotesEditor', () => ({
   NotesEditor: ({
     value,
     onChange,
     onSave,
     placeholder,
+    handleRef,
+    onLinkClick,
+    onNavigateNote,
   }: {
     value: string;
     onChange: (val: string) => void;
     onSave?: (val: string) => void;
     placeholder?: string;
-  }) => (
-    <div data-testid="notes-editor">
-      <textarea
-        data-testid="mock-notes-editor"
-        placeholder={placeholder}
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        onBlur={() => onSave?.(value)}
-      />
-    </div>
-  ),
+    handleRef?: (handle: unknown) => void;
+    onLinkClick?: (title: string) => void;
+    onNavigateNote?: (title: string) => void;
+    knownTitles?: string[];
+    notePath?: string | null;
+  }) => {
+    useEffect(() => {
+      if (typeof handleRef === 'function') {
+        handleRef({
+          headings: () => {
+            const matches: Array<{ level: 1 | 2 | 3 | 4 | 5 | 6; text: string; pos: number }> = [];
+            const lines = (value || '').split('\n');
+            let pos = 0;
+            for (const line of lines) {
+              const m = line.match(/^(#{1,6})\s+(.*)$/);
+              if (m) {
+                matches.push({
+                  level: m[1].length as 1 | 2 | 3 | 4 | 5 | 6,
+                  text: m[2],
+                  pos,
+                });
+              }
+              pos += line.length + 1;
+            }
+            return matches;
+          },
+          scrollTo: mockScrollTo,
+          currentHeadingPos: () => 0,
+          insertBlock: vi.fn(),
+          moveLines: vi.fn(),
+          lineBlockAt: vi.fn(),
+          linksInDoc: () => [],
+          goToNoteByTitle: async (t: string) => {
+            onNavigateNote?.(t);
+          },
+          insertCanvasEmbed: vi.fn(),
+        });
+      }
+    }, [handleRef, value]);
+
+    return (
+      <div data-testid="notes-editor">
+        <textarea
+          data-testid="mock-notes-editor"
+          placeholder={placeholder}
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          onBlur={() => onSave?.(value)}
+        />
+        {onLinkClick && (
+          <button
+            type="button"
+            data-testid="mock-link-click-existing"
+            onClick={() => onLinkClick('Second Note')}
+          >
+            Click Existing
+          </button>
+        )}
+        {onLinkClick && (
+          <button
+            type="button"
+            data-testid="mock-link-click-create"
+            onClick={() => onLinkClick('New Wiki Note')}
+          >
+            Click Create
+          </button>
+        )}
+      </div>
+    );
+  },
 }));
 
 vi.mock('../../services/notes', () => ({
@@ -41,6 +106,7 @@ vi.mock('../../services/notes', () => ({
   noteByPath: vi.fn(),
   reindexVault: vi.fn(),
   migrateNotesToFiles: vi.fn(),
+  renameNotePath: vi.fn(),
 }));
 
 vi.mock('../../services/linking', () => ({
@@ -605,6 +671,121 @@ describe('NotesView', () => {
           body: 'Hello world #tag',
         })
       );
+    });
+  });
+
+  it('renders outline panel with headings and navigates on click', async () => {
+    vi.mocked(vaultService.readNoteFile).mockResolvedValueOnce(
+      '# Introduction\nSome text\n## Section 1\nMore text'
+    );
+
+    render(<NotesView />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('notes-outline-panel')).toBeDefined();
+    });
+
+    const items = await screen.findAllByTestId('notes-outline-item');
+    expect(items.length).toBe(2);
+    expect(items[0].textContent).toContain('Introduction');
+    expect(items[1].textContent).toContain('Section 1');
+
+    fireEvent.click(items[1]);
+    expect(mockScrollTo).toHaveBeenCalled();
+  });
+
+  it('toggles outline panel visibility via toolbar button', async () => {
+    render(<NotesView />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('notes-outline-panel')).toBeDefined();
+    });
+
+    const toggleBtn = screen.getByLabelText(t.notes_outline_toggle);
+    fireEvent.click(toggleBtn);
+    expect(screen.queryByTestId('notes-outline-panel')).toBeNull();
+
+    fireEvent.click(toggleBtn);
+    expect(screen.getByTestId('notes-outline-panel')).toBeDefined();
+  });
+
+  it('shows outline empty state when doc has no headings', async () => {
+    vi.mocked(vaultService.readNoteFile).mockResolvedValueOnce('Plain text without headings');
+
+    render(<NotesView />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('notes-outline-empty')).toBeDefined();
+    });
+  });
+
+  it('clicking a wikilink to an existing note navigates to that note', async () => {
+    render(<NotesView />);
+
+    await waitFor(() => {
+      expect(screen.getByText('First Note')).toBeDefined();
+    });
+
+    const linkBtn = screen.getByTestId('mock-link-click-existing');
+    fireEvent.click(linkBtn);
+
+    await waitFor(() => {
+      const textarea = screen.getByTestId('mock-notes-editor') as HTMLTextAreaElement;
+      expect(textarea.value).toContain('Body of second note');
+    });
+  });
+
+  it('clicking a wikilink to a nonexistent note creates it and reloads', async () => {
+    const createdId = 'file:New Wiki Note.md';
+    vi.mocked(notesService.createNote).mockResolvedValueOnce({
+      id: createdId,
+      title: 'New Wiki Note',
+      body: '',
+      path: 'New Wiki Note.md',
+      pinned: false,
+      createdAt: '2026-09-03T00:00:00Z',
+      updatedAt: '2026-09-03T00:00:00Z',
+    });
+    vi.mocked(notesService.noteByTitle).mockResolvedValueOnce(null);
+
+    render(<NotesView />);
+
+    await waitFor(() => {
+      expect(screen.getByText('First Note')).toBeDefined();
+    });
+
+    const linkBtn = screen.getByTestId('mock-link-click-create');
+    fireEvent.click(linkBtn);
+
+    await waitFor(() => {
+      expect(notesService.createNote).toHaveBeenCalledWith({
+        title: 'New Wiki Note',
+        body: '',
+      });
+      expect(notesService.listNotes).toHaveBeenCalled();
+    });
+  });
+
+  it('renaming note in tree invokes renameNotePath to propagate links', async () => {
+    render(<NotesView />);
+
+    const treeTab = screen.getByTestId('notes-tab-tree');
+    fireEvent.click(treeTab);
+
+    await waitFor(() => {
+      expect(screen.getByText('Journal')).toBeDefined();
+    });
+
+    const renameBtn = screen.getByTestId('vault-rename-First Note.md');
+    fireEvent.click(renameBtn);
+
+    const renameInput = screen.getByTestId('vault-rename-input');
+    fireEvent.change(renameInput, { target: { value: 'Renamed Target' } });
+    fireEvent.keyDown(renameInput, { key: 'Enter' });
+
+    await waitFor(() => {
+      expect(vaultService.renameNoteFile).toHaveBeenCalledWith('First Note.md', 'Renamed Target.md');
+      expect(notesService.renameNotePath).toHaveBeenCalledWith('First Note.md', 'Renamed Target.md');
     });
   });
 });

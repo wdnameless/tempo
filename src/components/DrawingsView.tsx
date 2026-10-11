@@ -14,6 +14,7 @@ import {
 } from '../services/drawings';
 import { I18nService } from '../services/i18n';
 import { EmptyState } from './ui';
+import { listVault, readNoteFile, writeNoteFile } from '../services/vault';
 
 type ExcalidrawOnChange = NonNullable<React.ComponentProps<typeof Excalidraw>['onChange']>;
 type ExcalidrawElements = Parameters<ExcalidrawOnChange>[0];
@@ -33,15 +34,20 @@ export function DrawingsView(): React.JSX.Element {
   const [loading, setLoading] = useState<boolean>(true);
 
   const saveTimerRef = useRef<number | undefined>(undefined);
-  const pendingSaveRef = useRef<{ drawingId: string; payload: string } | null>(null);
+  const pendingSaveRef = useRef<{ drawingId: string; payload: string; vaultPath?: string } | null>(null);
+  const activeVaultPathRef = useRef<string | null>(null);
 
   const flushSave = useCallback(() => {
     clearTimeout(saveTimerRef.current);
     saveTimerRef.current = undefined;
     if (pendingSaveRef.current) {
-      const { drawingId, payload } = pendingSaveRef.current;
+      const { drawingId, payload, vaultPath } = pendingSaveRef.current;
       pendingSaveRef.current = null;
-      void updateDrawing(drawingId, { scene_json: payload });
+      if (vaultPath) {
+        void writeNoteFile(vaultPath, payload);
+      } else {
+        void updateDrawing(drawingId, { scene_json: payload });
+      }
     }
   }, []);
   // Initial load: fetch drawings
@@ -65,6 +71,39 @@ export function DrawingsView(): React.JSX.Element {
       flushSave();
     };
   }, [flushSave]);
+  // Listen for 'tempo:open-canvas' event dispatched from note embeds
+  useEffect(() => {
+    const handleOpenCanvas = (event: Event) => {
+      const customEvent = event as CustomEvent;
+      const canvasId =
+        typeof customEvent.detail === 'string'
+          ? customEvent.detail
+          : customEvent.detail?.canvasId;
+
+      if (typeof canvasId === 'string' && canvasId.trim()) {
+        const id = canvasId.trim();
+        setDrawings((prev) => {
+          if (prev.some((d) => d.id === id)) return prev;
+          return [
+            {
+              id,
+              title: `Canvas ${id.slice(0, 8)}`,
+              preview_path: null,
+              updated_at: new Date().toISOString(),
+            },
+            ...prev,
+          ];
+        });
+        setActiveDrawingId(id);
+      }
+    };
+
+    window.addEventListener('tempo:open-canvas', handleOpenCanvas);
+    return () => {
+      window.removeEventListener('tempo:open-canvas', handleOpenCanvas);
+    };
+  }, []);
+
 
   // Load drawing scene when selection changes
   useEffect(() => {
@@ -72,24 +111,49 @@ export function DrawingsView(): React.JSX.Element {
 
     let isMounted = true;
     void loadScene(activeDrawingId).catch(() => {});
-    void getDrawingRaw(activeDrawingId).then((meta) => {
+    void getDrawingRaw(activeDrawingId).then(async (meta) => {
       if (!isMounted) return;
-      if (!meta) {
-        setSceneData({ id: activeDrawingId, elements: [], appState: { theme: 'dark' } });
-        return;
-      }
-      try {
-        const parsed = JSON.parse(meta.scene_json);
-        if (parsed && Array.isArray(parsed.elements)) {
-          setSceneData({
-            id: activeDrawingId,
-            elements: parsed.elements,
-            appState: { theme: 'dark', ...parsed.appState },
-          });
-          return;
+      activeVaultPathRef.current = null;
+      if (meta) {
+        try {
+          const parsed = JSON.parse(meta.scene_json);
+          if (parsed && Array.isArray(parsed.elements)) {
+            setSceneData({
+              id: activeDrawingId,
+              elements: parsed.elements,
+              appState: { theme: 'dark', ...parsed.appState },
+            });
+            return;
+          }
+        } catch {
+          // Fallback for legacy format or unparseable JSON
         }
-      } catch {
-        // Fallback for legacy format or unparseable JSON
+      } else {
+        // Check if there is an excalidraw file in vault
+        try {
+          const entries = await listVault();
+          const target = entries.find(
+            (e) =>
+              !e.isDir &&
+              (e.path.endsWith(`/${activeDrawingId}.excalidraw.json`) ||
+                e.path === `assets/${activeDrawingId}.excalidraw.json`),
+          );
+          if (target) {
+            activeVaultPathRef.current = target.path;
+            const content = await readNoteFile(target.path);
+            const parsed = JSON.parse(content);
+            if (parsed && Array.isArray(parsed.elements)) {
+              setSceneData({
+                id: activeDrawingId,
+                elements: parsed.elements,
+                appState: { theme: 'dark', ...parsed.appState },
+              });
+              return;
+            }
+          }
+        } catch {
+          // Vault lookup fallback
+        }
       }
       setSceneData({ id: activeDrawingId, elements: [], appState: { theme: 'dark' } });
     });
@@ -115,14 +179,19 @@ export function DrawingsView(): React.JSX.Element {
           currentItemFontFamily: appState?.currentItemFontFamily,
         },
       });
-      pendingSaveRef.current = { drawingId: activeDrawingId, payload };
+      const currentVaultPath = activeVaultPathRef.current;
+      pendingSaveRef.current = { drawingId: activeDrawingId, payload, vaultPath: currentVaultPath || undefined };
 
       saveTimerRef.current = window.setTimeout(() => {
         saveTimerRef.current = undefined;
         if (pendingSaveRef.current?.drawingId === activeDrawingId) {
           pendingSaveRef.current = null;
         }
-        void updateDrawing(activeDrawingId, { scene_json: payload });
+        if (currentVaultPath) {
+          void writeNoteFile(currentVaultPath, payload);
+        } else {
+          void updateDrawing(activeDrawingId, { scene_json: payload });
+        }
       }, 800);
     },
     [activeDrawingId]

@@ -1109,6 +1109,22 @@ export interface Translations {
   notes_editor_block_turn_quote: string;
   notes_editor_block_turn_code: string;
   notes_editor_block_handle_label: string;
+  // Notes Outline (T4)
+  notes_outline_title: string;
+  notes_outline_empty: string;
+  notes_outline_toggle: string;
+  // Notes Links (T5)
+  notes_links_title: string;
+  notes_links_backlinks: string;
+  notes_links_no_backlinks: string;
+  notes_links_create_target: string;
+  // Notes Canvas (T6)
+  notes_canvas_title: string;
+  notes_canvas_click_to_open: string;
+  notes_canvas_missing: string;
+  notes_canvas_invalid: string;
+  notes_canvas_corrupt: string;
+  notes_canvas_loading: string;
 }
 
 export const TRANSLATIONS: Record<Language, Translations> = {
@@ -2212,6 +2228,19 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     notes_editor_block_turn_quote: 'Цитату',
     notes_editor_block_turn_code: 'Код',
     notes_editor_block_handle_label: 'Действия с блоком',
+    notes_outline_title: 'Оглавление',
+    notes_outline_empty: 'В документе нет заголовков',
+    notes_outline_toggle: 'Оглавление',
+    notes_links_title: 'Связи',
+    notes_links_backlinks: 'Упоминается в',
+    notes_links_no_backlinks: 'Нигде не упоминается',
+    notes_links_create_target: 'Создать «{title}»',
+    notes_canvas_title: 'Рисунок',
+    notes_canvas_click_to_open: 'Нажмите, чтобы открыть канву',
+    notes_canvas_missing: 'Рисунок не найден',
+    notes_canvas_invalid: 'Недопустимый путь к рисунку',
+    notes_canvas_corrupt: 'Файл рисунка повреждён',
+    notes_canvas_loading: 'Загрузка рисунка...',
   },
 
   en: {
@@ -3314,6 +3343,19 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     notes_editor_block_turn_quote: 'Quote',
     notes_editor_block_turn_code: 'Code block',
     notes_editor_block_handle_label: 'Block actions',
+    notes_outline_title: 'Outline',
+    notes_outline_empty: 'No headings in this note',
+    notes_outline_toggle: 'Outline',
+    notes_links_title: 'Links',
+    notes_links_backlinks: 'Mentioned in',
+    notes_links_no_backlinks: 'Not mentioned anywhere',
+    notes_links_create_target: 'Create "{title}"',
+    notes_canvas_title: 'Drawing',
+    notes_canvas_click_to_open: 'Click to open canvas',
+    notes_canvas_missing: 'Canvas file not found',
+    notes_canvas_invalid: 'Invalid canvas path',
+    notes_canvas_corrupt: 'Corrupt canvas file',
+    notes_canvas_loading: 'Loading canvas...',
   },
 };
 

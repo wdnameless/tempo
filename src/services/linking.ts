@@ -80,3 +80,21 @@ export async function linksOf(kind: string, id: string): Promise<LinkRef[]> {
       id: r.to_id,
     }));
 }
+
+/**
+ * Replaces all occurrences of [[oldTitle]] with [[newTitle]] in markdown text.
+ * Trims internal whitespace within brackets when matching.
+ */
+export function replaceWikiLink(markdown: string, oldTitle: string, newTitle: string): string {
+  if (!markdown || !oldTitle) return markdown;
+  const escaped = oldTitle.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const regex = new RegExp(`\\[\\[\\s*${escaped}\\s*\\]\\]`, 'g');
+  return markdown.replace(regex, `[[${newTitle.trim()}]]`);
+}
+
+/**
+ * Returns true if the string is formatted as [[title]].
+ */
+export function isWikiLink(text: string): boolean {
+  return /^\[\[[^\][\n\r]+\]\]$/.test(text.trim());
+}

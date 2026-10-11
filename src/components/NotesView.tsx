@@ -11,6 +11,7 @@ import {
   RefreshCw,
   Folder,
   List,
+  AlignLeft,
 } from 'lucide-react';
 import {
   listNotes,
@@ -30,6 +31,9 @@ import { onDataChanged, emitDataChanged } from '../services/appEvents';
 import { Card, ScreenHeader, EmptyState, IconButton, Divider } from './ui';
 import { NotesEditor } from './NotesEditor';
 import { NotesTree } from './NotesTree';
+import { OutlinePanel } from './notes/outline';
+import { BacklinksPanel } from './notes/links';
+import type { NotesEditorHandle } from './notes/editor/types';
 import type { NoteItem } from '../types';
 
 interface AutocompleteState {
@@ -79,6 +83,22 @@ export function NotesView(): React.ReactElement {
   const currentNote = useMemo(
     () => notes.find((n) => n.id === selectedNoteId) ?? null,
     [notes, selectedNoteId]
+  );
+
+  // Editor handle & Outline panel state (T4)
+  const [editorHandle, setEditorHandle] = useState<NotesEditorHandle | null>(null);
+  const [showOutline, setShowOutline] = useState(true);
+  const handleRefCallback = useCallback((handle: NotesEditorHandle | null) => {
+    setEditorHandle(handle);
+  }, []);
+
+  // Known note titles for broken-link styling (T5)
+  const knownTitles = useMemo(
+    () =>
+      notes
+        .map((n) => n.title?.trim())
+        .filter((t): t is string => Boolean(t)),
+    [notes]
   );
 
   // Reload notes list
@@ -361,35 +381,38 @@ export function NotesView(): React.ReactElement {
   };
 
   // Select note from list
-  const handleSelectNoteItem = async (item: NoteItem) => {
-    if (selectedNoteId && body !== lastSavedBody) {
-      await saveCurrentNote(body);
-    }
-
-    loadedNoteIdRef.current = null;
-    setLoadedNoteId(null);
-    setSelectedNoteId(item.id);
-    setTitle(item.title || '');
-    setExternalConflict(null);
-    const filePath = item.path || (item.id.startsWith('file:') ? item.id.slice(5) : null);
-    setSelectedPath(filePath);
-
-    let content = item.body || '';
-    if (filePath) {
-      try {
-        content = await readNoteFile(filePath);
-      } catch {
-        content = item.body || '';
+  const handleSelectNoteItem = useCallback(
+    async (item: NoteItem) => {
+      if (selectedNoteId && body !== lastSavedBody) {
+        await saveCurrentNote(body);
       }
-    }
 
-    setBody(content);
-    setLastSavedBody(content);
-    void backlinksOf('note', item.id).then(setBacklinks);
-    loadedNoteIdRef.current = item.id;
-    setLoadedNoteId(item.id);
-  };
+      loadedNoteIdRef.current = null;
+      setLoadedNoteId(null);
+      setSelectedNoteId(item.id);
+      selectedNoteIdRef.current = item.id;
+      setTitle(item.title || '');
+      setExternalConflict(null);
+      const filePath = item.path || (item.id.startsWith('file:') ? item.id.slice(5) : null);
+      setSelectedPath(filePath);
 
+      let content = item.body || '';
+      if (filePath) {
+        try {
+          content = await readNoteFile(filePath);
+        } catch {
+          content = item.body || '';
+        }
+      }
+
+      setBody(content);
+      setLastSavedBody(content);
+      void backlinksOf('note', item.id).then(setBacklinks);
+      loadedNoteIdRef.current = item.id;
+      setLoadedNoteId(item.id);
+    },
+    [body, lastSavedBody, saveCurrentNote, selectedNoteId]
+  );
   // Refresh current note from disk (R08)
   const handleRefreshNote = async () => {
     const filePath = selectedPath || (currentNote?.path);
@@ -511,6 +534,56 @@ export function NotesView(): React.ReactElement {
       await insertLink(created.title);
     },
     [insertLink]
+  );
+
+  // Navigate to existing note or create a new one by title (T5)
+  const handleNavigateNote = useCallback(
+    async (targetTitle: string) => {
+      const trimmed = targetTitle.trim();
+      if (!trimmed) return;
+
+      if (selectedNoteId && body !== lastSavedBody) {
+        await saveCurrentNote(body);
+      }
+
+      let target = await noteByTitle(trimmed);
+      if (!target) {
+        target =
+          notes.find(
+            (n) => n.title?.trim().toLowerCase() === trimmed.toLowerCase()
+          ) ?? null;
+      }
+
+      if (target) {
+        const inList = notes.some((n) => n.id === target.id);
+        if (inList) {
+          await handleSelectNoteItem(target);
+        } else {
+          await reloadNotes(target.id);
+        }
+        setMobileShowList(false);
+      } else {
+        const created = await createNote({ title: trimmed, body: '' });
+        emitDataChanged('notes');
+        await reloadNotes(created.id);
+        setMobileShowList(false);
+      }
+    },
+    [body, handleSelectNoteItem, lastSavedBody, notes, reloadNotes, saveCurrentNote, selectedNoteId]
+  );
+
+  const handleSelectBacklink = useCallback(
+    (bl: BacklinkItem) => {
+      if (bl.kind === 'note') {
+        const match = notes.find((n) => n.id === bl.id);
+        if (match) {
+          void handleSelectNoteItem(match);
+        } else {
+          void reloadNotes(bl.id);
+        }
+      }
+    },
+    [handleSelectNoteItem, notes, reloadNotes]
   );
 
   const getNoteLabel = (n: NoteItem) => {
@@ -701,6 +774,15 @@ export function NotesView(): React.ReactElement {
                     onClick={() => void handleRefreshNote()}
                   />
 
+                  {/* Outline toggle (T4) */}
+                  <IconButton
+                    icon={<AlignLeft size={16} />}
+                    label={t.notes_outline_toggle}
+                    active={showOutline}
+                    data-testid="notes-outline-toggle-btn"
+                    onClick={() => setShowOutline((prev) => !prev)}
+                  />
+
                   {/* Pin toggle */}
                   <IconButton
                     icon={currentNote.pinned ? <PinOff size={16} /> : <Pin size={16} />}
@@ -753,126 +835,106 @@ export function NotesView(): React.ReactElement {
               )}
 
               {/* Main Content Area */}
-              <div className="flex flex-1 flex-col overflow-y-auto p-4 md:p-6 space-y-3 select-text">
-                {/* Title Input */}
-                <input
-                  type="text"
-                  value={title}
-                  onChange={(e) => setTitle(e.target.value)}
-                  onBlur={() => void handleTitleBlur()}
-                  placeholder={t.titleNotes}
-                  className="w-full bg-transparent text-lg font-semibold tracking-tight text-[var(--text)] placeholder:text-[var(--text-muted)] focus:outline-none"
-                />
+              <div className="flex flex-1 min-h-0 overflow-hidden">
+                <div className="flex flex-1 flex-col overflow-y-auto p-4 md:p-6 space-y-3 select-text min-w-0">
+                  {/* Title Input */}
+                  <input
+                    type="text"
+                    value={title}
+                    onChange={(e) => setTitle(e.target.value)}
+                    onBlur={() => void handleTitleBlur()}
+                    placeholder={t.titleNotes}
+                    className="w-full bg-transparent text-lg font-semibold tracking-tight text-[var(--text)] placeholder:text-[var(--text-muted)] focus:outline-none"
+                  />
 
-                <Divider />
+                  <Divider />
 
-                {/* Body: Live-preview Markdown Editor (R05/R12) */}
-                <div className="relative flex-1 min-h-[260px] flex flex-col">
-                  {loadedNoteId === currentNote.id ? (
-                    <NotesEditor
-                      key={currentNote.id}
-                      value={body}
-                      onChange={handleBodyChange}
-                      onSave={handleEditorSave}
-                      placeholder={t.editorPlaceholder}
-                      autoFocus
-                      className="flex-1 min-h-[260px]"
-                    />
-                  ) : (
-                    <div className="flex-1 p-4 text-xs text-[var(--text-muted)]">...</div>
-                  )}
-                  {/* Autocomplete Popup for [[ */}
-                  {autocomplete && (
-                    <div
-                      data-testid="notes-autocomplete"
-                      className="absolute left-4 top-16 z-30 w-72 rounded-[10px] border border-[var(--border)] bg-[var(--elevated)] shadow-lg overflow-hidden"
-                    >
-                      <div className="px-3 py-1.5 text-[11px] font-medium text-[var(--text-muted)] border-b border-[var(--border)]">
-                        {t.notesLinkHint}
-                      </div>
-                      <div className="max-h-48 overflow-y-auto py-1">
-                        {suggestions.length > 0 ? (
-                          suggestions.map((suggestion, index) => {
-                            const isSelected = index === autocomplete.selectedIndex;
-                            return (
-                              <button
-                                key={suggestion}
-                                type="button"
-                                onClick={() => void insertLink(suggestion)}
-                                className={`flex w-full items-center px-3 py-1.5 text-left text-xs ${
-                                  isSelected
-                                    ? 'bg-[var(--accent)] text-[var(--bg)]'
-                                    : 'text-[var(--text)] hover:bg-[var(--surface-hover)]'
-                                }`}
-                              >
-                                <LinkIcon className="mr-2 h-3.5 w-3.5 opacity-70" />
-                                <span className="truncate">{suggestion}</span>
-                              </button>
-                            );
-                          })
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              void handleCreateTargetAndLink(autocomplete.query)
-                            }
-                            className="flex w-full items-center px-3 py-1.5 text-left text-xs bg-[var(--accent-soft)] text-[var(--accent)] hover:bg-[var(--accent)]/20"
-                          >
-                            <Plus className="mr-2 h-3.5 w-3.5" />
-                            <span className="truncate">
-                              {t.notesCreateTarget.replace(
-                                '{title}',
-                                autocomplete.query
-                              )}
-                            </span>
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                {/* Backlinks Panel */}
-                <div data-testid="notes-backlinks-panel" className="mt-8 border-t border-[var(--border)] pt-4">
-                  <div className="flex items-center space-x-2 text-xs font-medium uppercase tracking-wider text-[var(--text-muted)]">
-                    <LinkIcon className="h-3.5 w-3.5" />
-                    <span>{t.notesBacklinks}</span>
-                    {backlinks.length > 0 && (
-                      <span className="rounded-full bg-[var(--elevated)] border border-[var(--border)] px-1.5 py-0.2 text-[10px]">
-                        {backlinks.length}
-                      </span>
-                    )}
-                  </div>
-
-                  <div className="mt-2">
-                    {backlinks.length === 0 ? (
-                      <p className="text-xs text-[var(--text-muted)]">{t.notesNoBacklinks}</p>
+                  {/* Body: Live-preview Markdown Editor (R05/R12) */}
+                  <div className="relative flex-1 min-h-[260px] flex flex-col">
+                    {loadedNoteId === currentNote.id ? (
+                      <NotesEditor
+                        key={currentNote.id}
+                        value={body}
+                        onChange={handleBodyChange}
+                        onSave={handleEditorSave}
+                        placeholder={t.editorPlaceholder}
+                        autoFocus
+                        className="flex-1 min-h-[260px]"
+                        handleRef={handleRefCallback}
+                        notePath={selectedPath}
+                        knownTitles={knownTitles}
+                        onNavigateNote={handleNavigateNote}
+                        onLinkClick={handleNavigateNote}
+                      />
                     ) : (
-                      <div className="flex flex-wrap gap-2">
-                        {backlinks.map((bl) => (
-                          <button
-                            key={`${bl.kind}-${bl.id}`}
-                            type="button"
-                            onClick={() => {
-                              if (bl.kind === 'note') {
-                                const match = notes.find((n) => n.id === bl.id);
-                                if (match) {
-                                  void handleSelectNoteItem(match);
-                                } else {
-                                  void reloadNotes(bl.id);
-                                }
+                      <div className="flex-1 p-4 text-xs text-[var(--text-muted)]">...</div>
+                    )}
+                    {/* Autocomplete Popup for [[ */}
+                    {autocomplete && (
+                      <div
+                        data-testid="notes-autocomplete"
+                        className="absolute left-4 top-16 z-30 w-72 rounded-[10px] border border-[var(--border)] bg-[var(--elevated)] shadow-lg overflow-hidden"
+                      >
+                        <div className="px-3 py-1.5 text-[11px] font-medium text-[var(--text-muted)] border-b border-[var(--border)]">
+                          {t.notesLinkHint}
+                        </div>
+                        <div className="max-h-48 overflow-y-auto py-1">
+                          {suggestions.length > 0 ? (
+                            suggestions.map((suggestion, index) => {
+                              const isSelected = index === autocomplete.selectedIndex;
+                              return (
+                                <button
+                                  key={suggestion}
+                                  type="button"
+                                  onClick={() => void insertLink(suggestion)}
+                                  className={`flex w-full items-center px-3 py-1.5 text-left text-xs ${
+                                    isSelected
+                                      ? 'bg-[var(--accent)] text-[var(--bg)]'
+                                      : 'text-[var(--text)] hover:bg-[var(--surface-hover)]'
+                                  }`}
+                                >
+                                  <LinkIcon className="mr-2 h-3.5 w-3.5 opacity-70" />
+                                  <span className="truncate">{suggestion}</span>
+                                </button>
+                              );
+                            })
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void handleCreateTargetAndLink(autocomplete.query)
                               }
-                            }}
-                            className="flex items-center space-x-1.5 rounded-[8px] border border-[var(--border)] bg-[var(--elevated)] px-2.5 py-1 text-xs text-[var(--text)] hover:border-[var(--accent)] hover:text-[var(--accent)] transition-colors cursor-pointer"
-                          >
-                            <FileText className="h-3 w-3 text-[var(--text-muted)]" />
-                            <span>{bl.title || t.titleNotes}</span>
-                          </button>
-                        ))}
+                              className="flex w-full items-center px-3 py-1.5 text-left text-xs bg-[var(--accent-soft)] text-[var(--accent)] hover:bg-[var(--accent)]/20"
+                            >
+                              <Plus className="mr-2 h-3.5 w-3.5" />
+                              <span className="truncate">
+                                {t.notesCreateTarget.replace(
+                                  '{title}',
+                                  autocomplete.query
+                                )}
+                              </span>
+                            </button>
+                          )}
+                        </div>
                       </div>
                     )}
                   </div>
+
+                  {/* Backlinks Panel */}
+                  <BacklinksPanel
+                    backlinks={backlinks}
+                    onSelectBacklink={handleSelectBacklink}
+                  />
                 </div>
+
+                {/* Outline Panel */}
+                {showOutline && (
+                  <OutlinePanel
+                    handle={editorHandle}
+                    docText={body}
+                    className="w-56 border-l border-[var(--border)] shrink-0"
+                  />
+                )}
               </div>
             </>
           ) : (
