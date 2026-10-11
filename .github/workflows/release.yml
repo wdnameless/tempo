@@ -202,11 +202,12 @@ jobs:
         env:
           VPS_HOST: ${{ secrets.VPS_HOST }}
           VPS_USER: ${{ secrets.VPS_USER }}
-          VPS_KEY: ${{ secrets.VPS_KEY }}
+          VPS_KEY_B64: ${{ secrets.VPS_KEY_B64 }}
           DL_PATH: ${{ secrets.DL_PATH }}
         run: |
           install -m 600 /dev/null ~/.ssh_key
-          printf '%s\n' "$VPS_KEY" > ~/.ssh_key
+          printf '%s' "$VPS_KEY_B64" | base64 -d > ~/.ssh_key
+          chmod 600 ~/.ssh_key
           trap 'rm -f ~/.ssh_key' EXIT
           SETUP_EXE=$(find artifacts -type f -name '*-setup.exe' | head -n 1)
           PORTABLE_ZIP="artifacts/tempo-${{ github.ref_name }}-portable-windows.zip"
