@@ -22,6 +22,10 @@ export function createNotesEditorHandle(
     if (!view) throw new Error('EditorView is not mounted');
     return { view, doc: view.state.doc };
   };
+  let cachedHeadingsDoc: unknown = null;
+  let cachedHeadings: HeadingItem[] = [];
+  let cachedLinksDoc: unknown = null;
+  let cachedLinks: LinkItem[] = [];
 
   return {
     insertBlock(kind: SlashBlockKind, pos?: number): void {
@@ -186,6 +190,7 @@ export function createNotesEditorHandle(
 
     headings(): HeadingItem[] {
       const { doc } = getDoc();
+      if (cachedHeadingsDoc === doc) return cachedHeadings;
       const result: HeadingItem[] = [];
       for (let i = 1; i <= doc.lines; i++) {
         const line = doc.line(i);
@@ -198,6 +203,8 @@ export function createNotesEditorHandle(
           });
         }
       }
+      cachedHeadingsDoc = doc;
+      cachedHeadings = result;
       return result;
     },
 
@@ -227,6 +234,7 @@ export function createNotesEditorHandle(
 
     linksInDoc(): LinkItem[] {
       const { doc } = getDoc();
+      if (cachedLinksDoc === doc) return cachedLinks;
       const text = doc.toString();
       const regex = /\[\[([^\]\n]+)\]\]/g;
       const links: LinkItem[] = [];
@@ -238,6 +246,8 @@ export function createNotesEditorHandle(
           to: match.index + match[0].length,
         });
       }
+      cachedLinksDoc = doc;
+      cachedLinks = links;
       return links;
     },
 

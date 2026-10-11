@@ -21,12 +21,19 @@ export const knownTitlesFacet = Facet.define<string[] | undefined, string[] | un
 });
 
 export class CheckboxWidget extends WidgetType {
+  readonly checked: boolean;
+  readonly pos: number;
+  readonly labels?: TaskCheckboxLabels;
+
   constructor(
-    readonly checked: boolean,
-    readonly pos: number,
-    readonly labels?: TaskCheckboxLabels
+    checked: boolean,
+    pos: number,
+    labels?: TaskCheckboxLabels
   ) {
     super();
+    this.checked = checked;
+    this.pos = pos;
+    this.labels = labels;
   }
 
   toDOM(view: EditorView): HTMLElement {
@@ -68,6 +75,7 @@ export function buildLivePreview(view: EditorView): DecorationSet {
   const { state } = view;
   const labels = state.facet(taskCheckboxLabelsFacet);
   const knownTitles = state.facet(knownTitlesFacet);
+  const knownSet = knownTitles ? new Set(knownTitles) : null;
   const items: Range<Decoration>[] = [];
 
   // Identify lines that contain the cursor / active selection
@@ -80,102 +88,114 @@ export function buildLivePreview(view: EditorView): DecorationSet {
     }
   }
 
-  // 1. Line-level decorations (headings, blockquotes, checkboxes, wikilinks)
-  for (let lineNum = 1; lineNum <= state.doc.lines; lineNum++) {
-    const line = state.doc.line(lineNum);
-    const lineText = line.text;
-    const isActive = activeLines.has(lineNum);
+  const ranges =
+    view.visibleRanges.length > 0
+      ? view.visibleRanges
+      : [{ from: 0, to: state.doc.length }];
 
-    // Headings (# through ######)
-    const headingMatch = lineText.match(/^(#{1,6})\s+/);
-    if (headingMatch) {
-      const level = headingMatch[1].length;
-      items.push(Decoration.line({ class: `cm-heading cm-heading-${level}` }).range(line.from));
-      if (!isActive) {
-        items.push(
-          Decoration.mark({ class: 'cm-formatting-mark' }).range(
-            line.from,
-            line.from + headingMatch[0].length
-          )
-        );
-      }
-    }
+  for (const { from, to } of ranges) {
+    const fromLine = state.doc.lineAt(from).number;
+    const toLine = state.doc.lineAt(to).number;
 
-    // Blockquote
-    const quoteMatch = lineText.match(/^>\s*/);
-    if (quoteMatch) {
-      items.push(Decoration.line({ class: 'cm-blockquote-line' }).range(line.from));
-      if (!isActive) {
-        items.push(
-          Decoration.mark({ class: 'cm-formatting-mark' }).range(
-            line.from,
-            line.from + quoteMatch[0].length
-          )
-        );
-      }
-    }
+    // 1. Line-level decorations (headings, blockquotes, checkboxes, wikilinks)
+    for (let lineNum = fromLine; lineNum <= toLine; lineNum++) {
+      const line = state.doc.line(lineNum);
+      const lineText = line.text;
+      const isActive = activeLines.has(lineNum);
 
-    // Task list checkboxes (- [ ] or - [x] or * [ ] or + [ ] or 1. [ ])
-    const taskMatch = lineText.match(/^(\s*(?:[-*+]|\d+\.)\s*)\[([ xX])\]/);
-    if (taskMatch) {
-      const boxFrom = line.from + taskMatch[1].length;
-      const boxTo = boxFrom + 3;
-      const charPos = boxFrom + 1;
-      const checked = taskMatch[2].toLowerCase() === 'x';
-      items.push(
-        Decoration.replace({
-          widget: new CheckboxWidget(checked, charPos, labels),
-        }).range(boxFrom, boxTo)
-      );
-    }
-
-    // Wikilinks on this line: [[Link Title]]
-    const wikilinkRegex = /\[\[([^\]\n]+)\]\]/g;
-    let match: RegExpExecArray | null;
-    while ((match = wikilinkRegex.exec(lineText)) !== null) {
-      const linkTitle = match[1];
-      const matchFrom = line.from + match.index;
-      const matchTo = matchFrom + match[0].length;
-      const isKnown = !knownTitles || knownTitles.includes(linkTitle);
-      const linkClass = isKnown ? 'cm-wikilink' : 'cm-wikilink-broken';
-
-      items.push(
-        Decoration.mark({
-          class: linkClass,
-          attributes: { 'data-wikilink': linkTitle },
-        }).range(matchFrom, matchTo)
-      );
-    }
-  }
-
-  // 2. Syntax-tree decorations (inline code, bold, italic, fenced code lines)
-  const tree = syntaxTree(state);
-  tree.iterate({
-    enter(node) {
-      const { name, from, to } = node;
-      const nodeStartLine = state.doc.lineAt(from).number;
-      const isActive = activeLines.has(nodeStartLine);
-
-      if (name === 'FencedCode') {
-        const startLine = state.doc.lineAt(from).number;
-        const endLine = state.doc.lineAt(to).number;
-        for (let l = startLine; l <= endLine; l++) {
-          const lObj = state.doc.line(l);
-          items.push(Decoration.line({ class: 'cm-fenced-code-line' }).range(lObj.from));
-        }
-      } else if (name === 'StrongEmphasis') {
-        items.push(Decoration.mark({ class: 'cm-strong' }).range(from, to));
-      } else if (name === 'Emphasis') {
-        items.push(Decoration.mark({ class: 'cm-emphasis' }).range(from, to));
-      } else if (name === 'InlineCode') {
-        items.push(Decoration.mark({ class: 'cm-inline-code' }).range(from, to));
-      } else if (name === 'EmphasisMark' || name === 'CodeMark') {
+      // Headings (# through ######)
+      const headingMatch = lineText.match(/^(#{1,6})\s+/);
+      if (headingMatch) {
+        const level = headingMatch[1].length;
+        items.push(Decoration.line({ class: `cm-heading cm-heading-${level}` }).range(line.from));
         if (!isActive) {
-          items.push(Decoration.mark({ class: 'cm-formatting-mark' }).range(from, to));
+          items.push(
+            Decoration.mark({ class: 'cm-formatting-mark' }).range(
+              line.from,
+              line.from + headingMatch[0].length
+            )
+          );
         }
       }
-    },
-  });
+
+      // Blockquote
+      const quoteMatch = lineText.match(/^>\s*/);
+      if (quoteMatch) {
+        items.push(Decoration.line({ class: 'cm-blockquote-line' }).range(line.from));
+        if (!isActive) {
+          items.push(
+            Decoration.mark({ class: 'cm-formatting-mark' }).range(
+              line.from,
+              line.from + quoteMatch[0].length
+            )
+          );
+        }
+      }
+
+      // Task list checkboxes (- [ ] or - [x] or * [ ] or + [ ] or 1. [ ])
+      const taskMatch = lineText.match(/^(\s*(?:[-*+]|\d+\.)\s*)\[([ xX])\]/);
+      if (taskMatch) {
+        const boxFrom = line.from + taskMatch[1].length;
+        const boxTo = boxFrom + 3;
+        const charPos = boxFrom + 1;
+        const checked = taskMatch[2].toLowerCase() === 'x';
+        items.push(
+          Decoration.replace({
+            widget: new CheckboxWidget(checked, charPos, labels),
+          }).range(boxFrom, boxTo)
+        );
+      }
+
+      // Wikilinks on this line: [[Link Title]]
+      const wikilinkRegex = /\[\[([^\]\n]+)\]\]/g;
+      let match: RegExpExecArray | null;
+      while ((match = wikilinkRegex.exec(lineText)) !== null) {
+        const linkTitle = match[1];
+        const matchFrom = line.from + match.index;
+        const matchTo = matchFrom + match[0].length;
+        const isKnown = !knownSet || knownSet.has(linkTitle);
+        const linkClass = isKnown ? 'cm-wikilink' : 'cm-wikilink-broken';
+
+        items.push(
+          Decoration.mark({
+            class: linkClass,
+            attributes: { 'data-wikilink': linkTitle },
+          }).range(matchFrom, matchTo)
+        );
+      }
+    }
+
+    // 2. Syntax-tree decorations (inline code, bold, italic, fenced code lines)
+    const tree = syntaxTree(state);
+    tree.iterate({
+      from,
+      to,
+      enter(node) {
+        const { name, from: nFrom, to: nTo } = node;
+        const nodeStartLine = state.doc.lineAt(nFrom).number;
+        const isActive = activeLines.has(nodeStartLine);
+
+        if (name === 'FencedCode') {
+          const startLine = state.doc.lineAt(nFrom).number;
+          const endLine = state.doc.lineAt(nTo).number;
+          for (let l = startLine; l <= endLine; l++) {
+            const lObj = state.doc.line(l);
+            items.push(Decoration.line({ class: 'cm-fenced-code-line' }).range(lObj.from));
+          }
+        } else if (name === 'StrongEmphasis') {
+          items.push(Decoration.mark({ class: 'cm-strong' }).range(nFrom, nTo));
+        } else if (name === 'Emphasis') {
+          items.push(Decoration.mark({ class: 'cm-emphasis' }).range(nFrom, nTo));
+        } else if (name === 'InlineCode') {
+          items.push(Decoration.mark({ class: 'cm-inline-code' }).range(nFrom, nTo));
+        } else if (name === 'EmphasisMark' || name === 'CodeMark') {
+          if (!isActive) {
+            items.push(Decoration.mark({ class: 'cm-formatting-mark' }).range(nFrom, nTo));
+          }
+        }
+      },
+    });
+  }
 
   return Decoration.set(items, true);
 }

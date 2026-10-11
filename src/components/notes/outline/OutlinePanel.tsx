@@ -36,13 +36,23 @@ export function OutlinePanel({
   useEffect(() => {
     refreshActivePos();
 
-    const onEvent = () => refreshActivePos();
+    let rafId: number | null = null;
+    const onEvent = () => {
+      if (rafId !== null) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null;
+        refreshActivePos();
+      });
+    };
     document.addEventListener('selectionchange', onEvent);
     window.addEventListener('keyup', onEvent);
     window.addEventListener('mouseup', onEvent);
     window.addEventListener('scroll', onEvent, true);
 
     return () => {
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+      }
       document.removeEventListener('selectionchange', onEvent);
       window.removeEventListener('keyup', onEvent);
       window.removeEventListener('mouseup', onEvent);
