@@ -7,7 +7,7 @@ import { buildDay, dayKey } from './day';
 import { listRecordings } from './recordings';
 import { emitDataChanged } from './appEvents';
 import { I18nService } from './i18n';
-import type { AlarmRepeat } from './alarms';
+import { listAlarms, type AlarmRepeat } from './alarms';
 export type { ChatMessage } from '../types';
 
 export interface TaskDraft {
@@ -50,7 +50,19 @@ export interface AlarmDraft {
 }
 
 export interface AIActionPlan {
-  action: 'create_task' | 'create_list' | 'create_note' | 'build_plan' | 'create_alarms' | 'answer' | 'noop';
+  action:
+    | 'create_task'
+    | 'create_list'
+    | 'create_note'
+    | 'build_plan'
+    | 'create_alarms'
+    | 'delete_alarms'
+    | 'delete_task'
+    | 'complete_task'
+    | 'delete_note'
+    | 'toggle_alarm'
+    | 'answer'
+    | 'noop';
   explanation: string;
   reply?: string;
   task?: TaskDraft;
@@ -59,6 +71,21 @@ export interface AIActionPlan {
   plan?: DayPlanDraft;
   alarms?: AlarmDraft[];
   answer?: string;
+  alarmIds?: string[];
+  taskId?: string;
+  noteId?: string;
+  alarmId?: string;
+  enabled?: boolean;
+}
+
+export interface DeletedPreview {
+  type: 'delete_alarms' | 'delete_task' | 'complete_task' | 'delete_note' | 'toggle_alarm';
+  alarmIds?: string[];
+  taskId?: string;
+  noteId?: string;
+  alarmId?: string;
+  enabled?: boolean;
+  items: Array<{ id: string; label: string; description?: string }>;
 }
 
 export interface ExecutionOutcome {
@@ -68,6 +95,7 @@ export interface ExecutionOutcome {
   createdList?: ListItem;
   createdNote?: NoteItem;
   alarms?: AlarmDraft[];
+  deletedPreview?: DeletedPreview;
   answer?: string;
   error?: string;
 }
@@ -80,8 +108,11 @@ const SYSTEM_PROMPT = `Ты — встроенный персональный а
 4. Создавать заметку: действие "create_note" (title, body).
 5. Составлять план дня из задач БЕЗ времени: действие "build_plan" («план на день: сделать отчет, позвонить маме»). Расписания и тренирови с временными метками оформляются ТОЛЬКО как create_alarms!
 6. Отвечать на вопросы по задачам, спискам, записям и расписанию дня на основе предоставленного контекста: действие "answer".
+7. Удалять и завершать сущности, переключать будильники: действия "delete_alarms" (alarmIds: string[]), "delete_task" (taskId: string), "complete_task" (taskId: string), "delete_note" (noteId: string), "toggle_alarm" (alarmId: string, enabled: boolean).
+Удаление или выключение сущностей разрешено только через delete-инструменты (delete_alarms, delete_task, complete_task, delete_note, toggle_alarm), никогда текстом.
 
 В контексте тебе передаются:
+- alarms: активные будильники пользователя (id, label, time, repeat, enabled).
 - tasks: активные задачи пользователя.
 - lists: списки.
 - notes: заметки.
@@ -89,7 +120,7 @@ const SYSTEM_PROMPT = `Ты — встроенный персональный а
 - dayScheduleItems: массив пунктов расписания на сегодня.
 Никогда не предлагай удалённые сущности. Отвечай СТРОГО в формате JSON без markdown блоков (или внутри json блока):
 {
-  "action": "create_alarms" | "create_task" | "create_list" | "create_note" | "build_plan" | "answer" | "noop",
+  "action": "create_alarms" | "create_task" | "create_list" | "create_note" | "build_plan" | "delete_alarms" | "delete_task" | "complete_task" | "delete_note" | "toggle_alarm" | "answer" | "noop",
   "explanation": "краткое понятное описание пользователю на русском языке",
   "reply": "короткий ответ пользователю",
   "alarms": [
@@ -104,6 +135,11 @@ const SYSTEM_PROMPT = `Ты — встроенный персональный а
       "windowEnd": null
     }
   ],
+  "alarmIds": ["id1", "id2"],
+  "taskId": "...",
+  "noteId": "...",
+  "alarmId": "...",
+  "enabled": true,
   "task": { "title": "...", "dueDate": "YYYY-MM-DD", "listName": "...", "priority": 0 },
   "list": { "name": "...", "color": "#HEX" },
   "note": { "title": "...", "body": "..." },
@@ -490,7 +526,20 @@ export class AICompilerService {
 
       const hasAlarms = Boolean(parsedAlarms && parsedAlarms.length > 0);
       const rawAction = asString(parsed.action, '');
-      const validActions = ['create_alarms', 'create_task', 'create_list', 'create_note', 'build_plan', 'answer', 'noop'];
+      const validActions = [
+        'create_alarms',
+        'create_task',
+        'create_list',
+        'create_note',
+        'build_plan',
+        'delete_alarms',
+        'delete_task',
+        'complete_task',
+        'delete_note',
+        'toggle_alarm',
+        'answer',
+        'noop',
+      ];
       const action = (hasAlarms || rawAction === 'create_alarms'
         ? 'create_alarms'
         : validActions.includes(rawAction)
@@ -507,12 +556,49 @@ export class AICompilerService {
         parsed.explanation,
         asString(parsed.reply, asString(parsed.answer, defaultExplanation)),
       );
+      const rawAlarmIds = Array.isArray(parsed.alarmIds)
+        ? parsed.alarmIds
+        : Array.isArray(parsed.alarm_ids)
+          ? parsed.alarm_ids
+          : typeof parsed.alarmId === 'string'
+            ? [parsed.alarmId]
+            : typeof parsed.alarm_id === 'string'
+              ? [parsed.alarm_id]
+              : undefined;
+      const alarmIds = rawAlarmIds
+        ? (rawAlarmIds as unknown[]).filter((x): x is string => typeof x === 'string' && x.length > 0)
+        : undefined;
+
+      const taskId = typeof parsed.taskId === 'string'
+        ? parsed.taskId
+        : typeof parsed.task_id === 'string'
+          ? parsed.task_id
+          : undefined;
+
+      const noteId = typeof parsed.noteId === 'string'
+        ? parsed.noteId
+        : typeof parsed.note_id === 'string'
+          ? parsed.note_id
+          : undefined;
+
+      const alarmId = typeof parsed.alarmId === 'string'
+        ? parsed.alarmId
+        : typeof parsed.alarm_id === 'string'
+          ? parsed.alarm_id
+          : undefined;
+
+      const enabled = typeof parsed.enabled === 'boolean' ? parsed.enabled : undefined;
 
       return {
         action,
         explanation,
         reply: typeof parsed.reply === 'string' ? parsed.reply : undefined,
         alarms: parsedAlarms,
+        alarmIds,
+        taskId,
+        noteId,
+        alarmId,
+        enabled,
         task: isRecord(parsed.task)
           ? {
               title: asString(parsed.task.title, 'Новая задача'),
@@ -571,11 +657,12 @@ export class AICompilerService {
     if (hasKey) {
       try {
         // Collect active (non-deleted) context
-        const [activeTasks, activeLists, activeNotes, activeRecordings] = await Promise.all([
+        const [activeTasks, activeLists, activeNotes, activeRecordings, activeAlarms] = await Promise.all([
           listTasks(),
           listLists(),
           listNotes(),
           listRecordings().catch(() => []),
+          listAlarms().catch(() => []),
         ]);
         const todayStr = dayKey(now);
         const daySchedule = buildDay({
@@ -586,9 +673,22 @@ export class AICompilerService {
 
         const contextInfo = JSON.stringify({
           today: todayStr,
+          alarms: activeAlarms.map((a) => ({
+            id: a.id,
+            label: a.label,
+            time: a.time,
+            repeat: a.repeat,
+            enabled: a.enabled,
+          })),
           tasks: activeTasks.map((t) => ({ id: t.id, title: t.title, dueDate: t.dueDate, done: t.done })),
           lists: activeLists.map((l) => ({ id: l.id, name: l.name })),
-          notes: activeNotes.map((n) => ({ id: n.id, title: n.title })),
+          notes: activeNotes.map((n) => {
+            const body = n.body ?? '';
+            if (body.length < 2000) {
+              return { id: n.id, title: n.title, body };
+            }
+            return { id: n.id, title: n.title, truncated: true };
+          }),
           recordings: activeRecordings.map((r) => ({
             id: r.id,
             title: r.title,
@@ -603,6 +703,18 @@ export class AICompilerService {
         return this.parseActionJson(response);
       } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : String(err);
+        const lowerMsg = msg.toLowerCase();
+        if (
+          lowerMsg.includes('401') ||
+          lowerMsg.includes('unauthorized') ||
+          lowerMsg.includes('incorrect api key') ||
+          lowerMsg.includes('invalid api key')
+        ) {
+          return {
+            action: 'noop',
+            explanation: 'Проверьте API-ключ в Settings → ключ отклонён провайдером.',
+          };
+        }
         return {
           action: 'noop',
           explanation: `Ошибка обращения к ИИ: ${msg}. Попробуйте позже или используйте локальные команды.`,
@@ -611,16 +723,28 @@ export class AICompilerService {
     }
 
     // Offline deterministic keyword parser
-    return this.compileLocalIntent(trimmed, now);
+    const activeAlarms = await listAlarms().catch(() => []);
+    return this.compileLocalIntent(trimmed, now, activeAlarms.map((a) => a.id));
   }
 
   /**
    * Deterministic local fallback for common actions without an API key.
    */
-  public static compileLocalIntent(prompt: string, now: Date = new Date()): AIActionPlan {
+  public static compileLocalIntent(prompt: string, now: Date = new Date(), allAlarmIds?: string[]): AIActionPlan {
     const lower = prompt.toLowerCase();
     const todayStr = dayKey(now);
 
+    // Delete alarms keyword fallback
+    if (
+      /(?:удали(?:ть)?|delete|clear)\s+(?:все\s+|all\s+)?будильник/i.test(lower) ||
+      /^(?:удали|удалить)\s+будильники?$/i.test(lower)
+    ) {
+      return {
+        action: 'delete_alarms',
+        explanation: 'Подтвердите удаление будильников.',
+        alarmIds: allAlarmIds || [],
+      };
+    }
     // 0. Alarms / schedule / workout:
     // R03: Text of schedule/workouts turns into alarms, NOT tasks.
     const isExplicitTaskIntent =
@@ -885,7 +1009,100 @@ export class AICompilerService {
           alarms: actionPlan.alarms,
         };
       }
+      if (actionPlan.action === 'delete_alarms') {
+        const allAlarms = await listAlarms();
+        const targetIds =
+          actionPlan.alarmIds && actionPlan.alarmIds.length > 0
+            ? actionPlan.alarmIds
+            : allAlarms.map((a) => a.id);
+        const matchingAlarms = allAlarms.filter((a) => targetIds.includes(a.id));
+        const items =
+          matchingAlarms.length > 0
+            ? matchingAlarms.map((a) => ({
+                id: a.id,
+                label: a.label || 'Будильник',
+                description: a.time,
+              }))
+            : targetIds.map((id) => ({ id, label: `Будильник (${id})` }));
+        return {
+          action: 'delete_alarms',
+          explanation: actionPlan.explanation || `Подтвердите удаление ${items.length} будильников.`,
+          deletedPreview: {
+            type: 'delete_alarms',
+            alarmIds: targetIds,
+            items,
+          },
+        };
+      }
 
+      if (actionPlan.action === 'delete_task' && actionPlan.taskId) {
+        const allTasks = await listTasks();
+        const task = allTasks.find((t) => t.id === actionPlan.taskId);
+        const label = task ? task.title : actionPlan.taskId;
+        return {
+          action: 'delete_task',
+          explanation: actionPlan.explanation || `Подтвердите удаление задачи «${label}».`,
+          deletedPreview: {
+            type: 'delete_task',
+            taskId: actionPlan.taskId,
+            items: [{ id: actionPlan.taskId, label, description: 'Задача будет удалена' }],
+          },
+        };
+      }
+
+      if (actionPlan.action === 'complete_task' && actionPlan.taskId) {
+        const allTasks = await listTasks();
+        const task = allTasks.find((t) => t.id === actionPlan.taskId);
+        const label = task ? task.title : actionPlan.taskId;
+        return {
+          action: 'complete_task',
+          explanation: actionPlan.explanation || `Подтвердите завершение задачи «${label}».`,
+          deletedPreview: {
+            type: 'complete_task',
+            taskId: actionPlan.taskId,
+            items: [{ id: actionPlan.taskId, label, description: 'Отметить выполненной' }],
+          },
+        };
+      }
+
+      if (actionPlan.action === 'delete_note' && actionPlan.noteId) {
+        const allNotes = await listNotes();
+        const note = allNotes.find((n) => n.id === actionPlan.noteId);
+        const label = note ? note.title : actionPlan.noteId;
+        return {
+          action: 'delete_note',
+          explanation: actionPlan.explanation || `Подтвердите удаление заметки «${label}».`,
+          deletedPreview: {
+            type: 'delete_note',
+            noteId: actionPlan.noteId,
+            items: [{ id: actionPlan.noteId, label, description: 'Заметка будет удалена' }],
+          },
+        };
+      }
+
+      if (actionPlan.action === 'toggle_alarm' && actionPlan.alarmId) {
+        const allAlarms = await listAlarms();
+        const alarm = allAlarms.find((a) => a.id === actionPlan.alarmId);
+        const label = alarm ? alarm.label : actionPlan.alarmId;
+        const enabled = actionPlan.enabled ?? false;
+        const verb = enabled ? 'включение' : 'выключение';
+        return {
+          action: 'toggle_alarm',
+          explanation: actionPlan.explanation || `Подтвердите ${verb} будильника «${label}».`,
+          deletedPreview: {
+            type: 'toggle_alarm',
+            alarmId: actionPlan.alarmId,
+            enabled,
+            items: [
+              {
+                id: actionPlan.alarmId,
+                label,
+                description: enabled ? 'Включить' : 'Выключить',
+              },
+            ],
+          },
+        };
+      }
       if (actionPlan.action === 'answer') {
         if (actionPlan.answer) {
           return {

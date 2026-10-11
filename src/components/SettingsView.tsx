@@ -46,6 +46,7 @@ import { rolloverSettings, setRolloverSettings } from '../services/rollover';
 import { EdgeTtsService } from '../services/edgeTts';
 import { I18nService, type Translations } from '../services/i18n';
 import { getPref } from '../services/settings';
+import { StoreService } from '../services/store';
 import type { ScreenId } from '../App';
 import { AIGateway } from '../services/aiGateway';
 import { checkForUpdate, currentVersion, detectPortable, installUpdate, type UpdateInfo } from '../services/update';
@@ -520,6 +521,9 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
       if (list && list.length > 0) {
         setFetchedModels(list);
         setFetchModelsSuccess(true);
+        const existingRegistry = StoreService.getPreference<string[]>('tempo_ai_models', []);
+        const mergedRegistry = Array.from(new Set([...existingRegistry, ...list]));
+        await StoreService.setPreference('tempo_ai_models', mergedRegistry);
       } else {
         setFetchModelsError(t.settingsModelsFailed);
       }

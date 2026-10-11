@@ -7,8 +7,10 @@ import {
   AlarmItem,
 } from '../types';
 import { soundService } from '../services/sound';
-import { ChatMessage, AICompilerService, AlarmDraft } from '../services/aiCompiler';
-import { applyAlarms, type Alarm } from '../services/alarms';
+import { ChatMessage, AICompilerService, AlarmDraft, DeletedPreview } from '../services/aiCompiler';
+import { applyAlarms, deleteAlarm, toggleAlarm, type Alarm } from '../services/alarms';
+import { deleteTask, updateTask } from '../services/tasks';
+import { deleteNote } from '../services/notes';
 import { emitDataChanged } from '../services/appEvents';
 import { StoreService } from '../services/store';
 import { I18nService, type Language } from '../services/i18n';
@@ -101,14 +103,7 @@ function formatAlarmCountNoun(count: number): string {
   return 'будильников';
 }
 
-const DEFAULT_POPULAR_MODELS = [
-  'gpt-4o-mini',
-  'gpt-4o',
-  'o1-mini',
-  'claude-3-5-sonnet',
-  'deepseek-chat',
-  'llama-3.1-8b',
-];
+
 
 export interface ChatSessionMeta {
   id: string;
@@ -179,10 +174,21 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({
   const [activeModel, setActiveModel] = useState<string>(() =>
     aiSettings.model || StoreService.getPreference<string>('tempo_ai_model', 'gpt-4o-mini'),
   );
-  const [availableModels, setAvailableModels] = useState<string[]>(DEFAULT_POPULAR_MODELS);
+  const [availableModels, setAvailableModels] = useState<string[]>(() => {
+    const registry = StoreService.getPreference<string[]>('tempo_ai_models', []);
+    const current = aiSettings.model || StoreService.getPreference<string>('tempo_ai_model', 'gpt-4o-mini');
+    const set = new Set<string>();
+    for (const m of registry) {
+      if (typeof m === 'string' && m.trim()) set.add(m.trim());
+    }
+    if (current && current.trim()) set.add(current.trim());
+    return Array.from(set);
+  });
+  const [fetchedModelsList, setFetchedModelsList] = useState<string[]>([]);
   const [showModelMenu, setShowModelMenu] = useState(false);
   const [customModelInput, setCustomModelInput] = useState('');
-
+  const [pendingDelete, setPendingDelete] = useState<DeletedPreview | null>(null);
+  const [isApplyingDelete, setIsApplyingDelete] = useState(false);
   const lang = I18nService.getLang();
   const t = I18nService.t();
   const handleOpenAISettings = () => {
@@ -197,6 +203,7 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({
     let active = true;
     void AIGateway.listModels(aiSettings.baseUrl).then((models) => {
       if (active && models && models.length > 0) {
+        setFetchedModelsList(models);
         setAvailableModels((prev) => Array.from(new Set([...prev, ...models])));
       }
     });
@@ -204,6 +211,15 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({
       active = false;
     };
   }, [aiSettings.baseUrl]);
+
+  useEffect(() => {
+    if (isOpen) {
+      const registry = StoreService.getPreference<string[]>('tempo_ai_models', []);
+      if (registry && registry.length > 0) {
+        setAvailableModels((prev) => Array.from(new Set([...prev, ...registry])));
+      }
+    }
+  }, [isOpen]);
 
   useEffect(() => {
     let active = true;
@@ -225,7 +241,7 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({
     if (isOpen) {
       scrollToBottom();
     }
-  }, [messages, pendingAlarms, isOpen, currentSessionId, scrollToBottom]);
+  }, [messages, pendingAlarms, pendingDelete, isOpen, currentSessionId, scrollToBottom]);
 
   // Build sessions list
   const sessions = useMemo((): ChatSessionMeta[] => {
@@ -284,6 +300,14 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({
     const cleanModel = model.trim();
     setActiveModel(cleanModel);
     StoreService.setPreference('tempo_ai_model', cleanModel);
+
+    // 1. Persist model into tempo_ai_models registry (Set, persist)
+    const currentRegistry = StoreService.getPreference<string[]>('tempo_ai_models', []);
+    const updatedRegistry = Array.from(new Set([...currentRegistry, cleanModel]));
+    StoreService.setPreference('tempo_ai_models', updatedRegistry);
+
+    setAvailableModels((prev) => Array.from(new Set([...prev, cleanModel])));
+
     if (onUpdateAISettings) {
       onUpdateAISettings({ ...aiSettings, model: cleanModel });
     }
@@ -404,6 +428,108 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({
     onSendMessage(cancelMsg);
   };
 
+  const handleConfirmDelete = async () => {
+    if (!pendingDelete || isApplyingDelete) return;
+    setIsApplyingDelete(true);
+    try {
+      if (pendingDelete.type === 'delete_alarms') {
+        const ids = pendingDelete.alarmIds || pendingDelete.items.map((i) => i.id);
+        for (const id of ids) {
+          await deleteAlarm(id);
+        }
+        emitDataChanged('alarms', ids);
+        const confirmText = `Удалено ${ids.length} ${formatAlarmCountNoun(ids.length)}.`;
+        const assistantMsg: ChatMessage = {
+          id: createMessageId('asst'),
+          sender: 'assistant',
+          text: confirmText,
+          timestamp: new Date().toISOString(),
+          sessionId: currentSessionId,
+        };
+        onSendMessage(assistantMsg);
+        soundService.speak(confirmText);
+      } else if (pendingDelete.type === 'delete_task' && pendingDelete.taskId) {
+        await deleteTask(pendingDelete.taskId);
+        emitDataChanged('tasks', [pendingDelete.taskId]);
+        const confirmText = 'Задача удалена.';
+        const assistantMsg: ChatMessage = {
+          id: createMessageId('asst'),
+          sender: 'assistant',
+          text: confirmText,
+          timestamp: new Date().toISOString(),
+          sessionId: currentSessionId,
+        };
+        onSendMessage(assistantMsg);
+        soundService.speak(confirmText);
+      } else if (pendingDelete.type === 'complete_task' && pendingDelete.taskId) {
+        await updateTask(pendingDelete.taskId, { done: true });
+        emitDataChanged('tasks', [pendingDelete.taskId]);
+        const confirmText = 'Задача выполнена.';
+        const assistantMsg: ChatMessage = {
+          id: createMessageId('asst'),
+          sender: 'assistant',
+          text: confirmText,
+          timestamp: new Date().toISOString(),
+          sessionId: currentSessionId,
+        };
+        onSendMessage(assistantMsg);
+        soundService.speak(confirmText);
+      } else if (pendingDelete.type === 'delete_note' && pendingDelete.noteId) {
+        await deleteNote(pendingDelete.noteId);
+        emitDataChanged('notes', [pendingDelete.noteId]);
+        const confirmText = 'Заметка удалена.';
+        const assistantMsg: ChatMessage = {
+          id: createMessageId('asst'),
+          sender: 'assistant',
+          text: confirmText,
+          timestamp: new Date().toISOString(),
+          sessionId: currentSessionId,
+        };
+        onSendMessage(assistantMsg);
+        soundService.speak(confirmText);
+      } else if (pendingDelete.type === 'toggle_alarm' && pendingDelete.alarmId) {
+        const isEnabled = Boolean(pendingDelete.enabled);
+        await toggleAlarm(pendingDelete.alarmId, isEnabled);
+        emitDataChanged('alarms', [pendingDelete.alarmId]);
+        const confirmText = isEnabled ? 'Будильник включен.' : 'Будильник выключен.';
+        const assistantMsg: ChatMessage = {
+          id: createMessageId('asst'),
+          sender: 'assistant',
+          text: confirmText,
+          timestamp: new Date().toISOString(),
+          sessionId: currentSessionId,
+        };
+        onSendMessage(assistantMsg);
+        soundService.speak(confirmText);
+      }
+      setPendingDelete(null);
+    } catch (err: unknown) {
+      const errorMsg = err instanceof Error ? err.message : 'Неизвестная ошибка';
+      const assistantMsg: ChatMessage = {
+        id: createMessageId('err'),
+        sender: 'assistant',
+        text: `Ошибка выполнения: ${errorMsg}.`,
+        timestamp: new Date().toISOString(),
+        sessionId: currentSessionId,
+      };
+      onSendMessage(assistantMsg);
+    } finally {
+      setIsApplyingDelete(false);
+    }
+  };
+
+  const handleCancelDelete = () => {
+    setPendingDelete(null);
+    const cancelMsg: ChatMessage = {
+      id: createMessageId('asst'),
+      sender: 'assistant',
+      text: 'Действие отменено.',
+      timestamp: new Date().toISOString(),
+      sessionId: currentSessionId,
+    };
+    onSendMessage(cancelMsg);
+  };
+
   const handleSend = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     if (!inputText.trim() || isCompiling) return;
@@ -472,6 +598,20 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({
 
       // 4. Execute against app services for other actions
       const outcome = await AICompilerService.executeAction(actionPlan);
+
+      if (outcome.deletedPreview) {
+        setPendingDelete(outcome.deletedPreview);
+        const assistantMsg: ChatMessage = {
+          id: createMessageId('asst'),
+          sender: 'assistant',
+          text: outcome.explanation,
+          timestamp: new Date().toISOString(),
+          sessionId: currentSessionId,
+        };
+        onSendMessage(assistantMsg);
+        soundService.speak(outcome.explanation.slice(0, 100));
+        return;
+      }
 
       const assistantMsg: ChatMessage = {
         id: createMessageId('asst'),
@@ -676,6 +816,15 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({
                       );
                     })}
                   </div>
+                  {availableModels.length <= 1 &&
+                    fetchedModelsList.length === 0 && (
+                      <div
+                        data-testid="chat-no-models-hint"
+                        className="px-2 py-1 text-[10px] text-[var(--text-muted)] italic leading-tight"
+                      >
+                        добавьте модель через Custom model или Settings → Fetch
+                      </div>
+                    )}
 
                   {/* Free-text model input */}
                   <div className="pt-2 border-t border-[var(--border)] flex items-center space-x-1.5">
@@ -803,6 +952,67 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({
                 data-testid="ai-alarm-cancel-btn"
                 disabled={isApplyingAlarms}
                 onClick={handleCancelAlarms}
+                className="py-1.5 px-3 rounded-xl border border-[var(--border)] text-xs text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface)] transition-all"
+              >
+                Отмена
+              </button>
+            </div>
+          </div>
+        )}
+        {/* Preview card for pending delete / toggle action */}
+        {pendingDelete && pendingDelete.items.length > 0 && (
+          <div
+            data-testid="ai-delete-confirm-card"
+            className="rounded-2xl border border-[var(--border)] bg-[var(--elevated)] p-3.5 space-y-3 shadow-md animate-fadeIn"
+          >
+            <div className="flex items-center justify-between">
+              <div className="text-xs font-semibold tracking-wide uppercase text-[var(--accent)]">
+                {pendingDelete.type === 'toggle_alarm'
+                  ? 'Подтверждение изменения'
+                  : pendingDelete.type === 'complete_task'
+                    ? 'Подтверждение завершения'
+                    : 'Подтверждение удаления'}
+              </div>
+              <span className="text-[11px] font-mono text-[var(--text-muted)]">
+                {pendingDelete.items.length}
+              </span>
+            </div>
+
+            <div className="space-y-1.5 divide-y divide-[var(--border)]/40">
+              {pendingDelete.items.map((item, idx) => (
+                <div
+                  key={idx}
+                  data-testid="ai-delete-preview-row"
+                  className="pt-1.5 first:pt-0 flex items-center justify-between text-xs"
+                >
+                  <span className="font-medium text-[var(--text)] truncate">
+                    {item.label}
+                  </span>
+                  {item.description && (
+                    <span className="text-[var(--text-muted)] font-mono text-[11px] ml-2 shrink-0">
+                      {item.description}
+                    </span>
+                  )}
+                </div>
+              ))}
+            </div>
+
+            <div className="flex items-center space-x-2 pt-1">
+              <button
+                type="button"
+                data-testid="ai-delete-confirm-btn"
+                disabled={isApplyingDelete}
+                onClick={handleConfirmDelete}
+                className="flex-1 py-1.5 px-3 rounded-xl bg-[var(--accent)] text-[var(--accent-fg)] text-xs font-medium hover:opacity-90 active:scale-95 transition-all disabled:opacity-50"
+                style={{ color: 'var(--accent-fg, #000)' }}
+              >
+                {isApplyingDelete ? 'Выполняю...' : 'Подтвердить'}
+              </button>
+              <button
+                type="button"
+                data-testid="ai-delete-cancel-btn"
+                disabled={isApplyingDelete}
+                onClick={handleCancelDelete}
                 className="py-1.5 px-3 rounded-xl border border-[var(--border)] text-xs text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface)] transition-all"
               >
                 Отмена
