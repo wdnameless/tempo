@@ -89,7 +89,7 @@ describe('AICompilerService Domain Tools Wave 1', () => {
       expect(appEvents.emitDataChanged).toHaveBeenCalledWith('alarms', ['alarm-2']);
     });
 
-    it('apply_alarms: parses safe action and creates alarms batch via applyAlarms', async () => {
+    it('apply_alarms: model-emitted apply degrades to safe preview (no bypass write)', async () => {
       const modelJson = JSON.stringify({
         action: 'apply_alarms',
         alarms: [
@@ -99,18 +99,14 @@ describe('AICompilerService Domain Tools Wave 1', () => {
       });
 
       const plan = AICompilerService.parseActionJson(modelJson);
-      expect(plan.action).toBe('apply_alarms');
+      // Unknown to the model-facing whitelist, but carries alarms → safe preview, never a write.
+      expect(plan.action).toBe('create_alarms');
       expect(plan.confirmClass).toBe('safe');
 
-      const applySpy = vi.spyOn(alarmsService, 'applyAlarms').mockResolvedValue([
-        { id: 'a1', label: 'Работа', time: '09:00', repeat: 'once', enabled: true, days: [] },
-        { id: 'a2', label: 'Обед', time: '13:00', repeat: 'once', enabled: true, days: [] },
-      ]);
-
+      const applySpy = vi.spyOn(alarmsService, 'applyAlarms').mockResolvedValue([]);
       const outcome = await AICompilerService.executeAction(plan);
-      expect(outcome.action).toBe('apply_alarms');
-      expect(applySpy).toHaveBeenCalledTimes(1);
-      expect(appEvents.emitDataChanged).toHaveBeenCalledWith('alarms', ['a1', 'a2']);
+      expect(outcome.action).toBe('create_alarms');
+      expect(applySpy).not.toHaveBeenCalled();
     });
 
     it('delete_alarms: danger action requires confirm; does not call service without confirmation', async () => {

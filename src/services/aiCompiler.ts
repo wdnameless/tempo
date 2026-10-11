@@ -116,7 +116,6 @@ export type AIActionPlan =
   | (BaseActionPlan & { action: 'delete_alarms'; confirmClass: 'danger'; alarmIds: string[] })
   | (BaseActionPlan & { action: 'toggle_alarm'; confirmClass: 'safe'; alarmId: string; enabled: boolean })
   | (BaseActionPlan & { action: 'snooze_alarm'; confirmClass: 'safe'; alarmId: string; minutes?: number })
-  | (BaseActionPlan & { action: 'apply_alarms'; confirmClass: 'safe'; alarms: Array<{ time: string; label: string }> })
   | (BaseActionPlan & { action: 'build_plan'; confirmClass: 'safe'; plan?: DayPlanDraft })
 
   // Tasks & Lists
@@ -269,7 +268,6 @@ export const KNOWN_ACTIONS: Record<string, true> = {
   delete_alarms: true,
   toggle_alarm: true,
   snooze_alarm: true,
-  apply_alarms: true,
   create_task: true,
   update_task: true,
   complete_task: true,
@@ -1070,11 +1068,9 @@ export class AICompilerService {
       };
     }
 
-    let action = rawAction === 'apply_alarms'
-      ? 'apply_alarms'
-      : hasAlarms || rawAction === 'create_alarms'
-        ? 'create_alarms'
-        : rawAction || 'noop';
+    let action = hasAlarms || rawAction === 'create_alarms'
+      ? 'create_alarms'
+      : rawAction || 'noop';
 
     // Unknown/hallucinated action names fall back to noop, never echo — except
     // deliberate refusals (removed actions with immutable semantics), which answer.
@@ -1204,12 +1200,6 @@ export class AICompilerService {
           action: 'snooze_alarm',
           alarmId: asString(parsed.alarmId, asString(parsed.alarm_id, '')),
           minutes: typeof parsed.minutes === 'number' ? parsed.minutes : typeof parsed.minutes === 'string' ? parseInt(parsed.minutes, 10) : undefined,
-        };
-      case 'apply_alarms':
-        return {
-          ...baseFields,
-          action: 'apply_alarms',
-          alarms: Array.isArray(parsed.alarms) ? (parsed.alarms as Array<{ time: string; label: string }>) : [],
         };
       case 'build_plan':
         return {
@@ -2099,33 +2089,6 @@ export class AICompilerService {
         };
       }
 
-      if (actionPlan.action === 'apply_alarms') {
-        const toApply: Alarm[] = (actionPlan.alarms || []).map((a) =>
-          toAlarm({
-            id: '',
-            title: a.label,
-            label: a.label,
-            time: a.time,
-            repeat: a.repeat ?? (a.days && a.days.length > 0 ? 'days' : 'once'),
-            enabled: true,
-            days: a.days ?? [],
-            date: a.date ?? null,
-            intervalMinutes: a.intervalMinutes ?? null,
-            windowStart: a.windowStart ?? null,
-            windowEnd: a.windowEnd ?? null,
-            sound: a.sound ?? 'gentle',
-            note: a.note ?? null,
-          }),
-        );
-        const applied = await applyAlarms(toApply);
-        emitDataChanged('alarms', applied.map((a) => a.id));
-        return {
-          action: 'apply_alarms',
-          explanation: actionPlan.explanation || `Применено ${applied.length} будильников.`,
-          alarms: applied,
-        };
-      }
-
       if (actionPlan.action === 'update_task') {
         const patch: UpdateTaskPatch = {};
         if (actionPlan.title !== undefined) patch.title = actionPlan.title;
@@ -2787,6 +2750,14 @@ export class AICompilerService {
           explanation: replyText,
           answer: replyText,
         };
+      }
+
+      // Executor-level mirror of the parser refusal: a delete_invoice payload reaching
+      // executeAction directly (bypassing parse) MUST still refuse, never no-op.
+      if ((actionPlan.action as string) === 'delete_invoice') {
+        const text =
+          'Счета удалить нельзя: это неизменяемые выгрузки (immutable exports) плюс отметки invoice_ref на записях времени. Могу показать счёт или снять отметку оплаты с записей.';
+        return { action: 'answer', confirmClass: 'safe', explanation: text, answer: text };
       }
 
       return {
