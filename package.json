@@ -18,7 +18,8 @@
     "check": "tsc && eslint src && vitest run",
     "check:all": "bun run check && bun run test:coverage && bun run test:rust",
     "qa:app": "node scripts/app-qa.mjs",
-    "qa:cdp": "node scripts/cdp.mjs"
+    "qa:cdp": "node scripts/cdp.mjs",
+    "catalog:gen": "python scripts/gen_catalog.py"
   },
   "dependencies": {
     "@codemirror/commands": "^6.11.1",

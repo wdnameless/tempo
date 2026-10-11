@@ -1275,8 +1275,54 @@ fn started_minimized() -> bool {
     std::env::args().any(|arg| arg == START_MINIMIZED_FLAG)
 }
 
+/// Writes Rust panics to `crash.log` beside the data dir so a crash leaves a trace.
+/// Without this a panic in a background thread just kills the process silently.
+fn install_crash_log_hook() {
+    use std::io::Write;
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        default_hook(info);
+        let msg = if let Some(s) = info.payload().downcast_ref::<&str>() {
+            s.to_string()
+        } else if let Some(s) = info.payload().downcast_ref::<String>() {
+            s.clone()
+        } else {
+            "unknown panic payload".to_string()
+        };
+        let location = info.location().map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column())).unwrap_or_else(|| "unknown location".to_string());
+        let line = format!("[{}] panic at {location}: {msg}\n", chrono::Local::now().to_rfc3339());
+        for dir in crash_log_dirs() {
+            let path = dir.join("crash.log");
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+                let _ = f.write_all(line.as_bytes());
+                break;
+            }
+        }
+    }));
+}
+
+/// Candidate dirs for `crash.log`, in priority order. Mirrors portable detection:
+/// beside the exe when portable, otherwise the OS app-data dir.
+fn crash_log_dirs() -> Vec<std::path::PathBuf> {
+    let mut dirs = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(parent) = exe.parent() {
+            if parent.join("portable").exists() {
+                dirs.push(parent.join("data"));
+            }
+        }
+    }
+    if let Ok(appdata) = std::env::var("LOCALAPPDATA") {
+        dirs.push(std::path::PathBuf::from(appdata).join("app.tempo.desktop"));
+    }
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        dirs.push(std::path::PathBuf::from(appdata).join("app.tempo.desktop"));
+    }
+    dirs
+}
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    install_crash_log_hook();
     // Both `aws-lc-rs` and `ring` are compiled into the dependency graph (the
     // TTS client and reqwest each pull one), so rustls cannot pick a provider
     // on its own and panics on the first HTTPS request — which would break every

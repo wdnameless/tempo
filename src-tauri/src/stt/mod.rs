@@ -990,10 +990,17 @@ pub async fn stt_engine(
 pub async fn stt_set_engine(
     app: AppHandle,
     engine: String,
+    model_id: Option<String>,
 ) -> Result<(), String> {
     crate::storage::with_db(&app, |conn| {
         pref_write(conn, "tempo_speech_engine", &engine)?;
         pref_write(conn, "alarmer_speech_engine", &engine)?;
+        if let Some(id) = model_id {
+            if !id.trim().is_empty() {
+                pref_write(conn, "tempo_speech_model_id", &id)?;
+                pref_write(conn, "alarmer_speech_model_id", &id)?;
+            }
+        }
         Ok(())
     })
 }

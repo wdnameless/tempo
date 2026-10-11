@@ -1,0 +1,151 @@
+[
+  {
+    "id": "moonshine-tiny-streaming-en",
+    "name": "Moonshine V2 Tiny",
+    "engine": "moonshine",
+    "filename": "moonshine-tiny-streaming-en",
+    "archive": "https://blob.handy.computer/moonshine-tiny-streaming-en.tar.gz",
+    "bytes": 33006044,
+    "sha256": "465addcfca9e86117415677dfdc98b21edc53537210333a3ecdb58509a80abaf",
+    "parameters": "Tiny",
+    "description": "Ultra-fast, English only",
+    "languages": [
+      "en"
+    ],
+    "language_count": 1,
+    "capabilities": {
+      "translate": false,
+      "lang_detect": true
+    },
+    "speed_score": 0.95,
+    "accuracy_score": 0.55,
+    "recommended": false
+  },
+  {
+    "id": "moonshine-small-streaming-en",
+    "name": "Moonshine V2 Small",
+    "engine": "moonshine",
+    "filename": "moonshine-small-streaming-en",
+    "archive": "https://blob.handy.computer/moonshine-small-streaming-en.tar.gz",
+    "bytes": 104842676,
+    "sha256": "dbb3e1c1832bd88a4ac712f7449a136cc2c9a18c5fe33a12ed1b7cb1cfe9cdd5",
+    "parameters": "Small",
+    "description": "Fast, English only. Good balance of speed and accuracy.",
+    "languages": [
+      "en"
+    ],
+    "language_count": 1,
+    "capabilities": {
+      "translate": false,
+      "lang_detect": true
+    },
+    "speed_score": 0.9,
+    "accuracy_score": 0.65,
+    "recommended": false
+  },
+  {
+    "id": "moonshine-medium-streaming-en",
+    "name": "Moonshine V2 Medium",
+    "engine": "moonshine",
+    "filename": "moonshine-medium-streaming-en",
+    "archive": "https://blob.handy.computer/moonshine-medium-streaming-en.tar.gz",
+    "bytes": 201780020,
+    "sha256": "07a66f3bff1c77e75a2f637e5a263928a08baae3c29c4c053fc968a9a9373d13",
+    "parameters": "Medium",
+    "description": "English only. High quality.",
+    "languages": [
+      "en"
+    ],
+    "language_count": 1,
+    "capabilities": {
+      "translate": false,
+      "lang_detect": true
+    },
+    "speed_score": 0.8,
+    "accuracy_score": 0.75,
+    "recommended": false
+  },
+  {
+    "id": "sense-voice-int8",
+    "name": "SenseVoice",
+    "engine": "sensevoice",
+    "filename": "sense-voice-int8",
+    "archive": "https://blob.handy.computer/sense-voice-int8.tar.gz",
+    "bytes": 160307845,
+    "sha256": "171d611fe5d353a50bbb741b6f3ef42559b1565685684e9aa888ef563ba3e8a4",
+    "parameters": "Small",
+    "description": "Very fast. Chinese, English, Japanese, Korean, Cantonese.",
+    "languages": [
+      "zh",
+      "en",
+      "yue",
+      "ja",
+      "ko"
+    ],
+    "language_count": 5,
+    "capabilities": {
+      "translate": false,
+      "lang_detect": true
+    },
+    "speed_score": 0.95,
+    "accuracy_score": 0.65,
+    "recommended": false
+  },
+  {
+    "id": "gigaam-v3",
+    "name": "GigaAM v3 (русский)",
+    "engine": "gigaam",
+    "filename": "giga-am-v3-int8",
+    "archive": "https://blob.handy.computer/giga-am-v3-int8.tar.gz",
+    "bytes": 159235143,
+    "sha256": "d872462268430db140b69b72e0fc4b787b194c1dbe51b58de39444d55b6da45b",
+    "parameters": "244M",
+    "description": "Russian speech recognition. Fast and accurate.",
+    "languages": [
+      "ru"
+    ],
+    "language_count": 1,
+    "capabilities": {
+      "translate": false,
+      "lang_detect": false
+    },
+    "speed_score": 0.9,
+    "accuracy_score": 0.85,
+    "recommended": true
+  },
+  {
+    "id": "cohere-int8",
+    "name": "Cohere",
+    "engine": "cohere",
+    "filename": "cohere-int8",
+    "archive": "https://blob.handy.computer/cohere-int8.tar.gz",
+    "bytes": 1791654555,
+    "sha256": "ea2257d52434f3644574f187dcdcf666e302cd11b92866116ab8e14cd9c887f0",
+    "parameters": "Large",
+    "description": "A large, slower, but very accurate multilingual model.",
+    "languages": [
+      "en",
+      "fr",
+      "de",
+      "it",
+      "es",
+      "pt",
+      "el",
+      "nl",
+      "pl",
+      "zh",
+      "ja",
+      "ko",
+      "vi",
+      "ar"
+    ],
+    "language_count": 14,
+    "capabilities": {
+      "translate": false,
+      "lang_detect": true
+    },
+    "speed_score": 0.6,
+    "accuracy_score": 0.9,
+    "recommended": false
+  }
+]
