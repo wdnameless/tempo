@@ -1086,6 +1086,29 @@ export interface Translations {
   tempo_translate_doc_completed: string;
   tempo_translate_doc_error: string;
   tempo_translate_doc_supported_formats: string;
+  // Notes Editor (T1-T3)
+  notes_editor_slash_h1: string;
+  notes_editor_slash_h2: string;
+  notes_editor_slash_h3: string;
+  notes_editor_slash_bullet: string;
+  notes_editor_slash_ordered: string;
+  notes_editor_slash_task: string;
+  notes_editor_slash_quote: string;
+  notes_editor_slash_code: string;
+  notes_editor_slash_hr: string;
+  notes_editor_slash_table3x3: string;
+  notes_editor_slash_canvas: string;
+  notes_editor_slash_canvas_tooltip: string;
+  notes_editor_slash_no_matches: string;
+  notes_editor_block_duplicate: string;
+  notes_editor_block_delete: string;
+  notes_editor_block_turn_into: string;
+  notes_editor_block_turn_h1: string;
+  notes_editor_block_turn_h2: string;
+  notes_editor_block_turn_h3: string;
+  notes_editor_block_turn_quote: string;
+  notes_editor_block_turn_code: string;
+  notes_editor_block_handle_label: string;
 }
 
 export const TRANSLATIONS: Record<Language, Translations> = {
@@ -2166,6 +2189,29 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     tempo_translate_doc_completed: 'Перевод завершён!',
     tempo_translate_doc_error: 'Ошибка перевода документа',
     tempo_translate_doc_supported_formats: 'Поддерживаются форматы: TXT, MD, SRT, VTT, DOCX',
+    // Notes Editor (T1-T3)
+    notes_editor_slash_h1: 'Заголовок 1',
+    notes_editor_slash_h2: 'Заголовок 2',
+    notes_editor_slash_h3: 'Заголовок 3',
+    notes_editor_slash_bullet: 'Маркированный список',
+    notes_editor_slash_ordered: 'Нумерованный список',
+    notes_editor_slash_task: 'Список задач',
+    notes_editor_slash_quote: 'Цитата',
+    notes_editor_slash_code: 'Блок кода',
+    notes_editor_slash_hr: 'Разделитель',
+    notes_editor_slash_table3x3: 'Таблица 3×3',
+    notes_editor_slash_canvas: 'Рисунок Excalidraw',
+    notes_editor_slash_canvas_tooltip: 'Сохраните заметку, чтобы вставить рисунок',
+    notes_editor_slash_no_matches: 'Нет подходящих команд',
+    notes_editor_block_duplicate: 'Дублировать',
+    notes_editor_block_delete: 'Удалить',
+    notes_editor_block_turn_into: 'Превратить в',
+    notes_editor_block_turn_h1: 'Заголовок 1',
+    notes_editor_block_turn_h2: 'Заголовок 2',
+    notes_editor_block_turn_h3: 'Заголовок 3',
+    notes_editor_block_turn_quote: 'Цитату',
+    notes_editor_block_turn_code: 'Код',
+    notes_editor_block_handle_label: 'Действия с блоком',
   },
 
   en: {
@@ -3245,6 +3291,29 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     tempo_translate_doc_completed: 'Translation completed!',
     tempo_translate_doc_error: 'Document translation error',
     tempo_translate_doc_supported_formats: 'Supported formats: TXT, MD, SRT, VTT, DOCX',
+    // Notes Editor (T1-T3)
+    notes_editor_slash_h1: 'Heading 1',
+    notes_editor_slash_h2: 'Heading 2',
+    notes_editor_slash_h3: 'Heading 3',
+    notes_editor_slash_bullet: 'Bullet list',
+    notes_editor_slash_ordered: 'Numbered list',
+    notes_editor_slash_task: 'To-do list',
+    notes_editor_slash_quote: 'Quote',
+    notes_editor_slash_code: 'Code block',
+    notes_editor_slash_hr: 'Divider',
+    notes_editor_slash_table3x3: 'Table 3×3',
+    notes_editor_slash_canvas: 'Excalidraw drawing',
+    notes_editor_slash_canvas_tooltip: 'Save note to vault to insert drawing',
+    notes_editor_slash_no_matches: 'No matching commands',
+    notes_editor_block_duplicate: 'Duplicate',
+    notes_editor_block_delete: 'Delete',
+    notes_editor_block_turn_into: 'Turn into',
+    notes_editor_block_turn_h1: 'Heading 1',
+    notes_editor_block_turn_h2: 'Heading 2',
+    notes_editor_block_turn_h3: 'Heading 3',
+    notes_editor_block_turn_quote: 'Quote',
+    notes_editor_block_turn_code: 'Code block',
+    notes_editor_block_handle_label: 'Block actions',
   },
 };
 
