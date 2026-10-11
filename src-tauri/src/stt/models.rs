@@ -725,10 +725,11 @@ impl ModelManager {
                     }
                     if let Ok(guard) = app_handle_arc.try_lock() {
                         if let Some(app) = guard.as_ref() {
-                            let _ = app.emit("stt://model-ready", serde_json::json!({
+                            let _ = app.emit("stt://model-complete", serde_json::json!({
                                 "modelId": model_id_owned,
                                 "path": final_path.to_string_lossy(),
                             }));
+                            let _ = app.emit("stt://models-updated", serde_json::json!({}));
                         }
                     }
                 }

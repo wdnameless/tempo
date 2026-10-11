@@ -1101,4 +1101,21 @@ describe('STT Loaded Models and Model Library Layout', () => {
     const sorted = sortModelsFastToAccurate([m3, m1, m2]);
     expect(sorted.map((m: stt.ModelInfo) => m.id)).toEqual(['m2', 'm1', 'm3']);
   });
+
+  it('downloading card shows percentage, progress bar, and byte counts', async () => {
+    vi.mocked(stt.downloadProgress).mockResolvedValue([
+      { model_id: 'whisper-large-uninstalled', modelId: 'whisper-large-uninstalled', received: 770_000_000, total: 1_540_000_000, percentage: 50, phase: 'downloading' },
+    ]);
+    render(<ModelLibrary activeModelId={null} onSelectModel={vi.fn()} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('model-download-progress-whisper-large-uninstalled')).toBeDefined();
+    });
+
+    const card = screen.getByTestId('model-card-whisper-large-uninstalled');
+    expect(card.textContent).toContain('50%');
+    const bar = screen.getByTestId('model-download-progress-whisper-large-uninstalled');
+    expect(bar.firstElementChild?.getAttribute('style')).toContain('width: 50%');
+    expect(card.textContent).toContain('734 MB / 1469 MB');
+  });
 });

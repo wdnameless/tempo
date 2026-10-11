@@ -59,6 +59,11 @@ export const ModelCard: React.FC<ModelCardProps> = ({
   );
   const isVerifying = Boolean(progress && progress.phase === 'verifying');
   const isExtracting = Boolean(progress && progress.phase === 'extracting');
+  const dlReceived = progress?.received ?? 0;
+  const dlTotal = progress?.total ?? model.bytes ?? 0;
+  const dlPct = progress?.percentage != null
+    ? Math.round(progress.percentage)
+    : dlTotal > 0 ? Math.round((dlReceived / dlTotal) * 100) : 0;
   const isInstalled = Boolean(model.installed);
   const isSupported = isModelSupported(model);
   const unsupportedReason = getUnsupportedReason(model, t.settingsSpeechModelEngineUnsupported);
@@ -329,23 +334,40 @@ export const ModelCard: React.FC<ModelCardProps> = ({
       {/* Actions footer */}
       <div className="flex items-center justify-between gap-2 pt-2">
         {isDownloading || isVerifying || isExtracting ? (
-          <div className="flex items-center justify-between w-full gap-2">
-            <span className="text-xs flex items-center gap-1.5" style={{ color: 'var(--accent)' }}>
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              {isVerifying
-                ? t.settingsSpeechModelVerifying
-                : isExtracting
-                ? t.settingsSpeechModelExtracting
-                : t.settingsSpeechModelDownloading}
-            </span>
-            <button
-              type="button"
-              onClick={() => onCancelDownload(model.id)}
-              className="px-2.5 py-1 text-xs rounded-[6px] border hover:bg-[var(--elevated)] transition-colors cursor-pointer"
-              style={{ borderColor: 'var(--border)', color: 'var(--text-muted)' }}
+          <div className="flex flex-col w-full gap-2">
+            <div className="flex items-center justify-between w-full gap-2">
+              <span className="text-xs flex items-center gap-1.5" style={{ color: 'var(--accent)' }}>
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                {isVerifying
+                  ? t.settingsSpeechModelVerifying
+                  : isExtracting
+                  ? t.settingsSpeechModelExtracting
+                  : `${t.settingsSpeechModelDownloading} ${dlPct}%`}
+              </span>
+              <button
+                type="button"
+                onClick={() => onCancelDownload(model.id)}
+                className="px-2.5 py-1 text-xs rounded-[6px] border hover:bg-[var(--elevated)] transition-colors cursor-pointer"
+                style={{ borderColor: 'var(--border)', color: 'var(--text-muted)' }}
+              >
+                {t.settingsSpeechModelCancelDownload}
+              </button>
+            </div>
+            <div
+              data-testid={`model-download-progress-${model.id}`}
+              className="w-full h-1.5 rounded-full overflow-hidden"
+              style={{ backgroundColor: 'var(--elevated)' }}
             >
-              {t.settingsSpeechModelCancelDownload}
-            </button>
+              <div
+                className="h-full transition-all duration-200 rounded-full bg-[var(--accent)]"
+                style={{ width: `${dlPct}%` }}
+              />
+            </div>
+            {dlTotal > 0 && (
+              <div className="text-[11px] font-mono" style={{ color: 'var(--text-muted)' }}>
+                {formatModelSizeMB(dlReceived)} / {formatModelSizeMB(dlTotal)}
+              </div>
+            )}
           </div>
         ) : !isSupported ? (
           <button
