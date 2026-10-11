@@ -14,17 +14,16 @@ import { StoreService } from './store';
  *   a portable copy exists to avoid. Those builds fetch the new portable archive
  *   themselves and replace the binary in place.
  *
- * Both check the same source of truth: the `latest.json` attached to our own
- * GitHub release.
+ * Both check the same source of truth: the `latest.json` served from our own
+ * site origin (get-tempo.space/dl).
  */
 
 /**
- * Where the app looks for updates. Fixed to this project's own releases.
- * `wdnameless/tempo` is the repository the product ships from; the old
- * `wdnameless/Alarmer` name is gone, and an update check against it would 404.
+ * Where the app looks for updates. Fixed to the manifest served from our own
+ * site origin at get-tempo.space/dl/latest.json.
  */
 export const UPDATE_ENDPOINT =
-  'https://github.com/wdnameless/tempo/releases/latest/download/latest.json';
+  'https://get-tempo.space/dl/latest.json';
 
 /** What an update looks like to the UI. */
 export interface UpdateInfo {
