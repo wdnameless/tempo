@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import {
   SETTINGS_ALLOW_LIST,
+  RED_ZONE_KEYS,
   RED_ZONE_PREFIXES,
   RED_ZONE_REDIRECT_MESSAGE,
   isRedZoneKey,
@@ -49,23 +50,28 @@ describe('Settings Allow-List & Red Zone Guard (R02, R05)', () => {
     });
   });
 
-  describe('Red Zone protection for all 9 prefixes (R05)', () => {
-    it('contains all 9 required Red Zone prefixes', () => {
-      const expected = [
-        'billing.',
+  describe('Red Zone protection: exact keys + prefixes (R05)', () => {
+    it('contains exact keys and prefixes', () => {
+      expect(RED_ZONE_KEYS).toEqual([
         'tempo_vault_path',
         'tempo_backup_path',
-        'tempo_sync_',
         'tempo_gcal_token',
         'tempo_device_id',
-        'ai-api-key',
+      ]);
+      expect(RED_ZONE_PREFIXES).toEqual([
+        'billing.',
+        'tempo_sync_',
         'translate_key_',
         'lemonSqueezy',
-      ];
-      expect(RED_ZONE_PREFIXES).toEqual(expected);
+        'ai-api-key',
+      ]);
     });
 
-    it('identifies each of the 9 prefixes and derived sub-keys as Red Zone', () => {
+    it('identifies exact keys (equality only) and prefixes (incl. sub-keys) as Red Zone', () => {
+      for (const key of RED_ZONE_KEYS) {
+        expect(isRedZoneKey(key)).toBe(true);
+        expect(isRedZoneKey(`${key}_extra_segment`)).toBe(false);
+      }
       for (const prefix of RED_ZONE_PREFIXES) {
         expect(isRedZoneKey(prefix)).toBe(true);
         expect(isRedZoneKey(`${prefix}_extra_segment`)).toBe(true);

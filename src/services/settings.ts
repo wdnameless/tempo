@@ -99,16 +99,19 @@ export const SETTINGS_ALLOW_LIST = [
 
 export type AllowedSettingKey = (typeof SETTINGS_ALLOW_LIST)[number];
 
-export const RED_ZONE_PREFIXES = [
-  'billing.',
+export const RED_ZONE_KEYS = [
   'tempo_vault_path',
   'tempo_backup_path',
-  'tempo_sync_',
   'tempo_gcal_token',
   'tempo_device_id',
-  'ai-api-key',
+] as const;
+
+export const RED_ZONE_PREFIXES = [
+  'billing.',
+  'tempo_sync_',
   'translate_key_',
   'lemonSqueezy',
+  'ai-api-key',
 ] as const;
 
 export type RedZonePrefix = (typeof RED_ZONE_PREFIXES)[number];
@@ -118,6 +121,7 @@ export const RED_ZONE_REDIRECT_MESSAGE =
 
 export function isRedZoneKey(key: string): boolean {
   if (typeof key !== 'string') return false;
+  if ((RED_ZONE_KEYS as readonly string[]).includes(key)) return true;
   return RED_ZONE_PREFIXES.some((prefix) => key === prefix || key.startsWith(prefix));
 }
 

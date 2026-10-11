@@ -184,7 +184,7 @@ export type AIActionPlan =
   | (BaseActionPlan & { action: 'list_backups'; confirmClass: 'safe' })
   | (BaseActionPlan & { action: 'restore_backup'; confirmClass: 'danger'; backupId: string })
   | (BaseActionPlan & { action: 'export_setup'; confirmClass: 'safe' })
-  | (BaseActionPlan & { action: 'navigate_to_screen'; confirmClass: 'safe'; screenId: string })
+  | (BaseActionPlan & { action: 'navigate_to_screen'; confirmClass: 'safe'; screenId: ScreenId })
 
   // Settings
   | (BaseActionPlan & { action: 'get_setting'; confirmClass: 'safe'; key: string })
@@ -540,6 +540,8 @@ export const VALID_SCREEN_IDS = [
   'translate',
   'settings',
 ] as const;
+
+export type ScreenId = (typeof VALID_SCREEN_IDS)[number];
 
 export interface BackupEntry {
   id: string;
