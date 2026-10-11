@@ -99,15 +99,19 @@ export const SETTINGS_ALLOW_LIST = [
 
 export type AllowedSettingKey = (typeof SETTINGS_ALLOW_LIST)[number];
 
-export const RED_ZONE_PREFIXES = [
+export const RED_ZONE_KEYS = [
   'tempo_vault_path',
   'tempo_backup_path',
-  'tempo_sync_',
   'tempo_gcal_token',
   'tempo_device_id',
-  'ai-api-key',
+] as const;
+
+export const RED_ZONE_PREFIXES = [
+  'billing.',
+  'tempo_sync_',
   'translate_key_',
   'lemonSqueezy',
+  'ai-api-key',
 ] as const;
 
 export type RedZonePrefix = (typeof RED_ZONE_PREFIXES)[number];
@@ -117,6 +121,7 @@ export const RED_ZONE_REDIRECT_MESSAGE =
 
 export function isRedZoneKey(key: string): boolean {
   if (typeof key !== 'string') return false;
+  if ((RED_ZONE_KEYS as readonly string[]).includes(key)) return true;
   return RED_ZONE_PREFIXES.some((prefix) => key === prefix || key.startsWith(prefix));
 }
 
@@ -154,9 +159,9 @@ export const SETTING_RULES: Record<AllowedSettingKey, SettingValidationRule> = {
     validate: (val) => typeof val === 'boolean',
   },
   tempo_sound_volume: {
-    expected: 'number > 0 and <= 1',
+    expected: 'number >= 0 and <= 1',
     example: 0.8,
-    validate: (val) => typeof val === 'number' && Number.isFinite(val) && val > 0 && val <= 1,
+    validate: (val) => typeof val === 'number' && Number.isFinite(val) && val >= 0 && val <= 1,
   },
   tempo_alarm_default_sound: {
     expected: 'enum: gentle, chime, arpeggio, bell, radar, energetic, beep',

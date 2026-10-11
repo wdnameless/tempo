@@ -7,7 +7,7 @@ import {
   AlarmItem,
 } from '../types';
 import { soundService } from '../services/sound';
-import { ChatMessage, AICompilerService, AlarmDraft } from '../services/aiCompiler';
+import { ChatMessage, AICompilerService, AlarmDraft, AIActionPlan, ConfirmPreviewProps } from '../services/aiCompiler';
 import { applyAlarms, type Alarm } from '../services/alarms';
 import { emitDataChanged } from '../services/appEvents';
 import { StoreService } from '../services/store';
@@ -100,15 +100,206 @@ function formatAlarmCountNoun(count: number): string {
   if (count >= 2 && count <= 4) return 'будильника';
   return 'будильников';
 }
+export const ConfirmPreview: React.FC<ConfirmPreviewProps> = ({
+  title,
+  description,
+  impactDetails,
+  isDestructive,
+  onConfirm,
+  onCancel,
+}) => {
+  const [isApplying, setIsApplying] = useState(false);
 
-const DEFAULT_POPULAR_MODELS = [
-  'gpt-4o-mini',
-  'gpt-4o',
-  'o1-mini',
-  'claude-3-5-sonnet',
-  'deepseek-chat',
-  'llama-3.1-8b',
-];
+  const handleConfirmClick = async () => {
+    if (isApplying) return;
+    setIsApplying(true);
+    try {
+      await onConfirm();
+    } finally {
+      setIsApplying(false);
+    }
+  };
+
+  return (
+    <div
+      data-testid="ai-confirm-preview-card"
+      className="rounded-2xl border border-[var(--border)] bg-[var(--elevated)] p-3.5 space-y-3 shadow-md animate-fadeIn"
+    >
+      <div className="flex items-center justify-between">
+        <div
+          className={`text-xs font-semibold tracking-wide uppercase ${
+            isDestructive ? 'text-red-400' : 'text-[var(--accent)]'
+          }`}
+        >
+          {title}
+        </div>
+        {isDestructive && (
+          <span className="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded bg-red-500/15 text-red-400 border border-red-500/30">
+            Опасно
+          </span>
+        )}
+      </div>
+
+      <div className="text-xs text-[var(--text)] leading-relaxed">{description}</div>
+
+      {impactDetails && impactDetails.length > 0 && (
+        <div className="space-y-1.5 divide-y divide-[var(--border)]/40 pt-1">
+          {impactDetails.map((detail, idx) => (
+            <div
+              key={idx}
+              data-testid="ai-confirm-preview-row"
+              className="pt-1.5 first:pt-0 flex items-center justify-between text-xs"
+            >
+              <span className="text-[var(--text-muted)]">{detail.label}</span>
+              <span className="font-medium text-[var(--text)] font-mono text-[11px] truncate max-w-[65%]">
+                {detail.value}
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
+
+      <div className="flex items-center space-x-2 pt-1">
+        <button
+          type="button"
+          data-testid="ai-confirm-btn"
+          disabled={isApplying}
+          onClick={handleConfirmClick}
+          className={`flex-1 py-1.5 px-3 rounded-xl text-xs font-medium transition-all disabled:opacity-50 ${
+            isDestructive
+              ? 'bg-red-500 hover:bg-red-600 text-white'
+              : 'bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90'
+          }`}
+          style={!isDestructive ? { color: 'var(--accent-fg, #000)' } : undefined}
+        >
+          {isApplying ? 'Выполняю...' : 'Подтвердить'}
+        </button>
+        <button
+          type="button"
+          data-testid="ai-cancel-btn"
+          disabled={isApplying}
+          onClick={onCancel}
+          className="py-1.5 px-3 rounded-xl border border-[var(--border)] text-xs text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface)] transition-all disabled:opacity-50"
+        >
+          Отмена
+        </button>
+      </div>
+    </div>
+  );
+};
+
+type DangerAction =
+  | 'delete_task'
+  | 'delete_list'
+  | 'delete_note'
+  | 'delete_alarms'
+  | 'delete_event'
+  | 'disconnect_gcal'
+  | 'delete_recording'
+  | 'delete_stt_model'
+  | 'delete_translate_preset'
+  | 'delete_project'
+  | 'delete_time_entry'
+  | 'delete_client'
+  | 'delete_invoice'
+  | 'restore_backup';
+
+type ConfirmPlan<A extends DangerAction> = Extract<AIActionPlan, { action: A }>;
+
+interface ConfirmMeta<A extends DangerAction = DangerAction> {
+  title: string;
+  describe: (plan: ConfirmPlan<A>) => string;
+  impact: (plan: ConfirmPlan<A>) => Array<{ label: string; value: string }>;
+}
+
+const CONFIRM_ACTION_META: { [A in DangerAction]: ConfirmMeta<A> } = {
+  delete_task: {
+    title: 'Подтверждение удаления задачи',
+    describe: (p) => `Задача «${p.taskId}» будет удалена безвозвратно.`,
+    impact: (p) => [{ label: 'ID задачи', value: p.taskId }],
+  },
+  delete_list: {
+    title: 'Подтверждение удаления списка',
+    describe: (p) => `Список «${p.listId}» и все его задачи будут удалены безвозвратно.`,
+    impact: (p) => [{ label: 'ID списка', value: p.listId }],
+  },
+  delete_note: {
+    title: 'Подтверждение удаления заметки',
+    describe: (p) => `Заметка «${p.noteId}» будет удалена безвозвратно.`,
+    impact: (p) => [{ label: 'ID заметки', value: p.noteId }],
+  },
+  delete_alarms: {
+    title: 'Подтверждение удаления будильников',
+    describe: (p) => `Будет удалено будильников: ${p.alarmIds?.length || 0}.`,
+    impact: (p) => (p.alarmIds || []).map((id) => ({ label: 'ID будильника', value: id })),
+  },
+  delete_event: {
+    title: 'Подтверждение удаления события',
+    describe: (p) => `Событие «${p.eventId}» будет удалено из календаря.`,
+    impact: (p) => [{ label: 'ID события', value: p.eventId }],
+  },
+  disconnect_gcal: {
+    title: 'Отключение Google Календаря',
+    describe: () => 'Синхронизация с Google Календарем будет отключена.',
+    impact: () => [{ label: 'Интеграция', value: 'Google Calendar' }],
+  },
+  delete_recording: {
+    title: 'Подтверждение удаления записи',
+    describe: (p) => `Медиафайл «${p.recordingId}» будет удален с диска.`,
+    impact: (p) => [{ label: 'ID записи', value: p.recordingId }],
+  },
+  delete_stt_model: {
+    title: 'Подтверждение удаления модели',
+    describe: (p) => `Модель речи «${p.modelId}» будет удалена с устройства.`,
+    impact: (p) => [{ label: 'ID модели', value: p.modelId }],
+  },
+  delete_translate_preset: {
+    title: 'Подтверждение удаления пресета',
+    describe: (p) => `Пресет перевода «${p.presetId}» будет удален.`,
+    impact: (p) => [{ label: 'ID пресета', value: p.presetId }],
+  },
+  delete_project: {
+    title: 'Подтверждение удаления проекта',
+    describe: (p) => `Проект «${p.projectId}» будет удален.`,
+    impact: (p) => [{ label: 'ID проекта', value: p.projectId }],
+  },
+  delete_time_entry: {
+    title: 'Подтверждение удаления времени',
+    describe: (p) => `Запись учета времени «${p.entryId}» будет удалена.`,
+    impact: (p) => [{ label: 'ID записи', value: p.entryId }],
+  },
+  delete_client: {
+    title: 'Подтверждение удаления клиента',
+    describe: (p) => `Клиент «${p.clientId}» и его проекты будут удалены.`,
+    impact: (p) => [{ label: 'ID клиента', value: p.clientId }],
+  },
+  delete_invoice: {
+    title: 'Подтверждение удаления счета',
+    describe: (p) => `Счет «${p.invoiceId}» будет удален.`,
+    impact: (p) => [{ label: 'ID счета', value: p.invoiceId }],
+  },
+  restore_backup: {
+    title: 'Подтверждение восстановления бэкапа',
+    describe: (p) => `ВНИМАНИЕ! Текущие данные приложения будут полностью перезаписаны состоянием из бэкапа «${p.backupId}».`,
+    impact: (p) => [{ label: 'ID бэкапа', value: p.backupId }],
+  },
+};
+
+function getConfirmTitle(plan: AIActionPlan): string {
+  const meta = CONFIRM_ACTION_META[plan.action as DangerAction];
+  return meta?.title ?? 'Подтверждение опасного действия';
+}
+
+function getConfirmDescription(plan: AIActionPlan): string {
+  const meta = CONFIRM_ACTION_META[plan.action as DangerAction];
+  return meta ? (meta.describe as (p: AIActionPlan) => string)(plan) : 'Это действие необратимо и требует вашего подтверждения.';
+}
+
+function getConfirmImpactDetails(plan: AIActionPlan): Array<{ label: string; value: string }> {
+  const meta = CONFIRM_ACTION_META[plan.action as DangerAction];
+  return meta ? (meta.impact as (p: AIActionPlan) => Array<{ label: string; value: string }>)(plan) : [{ label: 'Действие', value: plan.action }];
+}
+
 
 export interface ChatSessionMeta {
   id: string;
@@ -174,15 +365,42 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({
     initialSessionId || StoreService.getPreference<string>('tempo_current_chat_session', 'default'),
   );
   const [showSessionsMenu, setShowSessionsMenu] = useState(false);
+  const sendAssistantMsg = useCallback(
+    (text: string, speak = true, prefix = 'asst') => {
+      const assistantMsg: ChatMessage = {
+        id: createMessageId(prefix),
+        sender: 'assistant',
+        text,
+        timestamp: new Date().toISOString(),
+        sessionId: currentSessionId,
+      };
+      onSendMessage(assistantMsg);
+      if (speak) {
+        soundService.speak(text.slice(0, 100));
+      }
+    },
+    [currentSessionId, onSendMessage],
+  );
 
   // Model selection state
   const [activeModel, setActiveModel] = useState<string>(() =>
     aiSettings.model || StoreService.getPreference<string>('tempo_ai_model', 'gpt-4o-mini'),
   );
-  const [availableModels, setAvailableModels] = useState<string[]>(DEFAULT_POPULAR_MODELS);
+  const [availableModels, setAvailableModels] = useState<string[]>(() => {
+    const registry = StoreService.getPreference<string[]>('tempo_ai_models', []);
+    const current = aiSettings.model || StoreService.getPreference<string>('tempo_ai_model', 'gpt-4o-mini');
+    const set = new Set<string>();
+    for (const m of registry) {
+      if (typeof m === 'string' && m.trim()) set.add(m.trim());
+    }
+    if (current && current.trim()) set.add(current.trim());
+    return Array.from(set);
+  });
+  const [fetchedModelsList, setFetchedModelsList] = useState<string[]>([]);
   const [showModelMenu, setShowModelMenu] = useState(false);
   const [customModelInput, setCustomModelInput] = useState('');
-
+  const [pendingConfirm, setPendingConfirm] = useState<ConfirmPreviewProps | null>(null);
+  const [isApplyingConfirm, setIsApplyingConfirm] = useState(false);
   const lang = I18nService.getLang();
   const t = I18nService.t();
   const handleOpenAISettings = () => {
@@ -197,6 +415,7 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({
     let active = true;
     void AIGateway.listModels(aiSettings.baseUrl).then((models) => {
       if (active && models && models.length > 0) {
+        setFetchedModelsList(models);
         setAvailableModels((prev) => Array.from(new Set([...prev, ...models])));
       }
     });
@@ -204,6 +423,15 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({
       active = false;
     };
   }, [aiSettings.baseUrl]);
+
+  useEffect(() => {
+    if (isOpen) {
+      const registry = StoreService.getPreference<string[]>('tempo_ai_models', []);
+      if (registry && registry.length > 0) {
+        setAvailableModels((prev) => Array.from(new Set([...prev, ...registry])));
+      }
+    }
+  }, [isOpen]);
 
   useEffect(() => {
     let active = true;
@@ -225,7 +453,22 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({
     if (isOpen) {
       scrollToBottom();
     }
-  }, [messages, pendingAlarms, isOpen, currentSessionId, scrollToBottom]);
+  }, [messages, pendingAlarms, pendingConfirm, isOpen, currentSessionId, scrollToBottom]);
+
+  // Pending confirmation lifecycle: cancel/reset on close or unmount
+  useEffect(() => {
+    if (!isOpen) {
+      setPendingConfirm(null);
+      setPendingAlarms(null);
+    }
+  }, [isOpen]);
+
+  useEffect(() => {
+    return () => {
+      setPendingConfirm(null);
+      setPendingAlarms(null);
+    };
+  }, []);
 
   // Build sessions list
   const sessions = useMemo((): ChatSessionMeta[] => {
@@ -284,6 +527,14 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({
     const cleanModel = model.trim();
     setActiveModel(cleanModel);
     StoreService.setPreference('tempo_ai_model', cleanModel);
+
+    // 1. Persist model into tempo_ai_models registry (Set, persist)
+    const currentRegistry = StoreService.getPreference<string[]>('tempo_ai_models', []);
+    const updatedRegistry = Array.from(new Set([...currentRegistry, cleanModel]));
+    StoreService.setPreference('tempo_ai_models', updatedRegistry);
+
+    setAvailableModels((prev) => Array.from(new Set([...prev, cleanModel])));
+
     if (onUpdateAISettings) {
       onUpdateAISettings({ ...aiSettings, model: cleanModel });
     }
@@ -404,6 +655,7 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({
     onSendMessage(cancelMsg);
   };
 
+
   const handleSend = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     if (!inputText.trim() || isCompiling) return;
@@ -458,40 +710,53 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({
         setPendingAlarms(actionPlan.alarms);
         const explanationText =
           actionPlan.explanation || actionPlan.reply || 'Предлагаю настроить следующие будильники:';
-        const assistantMsg: ChatMessage = {
-          id: createMessageId('asst'),
-          sender: 'assistant',
-          text: explanationText,
-          timestamp: new Date().toISOString(),
-          sessionId: currentSessionId,
-        };
-        onSendMessage(assistantMsg);
-        soundService.speak(explanationText.slice(0, 100));
+        sendAssistantMsg(explanationText);
         return;
       }
 
-      // 4. Execute against app services for other actions
+      // 4. Danger action confirmation card (R04)
+      if (actionPlan.confirmClass === 'danger') {
+        const confirmProps: ConfirmPreviewProps = {
+          actionPlan,
+          title: getConfirmTitle(actionPlan),
+          description: getConfirmDescription(actionPlan),
+          impactDetails: getConfirmImpactDetails(actionPlan),
+          isDestructive: true,
+          onConfirm: async () => {
+            if (isApplyingConfirm) return;
+            setIsApplyingConfirm(true);
+            try {
+              const outcome = await AICompilerService.executeAction(actionPlan);
+              setPendingConfirm(null);
+              sendAssistantMsg(outcome.explanation || 'Действие успешно выполнено.');
+            } catch (err: unknown) {
+              const errorMsg = err instanceof Error ? err.message : 'Неизвестная ошибка';
+              sendAssistantMsg(`Ошибка выполнения: ${errorMsg}.`, false, 'err');
+            } finally {
+              setIsApplyingConfirm(false);
+            }
+          },
+          onCancel: () => {
+            setPendingConfirm(null);
+            sendAssistantMsg(`Действие «${actionPlan.action}» отменено.`, false);
+          },
+        };
+
+        setPendingConfirm(confirmProps);
+        const explanationText =
+          actionPlan.explanation || `Требуется подтверждение для опасного действия (${actionPlan.action}).`;
+        sendAssistantMsg(explanationText);
+        return;
+      }
+
+      // 5. Execute against app services for other actions
       const outcome = await AICompilerService.executeAction(actionPlan);
 
-      const assistantMsg: ChatMessage = {
-        id: createMessageId('asst'),
-        sender: 'assistant',
-        text: outcome.explanation,
-        timestamp: new Date().toISOString(),
-        sessionId: currentSessionId,
-      };
-      onSendMessage(assistantMsg);
-      soundService.speak(outcome.explanation.slice(0, 100));
+
+      sendAssistantMsg(outcome.explanation);
     } catch (err: unknown) {
       const errorMsg = err instanceof Error ? err.message : 'Неизвестная ошибка';
-      const assistantMsg: ChatMessage = {
-        id: createMessageId('err'),
-        sender: 'assistant',
-        text: `Произошла ошибка при обработке запроса: ${errorMsg}. Чат остаётся доступен.`,
-        timestamp: new Date().toISOString(),
-        sessionId: currentSessionId,
-      };
-      onSendMessage(assistantMsg);
+      sendAssistantMsg(`Произошла ошибка при обработке запроса: ${errorMsg}. Чат остаётся доступен.`, false, 'err');
     } finally {
       setIsCompiling(false);
     }
@@ -676,6 +941,15 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({
                       );
                     })}
                   </div>
+                  {availableModels.length <= 1 &&
+                    fetchedModelsList.length === 0 && (
+                      <div
+                        data-testid="chat-no-models-hint"
+                        className="px-2 py-1 text-[10px] text-[var(--text-muted)] italic leading-tight"
+                      >
+                        добавьте модель через Custom model или Settings → Fetch
+                      </div>
+                    )}
 
                   {/* Free-text model input */}
                   <div className="pt-2 border-t border-[var(--border)] flex items-center space-x-1.5">
@@ -809,6 +1083,18 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({
               </button>
             </div>
           </div>
+        )}
+        {/* Universal ConfirmPreview card for danger actions (R04) */}
+        {pendingConfirm && (
+          <ConfirmPreview
+            actionPlan={pendingConfirm.actionPlan}
+            title={pendingConfirm.title}
+            description={pendingConfirm.description}
+            impactDetails={pendingConfirm.impactDetails}
+            isDestructive={pendingConfirm.isDestructive}
+            onConfirm={pendingConfirm.onConfirm}
+            onCancel={pendingConfirm.onCancel}
+          />
         )}
 
         {isCompiling && (
