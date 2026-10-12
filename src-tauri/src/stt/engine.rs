@@ -67,6 +67,8 @@ pub fn build_run_options(opts: &TranscribeOptions) -> RunOptions {
 
 pub struct EngineManager {
     inner: Mutex<EngineState>,
+    pub router: Arc<crate::stt::streaming::StreamRouter>,
+    accel_cache: Arc<std::sync::RwLock<(String, Option<String>)>>,
 }
 pub type WhisperEngine = EngineManager;
 
@@ -101,6 +103,8 @@ impl EngineManager {
                 last_used: Instant::now(),
                 active_cancel: None,
             }),
+            router: Arc::new(crate::stt::streaming::StreamRouter::new()),
+            accel_cache: Arc::new(std::sync::RwLock::new(("auto".to_string(), None))),
         }
     }
 
@@ -119,12 +123,15 @@ impl EngineManager {
         let changed = state.accelerator != new_accel || state.gpu_device != new_gpu;
         if changed {
             state.accelerator = new_accel.to_string();
-            state.gpu_device = new_gpu;
+            state.gpu_device = new_gpu.clone();
             state.session = None;
             state.model = None;
             state.onnx_model = None;
             state.loaded_model_path = None;
             state.loaded_engine = None;
+        }
+        if let Ok(mut cache) = self.accel_cache.write() {
+            *cache = (new_accel.to_string(), new_gpu);
         }
     }
 
@@ -479,6 +486,68 @@ impl EngineManager {
             state.loaded_model_path = None;
             state.loaded_engine = None;
         }
+    }
+    /// Returns the cached accelerator preference and GPU device synchronously.
+    pub fn get_accelerator(&self) -> (String, Option<String>) {
+        if let Ok(guard) = self.accel_cache.read() {
+            guard.clone()
+        } else {
+            ("auto".to_string(), None)
+        }
+    }
+
+    /// Access the associated stream router.
+    pub fn router(&self) -> Arc<crate::stt::streaming::StreamRouter> {
+        Arc::clone(&self.router)
+    }
+
+    /// Checks if the model at `model_path` supports streaming speech-to-text.
+    /// Returns `Ok(false)` for non-streaming models or invalid formats without failing.
+    pub async fn stream_begin(&self, model_path: PathBuf, _opts: &RunOptions) -> Result<bool, String> {
+        let path_str = match model_path.to_str() {
+            Some(s) => s,
+            None => return Ok(false),
+        };
+        if !model_path.is_file() {
+            return Ok(false);
+        }
+
+        // Check if model already loaded in memory
+        {
+            let state = self.inner.lock().await;
+            if let (Some(loaded_path), Some(model)) = (&state.loaded_model_path, &state.model) {
+                if loaded_path == &model_path {
+                    return Ok(model.capabilities().supports_streaming);
+                }
+            }
+        }
+
+        let (accel, gpu) = self.get_accelerator();
+        let (backend, device) = match accel.to_ascii_lowercase().as_str() {
+            "cpu" => (Backend::Cpu, None),
+            "gpu" => {
+                let dev = crate::stt::accel::resolve_gpu_device(gpu.as_deref());
+                (Backend::Auto, dev)
+            }
+            _ => (Backend::Auto, None),
+        };
+        let model_options = ModelOptions { backend, device };
+
+        match Model::load_with(path_str, &model_options) {
+            Ok(m) => Ok(m.capabilities().supports_streaming),
+            Err(_) => Ok(false),
+        }
+    }
+
+    /// Feeds PCM to the streaming router.
+    pub fn stream_feed(&self, pcm: &[f32]) -> Option<transcribe_cpp::StreamText> {
+        self.router.feed(pcm);
+        None
+    }
+
+    /// Finalizes the streaming session and returns the transcribed text.
+    pub async fn stream_finalize(&self) -> Option<String> {
+        self.router.finalize()
     }
 }
 

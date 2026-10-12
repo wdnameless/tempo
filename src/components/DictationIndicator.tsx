@@ -7,6 +7,7 @@
 import React, { useEffect, useState, useMemo, useRef } from 'react';
 import { Square, Mic, X, Loader2 } from 'lucide-react';
 import { dictationState, stopDictation, cancelDictation } from '../services/stt';
+import { listen } from '@tauri-apps/api/event';
 
 /** Shape of the dictation snapshot this indicator renders. Declared here, not in
  *  the service: a test that mocks the service would otherwise erase the type the
@@ -89,6 +90,7 @@ export const DictationIndicator: React.FC<DictationIndicatorProps> = ({
     }
   });
 
+  const [overlayVisible, setOverlayVisible] = useState(false);
   // Fade out state: keep rendering while exiting
   const [isExiting, setIsExiting] = useState(false);
   const prefersReducedMotion = usePrefersReducedMotion();
@@ -132,6 +134,46 @@ export const DictationIndicator: React.FC<DictationIndicatorProps> = ({
     } catch {
       return undefined;
     }
+  }, []);
+
+  // Suppress indicator while external overlay window is active (R06)
+  useEffect(() => {
+    let isMounted = true;
+    const cleanups: (() => void)[] = [];
+
+    const setup = async () => {
+      const bindings: [string, () => void][] = [
+        ['stt://overlay-show', () => setOverlayVisible(true)],
+        ['overlay-show', () => setOverlayVisible(true)],
+        ['stt://overlay-hide', () => setOverlayVisible(false)],
+        ['overlay-hide', () => setOverlayVisible(false)],
+        ['stt://dictation-stopped', () => setOverlayVisible(false)],
+        ['stt://dictation-cancelled', () => setOverlayVisible(false)],
+        ['stt://speech-error', () => setOverlayVisible(false)],
+      ];
+
+      for (const [eventName, handler] of bindings) {
+        try {
+          const unlisten = await listen(eventName, () => {
+            if (isMounted) handler();
+          });
+          if (isMounted) {
+            cleanups.push(unlisten);
+          } else {
+            unlisten();
+          }
+        } catch {
+          // Ignored if outside Tauri
+        }
+      }
+    };
+
+    void setup();
+
+    return () => {
+      isMounted = false;
+      cleanups.forEach((u) => u());
+    };
   }, []);
 
   // Timer ticker while recording
@@ -205,6 +247,7 @@ export const DictationIndicator: React.FC<DictationIndicatorProps> = ({
         if (e.type === 'dictation-stopped') {
           onStop?.();
         }
+        setOverlayVisible(false);
       }
     });
 
@@ -285,6 +328,11 @@ export const DictationIndicator: React.FC<DictationIndicatorProps> = ({
     return null;
   }
 
+
+  // Gate indicator when external overlay is active (suppression: R06)
+  if (overlayVisible) {
+    return null;
+  }
   // If not recording, not processing, and not exiting, render nothing
   if (!state.recording && !isProcessing && !isExiting) {
     return null;
