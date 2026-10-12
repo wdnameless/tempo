@@ -1,4 +1,5 @@
 import { onSttEvent } from './sttEvents';
+import { openCapture } from './screenshots';
 
 export type ShortcutScope = 'app' | 'global';
 
@@ -478,6 +479,18 @@ export function registerDefaultShortcuts(): void {
     group: 'navigation',
     description: 'shortcutNavSettings',
     run: () => dispatchNavigate('settings'),
+  });
+
+  // 8. Screenshot Capture (PrintScreen)
+  registerShortcut({
+    id: 'screenshot-capture',
+    keys: ['PrintScreen'],
+    scope: 'app',
+    group: 'general',
+    description: 'shortcutScreenshot',
+    run: () => {
+      void openCapture();
+    },
   });
 
 }

@@ -69,6 +69,9 @@ nnnoiseless = "0.5"
 transcribe-rs = { version = "0.3.11", default-features = false, features = ["vad-silero", "onnx"] }
 tar = "0.4"
 flate2 = "1.0"
+xcap = "0.9"
+arboard = "3.4"
+image = { version = "0.25", default-features = false, features = ["png"] }
 
 [target.'cfg(windows)'.dependencies]
 # System sound is a render device read backwards, and cpal exposes no loopback.

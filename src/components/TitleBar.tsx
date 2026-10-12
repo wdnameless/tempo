@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Minus, X, Maximize2, Minimize2, Pin, PinOff, PictureInPicture2, Globe, RefreshCw, Download, RotateCw, AlertCircle } from 'lucide-react';
+import { Minus, X, Maximize2, Minimize2, Pin, PinOff, PictureInPicture2, Globe, RefreshCw, Download, RotateCw, AlertCircle, Camera } from 'lucide-react';
+import { openCapture } from '../services/screenshots';
 import type { ThemeColors } from '../types';
 import { WindowService } from '../services/window';
 import { currentVersion, checkForUpdate, installUpdate, type UpdateInfo } from '../services/update';
@@ -330,6 +331,16 @@ export const TitleBar: React.FC<TitleBarProps> = ({
         {!isCompact && (
           <>
             {/* Always on top toggle */}
+            {/* Screenshot button */}
+            <button
+              onClick={() => void openCapture()}
+              title="Снимок экрана (PrintScreen)"
+              aria-label="Снимок экрана"
+              className="w-7 h-7 rounded-lg flex items-center justify-center bg-white/5 hover:bg-white/10 transition-colors text-[var(--text-muted)] hover:text-[var(--text)]"
+            >
+              <Camera size={13} />
+            </button>
+
             <button
               onClick={onTogglePin}
               title={isPinned ? t.titleBarUnpin : t.titleBarPin}

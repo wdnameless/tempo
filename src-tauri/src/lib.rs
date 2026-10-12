@@ -24,6 +24,7 @@ pub mod sync;
 pub mod vault;
 pub mod setup_export;
 pub mod translate;
+pub mod screenshot;
 
 /// Whether this build keeps its data beside the executable.
 #[tauri::command]
@@ -1492,6 +1493,10 @@ pub fn run() {
             translate_document,
             translate_doc_cancel,
             pick_document_file,
+            screenshot::screenshot_list_sources,
+            screenshot::screenshot_capture,
+            screenshot::screenshot_copy_png,
+            screenshot::screenshot_save_png,
         ])
         .setup(|app| {
             // Build Tray Menu

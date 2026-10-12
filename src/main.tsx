@@ -4,6 +4,7 @@ import App from "./App";
 import { MiniOverlay, useOverlayDismiss } from "./components/MiniOverlay";
 import { QuickPopup } from "./components/translate/QuickPopup";
 import { OcrOverlay } from "./components/translate/OcrOverlay";
+import { CaptureOverlay } from "./components/screenshot/CaptureOverlay";
 import { dbReady } from "./services/db";
 import { isTauri } from "./services/platform";
 import { installSearchRegistry } from "./services/searchRegistry";
@@ -18,6 +19,10 @@ function Root() {
   const isTranslateOcr = window.location.search.includes('window=translate-ocr');
   if (isTranslateOcr) {
     return <OcrOverlay />;
+  }
+  const isScreenshot = window.location.search.includes('window=screenshot');
+  if (isScreenshot) {
+    return <CaptureOverlay />;
   }
   const isOverlay = window.location.search.includes('window=mini-overlay');
   return isOverlay ? <MiniOverlayWindow /> : <App />;

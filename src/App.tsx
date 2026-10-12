@@ -39,6 +39,8 @@ import { SectionTabs } from './components/SectionTabs';
 
 import { DictationIndicator } from './components/DictationIndicator';
 import { SttNotices } from './components/SttNotices';
+import { CaptureOverlay } from './components/screenshot/CaptureOverlay';
+import { onOpenCapture } from './services/screenshots';
 import { DynamicBackground } from './components/DynamicBackground';
 import { I18nService } from './services/i18n';
 import { loadAccent, migrateLegacyPreferences } from './services/generalSettings';
@@ -239,6 +241,21 @@ function MainShell() {
   // Update state found by background check
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
 
+  const [isCaptureOpen, setIsCaptureOpen] = useState(false);
+
+  useEffect(() => {
+    const unsub = onOpenCapture(() => {
+      setIsCaptureOpen(true);
+    });
+    const handleCustom = () => {
+      setIsCaptureOpen(true);
+    };
+    window.addEventListener('tempo:open-screenshot', handleCustom);
+    return () => {
+      unsub();
+      window.removeEventListener('tempo:open-screenshot', handleCustom);
+    };
+  }, []);
   const handleDisableAlarm = useCallback(
     (id: string) => {
       setAlarms((prev) => {
@@ -470,6 +487,8 @@ function MainShell() {
         <DynamicBackground />
         <ResizeHandles />
         <CommandPalette />
+
+        {isCaptureOpen && <CaptureOverlay onClose={() => setIsCaptureOpen(false)} />}
 
         <AlarmCenter
           theme={theme}
