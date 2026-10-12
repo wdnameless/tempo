@@ -756,6 +756,7 @@ export interface Translations {
   shortcutRecordings: string;
   shortcutChangeBackground: string;
   shortcutResetMusic: string;
+  shortcutScreenshot: string;
   chatYesterday: string;
   chatNew: string;
   chatClear: string;
@@ -1875,6 +1876,7 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     shortcutRecordings: 'Аудиозаписи',
     shortcutChangeBackground: 'Сменить фон',
     shortcutResetMusic: 'Сбросить музыку',
+    shortcutScreenshot: 'Снимок экрана',
     chatYesterday: 'вчера',
     chatNew: 'Новый чат',
     chatClear: 'Очистить',
@@ -2990,6 +2992,7 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     shortcutRecordings: 'Recordings',
     shortcutChangeBackground: 'Change Background',
     shortcutResetMusic: 'Reset Music',
+    shortcutScreenshot: 'Screenshot',
     chatYesterday: 'yesterday',
     chatNew: 'New chat',
     chatClear: 'Clear',

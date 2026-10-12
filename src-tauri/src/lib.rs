@@ -505,31 +505,42 @@ fn open_translate_popup(
 
     Ok(())
 }
-fn open_ocr_overlay(app: &tauri::AppHandle) -> Result<(), String> {
-    const LABEL: &str = "translate-ocr";
-    if let Some(win) = app.get_webview_window(LABEL) {
+fn open_fullscreen_overlay(
+    app: &tauri::AppHandle,
+    label: &str,
+    url: &str,
+    title: &str,
+) -> Result<(), String> {
+    if let Some(win) = app.get_webview_window(label) {
         let _ = win.show();
         let _ = win.set_focus();
         return Ok(());
     }
 
-    tauri::WebviewWindowBuilder::new(
-        app,
-        LABEL,
-        tauri::WebviewUrl::App("index.html?window=translate-ocr".into()),
-    )
-    .title("Tempo — OCR")
-    .fullscreen(true)
-    .resizable(false)
-    .decorations(false)
-    .transparent(true)
-    .always_on_top(true)
-    .skip_taskbar(true)
-    .shadow(false)
-    .build()
-    .map_err(|e| format!("Failed to create OCR overlay: {e}"))?;
+    tauri::WebviewWindowBuilder::new(app, label, tauri::WebviewUrl::App(url.into()))
+        .title(title)
+        .fullscreen(true)
+        .resizable(false)
+        .decorations(false)
+        .transparent(true)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .shadow(false)
+        .build()
+        .map_err(|e| format!("Failed to create {label} overlay: {e}"))?;
 
     Ok(())
+}
+fn open_ocr_overlay(app: &tauri::AppHandle) -> Result<(), String> {
+    open_fullscreen_overlay(app, "translate-ocr", "index.html?window=translate-ocr", "Tempo — OCR")
+}
+fn open_screenshot_overlay(app: &tauri::AppHandle) -> Result<(), String> {
+    open_fullscreen_overlay(
+        app,
+        "screenshot-overlay",
+        "index.html?window=screenshot",
+        "Tempo — Screenshot",
+    )
 }
 
 fn resolve_translate_endpoint(app: &tauri::AppHandle) -> translate::Endpoint {
@@ -1117,6 +1128,29 @@ async fn register_shortcuts(app: tauri::AppHandle) -> Result<(), String> {
         Ok(()) => bound += 1,
         Err(e) => eprintln!("shortcut unavailable: {e}"),
     }
+    let screenshot_hotkey: Option<String> = crate::storage::with_db(&app, |conn| {
+        crate::storage::repo::pref_get(conn, "screenshot.hotkey")
+    })
+    .ok()
+    .flatten();
+    let screenshot_shortcut = screenshot_hotkey
+        .as_deref()
+        .and_then(|s| crate::stt::shortcuts::parse_accelerator(s).ok())
+        .unwrap_or_else(|| Shortcut::new(None, Code::PrintScreen));
+
+    match app
+        .global_shortcut()
+        .on_shortcut(screenshot_shortcut, move |app, _shortcut, press| {
+            if press.state() == ShortcutState::Pressed {
+                let app = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    let _ = open_screenshot_overlay(&app);
+                });
+            }
+        }) {
+        Ok(()) => bound += 1,
+        Err(e) => eprintln!("shortcut unavailable: {e}"),
+    }
 
     if bound == 0 {
         return Err("no global shortcuts could be bound".to_string());
@@ -1502,8 +1536,9 @@ pub fn run() {
             // Build Tray Menu
             let show_i = MenuItem::with_id(app, "show", "Показать Tempo", true, None::<&str>)?;
             let hide_i = MenuItem::with_id(app, "hide", "Скрыть в трей", true, None::<&str>)?;
+            let shot_i = MenuItem::with_id(app, "screenshot", "Снимок экрана", true, None::<&str>)?;
             let quit_i = MenuItem::with_id(app, "quit", "Выход", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&show_i, &hide_i, &quit_i])?;
+            let menu = Menu::with_items(app, &[&show_i, &hide_i, &shot_i, &quit_i])?;
 
             let default_icon = app.default_window_icon().cloned();
 
@@ -1534,6 +1569,9 @@ pub fn run() {
                         if let Some(window) = app.get_webview_window("main") {
                             let _ = window.hide();
                         }
+                    }
+                    "screenshot" => {
+                        let _ = open_screenshot_overlay(app);
                     }
                     "quit" => {
                         app.exit(0);
