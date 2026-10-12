@@ -13,6 +13,7 @@ pub mod models;
 pub mod postprocess;
 pub mod ptt;
 pub mod shortcuts;
+pub mod streaming;
 pub mod vad;
 
 use std::path::{Path, PathBuf};
@@ -38,8 +39,8 @@ pub use history::HistoryEntry;
 pub use models::{DownloadOutcome, DownloadProgress, ModelInfo, ModelManager};
 pub use ptt::{DictationDriver, Effect, ShortcutActivation, Stage, TranscriptionCoordinator};
 pub use shortcuts::SpeechBindings;
+pub use streaming::{LoadedStreamModel, StreamRouter};
 pub use vad::{VadBackend, VadConfig};
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EngineInfo {
@@ -517,6 +518,110 @@ pub fn load_speech_config(app: &AppHandle) -> SpeechConfig {
     .unwrap_or_default()
 }
 
+pub const OVERLAY_LABEL: &str = "tempo_stt_overlay";
+
+/// Ensures the transparent, always-on-top overlay window is created (hidden).
+pub fn ensure_overlay_window(app: &AppHandle) {
+    if app.get_webview_window(OVERLAY_LABEL).is_some() {
+        return;
+    }
+
+    let builder = tauri::WebviewWindowBuilder::new(
+        app,
+        OVERLAY_LABEL,
+        tauri::WebviewUrl::App("src/overlay/index.html".into()),
+    )
+    .title("Tempo STT")
+    .resizable(false)
+    .inner_size(400.0, 120.0)
+    .shadow(false)
+    .maximizable(false)
+    .minimizable(false)
+    .closable(false)
+    .accept_first_mouse(true)
+    .decorations(false)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .transparent(true)
+    .focusable(false)
+    .focused(false)
+    .visible(false);
+
+    if let Err(e) = builder.build() {
+        eprintln!("[stt/overlay] ensure_overlay_window build error: {e}");
+    }
+}
+
+fn get_monitor_with_cursor(app: &AppHandle) -> Option<tauri::Monitor> {
+    #[cfg(target_os = "windows")]
+    {
+        let mut pt = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
+        if unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt) } != 0 {
+            if let Ok(monitors) = app.available_monitors() {
+                for monitor in monitors {
+                    let pos = monitor.position();
+                    let size = monitor.size();
+                    if pt.x >= pos.x
+                        && pt.x < pos.x + size.width as i32
+                        && pt.y >= pos.y
+                        && pt.y < pos.y + size.height as i32
+                    {
+                        return Some(monitor);
+                    }
+                }
+            }
+        }
+    }
+
+    app.primary_monitor().ok().flatten()
+}
+
+fn position_overlay_window(app: &AppHandle, window: &tauri::WebviewWindow, state: &str) {
+    let (width, height) = match state {
+        "streaming" => (400.0, 120.0),
+        _ => (256.0, 50.0),
+    };
+
+    if let Some(monitor) = get_monitor_with_cursor(app) {
+        let scale = monitor.scale_factor();
+        let phys_w = (width * scale).round() as u32;
+        let phys_h = (height * scale).round() as u32;
+        let phys_x = monitor.position().x + (monitor.size().width as i32 - phys_w as i32) / 2;
+        let phys_y = monitor.position().y + monitor.size().height as i32 - phys_h as i32 - (40.0 * scale).round() as i32;
+
+        let _ = window.set_size(tauri::PhysicalSize::new(phys_w, phys_h));
+        let _ = window.set_position(tauri::PhysicalPosition::new(phys_x, phys_y));
+    } else {
+        let _ = window.set_size(tauri::LogicalSize::new(width, height));
+    }
+}
+
+/// Shows the STT overlay with the specified state ("recording" | "streaming" | "transcribing").
+pub fn show_overlay(app: &AppHandle, state: &str) {
+    ensure_overlay_window(app);
+    let _ = app.emit("stt://overlay-show", serde_json::json!({ "state": state }));
+
+    if let Some(window) = app.get_webview_window(OVERLAY_LABEL) {
+        position_overlay_window(app, &window, state);
+        let _ = window.show();
+    }
+}
+
+/// Hides the STT overlay window.
+pub fn hide_overlay(app: &AppHandle) {
+    let _ = app.emit("stt://overlay-hide", serde_json::json!({}));
+    if let Some(window) = app.get_webview_window(OVERLAY_LABEL) {
+        let _ = window.hide();
+    }
+}
+
+/// Tears down live streaming state: cancels the router, detaches it from
+/// capture, and hides the overlay. Idempotent — safe on every exit path.
+fn finish_streaming(app: &AppHandle, capture: &AudioCaptureState, router: &StreamRouter) {
+    router.cancel();
+    capture.set_stream_router(None);
+    hide_overlay(app);
+}
 // ----------------------------------------------------------------------------
 // Dictation Driver implementation
 // ----------------------------------------------------------------------------
@@ -529,6 +634,7 @@ pub struct TempoDictationDriver {
     pub current_capture: Arc<Mutex<Option<AudioCaptureHandle>>>,
     pub recording_started_at: Arc<Mutex<Option<Instant>>>,
     pub level_stop: Arc<AtomicBool>,
+    pub stream_router: Arc<StreamRouter>,
 }
 pub fn run_options_from_cfg(cfg: &SpeechConfig) -> transcribe_cpp::RunOptions {
     let opts = engine::TranscribeOptions {
@@ -596,6 +702,28 @@ impl DictationDriver for TempoDictationDriver {
                 }
                 if let Ok(mut lock) = self.recording_started_at.try_lock() {
                     *lock = Some(Instant::now());
+                }
+                // Begin live streaming session for stream-capable models; the worker
+                // verifies supports_streaming and no-ops otherwise (batch fallback).
+                let mut overlay_state = "recording";
+                if cfg.engine != "cloud" {
+                    if let Some(model_id) = cfg.model_id.as_deref() {
+                        if let Some(model_path) = self.models.installed_path(model_id) {
+                            self.stream_router.begin_session(
+                                self.app.clone(),
+                                Arc::clone(&self.engine),
+                                LoadedStreamModel {
+                                    path: model_path,
+                                    run_options: run_options_from_cfg(&cfg),
+                                },
+                            );
+                            self.capture_state.set_stream_router(Some(Arc::clone(&self.stream_router)));
+                            overlay_state = "streaming";
+                        }
+                    }
+                }
+                if cfg.overlay_enabled {
+                    show_overlay(&self.app, overlay_state);
                 }
                 if let Some(reason) = self.capture_state.fallback_reason() {
                     let _ = self.app.emit(
@@ -671,6 +799,7 @@ impl DictationDriver for TempoDictationDriver {
         let duration_ms = started_at.map(|t| t.elapsed().as_millis() as u64).unwrap_or(0);
 
         let Some(handle) = handle else {
+            finish_streaming(&self.app, &self.capture_state, &self.stream_router);
             if let Some(coord) = self.app.try_state::<TranscriptionCoordinator>() {
                 coord.notify_processing_finished();
             }
@@ -679,6 +808,7 @@ impl DictationDriver for TempoDictationDriver {
 
         if cancel {
             handle.cancel();
+            finish_streaming(&self.app, &self.capture_state, &self.stream_router);
             if cfg.feedback_enabled {
                 feedback::play(SoundKind::Cancel, theme, cfg.feedback_volume);
             }
@@ -697,6 +827,7 @@ impl DictationDriver for TempoDictationDriver {
         let samples = match pcm_res {
             Ok(s) => s,
             Err(CaptureError::NoSpeech) => {
+                finish_streaming(&self.app, &self.capture_state, &self.stream_router);
                 let _ = self.app.emit(
                     "stt://speech-error",
                     serde_json::json!({ "code": "no_speech", "message": "no_speech" }),
@@ -710,6 +841,7 @@ impl DictationDriver for TempoDictationDriver {
                 return;
             }
             Err(e) => {
+                finish_streaming(&self.app, &self.capture_state, &self.stream_router);
                 let _ = self.app.emit(
                     "stt://speech-error",
                     serde_json::json!({ "code": "unknown", "message": e.to_string() }),
@@ -728,10 +860,20 @@ impl DictationDriver for TempoDictationDriver {
         let engine = Arc::clone(&self.engine);
         let models = Arc::clone(&self.models);
 
+        // A finalized live stream wins over batch: all audio was already fed to it.
+        // Empty/failed streams fall through to the regular batch path below.
+        let streamed_text = self.stream_router.finalize();
+        self.capture_state.set_stream_router(None);
+        if streamed_text.is_none() && cfg.overlay_enabled {
+            show_overlay(&self.app, "transcribing");
+        }
+
         tauri::async_runtime::spawn(async move {
             let text_res = if cfg.engine == "cloud" {
                 // Cloud transcription fallback
                 Err("cloud_refused: Cloud transcription not configured".to_string())
+            } else if let Some(text) = streamed_text.filter(|t| !t.trim().is_empty()) {
+                Ok(text)
             } else {
                 let model_id = cfg.model_id.as_deref().unwrap_or("whisper-small");
                 let (resolved_model_id, model_path) = match models.installed_path(model_id) {
@@ -749,6 +891,7 @@ impl DictationDriver for TempoDictationDriver {
                                 if cfg.feedback_enabled {
                                     feedback::play(SoundKind::Error, theme, cfg.feedback_volume);
                                 }
+                                hide_overlay(&app_handle);
                                 if let Some(coord) = app_handle.try_state::<TranscriptionCoordinator>() {
                                     coord.notify_processing_finished();
                                 }
@@ -784,6 +927,7 @@ impl DictationDriver for TempoDictationDriver {
                     if cfg.feedback_enabled && code != "cancelled" {
                         feedback::play(SoundKind::Error, theme, cfg.feedback_volume);
                     }
+                    hide_overlay(&app_handle);
                     if let Some(coord) = app_handle.try_state::<TranscriptionCoordinator>() {
                         coord.notify_processing_finished();
                     }
@@ -796,6 +940,7 @@ impl DictationDriver for TempoDictationDriver {
                     "stt://speech-error",
                     serde_json::json!({ "code": "no_speech", "message": "no_speech" }),
                 );
+                hide_overlay(&app_handle);
                 if let Some(coord) = app_handle.try_state::<TranscriptionCoordinator>() {
                     coord.notify_processing_finished();
                 }
@@ -889,6 +1034,7 @@ impl DictationDriver for TempoDictationDriver {
             };
 
             let _ = app_handle.emit("stt://dictation-stopped", &result);
+            hide_overlay(&app_handle);
 
             if let Some(coord) = app_handle.try_state::<TranscriptionCoordinator>() {
                 coord.notify_processing_finished();

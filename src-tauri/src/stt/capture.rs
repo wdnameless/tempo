@@ -157,6 +157,7 @@ pub struct AudioCaptureState {
     _captured_samples: Arc<Mutex<Vec<f32>>>,
     is_active: Arc<AtomicBool>,
     fallback_reason: Arc<Mutex<Option<String>>>,
+    stream_router: Arc<std::sync::RwLock<Option<Arc<crate::stt::streaming::StreamRouter>>>>,
 }
 
 pub type CaptureState = AudioCaptureState;
@@ -169,6 +170,7 @@ impl AudioCaptureState {
             _captured_samples: Arc::new(Mutex::new(Vec::new())),
             is_active: Arc::new(AtomicBool::new(false)),
             fallback_reason: Arc::new(Mutex::new(None)),
+            stream_router: Arc::new(std::sync::RwLock::new(None)),
         }
     }
 
@@ -192,6 +194,16 @@ impl AudioCaptureState {
 
     pub fn request_stop(&self) {
         self.stop_signal.store(true, Ordering::SeqCst);
+    }
+
+    pub fn set_stream_router(&self, router: Option<Arc<crate::stt::streaming::StreamRouter>>) {
+        if let Ok(mut lock) = self.stream_router.write() {
+            *lock = router;
+        }
+    }
+
+    pub fn stream_router(&self) -> Option<Arc<crate::stt::streaming::StreamRouter>> {
+        self.stream_router.read().ok().and_then(|g| g.clone())
     }
 }
 impl Default for AudioCaptureState {
@@ -359,21 +371,27 @@ pub fn calculate_channel_rms(data: &[f32], channels: u16, selected_channel: Opti
     (sum_sq / mono.len() as f32).sqrt()
 }
 
+/// Shared sinks a processed input chunk fans out to.
+struct ChunkSinks<'a> {
+    pipeline: &'a Arc<Mutex<crate::stt::denoise::DenoisePipeline>>,
+    buffer: &'a Arc<Mutex<Vec<f32>>>,
+    level: &'a Arc<Mutex<f32>>,
+    router: Option<&'a crate::stt::streaming::StreamRouter>,
+}
+
 fn process_input_chunk(
     data: &[f32],
     channels: u16,
     selected_channel: Option<u16>,
-    pipeline: &Arc<Mutex<crate::stt::denoise::DenoisePipeline>>,
-    buffer: &Arc<Mutex<Vec<f32>>>,
-    level: &Arc<Mutex<f32>>,
+    sample_rate: u32,
+    sinks: &ChunkSinks,
 ) {
     if data.is_empty() || channels == 0 {
         return;
     }
-
     let mut mono = extract_mono(data, channels, selected_channel);
 
-    if let Ok(mut pipe) = pipeline.lock() {
+    if let Ok(mut pipe) = sinks.pipeline.lock() {
         pipe.process(&mut mono);
     }
 
@@ -383,11 +401,22 @@ fn process_input_chunk(
     }
     let rms = (sum_sq / mono.len().max(1) as f32).sqrt();
 
-    if let Ok(mut lvl) = level.lock() {
+    if let Ok(mut lvl) = sinks.level.lock() {
         *lvl = rms;
     }
-    if let Ok(mut buf) = buffer.lock() {
+    if let Ok(mut buf) = sinks.buffer.lock() {
         buf.extend_from_slice(&mono);
+    }
+
+    if let Some(r) = sinks.router {
+        if r.is_open() {
+            let chunk_16k = if sample_rate == SAMPLE_RATE {
+                mono
+            } else {
+                resample_linear(&mono, sample_rate, SAMPLE_RATE)
+            };
+            r.feed(&chunk_16k);
+        }
     }
 }
 
@@ -641,52 +670,69 @@ pub fn start_audio_capture(
         }
 
         let err_fn = |err| eprintln!("STT CPAL stream error: {err}");
+        let router_cb = state_clone.stream_router();
 
         let stream_res = match config.sample_format() {
-            cpal::SampleFormat::F32 => device.build_input_stream(
-                &config.into(),
-                move |data: &[f32], _: &_| {
-                    process_input_chunk(data, channels, channel_opt, &denoise_cb, &raw_samples_cb, &level_cb);
-                },
-                err_fn,
-                None,
-            ),
-            cpal::SampleFormat::I16 => device.build_input_stream(
-                &config.into(),
-                move |data: &[i16], _: &_| {
-                    let f32_data: Vec<f32> = data
-                        .iter()
-                        .map(|&s| s as f32 / if s < 0 { 32768.0 } else { 32767.0 })
-                        .collect();
-                    process_input_chunk(&f32_data, channels, channel_opt, &denoise_cb, &raw_samples_cb, &level_cb);
-                },
-                err_fn,
-                None,
-            ),
-            cpal::SampleFormat::U16 => device.build_input_stream(
-                &config.into(),
-                move |data: &[u16], _: &_| {
-                    let f32_data: Vec<f32> = data
-                        .iter()
-                        .map(|&s| (s as f32 - 32768.0) / 32768.0)
-                        .collect();
-                    process_input_chunk(&f32_data, channels, channel_opt, &denoise_cb, &raw_samples_cb, &level_cb);
-                },
-                err_fn,
-                None,
-            ),
-            cpal::SampleFormat::I32 => device.build_input_stream(
-                &config.into(),
-                move |data: &[i32], _: &_| {
-                    let f32_data: Vec<f32> = data
-                        .iter()
-                        .map(|&s| s as f32 / 2147483648.0)
-                        .collect();
-                    process_input_chunk(&f32_data, channels, channel_opt, &denoise_cb, &raw_samples_cb, &level_cb);
-                },
-                err_fn,
-                None,
-            ),
+            cpal::SampleFormat::F32 => {
+                let router = router_cb.clone();
+                device.build_input_stream(
+                    &config.into(),
+                    move |data: &[f32], _: &_| {
+                        let sinks = ChunkSinks { pipeline: &denoise_cb, buffer: &raw_samples_cb, level: &level_cb, router: router.as_deref() };
+                        process_input_chunk(data, channels, channel_opt, sample_rate, &sinks);
+                    },
+                    err_fn,
+                    None,
+                )
+            }
+            cpal::SampleFormat::I16 => {
+                let router = router_cb.clone();
+                device.build_input_stream(
+                    &config.into(),
+                    move |data: &[i16], _: &_| {
+                        let f32_data: Vec<f32> = data
+                            .iter()
+                            .map(|&s| s as f32 / if s < 0 { 32768.0 } else { 32767.0 })
+                            .collect();
+                        let sinks = ChunkSinks { pipeline: &denoise_cb, buffer: &raw_samples_cb, level: &level_cb, router: router.as_deref() };
+                        process_input_chunk(&f32_data, channels, channel_opt, sample_rate, &sinks);
+                    },
+                    err_fn,
+                    None,
+                )
+            }
+            cpal::SampleFormat::U16 => {
+                let router = router_cb.clone();
+                device.build_input_stream(
+                    &config.into(),
+                    move |data: &[u16], _: &_| {
+                        let f32_data: Vec<f32> = data
+                            .iter()
+                            .map(|&s| (s as f32 - 32768.0) / 32768.0)
+                            .collect();
+                        let sinks = ChunkSinks { pipeline: &denoise_cb, buffer: &raw_samples_cb, level: &level_cb, router: router.as_deref() };
+                        process_input_chunk(&f32_data, channels, channel_opt, sample_rate, &sinks);
+                    },
+                    err_fn,
+                    None,
+                )
+            }
+            cpal::SampleFormat::I32 => {
+                let router = router_cb.clone();
+                device.build_input_stream(
+                    &config.into(),
+                    move |data: &[i32], _: &_| {
+                        let f32_data: Vec<f32> = data
+                            .iter()
+                            .map(|&s| s as f32 / 2147483648.0)
+                            .collect();
+                        let sinks = ChunkSinks { pipeline: &denoise_cb, buffer: &raw_samples_cb, level: &level_cb, router: router.as_deref() };
+                        process_input_chunk(&f32_data, channels, channel_opt, sample_rate, &sinks);
+                    },
+                    err_fn,
+                    None,
+                )
+            }
             _ => return Err(CaptureError::RecordingFailed("Unsupported sample format".into())),
         };
 
