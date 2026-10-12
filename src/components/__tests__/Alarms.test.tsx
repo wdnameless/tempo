@@ -3,7 +3,9 @@ import { useState } from 'react';
 import { render, screen, act, cleanup, fireEvent, waitFor } from '@testing-library/react';
 import type { AlarmItem } from '../../types';
 import { Alarms } from '../Alarms';
+import { AlarmEditorSheet } from '../AlarmEditorSheet';
 import * as alarmsService from '../../services/alarms';
+import { I18nService } from '../../services/i18n';
 
 vi.mock('../../services/sound', () => ({
   soundService: {
@@ -264,7 +266,7 @@ describe('Alarms Component Behavior', () => {
       render(<Harness initial={[]} />);
 
       fireEvent.click(screen.getByTestId('new-alarm-btn'));
-
+      fireEvent.click(screen.getByTestId('editor-sound-mode-custom'));
       const chimeBtn = screen.getByTestId('editor-profile-chime');
       fireEvent.click(chimeBtn);
 
@@ -500,6 +502,148 @@ describe('Alarms Component Behavior', () => {
       fireEvent.click(toggleBtn);
       expect(screen.getByTestId('alarm-row-alarm_6')).toBeDefined();
       expect(screen.getByTestId('alarm-row-alarm_7')).toBeDefined();
+    });
+  });
+
+  describe('Alarm card and editor refinements (label clamp/title, textarea, repeat label, sound grid visibility, save btn)', () => {
+    it('applies line-clamp-2 and title attribute on alarm label in card, and does not render empty note', () => {
+      const alarmWithNote: AlarmItem = {
+        id: 'a1',
+        title: 'Утренняя пробежка в парке',
+        label: 'Утренняя пробежка в парке',
+        time: '07:00',
+        days: [],
+        repeat: 'once',
+        enabled: true,
+        sound: 'default',
+        note: 'Взять бутылку с водой и наушники',
+      };
+      const alarmEmptyNote: AlarmItem = {
+        id: 'a2',
+        title: 'Вечерняя растяжка',
+        label: 'Вечерняя растяжка',
+        time: '21:00',
+        days: [],
+        repeat: 'once',
+        enabled: true,
+        sound: 'default',
+        note: '   ',
+      };
+      render(<Harness initial={[alarmWithNote, alarmEmptyNote]} />);
+
+      const label1 = screen.getByTitle('Утренняя пробежка в парке');
+      expect(label1).toBeDefined();
+      expect(label1.className).toContain('line-clamp-2');
+      expect(label1.className).not.toContain('truncate');
+
+      const label2 = screen.getByTitle('Вечерняя растяжка');
+      expect(label2).toBeDefined();
+      expect(label2.className).toContain('line-clamp-2');
+
+      // Note is rendered for alarmWithNote
+      expect(screen.getByTestId('alarm-note-a1').textContent).toContain('Взять бутылку с водой и наушники');
+
+      // Empty note for alarmEmptyNote takes no space (is not rendered in DOM)
+      expect(screen.queryByTestId('alarm-note-a2')).toBeNull();
+    });
+
+    it('renders note input as a textarea with 3 rows and resize-y in AlarmEditorSheet', () => {
+      const t = I18nService.t();
+      render(
+        <AlarmEditorSheet
+          isOpen={true}
+          alarm={null}
+          onSave={vi.fn()}
+          onClose={vi.fn()}
+        />
+      );
+
+      const noteField = screen.getByLabelText(t.alarmsNote);
+      expect(noteField.tagName).toBe('TEXTAREA');
+      expect(noteField.getAttribute('rows')).toBe('3');
+      expect(noteField.className).toContain('resize-y');
+    });
+
+    it('shows Repeat/Повтор label for repeat mode select via t.alarmsNext', () => {
+      const t = I18nService.t();
+      expect(t.alarmsNext).toBe('Повтор');
+
+      render(
+        <AlarmEditorSheet
+          isOpen={true}
+          alarm={null}
+          onSave={vi.fn()}
+          onClose={vi.fn()}
+        />
+      );
+
+      const repeatSelect = screen.getByLabelText('Повтор');
+      expect(repeatSelect).toBeDefined();
+      expect(repeatSelect.tagName).toBe('SELECT');
+    });
+
+    it('toggles sound grid visibility: hidden in default mode, visible in custom mode', () => {
+      render(
+        <AlarmEditorSheet
+          isOpen={true}
+          alarm={null}
+          onSave={vi.fn()}
+          onClose={vi.fn()}
+        />
+      );
+
+      // Initially in default sound mode ("Как по умолчанию")
+      expect(screen.queryByTestId('editor-sound-profiles-grid')).toBeNull();
+
+      // Click "Свой звук"
+      fireEvent.click(screen.getByTestId('editor-sound-mode-custom'));
+      expect(screen.getByTestId('editor-sound-profiles-grid')).toBeDefined();
+
+      // Click back to "Как по умолчанию"
+      fireEvent.click(screen.getByTestId('editor-sound-mode-default'));
+      expect(screen.queryByTestId('editor-sound-profiles-grid')).toBeNull();
+    });
+
+    it('configures Save button: title Save without Plus icon on edit, title Добавить будильник with Plus icon on create', () => {
+      const existing: alarmsService.Alarm = {
+        id: 'a1',
+        label: 'Утренняя пробежка',
+        time: '07:00',
+        days: [],
+        repeat: 'once',
+        enabled: true,
+        sound: 'default',
+      };
+
+      // 1. Edit mode
+      const { unmount } = render(
+        <AlarmEditorSheet
+          isOpen={true}
+          alarm={existing}
+          onSave={vi.fn()}
+          onClose={vi.fn()}
+        />
+      );
+
+      const saveBtn = screen.getByTitle('Save');
+      expect(saveBtn).toBeDefined();
+      expect(saveBtn.querySelector('svg.lucide-plus')).toBeNull();
+
+      unmount();
+
+      // 2. Create mode
+      render(
+        <AlarmEditorSheet
+          isOpen={true}
+          alarm={null}
+          onSave={vi.fn()}
+          onClose={vi.fn()}
+        />
+      );
+
+      const createBtn = screen.getByTitle('Добавить будильник');
+      expect(createBtn).toBeDefined();
+      expect(createBtn.querySelector('svg.lucide-plus')).not.toBeNull();
     });
   });
 });

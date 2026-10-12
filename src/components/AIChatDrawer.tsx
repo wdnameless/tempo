@@ -610,6 +610,7 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({
         windowEnd: draft.windowEnd ?? null,
         enabled: true,
         sound: 'gentle',
+        note: draft.note ?? null,
       }));
 
       const created = await applyAlarms(alarmsToCreate);
@@ -1051,14 +1052,24 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({
                 <div
                   key={idx}
                   data-testid="ai-alarm-preview-row"
-                  className="pt-1.5 first:pt-0 flex items-center justify-between text-xs"
+                  className="pt-1.5 first:pt-0 text-xs"
                 >
-                  <span className="font-mono font-medium text-[var(--text)]">
-                    {formatAlarmWhen(alarm)}
-                  </span>
-                  <span className="text-[var(--text-muted)] truncate ml-3 max-w-[60%] text-right font-medium">
-                    {alarm.label}
-                  </span>
+                  <div className="flex items-center justify-between">
+                    <span className="font-mono font-medium text-[var(--text)]">
+                      {formatAlarmWhen(alarm)}
+                    </span>
+                    <span className="text-[var(--text-muted)] truncate ml-3 max-w-[60%] text-right font-medium">
+                      {alarm.label}
+                    </span>
+                  </div>
+                  {alarm.note ? (
+                    <div
+                      data-testid="ai-alarm-preview-note"
+                      className="text-[11px] text-[var(--text-muted)] mt-0.5 text-left whitespace-pre-wrap break-words"
+                    >
+                      {alarm.note}
+                    </div>
+                  ) : null}
                 </div>
               ))}
             </div>

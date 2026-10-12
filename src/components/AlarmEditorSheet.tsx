@@ -234,9 +234,10 @@ export const AlarmEditorSheet: React.FC<AlarmEditorSheetProps> = ({
 
         {/* Form */}
         <form onSubmit={handleSubmit} className="space-y-4">
+          {/* Row 1: Time + Repeat */}
           <div className="flex flex-col sm:flex-row gap-3">
             {/* Time */}
-            <Field label={t.alarmsTime} className="shrink-0 sm:w-32">
+            <Field label={t.alarmsTime} className="shrink-0 sm:w-44 min-w-[140px]">
               <input
                 type="time"
                 value={time}
@@ -247,20 +248,8 @@ export const AlarmEditorSheet: React.FC<AlarmEditorSheetProps> = ({
               />
             </Field>
 
-            {/* Label */}
-            <Field label={t.alarmsLabel} className="flex-1">
-              <input
-                type="text"
-                value={label}
-                onChange={(e) => setLabel(e.target.value)}
-                placeholder={t.alarmsLabelPlaceholder}
-                aria-label={t.alarmsLabel}
-                className="w-full bg-white/5 text-sm px-3 py-2 rounded-xl border border-white/10 focus:outline-none focus:border-white/30 focus:bg-white/10 text-white placeholder-white/30"
-              />
-            </Field>
-
             {/* Repeat Mode Select */}
-            <Field label={t.alarmsNext} className="shrink-0 sm:w-36">
+            <Field label={t.alarmsNext} className="flex-1">
               <select
                 value={repeat}
                 onChange={(e) => setRepeat(e.target.value as AlarmRepeat)}
@@ -276,6 +265,18 @@ export const AlarmEditorSheet: React.FC<AlarmEditorSheetProps> = ({
               </select>
             </Field>
           </div>
+
+          {/* Row 2: Label (Full width) */}
+          <Field label={t.alarmsLabel} className="w-full">
+            <input
+              type="text"
+              value={label}
+              onChange={(e) => setLabel(e.target.value)}
+              placeholder={t.alarmsLabelPlaceholder}
+              aria-label={t.alarmsLabel}
+              className="w-full bg-white/5 text-sm px-3 py-2 rounded-xl border border-white/10 focus:outline-none focus:border-white/30 focus:bg-white/10 text-white placeholder-white/30"
+            />
+          </Field>
 
           {/* Conditional Mode Controls */}
           {repeat === 'days' && (
@@ -411,103 +412,107 @@ export const AlarmEditorSheet: React.FC<AlarmEditorSheetProps> = ({
                 </button>
               </div>
             )}
-            {/* Built-in sound profiles */}
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2" data-testid="editor-sound-profiles-grid">
-              {profiles.map((p) => {
-                const isSelected = sound === p.id && !isCustomSound;
-                const isCurrentPlaying = isPlaying && playingSound === p.id;
-                return (
-                  <div
-                    key={p.id}
-                    className={`flex items-center justify-between px-3 py-2 rounded-xl border text-xs transition-colors cursor-pointer ${
-                      isSelected
-                        ? 'border-[var(--accent)] bg-[var(--accent)]/15 text-white font-medium'
-                        : 'border-white/10 bg-white/5 text-white/70 hover:text-white hover:border-white/20'
-                    }`}
-                    onClick={() => {
-                      setSoundMode('custom');
-                      setSound(p.id);
-                    }}
-                    data-testid={`editor-profile-${p.id}`}
-                  >
-                    <span className="truncate">{p.label}</span>
+            {soundMode === 'custom' && (
+              <>
+                {/* Built-in sound profiles */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2" data-testid="editor-sound-profiles-grid">
+                  {profiles.map((p) => {
+                    const isSelected = sound === p.id && !isCustomSound;
+                    const isCurrentPlaying = isPlaying && playingSound === p.id;
+                    return (
+                      <div
+                        key={p.id}
+                        className={`flex items-center justify-between px-3 py-2 rounded-xl border text-xs transition-colors cursor-pointer ${
+                          isSelected
+                            ? 'border-[var(--accent)] bg-[var(--accent)]/15 text-white font-medium'
+                            : 'border-white/10 bg-white/5 text-white/70 hover:text-white hover:border-white/20'
+                        }`}
+                        onClick={() => {
+                          setSoundMode('custom');
+                          setSound(p.id);
+                        }}
+                        data-testid={`editor-profile-${p.id}`}
+                      >
+                        <span className="truncate">{p.label}</span>
+                        <button
+                          type="button"
+                          aria-label={`${t.settingsAlarmPreview} ${p.label}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void handlePlayPreview(p.id, false);
+                          }}
+                          className="p-1 rounded-md hover:bg-white/15 text-[var(--accent)] shrink-0 transition-transform active:scale-95 cursor-pointer"
+                        >
+                          {isCurrentPlaying ? (
+                            <Square className="w-3 h-3 fill-current" />
+                          ) : (
+                            <Play className="w-3 h-3 fill-current" />
+                          )}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* Custom file */}
+                <div className="pt-1">
+                  {isCustomSound ? (
+                    <div className="flex items-center gap-2 p-2 rounded-xl bg-white/5 border border-white/10">
+                      <Folder className="w-4 h-4 text-[var(--accent)] shrink-0" />
+                      <div className="flex-1 min-w-0">
+                        <p className="text-xs font-medium text-white truncate" title={sound}>
+                          {customFileName}
+                        </p>
+                        <p className="text-[10px] text-white/50 truncate" title={sound}>
+                          {sound}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        aria-label={t.settingsAlarmPreviewCustom}
+                        onClick={() => void handlePlayPreview(sound, true)}
+                        className="p-1.5 rounded-lg border border-white/10 hover:bg-white/10 text-[var(--accent)] shrink-0 cursor-pointer"
+                      >
+                        {isPlaying && playingSound === sound ? (
+                          <Square className="w-3.5 h-3.5 fill-current" />
+                        ) : (
+                          <Play className="w-3.5 h-3.5 fill-current" />
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={t.settingsAlarmClearCustom}
+                        onClick={handleClearCustomFile}
+                        className="p-1.5 rounded-lg border border-white/10 hover:bg-white/10 text-white/50 hover:text-red-400 shrink-0 cursor-pointer"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ) : (
                     <button
                       type="button"
-                      aria-label={`${t.settingsAlarmPreview} ${p.label}`}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        void handlePlayPreview(p.id, false);
-                      }}
-                      className="p-1 rounded-md hover:bg-white/15 text-[var(--accent)] shrink-0 transition-transform active:scale-95 cursor-pointer"
+                      onClick={handlePickCustomFile}
+                      data-testid="editor-pick-custom-sound"
+                      className="px-3 py-1.5 rounded-xl border border-white/10 bg-white/5 text-xs font-medium text-white/70 hover:text-white hover:border-white/20 transition-colors inline-flex items-center gap-1.5 cursor-pointer"
                     >
-                      {isCurrentPlaying ? (
-                        <Square className="w-3 h-3 fill-current" />
-                      ) : (
-                        <Play className="w-3 h-3 fill-current" />
-                      )}
+                      <Folder className="w-3.5 h-3.5 text-[var(--accent)]" />
+                      <span>{t.settingsAlarmChooseFile}</span>
                     </button>
-                  </div>
-                );
-              })}
-            </div>
-
-            {/* Custom file */}
-            <div className="pt-1">
-              {isCustomSound ? (
-                <div className="flex items-center gap-2 p-2 rounded-xl bg-white/5 border border-white/10">
-                  <Folder className="w-4 h-4 text-[var(--accent)] shrink-0" />
-                  <div className="flex-1 min-w-0">
-                    <p className="text-xs font-medium text-white truncate" title={sound}>
-                      {customFileName}
-                    </p>
-                    <p className="text-[10px] text-white/50 truncate" title={sound}>
-                      {sound}
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    aria-label={t.settingsAlarmPreviewCustom}
-                    onClick={() => void handlePlayPreview(sound, true)}
-                    className="p-1.5 rounded-lg border border-white/10 hover:bg-white/10 text-[var(--accent)] shrink-0 cursor-pointer"
-                  >
-                    {isPlaying && playingSound === sound ? (
-                      <Square className="w-3.5 h-3.5 fill-current" />
-                    ) : (
-                      <Play className="w-3.5 h-3.5 fill-current" />
-                    )}
-                  </button>
-                  <button
-                    type="button"
-                    aria-label={t.settingsAlarmClearCustom}
-                    onClick={handleClearCustomFile}
-                    className="p-1.5 rounded-lg border border-white/10 hover:bg-white/10 text-white/50 hover:text-red-400 shrink-0 cursor-pointer"
-                  >
-                    <RefreshCw className="w-3.5 h-3.5" />
-                  </button>
+                  )}
                 </div>
-              ) : (
-                <button
-                  type="button"
-                  onClick={handlePickCustomFile}
-                  data-testid="editor-pick-custom-sound"
-                  className="px-3 py-1.5 rounded-xl border border-white/10 bg-white/5 text-xs font-medium text-white/70 hover:text-white hover:border-white/20 transition-colors inline-flex items-center gap-1.5 cursor-pointer"
-                >
-                  <Folder className="w-3.5 h-3.5 text-[var(--accent)]" />
-                  <span>{t.settingsAlarmChooseFile}</span>
-                </button>
-              )}
-            </div>
+              </>
+            )}
           </div>
 
           {/* Note */}
           <Field label={t.alarmsNote}>
-            <input
-              type="text"
+            <textarea
+              rows={3}
               value={note}
               onChange={(e) => setNote(e.target.value)}
               placeholder={t.alarmsNotePlaceholder}
               aria-label={t.alarmsNote}
-              className="w-full bg-white/5 text-xs px-3 py-2 rounded-xl border border-white/10 focus:outline-none focus:border-white/30 focus:bg-white/10 text-white placeholder-white/30"
+              className="w-full bg-white/5 text-xs px-3 py-2 rounded-xl border border-white/10 focus:outline-none focus:border-white/30 focus:bg-white/10 text-white placeholder-white/30 resize-y"
             />
           </Field>
 
@@ -541,14 +546,14 @@ export const AlarmEditorSheet: React.FC<AlarmEditorSheetProps> = ({
               </button>
               <button
                 type="submit"
-                title="Добавить будильник"
+                title={alarm ? 'Save' : 'Добавить будильник'}
                 className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold shadow-sm transition-transform active:scale-95 cursor-pointer bg-[var(--accent)] text-[var(--bg)]"
                 style={{
                   backgroundColor: 'var(--accent)',
                   color: 'var(--bg, #000)',
                 }}
               >
-                <Plus size={14} />
+                {!alarm && <Plus size={14} />}
                 <span>{alarm ? t.alarmsSave : t.alarmsNew}</span>
               </button>
             </div>

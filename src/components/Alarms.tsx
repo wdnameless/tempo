@@ -538,7 +538,8 @@ export const Alarms: React.FC<AlarmsProps> = ({
 
                       <div className="flex flex-col min-w-0 justify-center">
                         <span
-                          className={`text-sm sm:text-base font-semibold truncate text-white/90 ${
+                          title={alarm.label}
+                          className={`text-sm sm:text-base font-semibold line-clamp-2 break-words text-white/90 ${
                             !derived ? 'group-hover:text-white transition-colors' : ''
                           }`}
                         >
@@ -580,10 +581,10 @@ export const Alarms: React.FC<AlarmsProps> = ({
                           )}
                         </div>
                         {/* Note in full (no ellipsis truncation) */}
-                        {alarm.note && (
+                        {Boolean(alarm.note && alarm.note.trim()) && (
                           <div
                             className="mt-1 text-xs text-white/70 font-normal leading-relaxed break-words whitespace-normal"
-                            title={alarm.note}
+                            title={alarm.note || undefined}
                             data-testid={`alarm-note-${alarm.id}`}
                           >
                             {alarm.note}
