@@ -111,7 +111,7 @@ export interface BaseActionPlan {
 export type AIActionPlan =
   // Alarms & Planning
   | (BaseActionPlan & { action: 'create_alarms'; alarms?: AlarmDraft[] })
-  | (BaseActionPlan & { action: 'update_alarm'; alarmId: string; time?: string; label?: string; enabled?: boolean })
+  | (BaseActionPlan & { action: 'update_alarm'; alarmId: string; time?: string; label?: string; enabled?: boolean; note?: string })
   | (BaseActionPlan & { action: 'delete_alarms'; alarmIds: string[] })
   | (BaseActionPlan & { action: 'toggle_alarm'; alarmId: string; enabled: boolean })
   | (BaseActionPlan & { action: 'snooze_alarm'; alarmId: string; minutes?: number })
@@ -579,7 +579,7 @@ export function isRawFilesystemPath(input: string): boolean {
 const SYSTEM_PROMPT = `Ты — встроенный персональный ассистент приложения Tempo. Твоя задача: анализировать запрос пользователя и возвращать строго структурированное действие в формате JSON.
 
 Ты умеешь:
-1. Создавать будильники и расписания: действие "create_alarms". Используется ВСЕГДА, когда пользователь присылает расписание, тренировки, распорядок дня со временем, напоминания по времени или интервальные повторения.
+1. Создавать будильники и расписания: действие "create_alarms" со списком alarms: AlarmDraft[]. Схема AlarmDraft: { label: string, time: "HH:MM", repeat: "once"|"daily"|"days"|"date"|"interval", days?: number[], note?: string, intervalMinutes?: number, windowStart?: string, windowEnd?: string }. Правило: в label только короткое название (первое предложение/до 60 символов), описания упражнений — в note, не в label. Также умеешь обновлять будильники: действие "update_alarm" ({ alarmId: string, label?: string, time?: string, enabled?: boolean, note?: string }) — если просят поставить, изменить или добавить описание тренировок к будильнику, используй update_alarm с note.
 2. Управлять задачами и списками: "create_task", "update_task", "complete_task", "uncomplete_task", "delete_task", "move_task", "search_tasks", "create_list", "delete_list".
 3. Работать с заметками: "create_note", "update_note", "delete_note", "open_daily_note", "search_notes".
 4. Календарь и события: "create_event", "update_event", "delete_event", "get_calendar_status", "connect_gcal", "disconnect_gcal".
@@ -718,6 +718,54 @@ export function parseIntervalSegment(text: string): AlarmDraft | null {
     windowEnd,
   };
 }
+export function extractLabelAndNote(text: string): { label: string; note?: string } {
+  const cleaned = text
+    .replace(/^[\s,;:\-—–]+/g, '')
+    .replace(/[\s,;:\-—–]+$/g, '')
+    .trim();
+
+  if (!cleaned) {
+    return { label: '' };
+  }
+
+  // 1. Try finding delimiter within first 60 chars:
+  // Sentence ending (. ! ? followed by space/newline), colon (: followed by space/newline), or dash (— / - with spaces)
+  const delimiterMatch =
+    cleaned.match(/^([^\n\r.!?:\-—–]+(?:[.!?]+(?:\s+|\n+)|:\s+|\s+[-—–]\s+|\n+))([\s\S]+)$/) ||
+    cleaned.match(/^([^.!?\n]+[.!?])(?:\s+|\n+)([\s\S]+)$/);
+  if (delimiterMatch) {
+    const rawLabel = delimiterMatch[1]
+      .replace(/[.!?:\-—–\s]+$/g, '')
+      .replace(/^[\s,;:\-—–]+/g, '')
+      .trim();
+    const rest = delimiterMatch[2].trim();
+    if (rawLabel.length > 0 && rawLabel.length <= 60 && rest.length > 0) {
+      const label = rawLabel.charAt(0).toUpperCase() + rawLabel.slice(1);
+      return { label, note: rest };
+    }
+  }
+
+  // 2. Short text (<= 60 chars) without remaining text
+  if (cleaned.length <= 60) {
+    const rawLabel = cleaned.replace(/[.!?:\-—–\s]+$/g, '').trim();
+    const label = rawLabel ? rawLabel.charAt(0).toUpperCase() + rawLabel.slice(1) : '';
+    return { label };
+  }
+
+  // 3. Text exceeds 60 characters: cut at word boundary <= 60 chars, rest goes into note
+  let cut = cleaned.slice(0, 61).lastIndexOf(' ');
+  if (cut < 15) {
+    cut = 60;
+  }
+  const rawLabel = cleaned.slice(0, cut).replace(/[.!?:\-—–\s]+$/g, '').trim();
+  const rest = cleaned.slice(cut).replace(/^[\s,;:\-—–]+/g, '').trim();
+  const label = rawLabel ? rawLabel.charAt(0).toUpperCase() + rawLabel.slice(1) : '';
+
+  return {
+    label: label || 'Будильник',
+    note: rest || undefined,
+  };
+}
 
 export function parseLocalAlarms(prompt: string, now: Date = new Date()): AlarmDraft[] {
   void now;
@@ -728,22 +776,22 @@ export function parseLocalAlarms(prompt: string, now: Date = new Date()): AlarmD
   if (dateMatch) {
     const timeMatch = prompt.match(/\b([01]?\d|2[0-3]):[0-5]\d\b/);
     const time = timeMatch ? timeMatch[0].padStart(5, '0') : '09:00';
-    let label = prompt
+    let rawText = prompt
       .replace(dateMatch[0], '')
       .replace(/\b([01]?\d|2[0-3]):[0-5]\d\b/, '')
       .replace(/^(?:пожалуйста,?\s*)?(?:поставь|создай|добавь)?\s*(?:будильник|напоминание|alarm)?\s*(?:на|в)?\s*:?/i, '')
-      .replace(/[,\-;:]/g, ' ')
       .trim();
-    if (!label) label = 'Будильник';
-    else label = label.charAt(0).toUpperCase() + label.slice(1);
+    const { label, note } = extractLabelAndNote(rawText);
+    const effectiveLabel = label || 'Будильник';
 
     return [
       {
-        label,
+        label: effectiveLabel,
         time,
         repeat: 'date',
         date: dateMatch[1],
         days: [],
+        ...(note ? { note } : {}),
       },
     ];
   }
@@ -770,7 +818,7 @@ export function parseLocalAlarms(prompt: string, now: Date = new Date()): AlarmD
             /кажд|every|hour|час|мин/i.test(s) ||
             extractWeekdaysFromText(s).length > 0,
         ).length >= 2;
-      if (hasMultipleCues || rawSegments.length === 1) {
+      if (hasMultipleCues) {
         segments.push(...sub);
         continue;
       }
@@ -813,24 +861,21 @@ export function parseLocalAlarms(prompt: string, now: Date = new Date()): AlarmD
 
     for (const rawTime of timeMatches) {
       const time = rawTime.padStart(5, '0');
-      let label = seg
+      let text = seg
         .replace(rawTime, '')
         .replace(/(?:^|[\s,;:«"'(])(?:понедельник|пн|вторник|вт|среда|среду|ср|четверг|чт|пятница|пятницу|пт|суббота|субботу|сб|воскресенье|вс)(?=$|[\s,;:»"')])/gi, '')
-        .replace(/[,\-;:]/g, ' ')
         .trim();
-      label = label.replace(/^(?:в|на|во|at)\s+/i, '').trim();
-      label = label
+      text = text.replace(/^(?:в|на|во|at)\s+/i, '').trim();
+      text = text
         .replace(
           /^(?:пожалуйста,?\s*)?(?:поставь|создай|добавь)?\s*(?:будильник|будильники|тренировка|тренировку|тренировки|тренирова|тренирови)?\s*:?/i,
           '',
         )
         .trim();
-      label = label.replace(/^(?:в|на|во|at)\s+/i, '').trim();
+      text = text.replace(/^(?:в|на|во|at)\s+/i, '').trim();
 
-      if (!label) {
-        label = /трениров/i.test(prompt) ? 'Тренировка' : 'Будильник';
-      }
-      label = label.charAt(0).toUpperCase() + label.slice(1);
+      const { label, note } = extractLabelAndNote(text);
+      const effectiveLabel = label || (/трениров/i.test(prompt) ? 'Тренировка' : 'Будильник');
 
       let repeat: AlarmRepeat = 'once';
       if (effectiveDays.length === 7 || /каждый день|ежедневно/i.test(seg) || /каждый день|ежедневно/i.test(prompt)) {
@@ -840,10 +885,11 @@ export function parseLocalAlarms(prompt: string, now: Date = new Date()): AlarmD
       }
 
       alarms.push({
-        label,
+        label: effectiveLabel,
         time,
         repeat,
         days: effectiveDays,
+        ...(note ? { note } : {}),
       });
     }
   }
@@ -862,23 +908,23 @@ export function parseLocalAlarms(prompt: string, now: Date = new Date()): AlarmD
     const days = extractWeekdaysFromText(prompt);
     return anyTimes.map((t) => {
       const time = t.padStart(5, '0');
-      let label = prompt
+      let text = prompt
         .replace(/\b([01]?\d|2[0-3]):[0-5]\d\b/g, '')
         .replace(/(?:^|[\s,;:«"'(])(?:понедельник|пн|вторник|вт|среда|среду|ср|четверг|чт|пятница|пятницу|пт|суббота|субботу|сб|воскресенье|вс)(?=$|[\s,;:»"')])/gi, '')
-        .replace(/[,\-;:]/g, ' ')
         .trim();
-      label = label
+      text = text
         .replace(/^(?:пожалуйста,?\s*)?(?:поставь|создай|добавь)?\s*(?:будильник|напоминание|alarm)?\s*:?/i, '')
         .trim();
-      label = label.replace(/^(?:в|на|во|at)\s+/i, '').trim();
-      if (!label) label = /трениров/i.test(prompt) ? 'Тренировка' : 'Будильник';
-      else label = label.charAt(0).toUpperCase() + label.slice(1);
+      text = text.replace(/^(?:в|на|во|at)\s+/i, '').trim();
+      const { label, note } = extractLabelAndNote(text);
+      const effectiveLabel = label || (/трениров/i.test(prompt) ? 'Тренировка' : 'Будильник');
 
       return {
-        label,
+        label: effectiveLabel,
         time,
         repeat: (days.length > 0 ? 'days' : 'once') as AlarmRepeat,
         days,
+        ...(note ? { note } : {}),
       };
     });
   }
@@ -1180,7 +1226,8 @@ export class AICompilerService {
           time: typeof parsed.time === 'string' ? parsed.time : undefined,
           label: typeof parsed.label === 'string' ? parsed.label : undefined,
           enabled: typeof parsed.enabled === 'boolean' ? parsed.enabled : undefined,
-        };
+          note: typeof parsed.note === 'string' ? parsed.note : undefined,
+        } as AIActionPlan;
       case 'delete_alarms':
         return {
           ...baseFields,
@@ -1497,13 +1544,24 @@ export class AICompilerService {
       total: alarmsRaw.length,
       returned: alarmsCapped.length,
       truncated: alarmsTruncated,
-      items: alarmsCapped.map((a) => ({
-        id: a.id,
-        label: a.label,
-        time: a.time,
-        repeat: a.repeat,
-        enabled: a.enabled,
-      })),
+      items: alarmsCapped.map((a) => {
+        const rawNote = a.note ?? null;
+        const noteTruncated = typeof rawNote === 'string' && rawNote.length > 500;
+        const note = rawNote
+          ? noteTruncated
+            ? rawNote.slice(0, 500) + '\n... [TRUNCATED]'
+            : rawNote
+          : null;
+        return {
+          id: a.id,
+          label: a.label,
+          time: a.time,
+          repeat: a.repeat,
+          enabled: a.enabled,
+          note,
+          ...(noteTruncated ? { noteTruncated: true } : {}),
+        };
+      }),
     };
 
     // 2. Tasks cap: ≤500
@@ -2058,6 +2116,7 @@ export class AICompilerService {
               ...(actionPlan.time !== undefined ? { time: actionPlan.time } : {}),
               ...(actionPlan.label !== undefined ? { label: actionPlan.label } : {}),
               ...(actionPlan.enabled !== undefined ? { enabled: actionPlan.enabled } : {}),
+              ...(actionPlan.note !== undefined ? { note: actionPlan.note } : {}),
             }
           : {
               id: actionPlan.alarmId,
@@ -2067,6 +2126,7 @@ export class AICompilerService {
               enabled: actionPlan.enabled ?? true,
               days: [],
               sound: 'gentle',
+              note: actionPlan.note ?? null,
             };
         await saveAlarm(target);
         emitDataChanged('alarms', [actionPlan.alarmId]);

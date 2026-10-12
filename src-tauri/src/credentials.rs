@@ -94,6 +94,24 @@ pub fn translate_key_has(id: &str) -> bool {
     translate_key_get(id).is_some()
 }
 
+const VK_ACCOUNT: &str = "vk-user-token";
+
+/// Stores the VK user access token (VK ID OAuth), or clears it when empty.
+/// The token never leaves the device except in direct api.vk.com calls from Rust.
+pub fn vk_token_set(token: &str) -> Result<(), String> {
+    set_for(VK_ACCOUNT, token)
+}
+
+/// Reads the stored VK token. `None` when absent.
+pub fn vk_token_get() -> Option<String> {
+    get_for(VK_ACCOUNT)
+}
+
+/// True when a VK token is stored, without exposing it.
+pub fn vk_token_has() -> bool {
+    vk_token_get().is_some()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

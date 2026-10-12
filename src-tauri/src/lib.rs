@@ -13,6 +13,7 @@ mod ai;
 mod alarm_sound;
 mod credentials;
 pub mod hourglass;
+mod media;
 mod media_protocol;
 mod portable_update;
 pub mod recording;
@@ -24,6 +25,7 @@ pub mod sync;
 pub mod vault;
 pub mod setup_export;
 pub mod translate;
+pub mod screenshot;
 
 /// Whether this build keeps its data beside the executable.
 #[tauri::command]
@@ -504,31 +506,42 @@ fn open_translate_popup(
 
     Ok(())
 }
-fn open_ocr_overlay(app: &tauri::AppHandle) -> Result<(), String> {
-    const LABEL: &str = "translate-ocr";
-    if let Some(win) = app.get_webview_window(LABEL) {
+fn open_fullscreen_overlay(
+    app: &tauri::AppHandle,
+    label: &str,
+    url: &str,
+    title: &str,
+) -> Result<(), String> {
+    if let Some(win) = app.get_webview_window(label) {
         let _ = win.show();
         let _ = win.set_focus();
         return Ok(());
     }
 
-    tauri::WebviewWindowBuilder::new(
-        app,
-        LABEL,
-        tauri::WebviewUrl::App("index.html?window=translate-ocr".into()),
-    )
-    .title("Tempo — OCR")
-    .fullscreen(true)
-    .resizable(false)
-    .decorations(false)
-    .transparent(true)
-    .always_on_top(true)
-    .skip_taskbar(true)
-    .shadow(false)
-    .build()
-    .map_err(|e| format!("Failed to create OCR overlay: {e}"))?;
+    tauri::WebviewWindowBuilder::new(app, label, tauri::WebviewUrl::App(url.into()))
+        .title(title)
+        .fullscreen(true)
+        .resizable(false)
+        .decorations(false)
+        .transparent(true)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .shadow(false)
+        .build()
+        .map_err(|e| format!("Failed to create {label} overlay: {e}"))?;
 
     Ok(())
+}
+fn open_ocr_overlay(app: &tauri::AppHandle) -> Result<(), String> {
+    open_fullscreen_overlay(app, "translate-ocr", "index.html?window=translate-ocr", "Tempo — OCR")
+}
+fn open_screenshot_overlay(app: &tauri::AppHandle) -> Result<(), String> {
+    open_fullscreen_overlay(
+        app,
+        "screenshot-overlay",
+        "index.html?window=screenshot",
+        "Tempo — Screenshot",
+    )
 }
 
 fn resolve_translate_endpoint(app: &tauri::AppHandle) -> translate::Endpoint {
@@ -652,6 +665,79 @@ async fn translate_key_has(id: String) -> Result<bool, String> {
 async fn translate_key_get(id: String) -> Result<Option<String>, String> {
     credentials::validate_key_id(&id)?;
     Ok(credentials::translate_key_get(&id))
+}
+
+/// Stores the VK user token from VK ID OAuth; empty clears it.
+#[tauri::command]
+async fn vk_token_set(token: String) -> Result<(), String> {
+    credentials::vk_token_set(&token)
+}
+
+/// Whether a VK token is stored, without exposing it.
+#[tauri::command]
+async fn vk_token_has() -> Result<bool, String> {
+    Ok(credentials::vk_token_has())
+}
+
+/// Returns the stored VK token to the webview for direct api.vk.com calls.
+/// The token only ever goes to api.vk.com — never to the room server.
+#[tauri::command]
+async fn vk_token_get() -> Result<Option<String>, String> {
+    Ok(credentials::vk_token_get())
+}
+
+/// Opens the VK ID login page in an embedded window and captures the token
+/// from the blank.html redirect fragment. No localhost ports, no system
+/// browser round-trip, token never leaves the device except to api.vk.com.
+#[tauri::command]
+async fn vk_login_start(app: tauri::AppHandle, app_id: String) -> Result<(), String> {
+    const LABEL: &str = "vk-login";
+    if app_id.trim().is_empty() || !app_id.chars().all(|c| c.is_ascii_digit()) {
+        return Err("invalid VK app id".to_string());
+    }
+    if let Some(win) = app.get_webview_window(LABEL) {
+        let _ = win.show();
+        let _ = win.set_focus();
+        return Ok(());
+    }
+    let url = format!(
+        "https://oauth.vk.com/authorize?client_id={app_id}&redirect_uri=https%3A%2F%2Foauth.vk.com%2Fblank.html&scope=audio%2Coffline&response_type=token&display=page"
+    );
+    let win = tauri::WebviewWindowBuilder::new(&app, LABEL, tauri::WebviewUrl::External(url.parse().map_err(|e| format!("bad url: {e}"))?))
+        .title("VK login")
+        .inner_size(520.0, 640.0)
+        .center()
+        .resizable(true)
+        .on_navigation(move |nav_url| {
+            // VK redirects to blank.html#access_token=...&expires_in=...&user_id=...
+            if nav_url.as_str().starts_with("https://oauth.vk.com/blank.html") {
+                if let Some(frag) = nav_url.fragment() {
+                    let token = frag.split('&').find_map(|kv| {
+                        let (k, v) = kv.split_once('=')?;
+                        (k == "access_token").then_some(v.to_string())
+                    });
+                    if let Some(t) = token {
+                        let _ = credentials::vk_token_set(&t);
+                    }
+                }
+                return false; // captured — don't navigate further
+            }
+            true
+        })
+        .build()
+        .map_err(|e| format!("login window failed: {e}"))?;
+    let _ = win.show();
+    let _ = win.set_focus();
+    Ok(())
+}
+
+/// Closes the VK login window (frontend calls after vk_token_has flips true).
+#[tauri::command]
+async fn vk_login_close(app: tauri::AppHandle) -> Result<(), String> {
+    if let Some(win) = app.get_webview_window("vk-login") {
+        let _ = win.close();
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -1116,6 +1202,29 @@ async fn register_shortcuts(app: tauri::AppHandle) -> Result<(), String> {
         Ok(()) => bound += 1,
         Err(e) => eprintln!("shortcut unavailable: {e}"),
     }
+    let screenshot_hotkey: Option<String> = crate::storage::with_db(&app, |conn| {
+        crate::storage::repo::pref_get(conn, "screenshot.hotkey")
+    })
+    .ok()
+    .flatten();
+    let screenshot_shortcut = screenshot_hotkey
+        .as_deref()
+        .and_then(|s| crate::stt::shortcuts::parse_accelerator(s).ok())
+        .unwrap_or_else(|| Shortcut::new(None, Code::PrintScreen));
+
+    match app
+        .global_shortcut()
+        .on_shortcut(screenshot_shortcut, move |app, _shortcut, press| {
+            if press.state() == ShortcutState::Pressed {
+                let app = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    let _ = open_screenshot_overlay(&app);
+                });
+            }
+        }) {
+        Ok(()) => bound += 1,
+        Err(e) => eprintln!("shortcut unavailable: {e}"),
+    }
 
     if bound == 0 {
         return Err("no global shortcuts could be bound".to_string());
@@ -1369,6 +1478,8 @@ pub fn run() {
             list_alarm_sound_profiles,
             preview_alarm_sound,
             pick_alarm_sound_file,
+            media::media_pick_files,
+            media::media_delete_import,
             ai_complete,
             ai_list_models,
             set_api_key,
@@ -1484,6 +1595,11 @@ pub fn run() {
             translate_key_set,
             translate_key_has,
             translate_key_get,
+            vk_token_set,
+            vk_token_has,
+            vk_token_get,
+            vk_login_start,
+            vk_login_close,
             define_term,
             glossary_lookup,
             ocr_translate_region,
@@ -1492,13 +1608,18 @@ pub fn run() {
             translate_document,
             translate_doc_cancel,
             pick_document_file,
+            screenshot::screenshot_list_sources,
+            screenshot::screenshot_capture,
+            screenshot::screenshot_copy_png,
+            screenshot::screenshot_save_png,
         ])
         .setup(|app| {
             // Build Tray Menu
             let show_i = MenuItem::with_id(app, "show", "Показать Tempo", true, None::<&str>)?;
             let hide_i = MenuItem::with_id(app, "hide", "Скрыть в трей", true, None::<&str>)?;
+            let shot_i = MenuItem::with_id(app, "screenshot", "Снимок экрана", true, None::<&str>)?;
             let quit_i = MenuItem::with_id(app, "quit", "Выход", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&show_i, &hide_i, &quit_i])?;
+            let menu = Menu::with_items(app, &[&show_i, &hide_i, &shot_i, &quit_i])?;
 
             let default_icon = app.default_window_icon().cloned();
 
@@ -1529,6 +1650,9 @@ pub fn run() {
                         if let Some(window) = app.get_webview_window("main") {
                             let _ = window.hide();
                         }
+                    }
+                    "screenshot" => {
+                        let _ = open_screenshot_overlay(app);
                     }
                     "quit" => {
                         app.exit(0);

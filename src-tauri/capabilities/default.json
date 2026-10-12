@@ -5,7 +5,8 @@
   "windows": [
     "main",
     "ai-copilot",
-    "mini-overlay"
+    "mini-overlay",
+    "screenshot-overlay"
   ],
   "permissions": [
     "core:default",

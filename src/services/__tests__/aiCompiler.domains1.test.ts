@@ -60,6 +60,44 @@ describe('AICompilerService Domain Tools Wave 1', () => {
       expect(appEvents.emitDataChanged).toHaveBeenCalledWith('alarms', ['alarm-1']);
     });
 
+    it('update_alarm: parses note and updates alarm note via saveAlarm', async () => {
+      const modelJson = JSON.stringify({
+        action: 'update_alarm',
+        alarmId: 'alarm-workout',
+        note: 'Разминка 10 мин, 3 подхода по 15 отжиманий',
+      });
+
+      const plan = AICompilerService.parseActionJson(modelJson);
+      expect(plan.action).toBe('update_alarm');
+      if (plan.action === 'update_alarm') {
+        expect(plan.note).toBe('Разминка 10 мин, 3 подхода по 15 отжиманий');
+      }
+
+      const mockAlarm: Alarm = {
+        id: 'alarm-workout',
+        label: 'Тренировка',
+        time: '08:00',
+        repeat: 'daily',
+        enabled: true,
+        days: [],
+        sound: 'gentle',
+        note: null,
+      };
+      vi.spyOn(alarmsService, 'listAlarms').mockResolvedValue([mockAlarm]);
+      const saveSpy = vi.spyOn(alarmsService, 'saveAlarm').mockResolvedValue();
+
+      const outcome = await AICompilerService.executeAction(plan);
+      expect(outcome.action).toBe('update_alarm');
+      expect(saveSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: 'alarm-workout',
+          label: 'Тренировка',
+          note: 'Разминка 10 мин, 3 подхода по 15 отжиманий',
+        }),
+      );
+      expect(appEvents.emitDataChanged).toHaveBeenCalledWith('alarms', ['alarm-workout']);
+    });
+
     it('snooze_alarm: parses safe action and records snoozed event', async () => {
       const modelJson = JSON.stringify({
         action: 'snooze_alarm',

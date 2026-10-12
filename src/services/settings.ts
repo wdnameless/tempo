@@ -284,3 +284,24 @@ export async function setSetting(
   await setPref(guard.key, value);
   return { success: true, key, value };
 }
+
+export const PREF_SCREENSHOT_HOTKEY = 'screenshot.hotkey';
+export const PREF_SCREENSHOTS_DIR = 'screenshots.dir';
+export const DEFAULT_SCREENSHOT_HOTKEY = 'PrintScreen';
+export const DEFAULT_SCREENSHOTS_DIR = '';
+
+export function getScreenshotHotkeyPref(): string {
+  return getPref<string>(PREF_SCREENSHOT_HOTKEY, DEFAULT_SCREENSHOT_HOTKEY);
+}
+
+export async function setScreenshotHotkeyPref(hotkey: string): Promise<void> {
+  await setPref(PREF_SCREENSHOT_HOTKEY, hotkey);
+}
+
+export function getScreenshotsDirPref(): string {
+  return getPref<string>(PREF_SCREENSHOTS_DIR, DEFAULT_SCREENSHOTS_DIR);
+}
+
+export async function setScreenshotsDirPref(dir: string): Promise<void> {
+  await setPref(PREF_SCREENSHOTS_DIR, dir);
+}

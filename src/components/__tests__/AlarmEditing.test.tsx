@@ -152,7 +152,7 @@ describe('editing an existing alarm', () => {
     fireEvent.change(field, { target: { value: '06:30' } });
 
     act(() => {
-      screen.getByTitle('Добавить будильник').click();
+      screen.getByTitle('Save').click();
     });
 
     expect(latest[0].time).toBe('06:30');
@@ -184,7 +184,7 @@ describe('editing an existing alarm', () => {
     fireEvent.change(field, { target: { value: '07:00' } });
 
     act(() => {
-      screen.getByTitle('Добавить будильник').click();
+      screen.getByTitle('Save').click();
     });
 
     expect(latest[0].time).toBe('07:00');
@@ -216,7 +216,7 @@ describe('editing an existing alarm', () => {
     });
 
     act(() => {
-      screen.getByTitle('Добавить будильник').click();
+      screen.getByTitle('Save').click();
     });
 
     expect(latest[0].days).toContain(6);
@@ -245,11 +245,11 @@ describe('editing an existing alarm', () => {
     fireEvent.click(screen.getByLabelText('Редактировать Разминка'));
 
     const t = I18nService.t();
-    const field = screen.getByLabelText(t.alarmsNote) as HTMLInputElement;
+    const field = screen.getByLabelText(t.alarmsNote) as HTMLTextAreaElement;
     fireEvent.change(field, { target: { value: 'Выпить воду' } });
 
     act(() => {
-      screen.getByTitle('Добавить будильник').click();
+      screen.getByTitle('Save').click();
     });
 
     expect(latest[0].note).toBe('Выпить воду');
@@ -310,7 +310,7 @@ describe('an alarm that could never ring', () => {
     expect(screen.getByTitle('Звонить в Пн').getAttribute('aria-pressed')).toBe('true');
 
     act(() => {
-      screen.getByTitle('Добавить будильник').click();
+      screen.getByTitle('Save').click();
     });
 
     expect(latest[0].days).toEqual([1]);
@@ -344,7 +344,7 @@ describe('an alarm that could never ring', () => {
     expect(screen.getByTitle('Звонить в Пт').getAttribute('aria-pressed')).toBe('false');
 
     act(() => {
-      screen.getByTitle('Добавить будильник').click();
+      screen.getByTitle('Save').click();
     });
 
     expect(latest[0].days).toEqual([1, 2, 3, 4]);
@@ -372,7 +372,7 @@ describe('an alarm that could never ring', () => {
     fireEvent.click(screen.getByLabelText('Редактировать Разминка'));
 
     const t = I18nService.t();
-    const field = screen.getByLabelText(t.alarmsNote) as HTMLInputElement;
+    const field = screen.getByLabelText(t.alarmsNote) as HTMLTextAreaElement;
     fireEvent.change(field, { target: { value: 'Случайно набрано' } });
 
     fireEvent.keyDown(window, { key: 'Escape' });

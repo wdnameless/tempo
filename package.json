@@ -1,7 +1,7 @@
 {
   "name": "alarmer",
   "private": true,
-  "version": "0.24.0",
+  "version": "0.25.0",
   "description": "Alarmer — offline-first time management: schedules, interval blocks, alarms and focus statistics.",
   "type": "module",
   "scripts": {
@@ -45,7 +45,8 @@
     "lucide-react": "^1.45.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
-    "tailwind-merge": "^3.7.0"
+    "tailwind-merge": "^3.7.0",
+    "video.js": "^8.24.1"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

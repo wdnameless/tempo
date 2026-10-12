@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { AICompilerService } from '../aiCompiler';
+import { AICompilerService, parseLocalAlarms } from '../aiCompiler';
+import * as alarmsService from '../alarms';
 import { AIGateway } from '../aiGateway';
 import * as tasksService from '../tasks';
 import * as notesService from '../notes';
@@ -321,6 +322,58 @@ describe('AICompilerService (R36)', () => {
     expect(plan.action).toBe('create_alarms');
     expect(plan.alarms?.[0].label).toBe('Разминка');
     expect(plan.alarms?.[1].label).toBe('Кардио');
+  });
+
+  it('parseLocalAlarms: places long workout description after time into note and short title in label', () => {
+    const prompt = 'поставь будильник на 07:00 Утренняя зарядка. Разминка шеи 10 раз, приседания 20 раз, планка 60 секунд.';
+    const alarms = parseLocalAlarms(prompt);
+    expect(alarms).toHaveLength(1);
+    expect(alarms[0].time).toBe('07:00');
+    expect(alarms[0].label).toBe('Утренняя зарядка');
+    expect(alarms[0].note).toBe('Разминка шеи 10 раз, приседания 20 раз, планка 60 секунд.');
+
+    // Long text > 60 chars without sentence delimiter
+    const longPrompt = '08:00 Разминка спины и плеч затем растяжка ног и глубокие приседания с выпрыгиванием и задержкой дыхания';
+    const longAlarms = parseLocalAlarms(longPrompt);
+    expect(longAlarms).toHaveLength(1);
+    expect(longAlarms[0].label.length).toBeLessThanOrEqual(60);
+    expect(longAlarms[0].note).toBeDefined();
+  });
+
+  it('buildDomainContext: includes alarm notes and truncates notes longer than 500 characters with marker', async () => {
+    const longNote = 'A'.repeat(600);
+    vi.spyOn(alarmsService, 'listAlarms').mockResolvedValue([
+      {
+        id: 'alarm-short',
+        label: 'Зарядка',
+        time: '07:00',
+        repeat: 'daily',
+        enabled: true,
+        days: [],
+        sound: 'gentle',
+        note: 'Короткая заметка',
+      },
+      {
+        id: 'alarm-long',
+        label: 'Интенсив',
+        time: '19:00',
+        repeat: 'once',
+        enabled: true,
+        days: [],
+        sound: 'gentle',
+        note: longNote,
+      },
+    ]);
+
+    const ctx = await AICompilerService.buildDomainContext();
+    const alarms = ctx.alarms as { items: Array<{ id: string; label: string; note: string | null; noteTruncated?: boolean }> };
+    expect(alarms.items).toHaveLength(2);
+    expect(alarms.items[0].note).toBe('Короткая заметка');
+    expect(alarms.items[0].noteTruncated).toBeUndefined();
+
+    expect(alarms.items[1].note).toContain('\n... [TRUNCATED]');
+    expect(alarms.items[1].note?.startsWith('A'.repeat(500))).toBe(true);
+    expect(alarms.items[1].noteTruncated).toBe(true);
   });
 
   it('reports empty create_alarms proposal honestly rather than Готово', async () => {

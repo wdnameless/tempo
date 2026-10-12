@@ -371,7 +371,7 @@ describe('SettingsView Component', () => {
     const integrationsTab = screen.getByRole('tab', { name: t.settingsIntegrationsTab });
     fireEvent.click(integrationsTab);
     await waitFor(() => {
-      expect(screen.getByText(t.settingsNotConnected)).toBeDefined();
+      expect(screen.getAllByText(t.settingsNotConnected).length).toBeGreaterThanOrEqual(1);
       expect(screen.getByText(t.settingsGoogleMissing)).toBeDefined();
     });
     // MUST NOT render a Connect button that cannot connect
