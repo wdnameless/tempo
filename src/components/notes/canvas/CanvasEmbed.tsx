@@ -102,7 +102,7 @@ export function CanvasEmbed({
     if (typeof window !== 'undefined') {
       window.dispatchEvent(
         new CustomEvent('tempo:open-canvas', {
-          detail: canvasId,
+          detail: { canvasId },
         })
       );
     }

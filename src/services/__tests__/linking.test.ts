@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { parseLinks, upsertLinks, backlinksOf, linksOf, type LinkRef } from '../linking';
+import { parseLinks, upsertLinks, backlinksOf, linksOf, replaceWikiLink, type LinkRef } from '../linking';
 
 const mockInvoke = vi.fn();
 vi.mock('@tauri-apps/api/core', () => ({
@@ -99,6 +99,20 @@ describe('Linking domain service (linking.ts)', () => {
         { kind: 'note', id: 'n2' },
         { kind: 'task', id: 't1' },
       ]);
+    });
+  });
+
+  describe('replaceWikiLink', () => {
+    it('replaces [[oldTitle]] with [[newTitle]] ignoring internal whitespace', () => {
+      const md = 'See [[Old Note]] and [[  Old Note  ]] for details.';
+      const updated = replaceWikiLink(md, 'Old Note', 'New Note');
+      expect(updated).toBe('See [[New Note]] and [[New Note]] for details.');
+    });
+
+    it('safely handles special regex characters in title', () => {
+      const md = 'Check [[C++ (v2)]] now.';
+      const updated = replaceWikiLink(md, 'C++ (v2)', 'Rust (v1)');
+      expect(updated).toBe('Check [[Rust (v1)]] now.');
     });
   });
 });

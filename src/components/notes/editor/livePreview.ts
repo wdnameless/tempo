@@ -71,6 +71,84 @@ export class CheckboxWidget extends WidgetType {
   }
 }
 
+export class CanvasEmbedWidget extends WidgetType {
+  readonly canvasId: string;
+  readonly relpath: string;
+
+  constructor(canvasId: string, relpath: string) {
+    super();
+    this.canvasId = canvasId;
+    this.relpath = relpath;
+  }
+
+  eq(other: CanvasEmbedWidget): boolean {
+    return this.canvasId === other.canvasId && this.relpath === other.relpath;
+  }
+
+  toDOM(): HTMLElement {
+    const container = document.createElement('div');
+    container.className =
+      'cm-canvas-embed my-3 group block rounded-xl border border-white/10 hover:border-white/25 bg-[#121214] hover:bg-[#161619] transition-all cursor-pointer overflow-hidden select-none';
+    container.setAttribute('role', 'button');
+    container.setAttribute('tabindex', '0');
+    container.setAttribute('data-testid', 'canvas-embed');
+    container.setAttribute('data-canvas-id', this.canvasId);
+    container.setAttribute('title', 'Click to open canvas');
+
+    const header = document.createElement('div');
+    header.className =
+      'flex items-center justify-between px-3 py-2 border-b border-white/5 bg-white/[0.02]';
+    header.innerHTML = `
+      <div class="flex items-center gap-2 text-xs text-white/80 font-medium">
+        <svg class="w-3.5 h-3.5 text-indigo-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 19 7-7 3 3-7 7-3-3z"/><path d="m18 13-1.5-7.5L2 2l3.5 14.5L13 18l5-5z"/><path d="m2 2 7.586 7.586"/><circle cx="11" cy="11" r="2"/></svg>
+        <span>Canvas</span>
+        <span class="text-[10px] text-white/40 font-mono">(${this.canvasId.slice(0, 8)})</span>
+      </div>
+      <span class="text-[10px] text-white/40 group-hover:text-white/70 transition-colors flex items-center gap-1">
+        Click to open
+        <svg class="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>
+      </span>
+    `;
+
+    const body = document.createElement('div');
+    body.className =
+      'h-28 flex items-center justify-center bg-black/40 relative group-hover:bg-black/30 transition-colors';
+    body.innerHTML = `
+      <div class="absolute inset-0 opacity-10 bg-[radial-gradient(#ffffff_1px,transparent_1px)] [background-size:16px_16px]"></div>
+      <div class="flex flex-col items-center gap-1.5 text-white/40 group-hover:text-white/60 transition-colors z-10">
+        <svg class="w-6 h-6 stroke-[1.5]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="13.5" cy="6.5" r=".5" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".5" fill="currentColor"/><circle cx="8.5" cy="7.5" r=".5" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".5" fill="currentColor"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.563-2.512 5.563-5.563C22 6.5 17.5 2 12 2z"/></svg>
+        <span class="text-[11px] font-mono">${this.relpath}</span>
+      </div>
+    `;
+
+    container.appendChild(header);
+    container.appendChild(body);
+
+    const openHandler = (e: Event) => {
+      e.stopPropagation();
+      window.dispatchEvent(
+        new CustomEvent('tempo:open-canvas', {
+          detail: { canvasId: this.canvasId },
+        })
+      );
+    };
+
+    container.addEventListener('click', openHandler);
+    container.addEventListener('keydown', (e: KeyboardEvent) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        openHandler(e);
+      }
+    });
+
+    return container;
+  }
+
+  ignoreEvent(): boolean {
+    return true;
+  }
+}
+
 export function buildLivePreview(view: EditorView): DecorationSet {
   const { state } = view;
   const labels = state.facet(taskCheckboxLabelsFacet);
@@ -102,6 +180,22 @@ export function buildLivePreview(view: EditorView): DecorationSet {
       const line = state.doc.line(lineNum);
       const lineText = line.text;
       const isActive = activeLines.has(lineNum);
+
+      // Canvas embed on this line: ![canvas:<id>](<relpath>)
+      const canvasMatch = lineText.match(/!\[canvas:([a-z0-9-]{8,32})\]\(([^)]+)\)/);
+      if (canvasMatch && canvasMatch.index !== undefined) {
+        const canvasId = canvasMatch[1];
+        const relpath = canvasMatch[2];
+        const isStandalone = lineText.trim() === canvasMatch[0];
+        const rFrom = isStandalone ? line.from : line.from + canvasMatch.index;
+        const rTo = isStandalone ? line.to : rFrom + canvasMatch[0].length;
+        items.push(
+          Decoration.replace({
+            widget: new CanvasEmbedWidget(canvasId, relpath),
+          }).range(rFrom, rTo)
+        );
+        if (isStandalone) continue;
+      }
 
       // Headings (# through ######)
       const headingMatch = lineText.match(/^(#{1,6})\s+/);

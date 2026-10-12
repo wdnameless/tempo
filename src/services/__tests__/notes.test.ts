@@ -574,5 +574,75 @@ describe('Notes domain service (notes.ts)', () => {
         }),
       });
     });
+
+    it('rename note with embeds moves files + rewrites relpaths', async () => {
+      const canvasId = 'canvas-abc-123';
+      const oldPath = 'FolderA/Note.md';
+      const newPath = 'FolderB/Note.md';
+      const oldContent = `# Note\n![canvas:${canvasId}](./assets/${canvasId}.excalidraw.json)\nSome text`;
+
+      let diskContent = oldContent;
+      mockInvoke.mockImplementation(async (cmd: string, args: Record<string, unknown>) => {
+        if (cmd === 'vault_read') {
+          return diskContent;
+        }
+        if (cmd === 'vault_rename') {
+          return null;
+        }
+        if (cmd === 'vault_write') {
+          diskContent = args.content as string;
+          return null;
+        }
+        if (cmd === 'db_get') {
+          if (args.id === `file:${oldPath}`) {
+            return {
+              id: `file:${oldPath}`,
+              title: 'Note',
+              body_md: oldContent,
+              pinned: 0,
+              path: oldPath,
+              deleted_at: null,
+            };
+          }
+          return null;
+        }
+        if (cmd === 'links_backlinks') return [];
+        if (cmd === 'db_insert') {
+          return {
+            ...(args.row as Record<string, unknown>),
+            created_at: '2026-09-20T11:00:00.000Z',
+            updated_at: '2026-09-20T11:00:00.000Z',
+            deleted_at: null,
+          };
+        }
+        if (cmd === 'db_delete') return null;
+        if (cmd === 'db_list') return [];
+        if (cmd === 'links_set' || cmd === 'db_reindex') return 1;
+        return null;
+      });
+
+      await renameNotePath(oldPath, newPath);
+
+      // Note file was read at new path before moving canvas assets
+      expect(mockInvoke).toHaveBeenCalledWith('vault_read', {
+        path: newPath,
+      });
+
+      // Canvas asset file was moved via vault_rename
+      expect(mockInvoke).toHaveBeenCalledWith('vault_rename', {
+        from: `FolderA/assets/${canvasId}.excalidraw.json`,
+        to: `FolderB/assets/${canvasId}.excalidraw.json`,
+      });
+
+      // Database row inserted with new path and updated content
+      expect(mockInvoke).toHaveBeenCalledWith('db_insert', {
+        table: 'notes',
+        row: expect.objectContaining({
+          id: `file:${newPath}`,
+          path: newPath,
+          body_md: expect.stringContaining(`![canvas:${canvasId}](./assets/${canvasId}.excalidraw.json)`),
+        }),
+      });
+    });
   });
 });

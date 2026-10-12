@@ -92,9 +92,3 @@ export function replaceWikiLink(markdown: string, oldTitle: string, newTitle: st
   return markdown.replace(regex, `[[${newTitle.trim()}]]`);
 }
 
-/**
- * Returns true if the string is formatted as [[title]].
- */
-export function isWikiLink(text: string): boolean {
-  return /^\[\[[^\][\n\r]+\]\]$/.test(text.trim());
-}

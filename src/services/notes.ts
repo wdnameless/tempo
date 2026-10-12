@@ -2,7 +2,8 @@ import { invoke } from '@tauri-apps/api/core';
 import { repo } from './db';
 import { noteFromRow, type NoteRow } from './store';
 import { reindex } from './search';
-import { parseLinks, upsertLinks, backlinksOf } from './linking';
+import { parseLinks, upsertLinks, backlinksOf, replaceWikiLink } from './linking';
+import { moveCanvasesWithNote } from './canvasEmbed';
 import {
   listVault,
   readNoteFile,
@@ -44,13 +45,6 @@ function getNoteFilePath(row: NoteRow): string | null {
   if (row.path) return row.path;
   if (row.id && row.id.startsWith('file:')) return row.id.slice(5);
   return null;
-}
-
-/**
- * Escapes regex special characters in a string.
- */
-function escapeRegExp(str: string): string {
-  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 /**
@@ -306,14 +300,11 @@ export async function updateNote(
   // If title changed and had a non-empty old title, rewrite references in referring notes
   if (titleChanged && oldTitle.trim().length > 0) {
     const backlinks = await backlinksOf('note', id);
-    const escapedOld = escapeRegExp(oldTitle);
-    const linkRegex = new RegExp(`\\[\\[${escapedOld}\\]\\]`, 'g');
-
     for (const bl of backlinks) {
       if (bl.kind === 'note') {
         const sourceRow = await noteRepo.byId(bl.id);
         if (sourceRow && sourceRow.body_md) {
-          const updatedBody = sourceRow.body_md.replace(linkRegex, `[[${newTitle}]]`);
+          const updatedBody = replaceWikiLink(sourceRow.body_md, oldTitle, newTitle);
           if (updatedBody !== sourceRow.body_md) {
             await updateNoteBodyAndFile(sourceRow, updatedBody);
           }
@@ -414,6 +405,12 @@ export async function renameNotePath(oldPath: string, newPath: string): Promise<
   const oldId = `file:${normOld}`;
   const newId = `file:${normNew}`;
 
+  try {
+    await moveCanvasesWithNote(normOld, normNew);
+  } catch {
+    // ignore canvas move failures
+  }
+
   const current = (await noteRepo.byId(oldId)) || (await noteRepo.all()).find((r) => r.path === normOld);
   let content = current?.body_md ?? '';
   try {
@@ -464,8 +461,7 @@ export async function renameNotePath(oldPath: string, newPath: string): Promise<
       if (sourceRow && sourceRow.body_md) {
         let updatedBody = sourceRow.body_md;
         for (const t of titlesToRewrite) {
-          const re = new RegExp(`\\[\\[${escapeRegExp(t)}\\]\\]`, 'g');
-          updatedBody = updatedBody.replace(re, `[[${newTitle}]]`);
+          updatedBody = replaceWikiLink(updatedBody, t, newTitle);
         }
         if (updatedBody !== sourceRow.body_md) {
           await updateNoteBodyAndFile(sourceRow, updatedBody);

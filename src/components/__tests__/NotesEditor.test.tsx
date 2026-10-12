@@ -164,4 +164,27 @@ Normal text`}
     rerender(<NotesEditor value="second text" onChange={onChange} />);
     expect(content?.textContent).toContain('second text');
   });
+
+  it('renders canvas embed widget in live editor and clicking dispatches tempo:open-canvas', () => {
+    const dispatchSpy = vi.fn();
+    window.addEventListener('tempo:open-canvas', dispatchSpy);
+
+    render(
+      <NotesEditor
+        value={`# Note with canvas\n![canvas:canvas-xyz123](./assets/canvas-xyz123.excalidraw.json)\nSome text`}
+        onChange={vi.fn()}
+      />
+    );
+
+    const embed = screen.getByTestId('canvas-embed');
+    expect(embed).toBeDefined();
+    expect(embed.getAttribute('data-canvas-id')).toBe('canvas-xyz123');
+
+    fireEvent.click(embed);
+    expect(dispatchSpy).toHaveBeenCalled();
+    const event = dispatchSpy.mock.calls[0][0] as CustomEvent;
+    expect(event.detail).toEqual({ canvasId: 'canvas-xyz123' });
+
+    window.removeEventListener('tempo:open-canvas', dispatchSpy);
+  });
 });

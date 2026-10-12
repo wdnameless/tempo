@@ -29,7 +29,6 @@ import { getSlashMenuItems, filterSlashItems } from './notes/slash/slashItems';
 import { SlashMenu } from './notes/slash/SlashMenu';
 import type { SlashMenuItem, SlashMenuState } from './notes/slash/types';
 import { BlockHandle } from './notes/blocks/BlockHandle';
-import { createCanvasForNote } from '../services/canvasEmbed';
 
 export type {
   NotesEditorHandle,
@@ -205,81 +204,14 @@ export function NotesEditor({
 
       closeSlashMenu();
 
-      if (item.kind === 'canvas') {
-        const currentPath = notePathRef.current;
-        if (!currentPath) return;
-
-        // Erase the /query command first
+      if (item.disabled) return;
+      if (cursorPos > slashPos) {
         view.dispatch({
           changes: { from: slashPos, to: cursorPos, insert: '' },
         });
-
-        void createCanvasForNote(currentPath).then((canvasId) => {
-          editorHandle.insertCanvasEmbed(canvasId, slashPos);
-        });
-        return;
       }
 
-      if (item.kind === 'table3x3') {
-        const tableText =
-          '| Header 1 | Header 2 | Header 3 |\n| --- | --- | --- |\n| Cell 1 | Cell 2 | Cell 3 |\n| Cell 4 | Cell 5 | Cell 6 |\n';
-        const doc = view.state.doc;
-        const line = doc.lineAt(slashPos);
-        const isStartOfLine = slashPos === line.from;
-        const text = isStartOfLine ? tableText : `\n${tableText}`;
-        const cursorTarget = slashPos + (isStartOfLine ? 2 : 3);
-
-        view.dispatch({
-          changes: { from: slashPos, to: cursorPos, insert: text },
-          selection: { anchor: cursorTarget },
-        });
-        return;
-      }
-
-      if (item.kind === 'code') {
-        const codeText = '```\n\n```\n';
-        const doc = view.state.doc;
-        const line = doc.lineAt(slashPos);
-        const isStartOfLine = slashPos === line.from;
-        const text = isStartOfLine ? codeText : `\n${codeText}`;
-        const cursorTarget = slashPos + (isStartOfLine ? 4 : 5);
-
-        view.dispatch({
-          changes: { from: slashPos, to: cursorPos, insert: text },
-          selection: { anchor: cursorTarget },
-        });
-        return;
-      }
-
-      if (item.kind === 'hr') {
-        const hrText = '---\n';
-        const doc = view.state.doc;
-        const line = doc.lineAt(slashPos);
-        const isStartOfLine = slashPos === line.from;
-        const text = isStartOfLine ? hrText : `\n${hrText}`;
-
-        view.dispatch({
-          changes: { from: slashPos, to: cursorPos, insert: text },
-          selection: { anchor: slashPos + text.length },
-        });
-        return;
-      }
-
-      const prefixMap: Record<string, string> = {
-        h1: '# ',
-        h2: '## ',
-        h3: '### ',
-        bullet: '- ',
-        ordered: '1. ',
-        task: '- [ ] ',
-        quote: '> ',
-      };
-
-      const prefix = prefixMap[item.kind] ?? '';
-      view.dispatch({
-        changes: { from: slashPos, to: cursorPos, insert: prefix },
-        selection: { anchor: slashPos + prefix.length },
-      });
+      editorHandle.insertBlock(item.kind, slashPos);
     },
     [closeSlashMenu, editorHandle]
   );
