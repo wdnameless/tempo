@@ -728,7 +728,7 @@ impl DictationDriver for TempoDictationDriver {
         let engine = Arc::clone(&self.engine);
         let models = Arc::clone(&self.models);
 
-        tokio::spawn(async move {
+        tauri::async_runtime::spawn(async move {
             let text_res = if cfg.engine == "cloud" {
                 // Cloud transcription fallback
                 Err("cloud_refused: Cloud transcription not configured".to_string())
