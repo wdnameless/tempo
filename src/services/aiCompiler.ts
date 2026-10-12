@@ -7,7 +7,7 @@ import { buildDay, dayKey } from './day';
 import { listRecordings, saveRecording, deleteRecording } from './recordings';
 import { emitDataChanged } from './appEvents';
 import { I18nService } from './i18n';
-import { listAlarms, saveAlarm, deleteAlarm, toggleAlarm, applyAlarms, toAlarm, type Alarm, type AlarmRepeat } from './alarms';
+import { listAlarms, saveAlarm, deleteAlarm, toggleAlarm, type Alarm, type AlarmRepeat } from './alarms';
 import { listEvents, createLocalEvent, updateLocalEvent, deleteEvent } from './events';
 import { googleCalendarStatus, disconnectGoogleCalendar } from './integrations';
 import { ensureDailyNote } from './vault';
@@ -27,7 +27,7 @@ import {
   deleteTimeEntry,
   markInvoiced,
   invoiceFromWeek,
-  type TimeEntryRow,
+
 } from './billing';
 import { getSetting, setSetting, SETTINGS_ALLOW_LIST, getPref, setPref } from './settings';
 import { TimerService } from './timer';
@@ -40,7 +40,7 @@ import { createPreset, deletePreset } from './translatePresets';
 import { addTranslateRule } from './translateRules';
 import { exportSetupToFile } from './setupExport';
 import { StoreService } from './store';
-import { repo } from './db';
+
 
 const kbDocsRaw = import.meta.glob<string>(
   '../../docs/assistant/{ru,en}/*.md',
@@ -87,111 +87,111 @@ export interface AlarmDraft {
   note?: string;
 }
 
-export interface AlarmPlanItem {
-  time: string;
-  label: string;
-  days?: number[];
-  repeat?: AlarmRepeat;
-  date?: string | null;
-  intervalMinutes?: number | null;
-  windowStart?: string | null;
-  windowEnd?: string | null;
-}
+export type AlarmPlanItem = AlarmDraft;
 
 // Interfaces.md §1: Action confirmation classes
 export type ActionConfirmClass = 'safe' | 'danger';
 
 export interface BaseActionPlan {
   thought?: string;
-  confirmClass: ActionConfirmClass;
+  confirmClass?: ActionConfirmClass;
   explanation: string;
   reply?: string;
+  task?: TaskDraft;
+  list?: ListDraft;
+  note?: NoteDraft;
+  plan?: DayPlanDraft;
+  alarms?: AlarmDraft[];
+  answer?: string;
+  key?: string;
+  value?: unknown;
 }
 
 // Discriminated union of ALL actions matching interfaces.md §1
 export type AIActionPlan =
   // Alarms & Planning
-  | (BaseActionPlan & { action: 'create_alarms'; confirmClass: 'safe'; alarms?: Array<AlarmPlanItem | AlarmDraft> })
-  | (BaseActionPlan & { action: 'update_alarm'; confirmClass: 'safe'; alarmId: string; time?: string; label?: string; enabled?: boolean })
-  | (BaseActionPlan & { action: 'delete_alarms'; confirmClass: 'danger'; alarmIds: string[] })
-  | (BaseActionPlan & { action: 'toggle_alarm'; confirmClass: 'safe'; alarmId: string; enabled: boolean })
-  | (BaseActionPlan & { action: 'snooze_alarm'; confirmClass: 'safe'; alarmId: string; minutes?: number })
-  | (BaseActionPlan & { action: 'build_plan'; confirmClass: 'safe'; plan?: DayPlanDraft })
+  | (BaseActionPlan & { action: 'create_alarms'; alarms?: AlarmDraft[] })
+  | (BaseActionPlan & { action: 'update_alarm'; alarmId: string; time?: string; label?: string; enabled?: boolean })
+  | (BaseActionPlan & { action: 'delete_alarms'; alarmIds: string[] })
+  | (BaseActionPlan & { action: 'toggle_alarm'; alarmId: string; enabled: boolean })
+  | (BaseActionPlan & { action: 'snooze_alarm'; alarmId: string; minutes?: number })
+  | (BaseActionPlan & { action: 'build_plan'; plan?: DayPlanDraft })
 
   // Tasks & Lists
-  | (BaseActionPlan & { action: 'create_task'; confirmClass: 'safe'; title: string; listId?: string; dueDate?: string; priority?: number; task?: TaskDraft })
-  | (BaseActionPlan & { action: 'update_task'; confirmClass: 'safe'; taskId: string; title?: string; dueDate?: string; priority?: number })
-  | (BaseActionPlan & { action: 'complete_task'; confirmClass: 'safe'; taskId: string })
-  | (BaseActionPlan & { action: 'uncomplete_task'; confirmClass: 'safe'; taskId: string })
-  | (BaseActionPlan & { action: 'delete_task'; confirmClass: 'danger'; taskId: string })
-  | (BaseActionPlan & { action: 'move_task'; confirmClass: 'safe'; taskId: string; targetListId: string })
-  | (BaseActionPlan & { action: 'search_tasks'; confirmClass: 'safe'; query: string; listId?: string; done?: boolean })
-  | (BaseActionPlan & { action: 'create_list'; confirmClass: 'safe'; name: string; color?: string; list?: ListDraft })
-  | (BaseActionPlan & { action: 'delete_list'; confirmClass: 'danger'; listId: string })
+  | (BaseActionPlan & { action: 'create_task'; title?: string; listId?: string; dueDate?: string; priority?: number; task?: TaskDraft })
+  | (BaseActionPlan & { action: 'update_task'; taskId: string; title?: string; dueDate?: string; priority?: number })
+  | (BaseActionPlan & { action: 'complete_task'; taskId: string })
+  | (BaseActionPlan & { action: 'uncomplete_task'; taskId: string })
+  | (BaseActionPlan & { action: 'delete_task'; taskId: string })
+  | (BaseActionPlan & { action: 'move_task'; taskId: string; targetListId: string })
+  | (BaseActionPlan & { action: 'search_tasks'; query: string; listId?: string; done?: boolean })
+  | (BaseActionPlan & { action: 'create_list'; name: string; color?: string; list?: ListDraft })
+  | (BaseActionPlan & { action: 'delete_list'; listId: string })
 
   // Notes & Vault
-  | (BaseActionPlan & { action: 'create_note'; confirmClass: 'safe'; title: string; content?: string; body?: string; tags?: string[]; note?: NoteDraft })
-  | (BaseActionPlan & { action: 'update_note'; confirmClass: 'safe'; noteId: string; title?: string; content?: string; body?: string })
-  | (BaseActionPlan & { action: 'delete_note'; confirmClass: 'danger'; noteId: string })
-  | (BaseActionPlan & { action: 'open_daily_note'; confirmClass: 'safe'; date?: string })
-  | (BaseActionPlan & { action: 'search_notes'; confirmClass: 'safe'; query: string })
+  | (BaseActionPlan & { action: 'create_note'; title: string; content?: string; body?: string; tags?: string[]; note?: NoteDraft })
+  | (BaseActionPlan & { action: 'update_note'; noteId: string; title?: string; content?: string; body?: string })
+  | (BaseActionPlan & { action: 'delete_note'; noteId: string })
+  | (BaseActionPlan & { action: 'open_daily_note'; date?: string })
+  | (BaseActionPlan & { action: 'search_notes'; query: string })
 
   // Events & Calendar
-  | (BaseActionPlan & { action: 'create_event'; confirmClass: 'safe'; title: string; startTime: string; endTime?: string; date: string })
-  | (BaseActionPlan & { action: 'update_event'; confirmClass: 'safe'; eventId: string; title?: string; startTime?: string; endTime?: string })
-  | (BaseActionPlan & { action: 'delete_event'; confirmClass: 'danger'; eventId: string })
-  | (BaseActionPlan & { action: 'get_calendar_status'; confirmClass: 'safe' })
-  | (BaseActionPlan & { action: 'connect_gcal'; confirmClass: 'safe' })
-  | (BaseActionPlan & { action: 'disconnect_gcal'; confirmClass: 'danger' })
+  | (BaseActionPlan & { action: 'create_event'; title: string; startTime: string; endTime?: string; date: string })
+  | (BaseActionPlan & { action: 'update_event'; eventId: string; title?: string; startTime?: string; endTime?: string })
+  | (BaseActionPlan & { action: 'delete_event'; eventId: string })
+  | (BaseActionPlan & { action: 'get_calendar_status' })
+  | (BaseActionPlan & { action: 'connect_gcal' })
+  | (BaseActionPlan & { action: 'disconnect_gcal' })
 
   // Timer & Focus
-  | (BaseActionPlan & { action: 'start_timer'; confirmClass: 'safe'; durationSeconds: number; label?: string })
-  | (BaseActionPlan & { action: 'pause_timer'; confirmClass: 'safe' })
-  | (BaseActionPlan & { action: 'reset_timer'; confirmClass: 'safe' })
-  | (BaseActionPlan & { action: 'start_stopwatch'; confirmClass: 'safe'; label?: string })
-  | (BaseActionPlan & { action: 'stop_stopwatch'; confirmClass: 'safe' })
-  | (BaseActionPlan & { action: 'start_pomodoro'; confirmClass: 'safe'; workMinutes?: number; breakMinutes?: number })
-  | (BaseActionPlan & { action: 'switch_focus_sound'; confirmClass: 'safe'; sound: 'rain' | 'waves' | 'forest' | 'white_noise' | 'none' })
+  | (BaseActionPlan & { action: 'start_timer'; durationSeconds: number; label?: string })
+  | (BaseActionPlan & { action: 'pause_timer' })
+  | (BaseActionPlan & { action: 'reset_timer' })
+  | (BaseActionPlan & { action: 'start_stopwatch'; label?: string })
+  | (BaseActionPlan & { action: 'stop_stopwatch' })
+  | (BaseActionPlan & { action: 'start_pomodoro'; workMinutes?: number; breakMinutes?: number })
+  | (BaseActionPlan & { action: 'switch_focus_sound'; sound: 'rain' | 'waves' | 'forest' | 'white_noise' | 'none' })
 
   // Media, STT & Transcribe
-  | (BaseActionPlan & { action: 'start_recording'; confirmClass: 'safe'; mode: 'audio' | 'screen' })
-  | (BaseActionPlan & { action: 'stop_recording'; confirmClass: 'safe' })
-  | (BaseActionPlan & { action: 'transcribe_recording'; confirmClass: 'safe'; recordingId: string; model?: string })
-  | (BaseActionPlan & { action: 'delete_recording'; confirmClass: 'danger'; recordingId: string })
-  | (BaseActionPlan & { action: 'download_stt_model'; confirmClass: 'safe'; modelId: string })
-  | (BaseActionPlan & { action: 'delete_stt_model'; confirmClass: 'danger'; modelId: string })
+  | (BaseActionPlan & { action: 'start_recording'; mode: 'audio' | 'screen' })
+  | (BaseActionPlan & { action: 'stop_recording' })
+  | (BaseActionPlan & { action: 'transcribe_recording'; recordingId: string; model?: string })
+  | (BaseActionPlan & { action: 'delete_recording'; recordingId: string })
+  | (BaseActionPlan & { action: 'download_stt_model'; modelId: string })
+  | (BaseActionPlan & { action: 'delete_stt_model'; modelId: string })
 
   // Translation
-  | (BaseActionPlan & { action: 'translate_text'; confirmClass: 'safe'; text: string; targetLang: string; preset?: string })
-  | (BaseActionPlan & { action: 'save_translate_preset'; confirmClass: 'safe'; name: string; tone: string; targetLang: string })
-  | (BaseActionPlan & { action: 'save_glossary_entry'; confirmClass: 'safe'; sourceTerm: string; targetTerm: string; langPair: string })
-  | (BaseActionPlan & { action: 'delete_translate_preset'; confirmClass: 'danger'; presetId: string })
+  | (BaseActionPlan & { action: 'translate_text'; text: string; targetLang: string; preset?: string })
+  | (BaseActionPlan & { action: 'save_translate_preset'; name: string; tone: string; targetLang: string })
+  | (BaseActionPlan & { action: 'save_glossary_entry'; sourceTerm: string; targetTerm: string; langPair: string })
+  | (BaseActionPlan & { action: 'delete_translate_preset'; presetId: string })
 
   // Billing
-  | (BaseActionPlan & { action: 'create_client'; confirmClass: 'safe'; name: string; email?: string; currency?: string })
-  | (BaseActionPlan & { action: 'create_project'; confirmClass: 'safe'; clientId: string; name: string; hourlyRate?: number })
-  | (BaseActionPlan & { action: 'update_project'; confirmClass: 'safe'; projectId: string; name?: string; hourlyRate?: number })
-  | (BaseActionPlan & { action: 'delete_project'; confirmClass: 'danger'; projectId: string })
-  | (BaseActionPlan & { action: 'create_time_entry'; confirmClass: 'safe'; projectId: string; durationMinutes: number; description?: string })
-  | (BaseActionPlan & { action: 'update_time_entry'; confirmClass: 'safe'; entryId: string; durationMinutes?: number; description?: string })
-  | (BaseActionPlan & { action: 'delete_time_entry'; confirmClass: 'danger'; entryId: string })
-  | (BaseActionPlan & { action: 'generate_invoice'; confirmClass: 'safe'; clientId: string; entryIds: string[] })
-  | (BaseActionPlan & { action: 'delete_client'; confirmClass: 'danger'; clientId: string })
+  | (BaseActionPlan & { action: 'create_client'; name: string; email?: string; currency?: string })
+  | (BaseActionPlan & { action: 'create_project'; clientId: string; name: string; hourlyRate?: number })
+  | (BaseActionPlan & { action: 'update_project'; projectId: string; name?: string; hourlyRate?: number })
+  | (BaseActionPlan & { action: 'delete_project'; projectId: string })
+  | (BaseActionPlan & { action: 'create_time_entry'; projectId: string; durationMinutes: number; description?: string })
+  | (BaseActionPlan & { action: 'update_time_entry'; entryId: string; durationMinutes?: number; description?: string })
+  | (BaseActionPlan & { action: 'delete_time_entry'; entryId: string })
+  | (BaseActionPlan & { action: 'generate_invoice'; clientId: string; entryIds: string[] })
+  | (BaseActionPlan & { action: 'delete_client'; clientId: string })
+  | (BaseActionPlan & { action: 'delete_invoice'; invoiceId: string })
 
   // Backup & Navigation
-  | (BaseActionPlan & { action: 'create_backup'; confirmClass: 'safe' })
-  | (BaseActionPlan & { action: 'list_backups'; confirmClass: 'safe' })
-  | (BaseActionPlan & { action: 'restore_backup'; confirmClass: 'danger'; backupId: string })
-  | (BaseActionPlan & { action: 'export_setup'; confirmClass: 'safe' })
-  | (BaseActionPlan & { action: 'navigate_to_screen'; confirmClass: 'safe'; screenId: ScreenId })
+  | (BaseActionPlan & { action: 'create_backup' })
+  | (BaseActionPlan & { action: 'list_backups' })
+  | (BaseActionPlan & { action: 'restore_backup'; backupId: string })
+  | (BaseActionPlan & { action: 'export_setup' })
+  | (BaseActionPlan & { action: 'navigate_to_screen'; screenId: ScreenId })
 
   // Settings
-  | (BaseActionPlan & { action: 'get_setting'; confirmClass: 'safe'; key: string })
-  | (BaseActionPlan & { action: 'set_setting'; confirmClass: 'safe'; key: string; value: unknown })
+  | (BaseActionPlan & { action: 'get_setting'; key: string })
+  | (BaseActionPlan & { action: 'set_setting'; key: string; value: unknown })
 
   // Conversational
-  | (BaseActionPlan & { action: 'answer'; confirmClass: 'safe'; text?: string; answer?: string })
-  | (BaseActionPlan & { action: 'noop'; confirmClass: 'safe' });
+  | (BaseActionPlan & { action: 'answer'; text?: string; answer?: string })
+  | (BaseActionPlan & { action: 'noop' });
 
 export const DANGER_ACTIONS: Record<string, true> = {
   delete_alarms: true,
@@ -1068,7 +1068,7 @@ export class AICompilerService {
       };
     }
 
-    let action = hasAlarms || rawAction === 'create_alarms'
+    const action = hasAlarms || rawAction === 'create_alarms'
       ? 'create_alarms'
       : rawAction || 'noop';
 
@@ -1572,9 +1572,9 @@ export class AICompilerService {
       items: eventsRaw.slice(0, 100).map((e) => ({
         id: e.id,
         title: e.title,
-        date: e.date,
-        startTime: e.startTime,
-        endTime: e.endTime,
+        startAt: e.startAt,
+        endAt: e.endAt,
+        allDay: e.allDay,
       })),
     };
 
@@ -1584,11 +1584,10 @@ export class AICompilerService {
       items: sessionsRaw.slice(0, 50).map((s) => ({
         id: s.id,
         started_at: s.started_at,
-        duration_seconds: s.duration_seconds,
+        duration_sec: s.duration_sec,
         completed: s.completed,
       })),
     };
-
     // 8. Invoices & Billing
     const unbilled = timeEntriesRaw.filter((e) => !e.invoice_ref);
     const billing = {
@@ -2067,6 +2066,7 @@ export class AICompilerService {
               repeat: 'once',
               enabled: actionPlan.enabled ?? true,
               days: [],
+              sound: 'gentle',
             };
         await saveAlarm(target);
         emitDataChanged('alarms', [actionPlan.alarmId]);
@@ -2757,7 +2757,7 @@ export class AICompilerService {
       if ((actionPlan.action as string) === 'delete_invoice') {
         const text =
           'Счета удалить нельзя: это неизменяемые выгрузки (immutable exports) плюс отметки invoice_ref на записях времени. Могу показать счёт или снять отметку оплаты с записей.';
-        return { action: 'answer', confirmClass: 'safe', explanation: text, answer: text };
+        return { action: 'answer', explanation: text, answer: text };
       }
 
       return {

@@ -62,7 +62,7 @@ vi.mock('../NotesEditor', () => ({
           insertCanvasEmbed: vi.fn(),
         });
       }
-    }, [handleRef, value]);
+    }, [handleRef, value, onNavigateNote]);
 
     return (
       <div data-testid="notes-editor">

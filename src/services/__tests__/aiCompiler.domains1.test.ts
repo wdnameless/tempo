@@ -42,6 +42,7 @@ describe('AICompilerService Domain Tools Wave 1', () => {
         repeat: 'once',
         enabled: true,
         days: [],
+        sound: 'gentle',
       };
       vi.spyOn(alarmsService, 'listAlarms').mockResolvedValue([mockAlarm]);
       const saveSpy = vi.spyOn(alarmsService, 'saveAlarm').mockResolvedValue();
@@ -71,17 +72,9 @@ describe('AICompilerService Domain Tools Wave 1', () => {
       expect(plan.confirmClass).toBe('safe');
 
       vi.spyOn(alarmsService, 'listAlarms').mockResolvedValue([
-        { id: 'alarm-2', label: 'Утренняя зарядка', time: '08:00', repeat: 'daily', enabled: true, days: [] },
+        { id: 'alarm-2', label: 'Утренняя зарядка', time: '08:00', repeat: 'daily', enabled: true, days: [], sound: 'gentle' },
       ]);
-      const recordSpy = vi.spyOn(alarmEventsService, 'recordAlarmEvent').mockResolvedValue({
-        id: 'evt-snooze',
-        alarmId: 'alarm-2',
-        label: 'Утренняя зарядка',
-        kind: 'snoozed',
-        firedAt: new Date().toISOString(),
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
-      });
+      const recordSpy = vi.spyOn(alarmEventsService, 'recordAlarmEvent').mockResolvedValue();
 
       const outcome = await AICompilerService.executeAction(plan);
       expect(outcome.action).toBe('snooze_alarm');

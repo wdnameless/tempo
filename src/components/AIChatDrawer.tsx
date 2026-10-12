@@ -428,7 +428,9 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({
     if (isOpen) {
       const registry = StoreService.getPreference<string[]>('tempo_ai_models', []);
       if (registry && registry.length > 0) {
-        setAvailableModels((prev) => Array.from(new Set([...prev, ...registry])));
+        queueMicrotask(() => {
+          setAvailableModels((prev) => Array.from(new Set([...prev, ...registry])));
+        });
       }
     }
   }, [isOpen]);
@@ -458,8 +460,10 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({
   // Pending confirmation lifecycle: cancel/reset on close or unmount
   useEffect(() => {
     if (!isOpen) {
-      setPendingConfirm(null);
-      setPendingAlarms(null);
+      queueMicrotask(() => {
+        setPendingConfirm(null);
+        setPendingAlarms(null);
+      });
     }
   }, [isOpen]);
 
