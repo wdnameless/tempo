@@ -13,9 +13,11 @@ import {
   Power,
   AudioLines,
   Languages,
+  Clapperboard,
 } from 'lucide-react';
 import { SpeechPanel } from './components/speech/SpeechPanel';
 import { TranslatorPanel } from './components/translate/TranslatorPanel';
+import { PlayerView } from './components/player/PlayerView';
 
 import { TitleBar } from './components/TitleBar';
 import { MiniOverlay } from './components/MiniOverlay';
@@ -166,8 +168,8 @@ class ErrorBoundary extends React.Component<
   }
 }
 
-export type ScreenId = 'dashboard' | 'day' | 'calendar' | 'alarms' | 'tasks' | 'lists' | 'notes' | 'drawings' | 'recordings' | 'stats' | 'stt' | 'translate' | 'settings';
-type SectionId = 'dashboard' | 'day' | 'calendar' | 'notes' | 'recordings' | 'stats' | 'stt' | 'translate' | 'settings';
+export type ScreenId = 'dashboard' | 'day' | 'calendar' | 'alarms' | 'tasks' | 'lists' | 'notes' | 'drawings' | 'recordings' | 'player' | 'stats' | 'stt' | 'translate' | 'settings';
+type SectionId = 'dashboard' | 'day' | 'calendar' | 'notes' | 'recordings' | 'player' | 'stats' | 'stt' | 'translate' | 'settings';
 
 interface NavSection {
   id: SectionId;
@@ -449,6 +451,7 @@ function MainShell() {
     { id: 'calendar', label: t.navCalendar, icon: <Calendar size={18} />, tabs: ['calendar'] },
     { id: 'notes', label: t.navNotes, icon: <FileText size={18} />, tabs: ['notes', 'drawings'] },
     { id: 'recordings', label: t.navRecordings, icon: <Mic size={18} />, tabs: ['recordings'] },
+    { id: 'player', label: t.navPlayer, icon: <Clapperboard size={18} />, tabs: ['player'] },
     { id: 'stats', label: t.navStats, icon: <BarChart2 size={18} />, tabs: ['stats'] },
     { id: 'stt', label: t.navStt, icon: <AudioLines size={18} />, tabs: ['stt'] },
     { id: 'translate', label: t.tempo_translate_panel_title || 'Переводчик', icon: <Languages size={18} />, tabs: ['translate'] },
@@ -472,6 +475,7 @@ function MainShell() {
       case 'notes': return t.navNotes;
       case 'drawings': return t.navDrawings;
       case 'recordings': return t.navRecordings;
+      case 'player': return t.navPlayer;
       case 'stats': return t.navStats;
       case 'stt': return t.navStt;
       case 'translate': return t.tempo_translate_panel_title || 'Переводчик';
@@ -487,7 +491,6 @@ function MainShell() {
         <DynamicBackground />
         <ResizeHandles />
         <CommandPalette />
-
         {isCaptureOpen && <CaptureOverlay onClose={() => setIsCaptureOpen(false)} />}
 
         <AlarmCenter
@@ -595,7 +598,7 @@ function MainShell() {
               }))}
               onChange={handleNavigate}
             />
-            <div className={`flex-1 overflow-y-auto overflow-x-hidden ${['dashboard', 'drawings', 'stats', 'stt', 'translate', 'alarms'].includes(activeTab) ? 'p-0' : 'p-6'}`}>
+            <div className={`flex-1 overflow-y-auto overflow-x-hidden ${['dashboard', 'drawings', 'stats', 'stt', 'translate', 'alarms', 'player'].includes(activeTab) ? 'p-0' : 'p-6'}`}>
               {activeTab === 'dashboard' && (
                 <DashboardView
                   theme={theme}
@@ -642,6 +645,8 @@ function MainShell() {
               {activeTab === 'drawings' && <DrawingsView />}
 
               {activeTab === 'recordings' && <RecordingsView />}
+
+              {activeTab === 'player' && <PlayerView />}
 
               {activeTab === 'stats' && <StatsView tasks={tasks} />}
 

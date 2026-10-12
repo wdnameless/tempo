@@ -45,8 +45,9 @@ import { type AccentId } from '../constants/design';
 import { rolloverSettings, setRolloverSettings } from '../services/rollover';
 import { EdgeTtsService } from '../services/edgeTts';
 import { I18nService, type Translations } from '../services/i18n';
-import { getPref } from '../services/settings';
+import { getPref, setPref } from '../services/settings';
 import { StoreService } from '../services/store';
+import { loadVkToken } from '../services/vk/auth';
 import type { ScreenId } from '../App';
 import { AIGateway } from '../services/aiGateway';
 import { checkForUpdate, currentVersion, detectPortable, installUpdate, type UpdateInfo } from '../services/update';
@@ -1280,9 +1281,27 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
                   {isExportingSetup ? t.settingsObsidianExporting : t.settingsObsidianExport}
                 </button>
               </div>
+
+              {/* VK App ID for music login */}
+              <div
+                className="p-4 rounded-xl border flex flex-col md:flex-row md:items-center justify-between gap-4"
+                style={{ backgroundColor: 'var(--elevated)', borderColor: 'var(--border)' }}
+              >
+                <div className="space-y-1 flex-1">
+                  <div className="flex items-center gap-2">
+                    <Zap className="w-4 h-4" style={{ color: 'var(--accent)' }} />
+                    <span className="font-semibold text-sm">{t.vkAppIdTitle}</span>
+                  </div>
+                  <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                    {t.vkAppIdHint}
+                  </p>
+                  <VkAppIdField />
+                </div>
+              </div>
             </div>
           </section>
         )}
+
 
         {/* ========================================================================= */}
         {/* 3. SPEECH TO TEXT SECTION                                                 */}
@@ -1998,3 +2017,45 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
     </div>
   );
 };
+function VkAppIdField(): React.ReactElement {
+  const t = I18nService.t();
+  const [value, setValue] = useState(() => getPref<string>('vk.appId', ''));
+  const [savedTick, setSavedTick] = useState(false);
+  const [hasToken, setHasToken] = useState(false);
+  useEffect(() => {
+    void loadVkToken().then((tok) => setHasToken(!!tok));
+  }, [savedTick]);
+  return (
+    <div className="flex items-center gap-2 pt-1">
+      <input
+        aria-label={t.vkAppIdTitle}
+        type="text"
+        inputMode="numeric"
+        placeholder="12345678"
+        value={value}
+        onChange={(e) => setValue(e.target.value.replace(/\D/g, ''))}
+        className="flex-1 px-3 py-2 rounded-md border text-sm font-mono"
+        style={{ backgroundColor: 'var(--bg)', borderColor: 'var(--border)', color: 'var(--text)' }}
+      />
+      <button
+        type="button"
+        onClick={() => {
+          void setPref('vk.appId', value.trim()).then(() => setSavedTick((x) => !x));
+        }}
+        className="px-4 py-2 rounded-md text-xs font-medium transition-colors"
+        style={{ backgroundColor: 'var(--accent)', color: 'var(--bg)' }}
+      >
+        {t.settingsSaveKey}
+      </button>
+      <span
+        className="text-xs px-2 py-0.5 rounded-full font-medium"
+        style={{
+          backgroundColor: hasToken ? 'rgba(34, 197, 94, 0.15)' : 'rgba(239, 68, 68, 0.15)',
+          color: hasToken ? '#22c55e' : '#ef4444',
+        }}
+      >
+        {hasToken ? t.vkConnected : t.settingsNotConnected}
+      </span>
+    </div>
+  );
+}

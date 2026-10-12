@@ -630,6 +630,25 @@ export interface Translations {
   notesFilesHint: string;
 
   navRecordings: string;
+  navPlayer: string;
+  playerAddFiles: string;
+  playerQueue: string;
+  playerPlaylists: string;
+  playerNewPlaylist: string;
+  playerEmptyQueue: string;
+  playerNowPlaying: string;
+  playerNoFile: string;
+  playerRemove: string;
+  playerImportError: string;
+  vkConnect: string;
+  vkConnected: string;
+  vkPasteLink: string;
+  vkAdd: string;
+  vkBadLink: string;
+  vkNoToken: string;
+  vkAppIdMissing: string;
+  vkAppIdTitle: string;
+  vkAppIdHint: string;
   recLibrary: string;
   recTabAudio: string;
   recTabScreen: string;
@@ -1147,7 +1166,7 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     alarmsTitle: 'Будильники',
     alarmsNew: 'Новый будильник',
     alarmsEmpty: 'Нет будильников',
-    alarmsNext: 'Повтор',
+    alarmsNext: 'Следующий',
     alarmsRepeatOnce: 'Один раз',
     alarmsRepeatDaily: 'Каждый день',
     alarmsRepeatDays: 'По дням',
@@ -1754,6 +1773,25 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     editorPlaceholder: 'Начните писать или введите [[ для ссылки...',
     notesFilesHint: 'Заметки хранятся как .md файлы',
     navRecordings: 'Записи',
+    navPlayer: 'Плеер',
+    playerAddFiles: 'Добавить файлы',
+    playerQueue: 'Очередь',
+    playerPlaylists: 'Плейлисты',
+    playerNewPlaylist: 'Новый плейлист',
+    playerEmptyQueue: 'Очередь пуста — добавьте файлы',
+    playerNowPlaying: 'Сейчас играет',
+    playerNoFile: 'Выберите аудио или видео',
+    playerRemove: 'Убрать',
+    playerImportError: 'Не удалось импортировать',
+    vkConnect: 'Подключить VK',
+    vkConnected: 'VK подключён',
+    vkPasteLink: 'Ссылка на трек VK',
+    vkAdd: 'Добавить',
+    vkBadLink: 'Не ссылка на трек',
+    vkNoToken: 'Сначала подключите VK',
+    vkAppIdMissing: 'Укажите VK App ID в настройках',
+    vkAppIdTitle: 'VK App ID для музыки',
+    vkAppIdHint: 'ID приложения из vk.com/apps — нужен для кнопки входа VK в плеере.',
     recLibrary: 'Библиотека записей',
     recTabAudio: 'Звук',
     recTabScreen: 'Экран',
@@ -2606,7 +2644,7 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     alarmsTitle: 'Alarms',
     alarmsNew: 'New Alarm',
     alarmsEmpty: 'No alarms',
-    alarmsNext: 'Repeat',
+    alarmsNext: 'Next',
     alarmsRepeatOnce: 'Once',
     alarmsRepeatDaily: 'Daily',
     alarmsRepeatDays: 'Days of week',
@@ -2870,6 +2908,25 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     editorPlaceholder: 'Start writing or type [[ to link...',
     notesFilesHint: 'Notes are stored as .md files',
     navRecordings: 'Recordings',
+    navPlayer: 'Player',
+    playerAddFiles: 'Add files',
+    playerQueue: 'Queue',
+    playerPlaylists: 'Playlists',
+    playerNewPlaylist: 'New playlist',
+    playerEmptyQueue: 'Queue is empty — add files',
+    playerNowPlaying: 'Now playing',
+    playerNoFile: 'Pick an audio or video file',
+    playerRemove: 'Remove',
+    playerImportError: 'Import failed',
+    vkConnect: 'Connect VK',
+    vkConnected: 'VK connected',
+    vkPasteLink: 'VK track link',
+    vkAdd: 'Add',
+    vkBadLink: 'Not a track link',
+    vkNoToken: 'Connect VK first',
+    vkAppIdMissing: 'Set VK App ID in settings',
+    vkAppIdTitle: 'VK App ID for music',
+    vkAppIdHint: 'App ID from vk.com/apps — needed for the VK login button in the player.',
     recLibrary: 'Recording library',
     recTabAudio: 'Audio',
     recTabScreen: 'Screen',
