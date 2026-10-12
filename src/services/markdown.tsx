@@ -10,11 +10,6 @@
 
 import React from 'react';
 
-export interface MarkdownRenderOptions {
-  notePath?: string | null;
-  onOpenCanvas?: (canvasId: string) => void;
-}
-
 /** Escapes a URL for use in an href, dropping anything that is not a web link. */
 function safeHref(raw: string): string {
   const value = raw.trim();
@@ -85,7 +80,6 @@ function renderInline(text: string, keyPrefix: string): React.ReactNode[] {
 export function renderMarkdown(
   source: string,
   keyPrefix: string,
-  _options?: MarkdownRenderOptions,
 ): React.ReactNode[] {
   const lines = source.replace(/\r\n/g, '\n').split('\n');
   const blocks: React.ReactNode[] = [];

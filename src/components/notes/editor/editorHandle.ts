@@ -14,11 +14,11 @@ export interface EditorHandleOptions {
 }
 
 export function createNotesEditorHandle(
-  viewRef: { current: EditorView | null },
-  optionsRef: { current: EditorHandleOptions }
+  viewSource: { current: EditorView | null } | (() => EditorView | null),
+  optionsSource: { current: EditorHandleOptions } | (() => EditorHandleOptions)
 ): NotesEditorHandle {
   const getDoc = () => {
-    const view = viewRef.current;
+    const view = typeof viewSource === 'function' ? viewSource() : viewSource.current;
     if (!view) throw new Error('EditorView is not mounted');
     return { view, doc: view.state.doc };
   };
@@ -34,7 +34,7 @@ export function createNotesEditorHandle(
       const line = doc.lineAt(insertPos);
 
       if (kind === 'canvas') {
-        const path = optionsRef.current.notePath;
+        const path = (typeof optionsSource === 'function' ? optionsSource() : optionsSource.current).notePath;
         if (path) {
           void createCanvasForNote(path).then((canvasId) => {
             this.insertCanvasEmbed(canvasId, insertPos);
@@ -113,6 +113,12 @@ export function createNotesEditorHandle(
         return;
       }
 
+      const isFromParagraph =
+        (fromLineNum === 1 || doc.line(fromLineNum - 1).text.trim() === '') &&
+        (toLineNum === doc.lines || doc.line(toLineNum + 1).text.trim() === '');
+      const isTargetParagraph =
+        targetLineNum === 1 || doc.line(targetLineNum - 1).text.trim() === '';
+
       const minLine = Math.min(fromLineNum, targetLineNum);
       const maxLine = Math.max(toLineNum, targetLineNum);
 
@@ -123,14 +129,30 @@ export function createNotesEditorHandle(
 
       const blockOffset = fromLineNum - minLine;
       const blockCount = toLineNum - fromLineNum + 1;
-      const blockLines = subLines.splice(blockOffset, blockCount);
 
-      if (targetLineNum < fromLineNum) {
+      if (isFromParagraph && isTargetParagraph && targetLineNum < fromLineNum) {
+        let takeOffset = blockOffset;
+        let takeCount = blockCount;
+        if (takeOffset > 0 && subLines[takeOffset - 1].trim() === '') {
+          takeOffset--;
+          takeCount++;
+        }
+        const blockLines = subLines.splice(takeOffset, takeCount);
         const destOffset = targetLineNum - minLine;
+        if (blockLines[0].trim() === '') {
+          blockLines.shift();
+          blockLines.push('');
+        }
         subLines.splice(destOffset, 0, ...blockLines);
       } else {
-        const destOffset = targetLineNum - minLine - blockCount + 1;
-        subLines.splice(destOffset, 0, ...blockLines);
+        const blockLines = subLines.splice(blockOffset, blockCount);
+        if (targetLineNum < fromLineNum) {
+          const destOffset = targetLineNum - minLine;
+          subLines.splice(destOffset, 0, ...blockLines);
+        } else {
+          const destOffset = targetLineNum - minLine - blockCount + 1;
+          subLines.splice(destOffset, 0, ...blockLines);
+        }
       }
 
       const rangeFrom = doc.line(minLine).from;
@@ -192,16 +214,21 @@ export function createNotesEditorHandle(
       const { doc } = getDoc();
       if (cachedHeadingsDoc === doc) return cachedHeadings;
       const result: HeadingItem[] = [];
-      for (let i = 1; i <= doc.lines; i++) {
-        const line = doc.line(i);
-        const match = line.text.match(/^(#{1,6})\s+(.*)$/);
-        if (match) {
-          result.push({
-            level: match[1].length as 1 | 2 | 3 | 4 | 5 | 6,
-            text: match[2].trim(),
-            pos: line.from,
-          });
+      const iter = doc.iterLines();
+      let pos = 0;
+      while (!iter.next().done) {
+        const lineText = iter.value;
+        if (lineText.charCodeAt(0) === 35 /* '#' */) {
+          const match = lineText.match(/^(#{1,6})\s+(.*)$/);
+          if (match) {
+            result.push({
+              level: match[1].length as 1 | 2 | 3 | 4 | 5 | 6,
+              text: match[2].trim(),
+              pos,
+            });
+          }
         }
+        pos += lineText.length + 1;
       }
       cachedHeadingsDoc = doc;
       cachedHeadings = result;
@@ -235,16 +262,24 @@ export function createNotesEditorHandle(
     linksInDoc(): LinkItem[] {
       const { doc } = getDoc();
       if (cachedLinksDoc === doc) return cachedLinks;
-      const text = doc.toString();
-      const regex = /\[\[([^\]\n]+)\]\]/g;
       const links: LinkItem[] = [];
-      let match: RegExpExecArray | null;
-      while ((match = regex.exec(text)) !== null) {
-        links.push({
-          text: match[1],
-          from: match.index,
-          to: match.index + match[0].length,
-        });
+      const regex = /\[\[([^\]\n]+)\]\]/g;
+      const iter = doc.iterLines();
+      let lineStart = 0;
+      while (!iter.next().done) {
+        const lineText = iter.value;
+        if (lineText.includes('[[')) {
+          let match: RegExpExecArray | null;
+          while ((match = regex.exec(lineText)) !== null) {
+            const from = lineStart + match.index;
+            links.push({
+              text: match[1],
+              from,
+              to: from + match[0].length,
+            });
+          }
+        }
+        lineStart += lineText.length + 1;
       }
       cachedLinksDoc = doc;
       cachedLinks = links;
@@ -252,7 +287,7 @@ export function createNotesEditorHandle(
     },
 
     goToNoteByTitle(title: string): Promise<void> {
-      optionsRef.current.onNavigateNote?.(title);
+      (typeof optionsSource === 'function' ? optionsSource() : optionsSource.current).onNavigateNote?.(title);
       return Promise.resolve();
     },
 
@@ -262,7 +297,7 @@ export function createNotesEditorHandle(
       const line = doc.lineAt(atPos);
       const embedLine = `![canvas:${canvasId}](./assets/${canvasId}.excalidraw.json)`;
 
-      let insertText = embedLine;
+      let insertText: string;
       let from = atPos;
       let to = atPos;
 
@@ -273,7 +308,6 @@ export function createNotesEditorHandle(
       } else {
         insertText = `\n${embedLine}\n`;
       }
-
       view.dispatch({
         changes: { from, to, insert: insertText },
         selection: { anchor: from + insertText.length },

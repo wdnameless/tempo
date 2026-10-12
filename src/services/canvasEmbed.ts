@@ -166,8 +166,8 @@ export async function moveCanvasesWithNote(oldPath: string, newPath: string): Pr
   const normalizedNew = newPath.replace(/\\/g, '/');
   if (normalizedOld === normalizedNew) return;
 
-  let noteContent: string | null = null;
-  let activeNotePath: string = normalizedNew;
+  let noteContent: string;
+  let activeNotePath: string;
 
   try {
     noteContent = await readNoteFile(normalizedNew);

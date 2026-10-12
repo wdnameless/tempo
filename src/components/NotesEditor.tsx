@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState, useMemo, useCallback } from 'react';
+import React, { useEffect, useRef, useState, useMemo, useCallback, useImperativeHandle } from 'react';
 import clsx from 'clsx';
 import { EditorState, Compartment, Prec } from '@codemirror/state';
 import {
@@ -58,6 +58,7 @@ export function NotesEditor({
 
   const containerRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
+  const [editorView, setEditorView] = useState<EditorView | null>(null);
   const onChangeRef = useRef(onChange);
   const onSaveRef = useRef(onSave);
   const onLinkClickRef = useRef(onLinkClick);
@@ -87,8 +88,9 @@ export function NotesEditor({
   });
 
   const slashStateRef = useRef(slashState);
-  slashStateRef.current = slashState;
-
+  useEffect(() => {
+    slashStateRef.current = slashState;
+  }, [slashState]);
   useEffect(() => {
     onChangeRef.current = onChange;
   }, [onChange]);
@@ -109,79 +111,21 @@ export function NotesEditor({
     notePathRef.current = notePath;
   }, [notePath]);
 
-  // Editor handle instance
-  const editorHandle = useMemo(() => {
-    const raw = createNotesEditorHandle(viewRef, {
-      get current() {
-        return {
+  const handleInstanceRef = useRef<NotesEditorHandle | null>(null);
+  const getEditorHandle = useCallback((): NotesEditorHandle => {
+    if (!handleInstanceRef.current) {
+      handleInstanceRef.current = createNotesEditorHandle(
+        () => viewRef.current,
+        () => ({
           notePath: notePathRef.current,
           onNavigateNote: onNavigateNoteRef.current,
-        };
-      },
-    });
-
-    return {
-      ...raw,
-      moveLines(from: number, to: number, target: number) {
-        const view = viewRef.current;
-        if (!view) return;
-        const doc = view.state.doc;
-        const fromLineNum = doc.lineAt(Math.min(from, to)).number;
-        const toLineNum = doc.lineAt(Math.max(from, to)).number;
-        const targetLineNum = doc.lineAt(target).number;
-
-        if (targetLineNum >= fromLineNum && targetLineNum <= toLineNum) return;
-
-        const isFromParagraph =
-          (fromLineNum === 1 || doc.line(fromLineNum - 1).text.trim() === '') &&
-          (toLineNum === doc.lines || doc.line(toLineNum + 1).text.trim() === '');
-        const isTargetParagraph =
-          targetLineNum === 1 || doc.line(targetLineNum - 1).text.trim() === '';
-
-        if (isFromParagraph && isTargetParagraph && targetLineNum < fromLineNum) {
-          const minLine = Math.min(fromLineNum, targetLineNum);
-          const maxLine = Math.max(toLineNum, targetLineNum);
-          const subLines: string[] = [];
-          for (let i = minLine; i <= maxLine; i++) {
-            subLines.push(doc.line(i).text);
-          }
-          const blockOffset = fromLineNum - minLine;
-          const blockCount = toLineNum - fromLineNum + 1;
-          let takeOffset = blockOffset;
-          let takeCount = blockCount;
-          if (takeOffset > 0 && subLines[takeOffset - 1].trim() === '') {
-            takeOffset--;
-            takeCount++;
-          }
-          const blockLines = subLines.splice(takeOffset, takeCount);
-          const destOffset = targetLineNum - minLine;
-          if (blockLines[0].trim() === '') {
-            blockLines.shift();
-            blockLines.push('');
-          }
-          subLines.splice(destOffset, 0, ...blockLines);
-          const rangeFrom = doc.line(minLine).from;
-          const rangeTo = doc.line(maxLine).to;
-          view.dispatch({
-            changes: { from: rangeFrom, to: rangeTo, insert: subLines.join('\n') },
-          });
-          return;
-        }
-
-        raw.moveLines(from, to, target);
-      },
-    };
+        })
+      );
+    }
+    return handleInstanceRef.current;
   }, []);
 
-  // Forward handleRef
-  useEffect(() => {
-    if (!handleRef) return;
-    if (typeof handleRef === 'function') {
-      handleRef(editorHandle);
-    } else {
-      (handleRef as React.MutableRefObject<NotesEditorHandle | null>).current = editorHandle;
-    }
-  }, [handleRef, editorHandle]);
+  useImperativeHandle(handleRef, () => getEditorHandle(), [getEditorHandle]);
 
   // Slash items computation
   const allSlashItems = useMemo(() => getSlashMenuItems(notePath), [notePath]);
@@ -190,12 +134,17 @@ export function NotesEditor({
     [allSlashItems, slashState.query]
   );
   const filteredSlashItemsRef = useRef(filteredSlashItems);
-  filteredSlashItemsRef.current = filteredSlashItems;
+  useEffect(() => {
+    filteredSlashItemsRef.current = filteredSlashItems;
+  }, [filteredSlashItems]);
 
   const closeSlashMenu = useCallback(() => {
-    setSlashState((prev) => ({ ...prev, isOpen: false, coords: null }));
+    setSlashState((prev) => {
+      const next = { ...prev, isOpen: false, coords: null };
+      slashStateRef.current = next;
+      return next;
+    });
   }, []);
-
   const executeSlashItem = useCallback(
     (item: SlashMenuItem) => {
       const view = viewRef.current;
@@ -211,9 +160,9 @@ export function NotesEditor({
         });
       }
 
-      editorHandle.insertBlock(item.kind, slashPos);
+      getEditorHandle().insertBlock(item.kind, slashPos);
     },
-    [closeSlashMenu, editorHandle]
+    [closeSlashMenu, getEditorHandle]
   );
 
   const checkSlashTrigger = useCallback((view: EditorView) => {
@@ -224,21 +173,17 @@ export function NotesEditor({
     const offsetInLine = head - line.from;
 
     const lastSlash = lineText.lastIndexOf('/', offsetInLine - 1);
-    if (lastSlash === -1) {
-      if (slashStateRef.current.isOpen) {
-        setSlashState((prev) => ({ ...prev, isOpen: false }));
-      }
-      return;
-    }
-
-    // Must be at line start or preceded by space/tab
-    const isAtStart = lastSlash === 0 || lineText.slice(0, lastSlash).trim() === '';
+    const isAtStart = lastSlash === 0 || (lastSlash > 0 && lineText.slice(0, lastSlash).trim() === '');
     const precededBySpace =
       lastSlash > 0 && (lineText[lastSlash - 1] === ' ' || lineText[lastSlash - 1] === '\t');
 
-    if (!isAtStart && !precededBySpace) {
+    if (lastSlash === -1 || (!isAtStart && !precededBySpace)) {
       if (slashStateRef.current.isOpen) {
-        setSlashState((prev) => ({ ...prev, isOpen: false }));
+        setSlashState((prev) => {
+          const next = { ...prev, isOpen: false };
+          slashStateRef.current = next;
+          return next;
+        });
       }
       return;
     }
@@ -247,7 +192,7 @@ export function NotesEditor({
     const slashPos = line.from + lastSlash;
 
     // Calculate popup coordinates
-    let coords: { left: number; right: number; top: number; bottom: number } | null = null;
+    let coords: { left: number; right: number; top: number; bottom: number } | null;
     try {
       coords = view.coordsAtPos(slashPos);
     } catch {
@@ -259,14 +204,16 @@ export function NotesEditor({
       const top = coords.bottom - containerRect.top + container.scrollTop + 4;
       const left = Math.max(10, coords.left - containerRect.left + container.scrollLeft);
 
-      setSlashState({
+      const next: SlashMenuState = {
         isOpen: true,
         query,
         slashPos,
         cursorPos: head,
         coords: { top, left },
         selectedIndex: 0,
-      });
+      };
+      slashStateRef.current = next;
+      setSlashState(next);
     }
   }, []);
 
@@ -287,33 +234,30 @@ export function NotesEditor({
       ])
     );
 
+    const moveSlashSelection = (delta: number) => {
+      if (!slashStateRef.current.isOpen) return false;
+      const items = filteredSlashItemsRef.current;
+      if (items.length === 0) return true;
+      setSlashState((prev) => {
+        const next = {
+          ...prev,
+          selectedIndex: (prev.selectedIndex + delta + items.length) % items.length,
+        };
+        slashStateRef.current = next;
+        return next;
+      });
+      return true;
+    };
+
     const slashKeymap = Prec.highest(
       keymap.of([
         {
           key: 'ArrowDown',
-          run: () => {
-            if (!slashStateRef.current.isOpen) return false;
-            const items = filteredSlashItemsRef.current;
-            if (items.length === 0) return true;
-            setSlashState((prev) => ({
-              ...prev,
-              selectedIndex: (prev.selectedIndex + 1) % items.length,
-            }));
-            return true;
-          },
+          run: () => moveSlashSelection(1),
         },
         {
           key: 'ArrowUp',
-          run: () => {
-            if (!slashStateRef.current.isOpen) return false;
-            const items = filteredSlashItemsRef.current;
-            if (items.length === 0) return true;
-            setSlashState((prev) => ({
-              ...prev,
-              selectedIndex: (prev.selectedIndex - 1 + items.length) % items.length,
-            }));
-            return true;
-          },
+          run: () => moveSlashSelection(-1),
         },
         {
           key: 'Enter',
@@ -397,6 +341,7 @@ export function NotesEditor({
     });
 
     viewRef.current = view;
+    setEditorView(view);
     lastValueRef.current = value;
 
     if (autoFocus) {
@@ -406,6 +351,7 @@ export function NotesEditor({
     return () => {
       view.destroy();
       viewRef.current = null;
+      setEditorView(null);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -464,7 +410,7 @@ export function NotesEditor({
     const view = viewRef.current;
     const container = containerRef.current;
     if (!view || !container) return;
-    let pos: number | null = null;
+    let pos: number | null;
     try {
       pos = view.posAtCoords({ x: e.clientX, y: e.clientY });
     } catch {
@@ -472,8 +418,8 @@ export function NotesEditor({
     }
     if (pos === null) return;
 
-    const block = editorHandle.lineBlockAt(pos);
-    let coords: { left: number; right: number; top: number; bottom: number } | null = null;
+    const block = getEditorHandle().lineBlockAt(pos);
+    let coords: { left: number; right: number; top: number; bottom: number } | null;
     try {
       coords = view.coordsAtPos(block.from);
     } catch {
@@ -505,14 +451,14 @@ export function NotesEditor({
     const dragged = draggedBlockRef.current;
     if (!view || !dragged) return;
 
-    let targetPos: number | null = null;
+    let targetPos: number | null;
     try {
       targetPos = view.posAtCoords({ x: e.clientX, y: e.clientY });
     } catch {
       return;
     }
     if (targetPos !== null) {
-      editorHandle.moveLines(dragged.from, dragged.to, targetPos);
+      getEditorHandle().moveLines(dragged.from, dragged.to, targetPos);
     }
     draggedBlockRef.current = null;
   };
@@ -535,7 +481,7 @@ export function NotesEditor({
       data-testid="notes-editor"
     >
       <BlockHandle
-        view={viewRef.current}
+        view={editorView}
         block={handleBlock}
         top={handleTop}
         visible={handleVisible}

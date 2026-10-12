@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { AlignLeft, Hash } from 'lucide-react';
 import { I18nService } from '../../../services/i18n';
 import type { OutlinePanelProps, HeadingItem } from './types';
@@ -10,32 +10,34 @@ export function OutlinePanel({
   onSelectHeading,
 }: OutlinePanelProps): React.ReactElement {
   const t = I18nService.t();
-  const [activePos, setActivePos] = useState<number | null>(null);
+  const [selectedPos, setSelectedPos] = useState<number | null>(null);
 
-  // Compute headings list via handle
-  const headings: HeadingItem[] = useMemo(() => {
-    if (!handle) return [];
+  let headings: HeadingItem[] = [];
+  if (handle && docText !== undefined) {
     try {
-      return handle.headings();
+      headings = handle.headings();
     } catch {
-      return [];
+      headings = [];
     }
-  }, [handle, docText]);
+  } else if (handle) {
+    try {
+      headings = handle.headings();
+    } catch {
+      headings = [];
+    }
+  }
 
-  // Refresh active heading position from editor handle
   const refreshActivePos = useCallback(() => {
     if (!handle) return;
     try {
-      setActivePos(handle.currentHeadingPos());
+      setSelectedPos(handle.currentHeadingPos());
     } catch {
       // ignore
     }
   }, [handle]);
 
-  // Sync active heading on doc change or editor cursor movements
+  // Sync active heading on editor cursor movements
   useEffect(() => {
-    refreshActivePos();
-
     let rafId: number | null = null;
     const onEvent = () => {
       if (rafId !== null) return;
@@ -58,13 +60,22 @@ export function OutlinePanel({
       window.removeEventListener('mouseup', onEvent);
       window.removeEventListener('scroll', onEvent, true);
     };
-  }, [refreshActivePos, docText]);
+  }, [refreshActivePos]);
+
+  let activePos = selectedPos;
+  if (activePos === null && handle) {
+    try {
+      activePos = handle.currentHeadingPos();
+    } catch {
+      activePos = null;
+    }
+  }
 
   const handleHeadingClick = (item: HeadingItem) => {
     if (handle) {
       handle.scrollTo(item.pos);
     }
-    setActivePos(item.pos);
+    setSelectedPos(item.pos);
     onSelectHeading?.(item.pos);
   };
 

@@ -49,8 +49,18 @@ export class CheckboxWidget extends WidgetType {
     input.addEventListener('click', (e) => {
       e.stopPropagation();
       const newChar = this.checked ? ' ' : 'x';
+      let targetPos = this.pos;
+      try {
+        const domPos = view.posAtDOM(input);
+        const slice = view.state.doc.sliceString(domPos, domPos + 3);
+        if (/^\[[ xX]\]$/.test(slice)) {
+          targetPos = domPos + 1;
+        }
+      } catch {
+        // fallback to initial pos
+      }
       view.dispatch({
-        changes: { from: this.pos, to: this.pos + 1, insert: newChar },
+        changes: { from: targetPos, to: targetPos + 1, insert: newChar },
       });
     });
 
@@ -60,7 +70,6 @@ export class CheckboxWidget extends WidgetType {
   eq(other: CheckboxWidget): boolean {
     return (
       this.checked === other.checked &&
-      this.pos === other.pos &&
       this.labels?.completed === other.labels?.completed &&
       this.labels?.incomplete === other.labels?.incomplete
     );
@@ -149,14 +158,35 @@ export class CanvasEmbedWidget extends WidgetType {
   }
 }
 
-export function buildLivePreview(view: EditorView): DecorationSet {
-  const { state } = view;
-  const labels = state.facet(taskCheckboxLabelsFacet);
-  const knownTitles = state.facet(knownTitlesFacet);
-  const knownSet = knownTitles ? new Set(knownTitles) : null;
-  const items: Range<Decoration>[] = [];
+const HEADING_DECOS = [
+  Decoration.line({ class: 'cm-heading cm-heading-1' }),
+  Decoration.line({ class: 'cm-heading cm-heading-1' }),
+  Decoration.line({ class: 'cm-heading cm-heading-2' }),
+  Decoration.line({ class: 'cm-heading cm-heading-3' }),
+  Decoration.line({ class: 'cm-heading cm-heading-4' }),
+  Decoration.line({ class: 'cm-heading cm-heading-5' }),
+  Decoration.line({ class: 'cm-heading cm-heading-6' }),
+];
+const BLOCKQUOTE_LINE_DECO = Decoration.line({ class: 'cm-blockquote-line' });
+const FENCED_CODE_LINE_DECO = Decoration.line({ class: 'cm-fenced-code-line' });
+const FORMATTING_MARK_DECO = Decoration.mark({ class: 'cm-formatting-mark' });
+const STRONG_MARK_DECO = Decoration.mark({ class: 'cm-strong' });
+const EMPHASIS_MARK_DECO = Decoration.mark({ class: 'cm-emphasis' });
+const INLINE_CODE_MARK_DECO = Decoration.mark({ class: 'cm-inline-code' });
 
-  // Identify lines that contain the cursor / active selection
+const knownSetCache = new WeakMap<readonly string[], Set<string>>();
+
+function getKnownSet(knownTitles: string[] | undefined): Set<string> | null {
+  if (!knownTitles) return null;
+  let cached = knownSetCache.get(knownTitles);
+  if (!cached) {
+    cached = new Set(knownTitles);
+    knownSetCache.set(knownTitles, cached);
+  }
+  return cached;
+}
+
+function collectActiveLines(state: EditorView['state']): Set<number> {
   const activeLines = new Set<number>();
   for (const range of state.selection.ranges) {
     const startLine = state.doc.lineAt(range.from).number;
@@ -165,23 +195,27 @@ export function buildLivePreview(view: EditorView): DecorationSet {
       activeLines.add(l);
     }
   }
+  return activeLines;
+}
 
-  const ranges =
-    view.visibleRanges.length > 0
-      ? view.visibleRanges
-      : [{ from: 0, to: state.doc.length }];
+function buildDecorationsForRange(
+  state: EditorView['state'],
+  from: number,
+  to: number,
+  activeLines: Set<number>,
+  labels: TaskCheckboxLabels,
+  knownSet: Set<string> | null,
+  items: Range<Decoration>[]
+): void {
+  const fromLine = state.doc.lineAt(from).number;
+  const toLine = state.doc.lineAt(to).number;
 
-  for (const { from, to } of ranges) {
-    const fromLine = state.doc.lineAt(from).number;
-    const toLine = state.doc.lineAt(to).number;
+  for (let lineNum = fromLine; lineNum <= toLine; lineNum++) {
+    const line = state.doc.line(lineNum);
+    const lineText = line.text;
+    const isActive = activeLines.has(lineNum);
 
-    // 1. Line-level decorations (headings, blockquotes, checkboxes, wikilinks)
-    for (let lineNum = fromLine; lineNum <= toLine; lineNum++) {
-      const line = state.doc.line(lineNum);
-      const lineText = line.text;
-      const isActive = activeLines.has(lineNum);
-
-      // Canvas embed on this line: ![canvas:<id>](<relpath>)
+    if (lineText.includes('![canvas:')) {
       const canvasMatch = lineText.match(/!\[canvas:([a-z0-9-]{8,32})\]\(([^)]+)\)/);
       if (canvasMatch && canvasMatch.index !== undefined) {
         const canvasId = canvasMatch[1];
@@ -196,37 +230,29 @@ export function buildLivePreview(view: EditorView): DecorationSet {
         );
         if (isStandalone) continue;
       }
+    }
 
-      // Headings (# through ######)
+    const firstChar = lineText.charCodeAt(0);
+    if (firstChar === 35 /* '#' */) {
       const headingMatch = lineText.match(/^(#{1,6})\s+/);
       if (headingMatch) {
         const level = headingMatch[1].length;
-        items.push(Decoration.line({ class: `cm-heading cm-heading-${level}` }).range(line.from));
+        items.push(HEADING_DECOS[level].range(line.from));
         if (!isActive) {
-          items.push(
-            Decoration.mark({ class: 'cm-formatting-mark' }).range(
-              line.from,
-              line.from + headingMatch[0].length
-            )
-          );
+          items.push(FORMATTING_MARK_DECO.range(line.from, line.from + headingMatch[0].length));
         }
       }
-
-      // Blockquote
+    } else if (firstChar === 62 /* '>' */) {
       const quoteMatch = lineText.match(/^>\s*/);
       if (quoteMatch) {
-        items.push(Decoration.line({ class: 'cm-blockquote-line' }).range(line.from));
+        items.push(BLOCKQUOTE_LINE_DECO.range(line.from));
         if (!isActive) {
-          items.push(
-            Decoration.mark({ class: 'cm-formatting-mark' }).range(
-              line.from,
-              line.from + quoteMatch[0].length
-            )
-          );
+          items.push(FORMATTING_MARK_DECO.range(line.from, line.from + quoteMatch[0].length));
         }
       }
+    }
 
-      // Task list checkboxes (- [ ] or - [x] or * [ ] or + [ ] or 1. [ ])
+    if (lineText.includes('[')) {
       const taskMatch = lineText.match(/^(\s*(?:[-*+]|\d+\.)\s*)\[([ xX])\]/);
       if (taskMatch) {
         const boxFrom = line.from + taskMatch[1].length;
@@ -240,55 +266,83 @@ export function buildLivePreview(view: EditorView): DecorationSet {
         );
       }
 
-      // Wikilinks on this line: [[Link Title]]
-      const wikilinkRegex = /\[\[([^\]\n]+)\]\]/g;
-      let match: RegExpExecArray | null;
-      while ((match = wikilinkRegex.exec(lineText)) !== null) {
-        const linkTitle = match[1];
-        const matchFrom = line.from + match.index;
-        const matchTo = matchFrom + match[0].length;
-        const isKnown = !knownSet || knownSet.has(linkTitle);
-        const linkClass = isKnown ? 'cm-wikilink' : 'cm-wikilink-broken';
+      if (lineText.includes('[[')) {
+        const wikilinkRegex = /\[\[([^\]\n]+)\]\]/g;
+        let match: RegExpExecArray | null;
+        while ((match = wikilinkRegex.exec(lineText)) !== null) {
+          const linkTitle = match[1];
+          const matchFrom = line.from + match.index;
+          const matchTo = matchFrom + match[0].length;
+          const isKnown = !knownSet || knownSet.has(linkTitle);
+          const linkClass = isKnown ? 'cm-wikilink' : 'cm-wikilink-broken';
 
-        items.push(
-          Decoration.mark({
-            class: linkClass,
-            attributes: { 'data-wikilink': linkTitle },
-          }).range(matchFrom, matchTo)
-        );
+          items.push(
+            Decoration.mark({
+              class: linkClass,
+              attributes: { 'data-wikilink': linkTitle },
+            }).range(matchFrom, matchTo)
+          );
+        }
       }
     }
+  }
 
-    // 2. Syntax-tree decorations (inline code, bold, italic, fenced code lines)
-    const tree = syntaxTree(state);
-    tree.iterate({
-      from,
-      to,
-      enter(node) {
-        const { name, from: nFrom, to: nTo } = node;
-        const nodeStartLine = state.doc.lineAt(nFrom).number;
-        const isActive = activeLines.has(nodeStartLine);
+  const needTree =
+    fromLine !== toLine ||
+    /[*_`]/.test(state.doc.sliceString(from, to));
+  if (!needTree) {
+    return;
+  }
 
-        if (name === 'FencedCode') {
-          const startLine = state.doc.lineAt(nFrom).number;
-          const endLine = state.doc.lineAt(nTo).number;
-          for (let l = startLine; l <= endLine; l++) {
-            const lObj = state.doc.line(l);
-            items.push(Decoration.line({ class: 'cm-fenced-code-line' }).range(lObj.from));
-          }
-        } else if (name === 'StrongEmphasis') {
-          items.push(Decoration.mark({ class: 'cm-strong' }).range(nFrom, nTo));
-        } else if (name === 'Emphasis') {
-          items.push(Decoration.mark({ class: 'cm-emphasis' }).range(nFrom, nTo));
-        } else if (name === 'InlineCode') {
-          items.push(Decoration.mark({ class: 'cm-inline-code' }).range(nFrom, nTo));
-        } else if (name === 'EmphasisMark' || name === 'CodeMark') {
-          if (!isActive) {
-            items.push(Decoration.mark({ class: 'cm-formatting-mark' }).range(nFrom, nTo));
-          }
+  const tree = syntaxTree(state);
+  tree.iterate({
+    from,
+    to,
+    enter(node) {
+      const { name, from: nFrom, to: nTo } = node;
+      if (name === 'FencedCode') {
+        const startLine = Math.max(fromLine, state.doc.lineAt(nFrom).number);
+        const endLine = Math.min(toLine, state.doc.lineAt(nTo).number);
+        for (let l = startLine; l <= endLine; l++) {
+          const lObj = state.doc.line(l);
+          items.push(FENCED_CODE_LINE_DECO.range(lObj.from));
         }
-      },
-    });
+      } else if (name === 'StrongEmphasis') {
+        items.push(STRONG_MARK_DECO.range(nFrom, nTo));
+      } else if (name === 'Emphasis') {
+        items.push(EMPHASIS_MARK_DECO.range(nFrom, nTo));
+      } else if (name === 'InlineCode') {
+        items.push(INLINE_CODE_MARK_DECO.range(nFrom, nTo));
+      } else if (name === 'EmphasisMark' || name === 'CodeMark') {
+        const nodeStartLine = state.doc.lineAt(nFrom).number;
+        if (!activeLines.has(nodeStartLine)) {
+          items.push(FORMATTING_MARK_DECO.range(nFrom, nTo));
+        }
+      }
+    },
+  });
+}
+
+export function buildLivePreview(view: EditorView): DecorationSet {
+  const { state } = view;
+  const labels = state.facet(taskCheckboxLabelsFacet);
+  const knownSet = getKnownSet(state.facet(knownTitlesFacet));
+  const items: Range<Decoration>[] = [];
+  const activeLines = collectActiveLines(state);
+
+  const ranges =
+    view.visibleRanges.length > 0
+      ? view.visibleRanges
+      : [{ from: 0, to: Math.min(state.doc.length, 4000) }];
+
+  let lastTo = -1;
+  for (const { from, to } of ranges) {
+    const paddedFrom = Math.max(lastTo + 1, from);
+    const paddedTo = Math.min(state.doc.length, to + 500);
+    if (paddedFrom <= paddedTo) {
+      buildDecorationsForRange(state, paddedFrom, paddedTo, activeLines, labels, knownSet, items);
+      lastTo = paddedTo;
+    }
   }
 
   return Decoration.set(items, true);
@@ -297,20 +351,196 @@ export function buildLivePreview(view: EditorView): DecorationSet {
 export const livePreviewPlugin = ViewPlugin.fromClass(
   class {
     decorations: DecorationSet;
+    decoratedFrom: number;
+    decoratedTo: number;
 
     constructor(view: EditorView) {
       this.decorations = buildLivePreview(view);
+      this.decoratedFrom = view.viewport.from;
+      this.decoratedTo = Math.min(view.state.doc.length, view.viewport.to + 500);
     }
 
     update(update: ViewUpdate) {
+      if (update.docChanged) {
+        this.decoratedFrom = update.changes.mapPos(this.decoratedFrom, -1);
+        this.decoratedTo = update.changes.mapPos(this.decoratedTo, 1);
+      }
+
       if (
-        update.docChanged ||
-        update.selectionSet ||
-        update.viewportChanged ||
-        update.transactions.some((tr) => tr.reconfigured)
+        update.transactions.some((tr) => tr.reconfigured) ||
+        (update.viewportChanged &&
+          (update.view.viewport.from < this.decoratedFrom ||
+            update.view.viewport.to > this.decoratedTo))
       ) {
         this.decorations = buildLivePreview(update.view);
+        this.decoratedFrom = update.view.viewport.from;
+        this.decoratedTo = Math.min(update.state.doc.length, update.view.viewport.to + 500);
+        return;
       }
+
+      if (!update.docChanged && !update.selectionSet) {
+        return;
+      }
+
+      const { state, startState } = update;
+
+      // Fast path for single-cursor typing within the same line
+      if (
+        update.docChanged &&
+        startState.selection.ranges.length === 1 &&
+        state.selection.ranges.length === 1 &&
+        startState.selection.main.empty &&
+        state.selection.main.empty
+      ) {
+        const headLine = state.doc.lineAt(state.selection.main.head);
+        const prevHeadMapped = update.changes.mapPos(startState.selection.main.head);
+        if (prevHeadMapped >= headLine.from && prevHeadMapped <= headLine.to) {
+          let singleLineEdit = true;
+          update.changes.iterChangedRanges((fromA, toA, fromB, toB) => {
+            if (
+              fromB < headLine.from ||
+              toB > headLine.to ||
+              toA - fromA > 20 ||
+              toB - fromB > 20
+            ) {
+              singleLineEdit = false;
+            }
+          });
+          if (singleLineEdit && !headLine.text.includes('```')) {
+            let decos = this.decorations.map(update.changes);
+            let hadDecos = false;
+            let hadFencedCode = false;
+            decos.between(headLine.from, headLine.to, (_f, _t, val) => {
+              hadDecos = true;
+              if (val === FENCED_CODE_LINE_DECO) {
+                hadFencedCode = true;
+              }
+            });
+            if (!hadDecos && !/^[#>]|[[*_`]/.test(headLine.text)) {
+              this.decorations = decos;
+              return;
+            }
+            const newItems: Range<Decoration>[] = [];
+            if (hadFencedCode && !/[*_`]/.test(headLine.text)) {
+              newItems.push(FENCED_CODE_LINE_DECO.range(headLine.from));
+            }
+            buildDecorationsForRange(
+              state,
+              headLine.from,
+              headLine.to,
+              new Set([headLine.number]),
+              state.facet(taskCheckboxLabelsFacet),
+              getKnownSet(state.facet(knownTitlesFacet)),
+              newItems
+            );
+            if (hadDecos || newItems.length > 0) {
+              decos = decos.update({
+                filterFrom: headLine.from,
+                filterTo: headLine.to,
+                filter: (_from, _to) => _from >= headLine.from && _to <= headLine.to,
+                add: newItems,
+                sort: true,
+              });
+            }
+            this.decorations = decos;
+            return;
+          }
+        }
+      }
+      const prevActiveInNewDoc = new Set<number>();
+      for (const range of startState.selection.ranges) {
+        const mappedFrom = update.changes.mapPos(range.from);
+        const mappedTo = update.changes.mapPos(range.to);
+        const startLine = state.doc.lineAt(mappedFrom).number;
+        const endLine = state.doc.lineAt(mappedTo).number;
+        for (let l = startLine; l <= endLine; l++) {
+          prevActiveInNewDoc.add(l);
+        }
+      }
+
+      const newActiveLines = collectActiveLines(state);
+      const dirtyLines = new Set<number>();
+
+      for (const l of prevActiveInNewDoc) {
+        if (!newActiveLines.has(l)) {
+          dirtyLines.add(l);
+        }
+      }
+      for (const l of newActiveLines) {
+        if (!prevActiveInNewDoc.has(l)) {
+          dirtyLines.add(l);
+        }
+      }
+
+      if (update.docChanged) {
+        let needsFullRebuild = false;
+        let changedLineCount = 0;
+        update.changes.iterChangedRanges((fromA, toA, fromB, toB) => {
+          if (needsFullRebuild) return;
+          if (
+            startState.doc.sliceString(fromA, toA).includes('```') ||
+            state.doc.sliceString(fromB, toB).includes('```')
+          ) {
+            needsFullRebuild = true;
+            return;
+          }
+          const startLine = state.doc.lineAt(fromB).number;
+          const endLine = state.doc.lineAt(toB).number;
+          changedLineCount += endLine - startLine + 1;
+          for (let l = startLine; l <= endLine; l++) {
+            dirtyLines.add(l);
+          }
+        });
+        if (needsFullRebuild || changedLineCount > 20) {
+          this.decorations = buildLivePreview(update.view);
+          return;
+        }
+      }
+
+      if (dirtyLines.size === 0) {
+        return;
+      }
+
+      let decos = update.docChanged ? this.decorations.map(update.changes) : this.decorations;
+      const labels = state.facet(taskCheckboxLabelsFacet);
+      const knownSet = getKnownSet(state.facet(knownTitlesFacet));
+
+      const sortedLines = Array.from(dirtyLines).sort((a, b) => a - b);
+      for (const lineNum of sortedLines) {
+        const line = state.doc.line(lineNum);
+        let hadDecos = false;
+        let hadFencedCode = false;
+        decos.between(line.from, line.to, (_from, _to, val) => {
+          hadDecos = true;
+          if (val === FENCED_CODE_LINE_DECO) {
+            hadFencedCode = true;
+          }
+        });
+        const newItems: Range<Decoration>[] = [];
+        if (hadFencedCode && !/[*_`]/.test(line.text)) {
+          newItems.push(FENCED_CODE_LINE_DECO.range(line.from));
+        }
+        buildDecorationsForRange(
+          state,
+          line.from,
+          line.to,
+          newActiveLines,
+          labels,
+          knownSet,
+          newItems
+        );
+        if (!hadDecos && newItems.length === 0) {
+          continue;
+        }
+        decos = decos.update({
+          filterFrom: line.from,
+          filterTo: line.to,
+          filter: (_from, _to) => _from >= line.from && _to <= line.to,
+          add: newItems,
+          sort: true,
+        });
+      }
+      this.decorations = decos;
     }
   },
   {
