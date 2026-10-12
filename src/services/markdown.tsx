@@ -9,7 +9,6 @@
  */
 
 import React from 'react';
-import { CanvasEmbed } from '../components/notes/canvas/CanvasEmbed';
 
 export interface MarkdownRenderOptions {
   notePath?: string | null;
@@ -86,7 +85,7 @@ function renderInline(text: string, keyPrefix: string): React.ReactNode[] {
 export function renderMarkdown(
   source: string,
   keyPrefix: string,
-  options?: MarkdownRenderOptions,
+  _options?: MarkdownRenderOptions,
 ): React.ReactNode[] {
   const lines = source.replace(/\r\n/g, '\n').split('\n');
   const blocks: React.ReactNode[] = [];
@@ -150,24 +149,6 @@ export function renderMarkdown(
       flushList();
       continue;
     }
-    const canvasMatch = line.trim().match(/^!\[canvas:([a-z0-9-]{8,32})\]\(([^)]+)\)$/);
-    if (canvasMatch) {
-      flushList();
-      const canvasId = canvasMatch[1];
-      const relpath = canvasMatch[2];
-      blocks.push(
-        <CanvasEmbed
-          key={`${keyPrefix}-canvas-${blocks.length}`}
-          canvasId={canvasId}
-          relpath={relpath}
-          notePath={options?.notePath}
-          onOpen={options?.onOpenCanvas}
-        />,
-      );
-      continue;
-    }
-
-
     const heading = line.match(/^(#{1,3})\s+(.*)$/);
     if (heading) {
       flushList();

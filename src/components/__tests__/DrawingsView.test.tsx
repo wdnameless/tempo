@@ -5,8 +5,6 @@ import * as drawingsService from '../../services/drawings';
 import { I18nService } from '../../services/i18n';
 import type { Scene } from '../../services/canvas';
 import type { DrawingItem } from '../../services/drawings';
-import { CanvasEmbed } from '../notes/canvas/CanvasEmbed';
-import { writeNoteFile } from '../../services/vault';
 import type * as TauriCore from '@tauri-apps/api/core';
 
 // Mock Excalidraw component
@@ -357,54 +355,5 @@ describe('DrawingsView', () => {
       expect(screen.getByTestId('mock-excalidraw')).toBeDefined();
       expect(drawingsService.loadScene).toHaveBeenCalledWith('new-canvas-abc');
     });
-  });
-});
-
-describe('CanvasEmbed component', () => {
-  it('renders embed and clicking dispatches tempo:open-canvas event', async () => {
-    const canvasId = 'canvas-test-12345';
-    const relpath = './assets/canvas-test-12345.excalidraw.json';
-    const notePath = 'Notes/MyNote.md';
-    const vaultPath = 'Notes/assets/canvas-test-12345.excalidraw.json';
-
-    await writeNoteFile(
-      vaultPath,
-      JSON.stringify({
-        type: 'excalidraw',
-        version: 2,
-        source: 'tempo',
-        elements: [{ id: 'elem1' }, { id: 'elem2' }],
-        appState: {},
-        files: {},
-      })
-    );
-
-    const dispatchSpy = vi.fn();
-    window.addEventListener('tempo:open-canvas', dispatchSpy);
-
-    render(<CanvasEmbed canvasId={canvasId} relpath={relpath} notePath={notePath} />);
-
-    const embed = await screen.findByTestId('canvas-embed');
-    expect(embed).toBeDefined();
-    expect(embed.getAttribute('data-canvas-id')).toBe(canvasId);
-    expect(screen.getByText('2 elements')).toBeDefined();
-
-    fireEvent.click(embed);
-    expect(dispatchSpy).toHaveBeenCalled();
-    const event = dispatchSpy.mock.calls[0][0] as CustomEvent;
-    expect(event.detail).toEqual({ canvasId });
-
-    window.removeEventListener('tempo:open-canvas', dispatchSpy);
-  });
-
-  it('renders honest placeholder when canvas file is missing', async () => {
-    const canvasId = 'missing-canvas-999';
-    const relpath = './assets/missing-canvas-999.excalidraw.json';
-
-    render(<CanvasEmbed canvasId={canvasId} relpath={relpath} notePath="Notes/MyNote.md" />);
-
-    const placeholder = await screen.findByTestId('canvas-embed-missing');
-    expect(placeholder).toBeDefined();
-    expect(placeholder.getAttribute('data-canvas-id')).toBe(canvasId);
   });
 });
