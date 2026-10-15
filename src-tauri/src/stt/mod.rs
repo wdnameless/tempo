@@ -751,6 +751,10 @@ impl DictationDriver for TempoDictationDriver {
                 let stop_flag = Arc::clone(&self.level_stop);
 
                 std::thread::spawn(move || {
+                    // Same reactor requirement as start(): this thread outlives the
+                    // start() guard but keeps emitting level events at 20 Hz.
+                    let _rt = tauri::async_runtime::handle().inner().clone();
+                    let _rt_guard = _rt.enter();
                     while !stop_flag.load(Ordering::SeqCst) && state_level.is_recording() {
                         let level = state_level.level();
                         let _ = app_level.emit("stt://dictation-level", serde_json::json!({ "level": level }));

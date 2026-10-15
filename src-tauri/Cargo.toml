@@ -100,5 +100,7 @@ tempfile = "3"
 codegen-units = 16
 lto = false
 opt-level = 3
-panic = "abort"
+# unwind, not abort: panics must reach the crash.log hook instead of killing
+# the process silently (STT dictation died twice with zero trace on abort).
+panic = "unwind"
 strip = true
