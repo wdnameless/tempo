@@ -776,7 +776,7 @@ export function parseLocalAlarms(prompt: string, now: Date = new Date()): AlarmD
   if (dateMatch) {
     const timeMatch = prompt.match(/\b([01]?\d|2[0-3]):[0-5]\d\b/);
     const time = timeMatch ? timeMatch[0].padStart(5, '0') : '09:00';
-    let rawText = prompt
+    const rawText = prompt
       .replace(dateMatch[0], '')
       .replace(/\b([01]?\d|2[0-3]):[0-5]\d\b/, '')
       .replace(/^(?:пожалуйста,?\s*)?(?:поставь|создай|добавь)?\s*(?:будильник|напоминание|alarm)?\s*(?:на|в)?\s*:?/i, '')
