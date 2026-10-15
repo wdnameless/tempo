@@ -648,6 +648,11 @@ pub fn run_options_from_cfg(cfg: &SpeechConfig) -> transcribe_cpp::RunOptions {
 
 impl DictationDriver for TempoDictationDriver {
     fn start(&self) -> bool {
+        // The PTT coordinator calls us on a bare std thread, but AppHandle::emit
+        // needs a Tokio reactor ("there is no reactor running" crash). Enter the
+        // app runtime for the whole call; the guard must outlive every emit below.
+        let _rt = tauri::async_runtime::handle().inner().clone();
+        let _rt_guard = _rt.enter();
         let cfg = load_speech_config(&self.app);
         if !cfg.enabled {
             return false;
@@ -777,6 +782,10 @@ impl DictationDriver for TempoDictationDriver {
     }
 
     fn stop(&self, cancel: bool) {
+        // Same reactor requirement as start(): stop also runs on the bare
+        // coordinator thread and emits throughout.
+        let _rt = tauri::async_runtime::handle().inner().clone();
+        let _rt_guard = _rt.enter();
         self.level_stop.store(true, Ordering::SeqCst);
         let cfg = load_speech_config(&self.app);
         let theme = SoundTheme::from_str(&cfg.sound_theme).unwrap_or(SoundTheme::Default);
@@ -1799,5 +1808,28 @@ mod tests {
 
         pref_write(&conn_legacy, "alarmer_speech_cancel_hotkey", &"F8").unwrap();
         assert_eq!(pref_read_cancel_hotkey(&conn_legacy), "F8");
+    }
+
+    /// Regression for the dictation crash ("there is no reactor running"):
+    /// the PTT coordinator calls the driver on a bare std thread, so the
+    /// driver must enter the app runtime itself before emitting. Proves the
+    /// exact enter() sequence used in start()/stop() works off-runtime.
+    #[test]
+    fn driver_enter_pattern_works_on_bare_thread() {
+        let probed = std::thread::Builder::new()
+            .name("stt-reactor-regression".into())
+            .spawn(|| {
+                assert!(tokio::runtime::Handle::try_current().is_err());
+                let rt = tauri::async_runtime::handle().inner().clone();
+                let _guard = rt.enter();
+                assert!(tokio::runtime::Handle::try_current().is_ok());
+                // The call that panicked inside AppHandle::emit.
+                let _ = tokio::runtime::Handle::current();
+                true
+            })
+            .expect("spawn regression thread")
+            .join()
+            .expect("regression thread panicked");
+        assert!(probed);
     }
 }
