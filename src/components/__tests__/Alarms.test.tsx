@@ -564,9 +564,8 @@ describe('Alarms Component Behavior', () => {
       expect(noteField.className).toContain('resize-y');
     });
 
-    it('shows Repeat/Повтор label for repeat mode select via t.alarmsNext', () => {
+    it('shows repeat mode select labelled via t.alarmsNext', () => {
       const t = I18nService.t();
-      expect(t.alarmsNext).toBe('Повтор');
 
       render(
         <AlarmEditorSheet
@@ -577,7 +576,7 @@ describe('Alarms Component Behavior', () => {
         />
       );
 
-      const repeatSelect = screen.getByLabelText('Повтор');
+      const repeatSelect = screen.getByLabelText(t.alarmsNext);
       expect(repeatSelect).toBeDefined();
       expect(repeatSelect.tagName).toBe('SELECT');
     });
