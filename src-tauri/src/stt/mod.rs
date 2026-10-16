@@ -520,6 +520,11 @@ pub fn load_speech_config(app: &AppHandle) -> SpeechConfig {
 
 pub const OVERLAY_LABEL: &str = "tempo_stt_overlay";
 
+/// Last overlay state for late subscribers: the window is created lazily on
+/// first dictation, and its React listeners mount after `overlay-show` fires.
+/// The page-load hook re-emits this so the first recording is never invisible.
+static OVERLAY_LAST_STATE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
 /// Ensures the transparent, always-on-top overlay window is created (hidden).
 pub fn ensure_overlay_window(app: &AppHandle) {
     if app.get_webview_window(OVERLAY_LABEL).is_some() {
@@ -545,7 +550,21 @@ pub fn ensure_overlay_window(app: &AppHandle) {
     .transparent(true)
     .focusable(false)
     .focused(false)
-    .visible(false);
+    .visible(false)
+    .on_page_load(|window, _payload| {
+        // Late-subscriber catch-up: the overlay React tree mounts after the
+        // first overlay-show emit, so replay the last state on page load.
+        let state = OVERLAY_LAST_STATE
+            .lock()
+            .ok()
+            .and_then(|guard| guard.clone());
+        if let Some(state) = state {
+            let _ = window.emit(
+                "stt://overlay-show",
+                serde_json::json!({ "state": state }),
+            );
+        }
+    });
 
     if let Err(e) = builder.build() {
         eprintln!("[stt/overlay] ensure_overlay_window build error: {e}");
@@ -598,6 +617,9 @@ fn position_overlay_window(app: &AppHandle, window: &tauri::WebviewWindow, state
 
 /// Shows the STT overlay with the specified state ("recording" | "streaming" | "transcribing").
 pub fn show_overlay(app: &AppHandle, state: &str) {
+    if let Ok(mut guard) = OVERLAY_LAST_STATE.lock() {
+        *guard = Some(state.to_string());
+    }
     ensure_overlay_window(app);
     let _ = app.emit("stt://overlay-show", serde_json::json!({ "state": state }));
 
