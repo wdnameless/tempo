@@ -237,8 +237,81 @@ pub fn detect_language(text: &str) -> Option<String> {
 
     None
 }
+/// Keyless translation via the Google Translate web endpoint (`client=gtx`).
+/// Same response shape as the AI path; `detected_language` comes from the
+/// service when source is `auto`. No key, no account, no cost.
+async fn translate_free(text: &str, source: &str, target: &str) -> Result<TranslateResponse, TranslateError> {
+    let sl = if source.is_empty() { "auto" } else { source };
+    let url = format!(
+        "https://translate.googleapis.com/translate_a/single?client=gtx&sl={}&tl={}&dt=t",
+        urlencoding_safe(sl),
+        urlencoding_safe(target)
+    );
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|e| TranslateError::Offline(format!("http client: {e}")))?;
+    let resp = client
+        .post(&url)
+        .header("Content-Type", "application/x-www-form-urlencoded")
+        .body(format!("q={}", urlencoding_safe(text)))
+        .send()
+        .await
+        .map_err(|e| {
+            if e.is_timeout() {
+                TranslateError::Timeout
+            } else {
+                TranslateError::Offline(format!("google translate unreachable: {e}"))
+            }
+        })?;
+    if !resp.status().is_success() {
+        return Err(TranslateError::Offline(format!("google translate HTTP {}", resp.status())));
+    }
+    let body: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|e| TranslateError::Model(format!("bad response: {e}")))?;
+    parse_gtx_response(&body, sl)
+}
 
-/// Translates text using an OpenAI-compatible plain-text chat completion.
+/// Parses a `translate_a/single` JSON body into our response shape.
+/// Segments live in `[0][i][0]`; detected source (auto mode) in `[2]`.
+fn parse_gtx_response(body: &serde_json::Value, sl: &str) -> Result<TranslateResponse, TranslateError> {
+    let translated_text = body
+        .get(0)
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|seg| seg.get(0).and_then(|s| s.as_str()))
+                .collect::<String>()
+        })
+        .unwrap_or_default();
+    if translated_text.trim().is_empty() {
+        return Err(TranslateError::Model("empty translation".into()));
+    }
+    let detected_language = if sl.eq_ignore_ascii_case("auto") {
+        body.get(2).and_then(|v| v.as_str()).map(|s| s.to_string())
+    } else {
+        None
+    };
+    Ok(TranslateResponse { translated_text, detected_language })
+}
+
+/// Minimal percent-encoding for query/form values (no new deps).
+fn urlencoding_safe(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// Translates text. Free by default: when no API key is configured, uses the
+/// keyless Google Translate web endpoint; otherwise uses the AI gateway (BYOK).
 ///
 /// Input invariants enforced before any network activity:
 /// - Rejects empty/whitespace text with `TranslateError::Empty`.
@@ -259,6 +332,9 @@ pub async fn translate_text(
         return Err(TranslateError::Model("target language cannot be auto".into()));
     }
 
+    if endpoint.api_key.trim().is_empty() {
+        return translate_free(trimmed, req.source.trim(), target).await;
+    }
     let is_auto_source = req.source.trim().is_empty() || req.source.trim().eq_ignore_ascii_case("auto");
     let detected_language = if is_auto_source {
         detect_language(trimmed).or_else(|| Some("auto".to_string()))
@@ -377,16 +453,34 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn test_empty_api_key_fails_with_auth_error() {
-        let endpoint = dummy_endpoint("   ");
-        let req = TranslateRequest {
-            text: "Valid text".into(),
-            source: "en".into(),
-            target: "ru".into(),
-        };
+    #[test]
+    fn test_gtx_parser_joins_segments_and_detects() {
+        let body: serde_json::Value = serde_json::from_str(
+            r#"[[["Something","Что то",null,null,10],[", friend","x",null,null,5]],null,"ru",null,null,null,1]"#,
+        )
+        .unwrap();
+        let res = parse_gtx_response(&body, "auto").unwrap();
+        assert_eq!(res.translated_text, "Something, friend");
+        assert_eq!(res.detected_language, Some("ru".to_string()));
+    }
 
-        let result = translate_text(req, &endpoint).await;
-        assert_eq!(result, Err(TranslateError::Auth));
+    #[test]
+    fn test_gtx_parser_empty_is_model_error() {
+        let body: serde_json::Value = serde_json::from_str(r#"[[[null,null]]]"#).unwrap();
+        assert!(matches!(parse_gtx_response(&body, "auto"), Err(TranslateError::Model(_))));
+    }
+
+    #[test]
+    fn test_gtx_parser_explicit_source_has_no_detected() {
+        let body: serde_json::Value = serde_json::from_str(r#"[[["Hi","Привет",null,null,10]],null,"ru",null,null,null,1]"#).unwrap();
+        let res = parse_gtx_response(&body, "ru").unwrap();
+        assert_eq!(res.detected_language, None);
+    }
+
+    #[test]
+    fn test_urlencoding_safe_escapes() {
+        assert_eq!(urlencoding_safe("hello world"), "hello%20world");
+        assert_eq!(urlencoding_safe("Что"), "%D0%A7%D1%82%D0%BE");
+        assert_eq!(urlencoding_safe("abc-_.~"), "abc-_.~");
     }
 }
