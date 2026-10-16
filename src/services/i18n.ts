@@ -190,6 +190,7 @@ export interface Translations {
   settingsSaved: string;
   settingsKeyStored: string;
   settingsKeyHidden: string;
+  settingsKeyOptionalHint: string;
   settingsBaseUrl: string;
   settingsBaseUrlAria: string;
   settingsModel: string;
@@ -1307,6 +1308,7 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     settingsSaved: 'Сохранено',
     settingsKeyStored: 'Хранится в системном хранилище, не в открытом виде.',
     settingsKeyHidden: 'Ключ хранится в системном хранилище и не показывается.',
+    settingsKeyOptionalHint: 'Без ключа перевод работает бесплатно через Google. Ключ нужен только для AI-функций и облачного STT.',
     settingsBaseUrl: 'Базовый URL',
     settingsBaseUrlAria: 'Базовый URL ассистента',
     settingsModel: 'Модель',
@@ -2315,6 +2317,7 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     settingsIntegrationsTab: 'Integrations',
     settingsKeyHidden: 'API key is stored in your OS keychain and is never displayed.',
     settingsKeyStored: 'Stored in the OS keychain. Never stored in plaintext.',
+    settingsKeyOptionalHint: 'Without a key, translation is free via Google. The key is only needed for AI features and cloud STT.',
     settingsLongBreak: 'Long Break (min)',
     settingsLongBreakAria: 'Long break duration',
     settingsLongBreakEvery: 'Long Break Every',

@@ -1042,6 +1042,9 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
                 <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
                   {keyStored ? t.settingsKeyHidden : t.settingsKeyStored}
                 </p>
+                <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                  {t.settingsKeyOptionalHint}
+                </p>
               </div>
 
               {/* Base URL and Fetch Models */}
