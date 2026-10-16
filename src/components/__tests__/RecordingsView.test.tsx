@@ -317,7 +317,7 @@ describe('RecordingsView', () => {
     await waitFor(() => {
       expect(screen.getByText('Meeting Notes')).toBeDefined();
       expect(screen.getByText(/01:05/)).toBeDefined();
-      expect(screen.getByText(new RegExp(`${t.recSize}: —`))).toBeDefined();
+      expect(screen.getByText(new RegExp(`${t.recSize}: 0 B`))).toBeDefined();
     });
   });
 

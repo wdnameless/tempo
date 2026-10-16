@@ -19,6 +19,7 @@ import {
   Sparkles,
   FileText,
   Layers,
+  Loader2,
 } from 'lucide-react';
 import { ReferencePanel } from './ReferencePanel';
 import { DocsPanel } from './DocsPanel';
@@ -501,7 +502,7 @@ export const TranslatorPanel: React.FC = () => {
               {t.tempo_translate_panel_title || 'Переводчик'}
             </h1>
             <p className="text-xs text-[var(--text-muted)] mt-1">
-              {t.tempo_translate_panel_cycle_hint || 'Ctrl+L — переключить пин'}
+              {t.tempo_translate_panel_cycle_hint || 'Ctrl+L: переключить пин'}
             </p>
           </div>
         </div>
@@ -794,10 +795,20 @@ export const TranslatorPanel: React.FC = () => {
                     <span className="font-medium text-[var(--accent)]">
                       {t.tempo_translate_panel_back_trans || 'Обратный перевод'}
                     </span>
-                    {backLoading && <span className="animate-pulse">...</span>}
+                    {backLoading && (
+                      <span className="flex items-center gap-1 text-[10px] text-[var(--accent)]">
+                        <Loader2 size={11} className="animate-spin" />
+                        <span>{t.commonLoading || 'Загрузка…'}</span>
+                      </span>
+                    )}
                   </div>
                   <p className="text-xs text-[var(--text-muted)] italic select-text leading-relaxed">
-                    {backTranslatedText || '...'}
+                    {backTranslatedText || (
+                      <span className="flex items-center gap-1 text-[var(--text-muted)]/60 not-italic">
+                        <Loader2 size={11} className="animate-spin text-[var(--accent)]" />
+                        <span>{t.commonLoading || 'Загрузка…'}</span>
+                      </span>
+                    )}
                   </p>
                 </div>
               )}

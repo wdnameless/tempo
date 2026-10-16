@@ -315,7 +315,7 @@ export interface AIChatDrawerProps {
   currentUi: DynamicUIConfig;
   aiSettings: AISettings;
   onUpdateAISettings?: (settings: AISettings) => void;
-  /** Retained for App.tsx compatibility — will be no-op since UI mutations were removed. */
+  /** Retained for App.tsx compatibility: will be no-op since UI mutations were removed. */
   onApplyUI?: (config: DynamicUIConfig) => void;
   /** Receives newly created alarms after confirmation (R02). */
   onApplyAlarms?: (alarms: AlarmItem[]) => void;
@@ -999,7 +999,9 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({
             </div>
             <div className="text-sm font-medium text-[var(--text)]">{t.chatNew}</div>
             <div className="text-xs max-w-xs leading-relaxed">
-              Напишите вопрос или задачу — Tempo поможет настроить расписание, будильники или список дел.
+              {lang === 'ru'
+                ? 'Напишите вопрос или задачу: Tempo поможет настроить расписание, будильники или список дел.'
+                : 'Write a question or task: Tempo will help configure schedules, alarms, or a to-do list.'}
             </div>
           </div>
         )}

@@ -12,6 +12,7 @@ import {
   Folder,
   List,
   AlignLeft,
+  Loader2,
 } from 'lucide-react';
 import {
   listNotes,
@@ -867,7 +868,10 @@ export function NotesView(): React.ReactElement {
                         onLinkClick={handleNavigateNote}
                       />
                     ) : (
-                      <div className="flex-1 p-4 text-xs text-[var(--text-muted)]">...</div>
+                      <div className="flex-1 p-4 text-xs text-[var(--text-muted)] flex items-center gap-2">
+                        <Loader2 className="w-4 h-4 animate-spin text-[var(--accent)]" />
+                        <span>{t.commonLoading}</span>
+                      </div>
                     )}
                     {/* Autocomplete Popup for [[ */}
                     {autocomplete && (

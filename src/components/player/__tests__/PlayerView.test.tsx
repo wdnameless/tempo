@@ -29,7 +29,7 @@ const T = {
   playlists: 'Плейлисты',
   queue: 'Очередь',
   newPl: 'Новый плейлист',
-  empty: 'Очередь пуста — добавьте файлы',
+  empty: 'Очередь пуста, добавьте файлы',
 };
 
 function mockImport(names: string[]) {

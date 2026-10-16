@@ -94,7 +94,7 @@ export function PlayerView() {
     }, 500);
   }, [queue]);
 
-  // Video.js lifecycle: StrictMode mounts twice — dispose guards re-init.
+  // Video.js lifecycle: StrictMode mounts twice: dispose guards re-init.
   useEffect(() => {
     if (!videoRef.current || playerRef.current) return;
     const player = videojs(videoRef.current, {
@@ -156,7 +156,7 @@ export function PlayerView() {
       onState: (_pos, paused, item) => {
         if (!item) return;
         const track = roomItemToTrack(roomServer, id, item);
-        if (!track) return; // vk without url — guest path skips; desktop waits
+        if (!track) return; // vk without url: guest path skips; desktop waits
         setQueue((q) => {
           const cur = currentTrack(q);
           if (cur?.id === track.id) return q;
@@ -272,7 +272,7 @@ export function PlayerView() {
       const track = await resolveVkTrack(token, ref);
       const item: Track = {
         id: `vk:${vkRefKey(ref)}`,
-        name: `${track.artist} — ${track.title}`,
+        name: `${track.artist}: ${track.title}`,
         src: track.url,
         mime: 'audio/mpeg',
       };
@@ -289,7 +289,7 @@ export function PlayerView() {
   const handleLocalFiles = useCallback((files: FileList | null) => {
     if (!files) return;
     const fresh = [...files].map((f) => localTrack(f, URL.createObjectURL(f)));
-    // Local picks are session-only (object URLs die on reload) — queue, not library.
+    // Local picks are session-only (object URLs die on reload): queue, not library.
     if (fresh.length > 0) setQueue((q) => addTracks(q, fresh));
   }, []);
 

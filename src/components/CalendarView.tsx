@@ -610,7 +610,7 @@ export function CalendarView() {
                               )}
                             </div>
                             <div className="text-[10px] font-mono opacity-80 mt-0.5">
-                              {evt.startAt.slice(11, 16)} — {evt.endAt.slice(11, 16)}
+                              {evt.startAt.slice(11, 16)} - {evt.endAt.slice(11, 16)}
                             </div>
                             {evt.location && (
                               <div className="flex items-center gap-1 text-[10px] opacity-70 mt-1 truncate">
@@ -710,7 +710,7 @@ export function CalendarView() {
                           <div className="flex items-center justify-between font-bold text-sm">
                             <span>{evt.title}</span>
                             <span className="font-mono text-xs opacity-80">
-                              {evt.startAt.slice(11, 16)} — {evt.endAt.slice(11, 16)}
+                              {evt.startAt.slice(11, 16)} - {evt.endAt.slice(11, 16)}
                             </span>
                           </div>
                           {evt.location && (

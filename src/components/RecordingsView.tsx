@@ -72,7 +72,7 @@ function formatDuration(sec: number): string {
  */
 function formatBytes(bytes?: number | null): string {
   if (bytes === undefined || bytes === null || isNaN(bytes)) {
-    return '—';
+    return '0 B';
   }
   if (bytes < 1024) return `${bytes} B`;
   const kb = bytes / 1024;
