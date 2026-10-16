@@ -656,7 +656,6 @@ function MainShell() {
               {activeTab === 'settings' && (
                 <SettingsView
                   onNavigate={handleNavigate}
-                  onOpenStt={() => setActiveTab('stt')}
                   theme={theme}
                   accentKey={accentKey}
                   onSelectAccent={handleSelectAccent}

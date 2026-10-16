@@ -265,20 +265,19 @@ describe('SettingsView Component', () => {
     vi.clearAllMocks();
   });
 
-  it('renders all five sections and each is reachable by its label', async () => {
+  it('renders all sections and each is reachable by its label', async () => {
     render(<SettingsView />);
 
     const generalTab = screen.getByRole('tab', { name: t.settingsGeneral });
     const integrationsTab = screen.getByRole('tab', { name: t.settingsIntegrationsTab });
-    const speechTab = screen.getByRole('tab', { name: t.settingsSpeechToText });
     const shortcutsTab = screen.getByRole('tab', { name: t.settingsShortcutsTab });
     const aboutTab = screen.getByRole('tab', { name: t.settingsAboutTab });
 
     expect(generalTab).toBeDefined();
     expect(integrationsTab).toBeDefined();
-    expect(speechTab).toBeDefined();
     expect(shortcutsTab).toBeDefined();
     expect(aboutTab).toBeDefined();
+    expect(screen.queryByRole('tab', { name: t.settingsSpeechToText })).toBeNull();
 
     // Check General content is shown initially
     expect(screen.getByRole('heading', { name: t.settingsTimerFocus })).toBeDefined();
@@ -288,12 +287,8 @@ describe('SettingsView Component', () => {
       expect(screen.getByText(t.settingsGoogleCalendar)).toBeDefined();
     });
 
-    // Click Speech to Text tab
-    fireEvent.click(speechTab);
-    await waitFor(() => {
-      expect(screen.getByTestId('settings-speech-pointer')).toBeDefined();
-      expect(screen.queryByTestId('speech-panel')).toBeNull();
-    });
+    // Speech tab removed: STT lives in the sidebar, no stub section remains.
+    expect(screen.queryByTestId('settings-speech-pointer')).toBeNull();
 
     // Click Shortcuts tab. The heading repeats the tab's words on purpose, so it
     // is asserted inside the panel rather than by text alone.
@@ -330,24 +325,6 @@ describe('SettingsView Component', () => {
       );
     });
     expect(mockSaveGeneralSettings).toHaveBeenCalled();
-  });
-
-  it('speech section in Settings no longer renders moved controls and points to the new STT section', async () => {
-    const onNavigate = vi.fn();
-    render(<SettingsView onNavigate={onNavigate} />);
-
-    const speechTab = screen.getByRole('tab', { name: t.settingsSpeechToText });
-    fireEvent.click(speechTab);
-
-    await waitFor(() => {
-      expect(screen.getByTestId('settings-speech-pointer')).toBeDefined();
-      expect(screen.queryByTestId('speech-panel')).toBeNull();
-    });
-
-    const gotoBtn = screen.getByTestId('settings-goto-stt-btn');
-    expect(gotoBtn).toBeDefined();
-    fireEvent.click(gotoBtn);
-    expect(onNavigate).toHaveBeenCalledWith('stt');
   });
 
   it('Shortcuts section renders one row per listShortcuts() entry', async () => {
@@ -579,20 +556,19 @@ describe('SettingsView Component', () => {
     );
   });
 
-  it('renders vertical sidebar with all six sections and keeps ARIA wiring intact', () => {
+  it('renders vertical sidebar with all five sections and keeps ARIA wiring intact', () => {
     render(<SettingsView />);
 
     const tablist = screen.getByRole('tablist');
     expect(tablist.getAttribute('aria-orientation')).toBe('vertical');
 
     const tabs = screen.getAllByRole('tab');
-    expect(tabs).toHaveLength(6);
+    expect(tabs).toHaveLength(5);
 
     const expectedSectionIds = [
       'section-general',
       'section-ai',
       'section-integrations',
-      'section-speech',
       'section-shortcuts',
       'section-about',
     ];
@@ -686,8 +662,8 @@ describe('SettingsView Component', () => {
 
     expect(screen.queryByTestId('settings-subitem-timer-focus')).not.toBeNull();
 
-    const speechTab = screen.getByRole('tab', { name: t.settingsSpeechToText });
-    fireEvent.click(speechTab);
+    const shortcutsTab = screen.getByRole('tab', { name: t.settingsShortcutsTab });
+    fireEvent.click(shortcutsTab);
 
     await waitFor(() => {
       expect(screen.queryByTestId('settings-subitem-timer-focus')).toBeNull();

@@ -8,7 +8,6 @@ import {
   Sliders,
   HardDrive,
   Calendar,
-  Mic,
   Keyboard,
   Info,
   ShieldAlert,
@@ -88,11 +87,10 @@ export interface SettingsViewProps {
   alarmEnabled?: boolean;
   onAlarmAudioChange?: (vol: number, en: boolean) => void;
   onNavigate?: (tab: ScreenId) => void;
-  onOpenStt?: () => void;
   [key: string]: unknown;
 }
 
-export type SettingsSection = 'general' | 'ai' | 'integrations' | 'speech' | 'shortcuts' | 'about';
+export type SettingsSection = 'general' | 'ai' | 'integrations' | 'shortcuts' | 'about';
 
 
 /**
@@ -103,7 +101,6 @@ const SECTION_DEFS: Array<{ id: SettingsSection; labelKey: keyof Translations; i
   { id: 'general', labelKey: 'settingsGeneral', icon: <Sliders className="w-4 h-4" /> },
   { id: 'ai', labelKey: 'settingsAiTab', icon: <Sparkles className="w-4 h-4" /> },
   { id: 'integrations', labelKey: 'settingsIntegrationsTab', icon: <Calendar className="w-4 h-4" /> },
-  { id: 'speech', labelKey: 'settingsSpeechToText', icon: <Mic className="w-4 h-4" /> },
   { id: 'shortcuts', labelKey: 'settingsShortcutsTab', icon: <Keyboard className="w-4 h-4" /> },
   { id: 'about', labelKey: 'settingsAboutTab', icon: <Info className="w-4 h-4" /> },
 ];
@@ -1298,52 +1295,6 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
                   <VkAppIdField />
                 </div>
               </div>
-            </div>
-          </section>
-        )}
-
-
-        {/* ========================================================================= */}
-        {/* 3. SPEECH TO TEXT SECTION                                                 */}
-        {/* ========================================================================= */}
-        {activeSection === 'speech' && (
-          <section id="section-speech" role="tabpanel" aria-label={t.settingsSpeechToText} className="space-y-7">
-            <div
-              data-testid="settings-speech-pointer"
-              className="p-5 rounded-xl border flex items-center justify-between gap-4"
-              style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
-            >
-              <div className="flex items-center gap-3">
-                <div
-                  className="w-10 h-10 rounded-lg flex items-center justify-center shrink-0"
-                  style={{ backgroundColor: 'var(--elevated)' }}
-                >
-                  <Mic className="w-5 h-5 text-[var(--accent)]" />
-                </div>
-                <div>
-                  <h3 className="text-sm font-semibold" style={{ color: 'var(--text)' }}>
-                    {t.settingsSpeechMovedTitle}
-                  </h3>
-                  <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                    {t.settingsSpeechMovedHint}
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                data-testid="settings-goto-stt-btn"
-                onClick={() => {
-                  if (typeof props.onOpenStt === 'function') {
-                    props.onOpenStt();
-                  } else if (typeof props.onNavigate === 'function') {
-                    props.onNavigate('stt');
-                  }
-                }}
-                className="px-4 py-2 text-xs font-medium rounded-lg text-white hover:opacity-90 transition-opacity cursor-pointer shrink-0"
-                style={{ backgroundColor: 'var(--accent)' }}
-              >
-                {t.settingsSpeechMovedAction}
-              </button>
             </div>
           </section>
         )}

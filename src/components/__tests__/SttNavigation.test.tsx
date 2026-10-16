@@ -1,7 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react';
 import App from '../../App';
-import { SettingsView } from '../SettingsView';
 import { SpeechPanel } from '../speech/SpeechPanel';
 import { StoreService } from '../../services/store';
 import { I18nService } from '../../services/i18n';
@@ -203,28 +202,4 @@ describe('STT Sidebar & Sub-sections Navigation', () => {
     expect(onChange).toHaveBeenCalledWith({ dictationWave: false });
   });
 
-  it('Settings screen no longer renders moved controls and has a pointer that navigates to STT', async () => {
-    const onNavigate = vi.fn();
-    const onOpenStt = vi.fn();
-    render(<SettingsView onNavigate={onNavigate} onOpenStt={onOpenStt} />);
-
-    const t = I18nService.t();
-    const speechTab = screen.getByRole('tab', { name: t.settingsSpeechToText });
-    fireEvent.click(speechTab);
-
-    // Verify moved controls are NOT rendered
-    expect(screen.queryByTestId('speech-panel')).toBeNull();
-    expect(screen.queryByTestId('speech-panel-models')).toBeNull();
-    expect(screen.queryByTestId('model-library')).toBeNull();
-
-    // Verify pointer line is rendered
-    const pointer = screen.getByTestId('settings-speech-pointer');
-    expect(pointer).toBeDefined();
-    expect(pointer.textContent).toContain(t.settingsSpeechMovedTitle);
-
-    // Click pointer button to navigate to STT
-    const gotoBtn = screen.getByTestId('settings-goto-stt-btn');
-    fireEvent.click(gotoBtn);
-    expect(onOpenStt).toHaveBeenCalledTimes(1);
-  });
 });

@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Minus, X, Maximize2, Minimize2, Pin, PinOff, PictureInPicture2, Globe, RefreshCw, Download, RotateCw, AlertCircle, Camera } from 'lucide-react';
+import { Minus, X, Maximize2, Minimize2, Pin, PinOff, RefreshCw, Download, RotateCw, AlertCircle, Camera } from 'lucide-react';
 import { openCapture } from '../services/screenshots';
 import type { ThemeColors } from '../types';
 import { WindowService } from '../services/window';
@@ -21,9 +21,6 @@ export interface TitleBarProps {
   isPinned: boolean;
   onToggleCompact: () => void;
   onTogglePin: () => void;
-  onToggleOverlay?: () => void;
-  currentLang?: string;
-  onToggleLang?: () => void;
   initialUpdateInfo?: UpdateInfo | null;
 }
 
@@ -32,9 +29,6 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   isPinned,
   onToggleCompact,
   onTogglePin,
-  onToggleOverlay,
-  currentLang,
-  onToggleLang,
   initialUpdateInfo,
 }) => {
   const [version, setVersion] = useState<string | null>(null);
@@ -280,19 +274,6 @@ export const TitleBar: React.FC<TitleBarProps> = ({
             >
               <Maximize2 size={12} />
             </button>
-
-            <button
-              type="button"
-              data-testid="compact-overlay-button"
-              onClick={(e) => {
-                e.stopPropagation();
-                onToggleOverlay?.();
-              }}
-              title={t.titleBarCompact}
-              aria-label={t.titleBarCompact}
-            >
-              <PictureInPicture2 size={12} />
-            </button>
           </div>
         )}
       </div>
@@ -308,25 +289,6 @@ export const TitleBar: React.FC<TitleBarProps> = ({
 
         {/* Unified Update button right next to the version */}
         {renderUpdateButton()}
-
-        {/* Language switch RU/EN */}
-        {onToggleLang && (
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              onToggleLang();
-            }}
-            title="RU / EN"
-            aria-label="RU / EN"
-            className="h-7 px-1.5 rounded-lg flex items-center justify-center space-x-1 bg-white/5 hover:bg-white/10 text-[var(--text-muted)] hover:text-[var(--text)] transition-colors"
-          >
-            <Globe size={11} />
-            <span className="text-[10px] font-bold tracking-wider uppercase">
-              {currentLang ?? 'RU'}
-            </span>
-          </button>
-        )}
 
         {!isCompact && (
           <>

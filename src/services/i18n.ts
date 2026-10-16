@@ -494,9 +494,6 @@ export interface Translations {
   sttAnimationWaveBarsDesc: string;
   sttAnimationOverlay: string;
   sttAnimationOverlayDesc: string;
-  settingsSpeechMovedTitle: string;
-  settingsSpeechMovedHint: string;
-  settingsSpeechMovedAction: string;
   // Screen titles & headings
   titleDashboard: string;
   titleAlarms: string;
@@ -1640,9 +1637,6 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     sttAnimationWaveBarsDesc: 'Ширина и детализация ленты волны (от 12 до 48)',
     sttAnimationOverlay: 'Отображать плавающий индикатор',
     sttAnimationOverlayDesc: 'Показывать индикатор диктовки поверх всех окон',
-    settingsSpeechMovedTitle: 'Настройки речи перенесены в раздел STT',
-    settingsSpeechMovedHint: 'Управление моделями, горячими клавишами, волной и звуком теперь находится в отдельной вкладке бокового меню',
-    settingsSpeechMovedAction: 'Перейти в раздел STT',
     // Screen titles & headings
     titleDashboard: 'Дашборд',
     titleAlarms: 'Будильники',
@@ -2775,9 +2769,6 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     sttAnimationWaveBarsDesc: 'Width and detail of the wave ribbon (from 12 to 48)',
     sttAnimationOverlay: 'Show floating indicator',
     sttAnimationOverlayDesc: 'Display the dictation indicator on top of all windows',
-    settingsSpeechMovedTitle: 'Speech settings moved to STT section',
-    settingsSpeechMovedHint: 'Manage models, hotkeys, wave animation, and sound in the dedicated sidebar section',
-    settingsSpeechMovedAction: 'Go to STT section',
     // Screen titles & headings
     titleDashboard: 'Dashboard',
     titleAlarms: 'Alarms',

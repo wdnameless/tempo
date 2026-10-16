@@ -97,14 +97,12 @@ describe('TitleBar', () => {
 
   it('keeps compact-mode branch working properly with localized labels', async () => {
     const onToggleCompact = vi.fn();
-    const onToggleOverlay = vi.fn();
 
     render(
       <TitleBar
         isCompact={true}
         isPinned={false}
         onToggleCompact={onToggleCompact}
-        onToggleOverlay={onToggleOverlay}
         onTogglePin={vi.fn()}
       />,
     );
@@ -115,11 +113,7 @@ describe('TitleBar', () => {
     expect(expandBtn).toBeDefined();
     fireEvent.click(expandBtn);
     expect(onToggleCompact).toHaveBeenCalledTimes(1);
-
-    const overlayBtn = screen.getByTestId('compact-overlay-button');
-    expect(overlayBtn).toBeDefined();
-    fireEvent.click(overlayBtn);
-    expect(onToggleOverlay).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId('compact-overlay-button')).toBeNull();
   });
 
   it('uses localized titles for window controls without hardcoded strings', () => {
