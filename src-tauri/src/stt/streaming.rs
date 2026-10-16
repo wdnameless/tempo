@@ -118,6 +118,10 @@ impl StreamRouter {
         std::thread::Builder::new()
             .name("stt-stream-worker".into())
             .spawn(move || {
+                // Bare thread emits stt://stream-* events: needs the app
+                // runtime context like the level-meter loop (no-reactor fix).
+                let _rt = tauri::async_runtime::handle().inner().clone();
+                let _rt_guard = _rt.enter();
                 run_stream_worker(rx, app, engine, model, open_flag);
             })
             .ok();
