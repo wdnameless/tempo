@@ -98,7 +98,7 @@ export const DEFAULT_SPEECH_CONFIG: SpeechConfig = {
   modelUnloadSecs: 60,
   denoise_highpass: true,
   denoise_highpass_hz: 80,
-  denoise_gate: true,
+  denoise_gate: false,
   denoise_gate_db: -45,
   denoise_rnnoise: false,
   denoise_agc: false,

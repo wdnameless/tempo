@@ -93,7 +93,7 @@ impl Default for DenoiseConfig {
         Self {
             denoise_highpass: true,
             denoise_highpass_hz: 80.0,
-            denoise_gate: true,
+            denoise_gate: false,
             denoise_gate_db: -45.0,
             denoise_rnnoise: false,
             denoise_agc: false,
@@ -108,7 +108,7 @@ pub fn load_denoise_config_from_db(conn: &rusqlite::Connection) -> DenoiseConfig
     DenoiseConfig {
         denoise_highpass: pref_read(conn, "tempo_speech_denoise_highpass", None, true),
         denoise_highpass_hz: pref_read(conn, "tempo_speech_denoise_highpass_hz", None, 80.0),
-        denoise_gate: pref_read(conn, "tempo_speech_denoise_gate", None, true),
+        denoise_gate: pref_read(conn, "tempo_speech_denoise_gate", None, false),
         denoise_gate_db: pref_read(conn, "tempo_speech_denoise_gate_db", None, -45.0),
         denoise_rnnoise: pref_read(conn, "tempo_speech_denoise_rnnoise", None, false),
         denoise_agc: pref_read(conn, "tempo_speech_denoise_agc", None, false),
@@ -641,7 +641,7 @@ mod tests {
         let config = DenoiseConfig::default();
         assert!(config.denoise_highpass);
         assert!((config.denoise_highpass_hz - 80.0).abs() < 1e-6);
-        assert!(config.denoise_gate);
+        assert!(!config.denoise_gate);
         assert!((config.denoise_gate_db - -45.0).abs() < 1e-6);
         assert!(!config.denoise_rnnoise);
         assert!(!config.denoise_agc);

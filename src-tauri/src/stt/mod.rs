@@ -170,7 +170,7 @@ impl Default for SpeechConfig {
             model_unload_secs: 60,
             denoise_highpass: true,
             denoise_highpass_hz: 80.0,
-            denoise_gate: true,
+            denoise_gate: false,
             denoise_gate_db: -45.0,
             denoise_rnnoise: false,
             denoise_agc: false,
@@ -450,7 +450,7 @@ pub fn load_speech_config(app: &AppHandle) -> SpeechConfig {
         let model_unload_secs: u64 = pref_read(conn, "tempo_speech_model_unload_secs", None, 60);
         let denoise_highpass: bool = pref_read(conn, "tempo_speech_denoise_highpass", None, true);
         let denoise_highpass_hz: f32 = pref_read(conn, "tempo_speech_denoise_highpass_hz", None, 80.0);
-        let denoise_gate: bool = pref_read(conn, "tempo_speech_denoise_gate", None, true);
+        let denoise_gate: bool = pref_read(conn, "tempo_speech_denoise_gate", None, false);
         let denoise_gate_db: f32 = pref_read(conn, "tempo_speech_denoise_gate_db", None, -45.0);
         let denoise_rnnoise: bool = pref_read(conn, "tempo_speech_denoise_rnnoise", None, false);
         let denoise_agc: bool = pref_read(conn, "tempo_speech_denoise_agc", None, false);
@@ -528,48 +528,68 @@ pub const OVERLAY_LABEL: &str = "tempo_stt_overlay";
 static OVERLAY_LAST_STATE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
 /// Ensures the transparent, always-on-top overlay window is created (hidden).
+/// Window creation runs on the main thread: called from the coordinator's bare
+/// thread, `builder.build()` off-main can silently fail and the Handy-style
+/// animation never appears. show/position stay synchronous (cheap, thread-safe).
 pub fn ensure_overlay_window(app: &AppHandle) {
     if app.get_webview_window(OVERLAY_LABEL).is_some() {
         return;
     }
-
-    let builder = tauri::WebviewWindowBuilder::new(
-        app,
-        OVERLAY_LABEL,
-        tauri::WebviewUrl::App("src/overlay/index.html".into()),
-    )
-    .title("Tempo STT")
-    .resizable(false)
-    .inner_size(400.0, 120.0)
-    .shadow(false)
-    .maximizable(false)
-    .minimizable(false)
-    .closable(false)
-    .accept_first_mouse(true)
-    .decorations(false)
-    .always_on_top(true)
-    .skip_taskbar(true)
-    .transparent(true)
-    .focusable(false)
-    .focused(false)
-    .visible(false)
-    .on_page_load(|window, _payload| {
-        // Late-subscriber catch-up: the overlay React tree mounts after the
-        // first overlay-show emit, so replay the last state on page load.
-        let state = OVERLAY_LAST_STATE
-            .lock()
-            .ok()
-            .and_then(|guard| guard.clone());
-        if let Some(state) = state {
-            let _ = window.emit(
-                "stt://overlay-show",
-                serde_json::json!({ "state": state }),
-            );
+    let app_clone = app.clone();
+    let created = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let created_flag = std::sync::Arc::clone(&created);
+    let _ = app.run_on_main_thread(move || {
+        if app_clone.get_webview_window(OVERLAY_LABEL).is_some() {
+            created_flag.store(true, std::sync::atomic::Ordering::SeqCst);
+            return;
+        }
+        let builder = tauri::WebviewWindowBuilder::new(
+            &app_clone,
+            OVERLAY_LABEL,
+            tauri::WebviewUrl::App("src/overlay/index.html".into()),
+        )
+        .title("Tempo STT")
+        .resizable(false)
+        .inner_size(400.0, 120.0)
+        .shadow(false)
+        .maximizable(false)
+        .minimizable(false)
+        .closable(false)
+        .accept_first_mouse(true)
+        .decorations(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .transparent(true)
+        .focusable(false)
+        .focused(false)
+        .visible(false)
+        .on_page_load(|window, _payload| {
+            // Late-subscriber catch-up: the overlay React tree mounts after the
+            // first overlay-show emit, so replay the last state on page load.
+            let state = OVERLAY_LAST_STATE
+                .lock()
+                .ok()
+                .and_then(|guard| guard.clone());
+            if let Some(state) = state {
+                let _ = window.emit(
+                    "stt://overlay-show",
+                    serde_json::json!({ "state": state }),
+                );
+            }
+        });
+        match builder.build() {
+            Ok(_) => created_flag.store(true, std::sync::atomic::Ordering::SeqCst),
+            Err(e) => eprintln!("[stt/overlay] ensure_overlay_window build error: {e}"),
         }
     });
-
-    if let Err(e) = builder.build() {
-        eprintln!("[stt/overlay] ensure_overlay_window build error: {e}");
+    // Best-effort sync wait: the caller shows the window right after. The flag
+    // flips on the main thread; a short spin beats a missing first frame.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
+    while !created.load(std::sync::atomic::Ordering::SeqCst) {
+        if std::time::Instant::now() > deadline {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
     }
 }
 
@@ -1788,10 +1808,11 @@ mod tests {
     #[test]
     fn test_speech_config_denoise_defaults() {
         let cfg = SpeechConfig::default();
-        // Contract: highpass: true, hz: 80, gate: true, gate_db: -45, rnnoise: false, agc: false, agc_target_db: -20
+        // Contract: highpass: true, hz: 80, gate: FALSE (gate at -45dB eats quiet speech),
+        // gate_db: -45, rnnoise: false, agc: false, agc_target_db: -20
         assert!(cfg.denoise_highpass);
         assert_eq!(cfg.denoise_highpass_hz, 80.0);
-        assert!(cfg.denoise_gate);
+        assert!(!cfg.denoise_gate);
         assert_eq!(cfg.denoise_gate_db, -45.0);
         assert!(!cfg.denoise_rnnoise);
         assert!(!cfg.denoise_agc);

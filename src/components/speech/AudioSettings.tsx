@@ -586,7 +586,7 @@ export const AudioSettings: React.FC<AudioSettingsProps> = ({
             control={
               <div data-testid="denoise-gate-toggle">
                 <Toggle
-                  checked={config.denoise_gate ?? true}
+                  checked={config.denoise_gate ?? false}
                   onChange={(val) => onChange({ denoise_gate: val })}
                   disabled={disabled}
                 />
@@ -595,7 +595,7 @@ export const AudioSettings: React.FC<AudioSettingsProps> = ({
             disabled={disabled}
           />
 
-          {(config.denoise_gate ?? true) && (
+          {(config.denoise_gate ?? false) && (
             <div className="pl-3 border-l-2 space-y-2" style={{ borderColor: 'var(--accent)' }}>
               <div className="flex items-center justify-between text-xs">
                 <span className="font-medium" style={{ color: 'var(--text)' }}>
