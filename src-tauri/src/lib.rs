@@ -1387,7 +1387,6 @@ fn started_minimized() -> bool {
 /// Writes Rust panics to `crash.log` beside the data dir so a crash leaves a trace.
 /// Without this a panic in a background thread just kills the process silently.
 fn install_crash_log_hook() {
-    use std::io::Write;
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         default_hook(info);
