@@ -668,6 +668,27 @@ export async function resumeShortcuts(): Promise<void> {
   await invoke('stt_resume_shortcuts');
 }
 
+export interface HotkeyStatus {
+  transcribe: string | null;
+  cancel: string | null;
+  transcribeRegistered: boolean;
+  cancelRegistered: boolean;
+  suspended: boolean;
+}
+
+/**
+ * Reports configured bindings and whether the OS accepted them.
+ * Answers "I press the key and nothing happens" without guessing.
+ */
+export async function hotkeyStatus(): Promise<HotkeyStatus | null> {
+  if (!isTauri()) return null;
+  try {
+    return await invoke<HotkeyStatus>('stt_hotkey_status');
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Lists available audio input devices (microphones).
  */

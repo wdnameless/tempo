@@ -1574,6 +1574,11 @@ pub async fn stt_resume_shortcuts(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
+pub async fn stt_hotkey_status(app: AppHandle) -> Result<shortcuts::HotkeyStatus, String> {
+    Ok(shortcuts::status(&app))
+}
+
+#[tauri::command]
 pub async fn stt_input_devices() -> Result<Vec<AudioDeviceInfo>, String> {
     capture::input_devices()
 }

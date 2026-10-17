@@ -1570,6 +1570,7 @@ pub fn run() {
             stt::stt_validate_hotkey,
             stt::stt_suspend_shortcuts,
             stt::stt_resume_shortcuts,
+            stt::stt_hotkey_status,
             stt::stt_input_devices,
             stt::stt_input_channels,
             stt::stt_output_devices,

@@ -242,36 +242,53 @@ pub fn detect_language(text: &str) -> Option<String> {
 /// service when source is `auto`. No key, no account, no cost.
 async fn translate_free(text: &str, source: &str, target: &str) -> Result<TranslateResponse, TranslateError> {
     let sl = if source.is_empty() { "auto" } else { source };
+    let gtx_base = std::env::var("TEMPO_GTX_BASE")
+        .unwrap_or_else(|_| "https://translate.googleapis.com".to_string());
     let url = format!(
-        "https://translate.googleapis.com/translate_a/single?client=gtx&sl={}&tl={}&dt=t",
+        "{}/translate_a/single?client=gtx&sl={}&tl={}&dt=t",
+        gtx_base.trim_end_matches('/'),
         urlencoding_safe(sl),
         urlencoding_safe(target)
     );
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(15))
-        .build()
-        .map_err(|e| TranslateError::Offline(format!("http client: {e}")))?;
+    let client = free_client()?;
     let resp = client
         .post(&url)
         .header("Content-Type", "application/x-www-form-urlencoded")
         .body(format!("q={}", urlencoding_safe(text)))
         .send()
         .await
-        .map_err(|e| {
-            if e.is_timeout() {
-                TranslateError::Timeout
-            } else {
-                TranslateError::Offline(format!("google translate unreachable: {e}"))
-            }
-        })?;
+        .map_err(|e| map_send_error(e, "google translate unreachable"))?;
+    if resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS || resp.status().is_server_error() {
+        return translate_free_mymemory(text, sl, target).await;
+    }
     if !resp.status().is_success() {
         return Err(TranslateError::Offline(format!("google translate HTTP {}", resp.status())));
     }
-    let body: serde_json::Value = resp
-        .json()
+    parse_gtx_response(&fetch_json(resp, "google translate").await?, sl)
+}
+
+/// Shared reqwest client for the free (keyless) providers.
+fn free_client() -> Result<reqwest::Client, TranslateError> {
+    reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|e| TranslateError::Offline(format!("http client: {e}")))
+}
+
+/// Maps a send failure to Timeout/Offline with the provider name attached.
+fn map_send_error(e: reqwest::Error, who: &str) -> TranslateError {
+    if e.is_timeout() {
+        TranslateError::Timeout
+    } else {
+        TranslateError::Offline(format!("{who}: {e}"))
+    }
+}
+
+/// Reads a success-body as JSON; non-2xx callers handle status first.
+async fn fetch_json(resp: reqwest::Response, who: &str) -> Result<serde_json::Value, TranslateError> {
+    resp.json()
         .await
-        .map_err(|e| TranslateError::Model(format!("bad response: {e}")))?;
-    parse_gtx_response(&body, sl)
+        .map_err(|e| TranslateError::Model(format!("{who} bad response: {e}")))
 }
 
 /// Parses a `translate_a/single` JSON body into our response shape.
@@ -296,6 +313,53 @@ fn parse_gtx_response(body: &serde_json::Value, sl: &str) -> Result<TranslateRes
     };
     Ok(TranslateResponse { translated_text, detected_language })
 }
+/// Second free tier: MyMemory (`api.mymemory.translated.net/get`), keyless
+/// with a daily quota. Used only when Google gtx rate-limits (429/5xx).
+async fn translate_free_mymemory(text: &str, source: &str, target: &str) -> Result<TranslateResponse, TranslateError> {
+    let base = std::env::var("TEMPO_MYMEMORY_BASE")
+        .unwrap_or_else(|_| "https://api.mymemory.translated.net".to_string());
+    let sl = if source.is_empty() { "auto".to_string() } else { source.to_string() };
+    let url = format!(
+        "{}/get?q={}&langpair={}|{}",
+        base.trim_end_matches('/'),
+        urlencoding_safe(text),
+        urlencoding_safe(&sl),
+        urlencoding_safe(target)
+    );
+    let client = free_client()?;
+    let resp = client
+        .get(&url)
+        .send()
+        .await
+        .map_err(|e| map_send_error(e, "free translate unreachable (google 429, mymemory"))?;
+    if !resp.status().is_success() {
+        return Err(TranslateError::Offline(format!(
+            "free translate rate-limited (google 429, mymemory HTTP {})",
+            resp.status()
+        )));
+    }
+    parse_mymemory_response(&fetch_json(resp, "mymemory").await?)
+}
+
+/// Parses MyMemory `/get` JSON: `responseData.translatedText`.
+/// `quotaFinished` and `INVALID EMAIL` responses become honest Model errors.
+fn parse_mymemory_response(body: &serde_json::Value) -> Result<TranslateResponse, TranslateError> {
+    if body.get("quotaFinished").and_then(|v| v.as_bool()).unwrap_or(false) {
+        return Err(TranslateError::Model("free quota finished, try later".into()));
+    }
+    let translated_text = body
+        .get("responseData")
+        .and_then(|v| v.get("translatedText"))
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    if translated_text.is_empty() || translated_text.contains("INVALID EMAIL") || translated_text.contains("QUERY LENGTH LIMIT") {
+        return Err(TranslateError::Model("empty translation".into()));
+    }
+    Ok(TranslateResponse { translated_text, detected_language: None })
+}
+
 
 /// Minimal percent-encoding for query/form values (no new deps).
 fn urlencoding_safe(s: &str) -> String {
@@ -482,5 +546,33 @@ mod tests {
         assert_eq!(urlencoding_safe("hello world"), "hello%20world");
         assert_eq!(urlencoding_safe("Что"), "%D0%A7%D1%82%D0%BE");
         assert_eq!(urlencoding_safe("abc-_.~"), "abc-_.~");
+    }
+
+    #[test]
+    fn test_mymemory_parser_ok() {
+        let body: serde_json::Value = serde_json::from_str(
+            r#"{"responseData":{"translatedText":"Something"},"quotaFinished":false}"#,
+        )
+        .unwrap();
+        let res = parse_mymemory_response(&body).unwrap();
+        assert_eq!(res.translated_text, "Something");
+    }
+
+    #[test]
+    fn test_mymemory_parser_quota_is_model_error() {
+        let body: serde_json::Value = serde_json::from_str(
+            r#"{"responseData":{"translatedText":""},"quotaFinished":true}"#,
+        )
+        .unwrap();
+        assert!(matches!(parse_mymemory_response(&body), Err(TranslateError::Model(_))));
+    }
+
+    #[test]
+    fn test_mymemory_parser_invalid_email_is_model_error() {
+        let body: serde_json::Value = serde_json::from_str(
+            r#"{"responseData":{"translatedText":"INVALID EMAIL"},"quotaFinished":false}"#,
+        )
+        .unwrap();
+        assert!(matches!(parse_mymemory_response(&body), Err(TranslateError::Model(_))));
     }
 }

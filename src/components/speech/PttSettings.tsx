@@ -1,10 +1,10 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import type { SpeechConfig, ShortcutActivation } from '../../services/speechSettings';
 import { I18nService } from '../../services/i18n';
 import { Segmented } from '../ui/Segmented';
 import { Slider } from '../ui/Slider';
 import { HotkeyRecorder } from './HotkeyRecorder';
-
+import { hotkeyStatus, type HotkeyStatus } from '../../services/stt';
 export interface PttSettingsProps {
   config: SpeechConfig;
   onChange: (patch: Partial<SpeechConfig>) => void;
@@ -114,6 +114,7 @@ export const PttSettings: React.FC<PttSettingsProps> = ({
             disabled={disabled}
           />
         </div>
+        <HotkeyStatusRow hotkey={config.hotkey} cancelHotkey={config.cancelHotkey} />
       </div>
 
       {/* Hold Threshold Slider (only relevant for hold_or_toggle and push_to_talk) */}
@@ -151,3 +152,42 @@ export const PttSettings: React.FC<PttSettingsProps> = ({
     </div>
   );
 };
+
+function HotkeyStatusRow({ hotkey, cancelHotkey }: { hotkey: string; cancelHotkey: string }) {
+  const t = I18nService.t();
+  const [status, setStatus] = useState<HotkeyStatus | null>(null);
+  useEffect(() => {
+    let alive = true;
+    void hotkeyStatus().then((s) => {
+      if (alive) setStatus(s);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [hotkey, cancelHotkey]);
+  if (!status) return null;
+  const rows: Array<[string, string, boolean]> = [
+    [t.settingsSpeechHotkey, status.transcribe ?? hotkey, status.transcribeRegistered],
+    [t.settingsSpeechCancelHotkey, status.cancel ?? cancelHotkey, status.cancelRegistered],
+  ];
+  return (
+    <div className="flex flex-col gap-1 pt-1">
+      {rows.map(([label, keys, ok]) => (
+        <div key={label} className="flex items-center gap-2 text-xs" style={{ color: 'var(--text-muted)' }}>
+          <span
+            className="inline-block w-2 h-2 rounded-full"
+            style={{ backgroundColor: ok ? '#22c55e' : '#ef4444' }}
+          />
+          <span>
+            {label}: {keys || '—'} — {ok ? t.settingsSpeechHotkeyActive : t.settingsSpeechHotkeyBlocked}
+          </span>
+        </div>
+      ))}
+      {status.suspended && (
+        <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
+          {t.settingsSpeechHotkeySuspended}
+        </div>
+      )}
+    </div>
+  );
+}

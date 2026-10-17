@@ -204,7 +204,39 @@ pub fn apply_bindings(app: &AppHandle, bindings: &SpeechBindings) -> Result<(), 
     Ok(())
 }
 
-/// Unregister all active speech shortcuts.
+/// Snapshot of speech shortcut registration for diagnostics UI.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HotkeyStatus {
+    pub transcribe: Option<String>,
+    pub cancel: Option<String>,
+    pub transcribe_registered: bool,
+    pub cancel_registered: bool,
+    pub suspended: bool,
+}
+
+/// Reports configured bindings and whether the OS accepted them.
+/// Answers "I press the key and nothing happens" without guessing.
+pub fn status(app: &AppHandle) -> HotkeyStatus {
+    let (bindings, transcribe_sc, cancel_sc, suspended) = match REGISTRY.lock() {
+        Ok(state) => (
+            state.active_bindings.clone(),
+            state.transcribe_shortcut,
+            state.cancel_shortcut,
+            state.suspended,
+        ),
+        Err(_) => (None, None, None, false),
+    };
+    let is_reg = |sc: Option<Shortcut>| sc.is_some_and(|s| app.global_shortcut().is_registered(s));
+    HotkeyStatus {
+        transcribe: bindings.as_ref().map(|b| b.transcribe.clone()),
+        cancel: bindings.as_ref().map(|b| b.cancel.clone()),
+        transcribe_registered: is_reg(transcribe_sc),
+        cancel_registered: is_reg(cancel_sc),
+        suspended,
+    }
+}
+
 pub fn unregister_all(app: &AppHandle) {
     if let Ok(mut state) = REGISTRY.lock() {
         if let Some(sc) = state.transcribe_shortcut.take() {
