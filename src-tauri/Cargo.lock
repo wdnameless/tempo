@@ -6519,7 +6519,7 @@ dependencies = [
 
 [[package]]
 name = "tempo"
-version = "0.25.5"
+version = "0.25.6"
 dependencies = [
  "arboard",
  "base64 0.22.1",
