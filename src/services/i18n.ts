@@ -235,6 +235,9 @@ export interface Translations {
   settingsSpeechEnableHint: string;
   settingsSpeechHotkey: string;
   settingsSpeechHotkeyPlaceholder: string;
+  settingsSpeechHotkeyActive: string;
+  settingsSpeechHotkeyBlocked: string;
+  settingsSpeechHotkeySuspended: string;
   settingsSpeechCancelHotkey: string;
   settingsSpeechCancelHotkeyPlaceholder: string;
   settingsSpeechActivationMode: string;
@@ -1379,6 +1382,9 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     settingsSpeechEnableHint: 'Глобальная клавиша записывает и расшифровывает звук',
     settingsSpeechHotkey: 'Клавиша диктовки',
     settingsSpeechHotkeyPlaceholder: 'напр. CommandOrControl+Shift+Space',
+    settingsSpeechHotkeyActive: 'активна',
+    settingsSpeechHotkeyBlocked: 'не зарегистрирована (занята или ошибка)',
+    settingsSpeechHotkeySuspended: 'Приостановлены на время записи клавиши',
     settingsSpeechCancelHotkey: 'Клавиша отмены',
     settingsSpeechCancelHotkeyPlaceholder: 'напр. Escape',
     settingsSpeechActivationMode: 'Режим активации',
@@ -2375,6 +2381,9 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     settingsSpeechHint: 'Local on-device transcription and voice commands',
     settingsSpeechHotkey: 'Dictation Shortcut',
     settingsSpeechHotkeyPlaceholder: 'e.g. CommandOrControl+Shift+Space',
+    settingsSpeechHotkeyActive: 'active',
+    settingsSpeechHotkeyBlocked: 'not registered (busy or error)',
+    settingsSpeechHotkeySuspended: 'Suspended while recording a hotkey',
     settingsSpeechCancelHotkey: 'Cancel Shortcut',
     settingsSpeechCancelHotkeyPlaceholder: 'e.g. Escape',
     settingsSpeechActivationMode: 'Activation Mode',
