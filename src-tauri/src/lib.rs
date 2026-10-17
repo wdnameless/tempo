@@ -1400,23 +1400,33 @@ fn install_crash_log_hook() {
         };
         let location = info.location().map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column())).unwrap_or_else(|| "unknown location".to_string());
         let line = format!("[{}] panic at {location}: {msg}\n", chrono::Local::now().to_rfc3339());
-        for dir in crash_log_dirs() {
-            let path = dir.join("crash.log");
-            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
-                let _ = f.write_all(line.as_bytes());
-                break;
-            }
-        }
+        append_crash_log(&line);
     }));
 }
 
+/// Appends one line to `crash.log` in the first writable candidate dir.
+/// Shared by the panic hook and by threads that catch their own panics
+/// (the panic hook never fires for a caught unwind, so without this the
+/// catch sites would stay silent).
+pub fn append_crash_log(line: &str) {
+    use std::io::Write;
+    for dir in crash_log_dirs() {
+        let path = dir.join("crash.log");
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+            let _ = f.write_all(line.as_bytes());
+            break;
+        }
+    }
+}
 /// Candidate dirs for `crash.log`, in priority order. Mirrors portable detection:
 /// beside the exe when portable, otherwise the OS app-data dir.
+/// Uses the same predicate as data resolution — a crash log that lands in a
+/// different dir than the user's data is a crash log nobody finds.
 fn crash_log_dirs() -> Vec<std::path::PathBuf> {
     let mut dirs = Vec::new();
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(parent) = exe.parent() {
-            if parent.join("portable").exists() {
+    if is_portable_running() {
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(parent) = exe.parent() {
                 dirs.push(parent.join("data"));
             }
         }
@@ -1750,6 +1760,13 @@ pub fn run() {
         })
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+    // Reached only on clean event-loop exit (quit path). A missing line in
+    // crash.log after a "вылет" proves the process died without unwinding —
+    // native abort / segfault / OS kill — not a Rust panic.
+    append_crash_log(&format!(
+        "[{}] event loop exited cleanly\n",
+        chrono::Local::now().to_rfc3339()
+    ));
 }
 
 #[cfg(test)]

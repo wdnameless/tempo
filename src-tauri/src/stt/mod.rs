@@ -308,6 +308,8 @@ impl SttState {
 }
 
 pub fn resolve_data_dir(app: &AppHandle) -> PathBuf {
+    // TEST-ONLY: the "." fallback keeps ModelManager::new constructible in unit
+    // tests without an AppHandle. No production caller may depend on it.
     crate::app_data_root(app).unwrap_or_else(|_| PathBuf::from("."))
 }
 
