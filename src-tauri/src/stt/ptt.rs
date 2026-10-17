@@ -487,6 +487,30 @@ impl TranscriptionCoordinator {
         thread::Builder::new()
             .name("stt-transcription-coordinator".into())
             .spawn(move || {
+                // A panic here kills dictation silently: the hotkey keeps sending
+                // into a dead receiver. Catch per-effect, log, and keep looping.
+                let guarded = |driver: &dyn DictationDriver, state: &mut CoordinatorState, effect: Effect| {
+                    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        run_effect(driver, state, effect, &is_recording_thread);
+                    }));
+                    if let Err(payload) = res {
+                        let msg = payload
+                            .downcast_ref::<&str>()
+                            .map(|s| s.to_string())
+                            .or_else(|| payload.downcast_ref::<String>().cloned())
+                            .unwrap_or_else(|| "unknown panic payload".to_string());
+                        let line = format!(
+                            "[{}] coordinator effect panicked (caught, loop continues): {msg}\n",
+                            chrono::Local::now().to_rfc3339()
+                        );
+                        eprintln!("{line}");
+                        crate::append_crash_log(&line);
+                        // begin_recording is optimistic: a panic in driver.start()
+                        // skips on_start_result, leaving Recording forever. Roll back.
+                        state.on_start_result(false);
+                        is_recording_thread.store(false, Ordering::SeqCst);
+                    }
+                };
                 let mut state = CoordinatorState::new();
 
                 loop {
@@ -496,7 +520,7 @@ impl TranscriptionCoordinator {
                             Ok(cmd) => cmd,
                             Err(mpsc::RecvTimeoutError::Timeout) => {
                                 if let Some(effect) = state.on_grace_expired() {
-                                    run_effect(&*driver, &mut state, effect, &is_recording_thread);
+                                    guarded(&*driver, &mut state, effect);
                                 }
                                 continue;
                             }
@@ -512,17 +536,17 @@ impl TranscriptionCoordinator {
                     match cmd {
                         Command::Input(input) => {
                             if let Some(effect) = state.on_input(input) {
-                                run_effect(&*driver, &mut state, effect, &is_recording_thread);
+                                guarded(&*driver, &mut state, effect);
                             }
                         }
                         Command::Cancel => {
                             if let Some(effect) = state.on_cancel() {
-                                run_effect(&*driver, &mut state, effect, &is_recording_thread);
+                                guarded(&*driver, &mut state, effect);
                             }
                         }
                         Command::ProcessingFinished => {
                             if let Some(effect) = state.on_processing_finished() {
-                                run_effect(&*driver, &mut state, effect, &is_recording_thread);
+                                guarded(&*driver, &mut state, effect);
                             }
                         }
                     }
@@ -1127,7 +1151,6 @@ mod tests {
             "coordinator should not be recording after external stop"
         );
     }
-
     #[test]
     fn external_stop_stops_all_activation_modes() {
         for mode in [
@@ -1158,5 +1181,70 @@ mod tests {
             assert_eq!(state.stage(), Stage::Processing);
             assert!(!state.is_recording());
         }
+    }
+
+    #[test]
+    fn coordinator_survives_panicking_effect_and_keeps_looping() {
+        use std::sync::atomic::AtomicBool;
+
+        struct PanicThenOk {
+            panicked: Arc<AtomicBool>,
+            starts: Arc<std::sync::atomic::AtomicU32>,
+            stops: Arc<std::sync::atomic::AtomicU32>,
+        }
+
+        impl DictationDriver for PanicThenOk {
+            fn start(&self) -> bool {
+                self.starts.fetch_add(1, Ordering::SeqCst);
+                if !self.panicked.swap(true, Ordering::SeqCst) {
+                    panic!("boom: simulated driver.start panic");
+                }
+                true
+            }
+            fn stop(&self, _cancel: bool) {
+                self.stops.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+
+        let panicked = Arc::new(AtomicBool::new(false));
+        let starts = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let stops = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let coordinator = TranscriptionCoordinator::new(PanicThenOk {
+            panicked: Arc::clone(&panicked),
+            starts: Arc::clone(&starts),
+            stops: Arc::clone(&stops),
+        });
+
+        // First press panics inside the effect; the guarded loop must catch it
+        // and stay alive for the next press.
+        coordinator.send_external(true);
+        let t0 = Instant::now();
+        while starts.load(Ordering::SeqCst) < 1 && t0.elapsed() < Duration::from_secs(2) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(panicked.load(Ordering::SeqCst), "driver must have panicked once");
+        // Give the guard time to catch and continue the loop.
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(
+            !coordinator.is_recording(),
+            "recording flag must reset after caught panic"
+        );
+
+        // Second press proves the loop survived: start runs again, cleanly.
+        coordinator.send_external(true);
+        let t1 = Instant::now();
+        while starts.load(Ordering::SeqCst) < 2 && t1.elapsed() < Duration::from_secs(2) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(starts.load(Ordering::SeqCst), 2, "loop must process input after panic");
+        assert!(coordinator.is_recording(), "second start must record");
+
+        // And stop still works.
+        coordinator.send_external(false);
+        let t2 = Instant::now();
+        while stops.load(Ordering::SeqCst) < 1 && t2.elapsed() < Duration::from_secs(2) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(stops.load(Ordering::SeqCst), 1, "stop must reach driver after panic");
     }
 }
