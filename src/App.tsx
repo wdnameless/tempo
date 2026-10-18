@@ -409,6 +409,7 @@ function MainShell() {
     if (!isTauri()) return;
     void detectPortable();
     void windowService.restoreSavedSize();
+    void windowService.watchResize();
     const timer = window.setTimeout(() => {
       void checkForUpdate().then((res) => {
         if (res && res.status === 'update') {

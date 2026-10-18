@@ -282,6 +282,51 @@ fn get_or_fetch_voices() -> Result<Vec<Voice>, String> {
     Ok(voices)
 }
 
+/// Extracts a readable message from a caught panic payload.
+pub fn panic_payload_msg(payload: &Box<dyn std::any::Any + Send>) -> String {
+    payload
+        .downcast_ref::<&str>()
+        .map(|s| s.to_string())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "unknown panic payload".to_string())
+}
+
+/// Blocking Edge TTS synthesis: voices lookup, voice match, WebSocket synth.
+/// Runs inside spawn_blocking under catch_unwind (see synthesize_speech).
+fn tts_synthesize_inner(text: &str, voice_id: &str) -> Result<String, String> {
+    let voices = get_or_fetch_voices()?;
+    let target_voice = voices
+        .iter()
+        .find(|v| {
+            v.name.contains(voice_id)
+                || v.short_name.as_deref().is_some_and(|s| s.contains(voice_id))
+        })
+        .or_else(|| {
+            if voice_id.contains("Jenny") {
+                voices.iter().find(|v| v.name.contains("JennyNeural"))
+            } else if voice_id.contains("Guy") {
+                voices.iter().find(|v| v.name.contains("GuyNeural"))
+            } else if voice_id.contains("Dmitry") {
+                voices.iter().find(|v| v.name.contains("DmitryNeural"))
+            } else if voice_id.contains("Svetlana") {
+                voices.iter().find(|v| v.name.contains("SvetlanaNeural"))
+            } else {
+                None
+            }
+        })
+        .ok_or_else(|| format!("Voice {voice_id} not found in Edge TTS voice catalog"))?;
+    let config = SpeechConfig::from(target_voice);
+    let mut client = connect().map_err(|e| format!("WebSocket connect failed: {e}"))?;
+    let audio = client
+        .synthesize(text, &config)
+        .map_err(|e| format!("Synthesis failed: {e}"))?;
+    if audio.audio_bytes.is_empty() {
+        return Err("Synthesized 0 bytes".to_string());
+    }
+    let b64 = base64::engine::general_purpose::STANDARD.encode(&audio.audio_bytes);
+    Ok(format!("data:audio/mp3;base64,{b64}"))
+}
+
 #[tauri::command]
 async fn synthesize_speech(text: String, voice_id: String) -> Result<String, String> {
     let mut hasher = DefaultHasher::new();
@@ -297,42 +342,25 @@ async fn synthesize_speech(text: String, voice_id: String) -> Result<String, Str
     }
 
     let audio_uri = tauri::async_runtime::spawn_blocking(move || {
-        let voices = get_or_fetch_voices()?;
-        
-        // Match voice by ID or name substring
-        let target_voice = voices
-            .iter()
-            .find(|v| {
-                v.name.contains(&voice_id)
-                    || v.short_name.as_deref().is_some_and(|s| s.contains(&voice_id))
-            })
-            .or_else(|| {
-                if voice_id.contains("Jenny") {
-                    voices.iter().find(|v| v.name.contains("JennyNeural"))
-                } else if voice_id.contains("Guy") {
-                    voices.iter().find(|v| v.name.contains("GuyNeural"))
-                } else if voice_id.contains("Dmitry") {
-                    voices.iter().find(|v| v.name.contains("DmitryNeural"))
-                } else if voice_id.contains("Svetlana") {
-                    voices.iter().find(|v| v.name.contains("SvetlanaNeural"))
-                } else {
-                    None
-                }
-            })
-            .ok_or_else(|| format!("Voice {voice_id} not found in Edge TTS voice catalog"))?;
-
-        let config = SpeechConfig::from(target_voice);
-        let mut client = connect().map_err(|e| format!("WebSocket connect failed: {e}"))?;
-        let audio = client
-            .synthesize(&text, &config)
-            .map_err(|e| format!("Synthesis failed: {e}"))?;
-
-        if audio.audio_bytes.is_empty() {
-            return Err("Synthesized 0 bytes".to_string());
+        // msedge-tts panics in two places (rustls provider conflict, blocking
+        // handshake): a panic here must become an honest error for the
+        // frontend fallback chain, plus a crash.log line — never a dead app.
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            tts_synthesize_inner(&text, &voice_id)
+        }));
+        match outcome {
+            Ok(res) => res,
+            Err(payload) => {
+                let msg = panic_payload_msg(&payload);
+                let line = format!(
+                    "[{}] TTS synth panicked (caught, frontend falls back): {msg}\n",
+                    chrono::Local::now().to_rfc3339()
+                );
+                eprintln!("{line}");
+                append_crash_log(&line);
+                Err(format!("TTS internal error (logged): {msg}"))
+            }
         }
-
-        let b64 = base64::engine::general_purpose::STANDARD.encode(&audio.audio_bytes);
-        Ok(format!("data:audio/mp3;base64,{b64}"))
     })
     .await
     .map_err(|e| format!("Task join error: {e}"))??;

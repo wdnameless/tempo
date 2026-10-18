@@ -70,6 +70,39 @@ export class WindowService {
     }
   }
 
+  private static resizeUnlisten: (() => void) | null = null;
+
+  /**
+   * Persists the window size on every native resize (debounced 500ms), so the
+   * size survives restarts no matter how the user resized: OS borders, maximize
+   * toggle, or the in-app ResizeHandles (which save on pointer-up too).
+   * Idempotent: safe to call on every mount.
+   */
+  static async watchResize(): Promise<void> {
+    if (!this.isTauri() || this.resizeUnlisten) return;
+    try {
+      const win = getCurrentWindow();
+      let timer: number | null = null;
+      this.resizeUnlisten = await win.onResized(({ payload }) => {
+        if (timer !== null) window.clearTimeout(timer);
+        timer = window.setTimeout(() => {
+          timer = null;
+          void win.isMaximized().then(async (maxed) => {
+            // A maximized window reports the monitor size, not the user's size.
+            if (maxed) return;
+            // onResized payload is PHYSICAL pixels; restore path uses logical.
+            const factor = await win.scaleFactor().catch(() => 1);
+            const w = payload.width / (factor || 1);
+            const h = payload.height / (factor || 1);
+            void this.saveCurrentSize(w, h);
+          }).catch(() => {});
+        }, 500);
+      });
+    } catch (e) {
+      console.warn('Failed to watch window resize:', e);
+    }
+  }
+
   static async setCompact(compact: boolean): Promise<void> {
     if (this.isTauri()) {
       try {
