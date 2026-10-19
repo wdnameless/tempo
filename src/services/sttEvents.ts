@@ -16,6 +16,7 @@ export type SttEvent =
   | { type: 'model-failed'; modelId: string; error: string }
   | { type: 'models-updated' }
   | { type: 'dictation-started'; mode: string }
+  | { type: 'recording-ready' }
   | { type: 'dictation-stopped'; result: DictationResult }
   | { type: 'dictation-cancelled' }
   | { type: 'dictation-level'; level: number }
@@ -83,6 +84,9 @@ function setupTauriListeners(): void {
     mode: p?.mode ?? 'insert',
   }));
 
+  bind<void>('stt://recording-ready', () => ({
+    type: 'recording-ready',
+  }));
   bind<DictationResult>('stt://dictation-stopped', (p) => ({
     type: 'dictation-stopped',
     result: p,

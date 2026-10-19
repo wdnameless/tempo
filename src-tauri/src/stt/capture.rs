@@ -158,6 +158,9 @@ pub struct AudioCaptureState {
     is_active: Arc<AtomicBool>,
     fallback_reason: Arc<Mutex<Option<String>>>,
     stream_router: Arc<std::sync::RwLock<Option<Arc<crate::stt::streaming::StreamRouter>>>>,
+    /// Flips on the first processed input chunk: `play()` returning does not
+    /// mean hardware callbacks flow (Handy `recording-ready` equivalent).
+    first_chunk: Arc<AtomicBool>,
 }
 
 pub type CaptureState = AudioCaptureState;
@@ -171,11 +174,25 @@ impl AudioCaptureState {
             is_active: Arc::new(AtomicBool::new(false)),
             fallback_reason: Arc::new(Mutex::new(None)),
             stream_router: Arc::new(std::sync::RwLock::new(None)),
+            first_chunk: Arc::new(AtomicBool::new(false)),
         }
     }
 
     pub fn is_recording(&self) -> bool {
         self.is_active.load(Ordering::SeqCst)
+    }
+
+    /// True once hardware delivered the first input chunk.
+    pub fn is_ready(&self) -> bool {
+        self.first_chunk.load(Ordering::SeqCst)
+    }
+
+    pub fn mark_ready(&self) {
+        self.first_chunk.store(true, Ordering::SeqCst);
+    }
+
+    pub fn reset_ready(&self) {
+        self.first_chunk.store(false, Ordering::SeqCst);
     }
 
     pub fn level(&self) -> f32 {
@@ -309,10 +326,16 @@ pub fn vad_trim_with_config(pcm: &[f32], cfg: &VadConfig) -> Result<Vec<f32>, Ca
         }
     }
 
-    // Must have confirmed onset and meet minimum utterance duration (200 ms @ 16 kHz = 3200 samples)
+    // Must have confirmed onset and meet minimum utterance duration (200 ms @ 16 kHz = 3200 samples).
+    // No onset is not "no speech": a conservative VAD must never veto the
+    // transcript (Handy sends everything to the model). Fall back to the raw
+    // capture and let the model decide; only a truly empty buffer errors.
     let min_samples = (SAMPLE_RATE as f32 * 0.200) as usize;
     if !had_speech_onset || speech_samples.len() < min_samples {
-        return Err(CaptureError::NoSpeech);
+        if pcm.len() < min_samples {
+            return Err(CaptureError::NoSpeech);
+        }
+        return Ok(pcm.to_vec());
     }
 
     Ok(speech_samples)
@@ -377,6 +400,7 @@ struct ChunkSinks<'a> {
     buffer: &'a Arc<Mutex<Vec<f32>>>,
     level: &'a Arc<Mutex<f32>>,
     router: Option<&'a crate::stt::streaming::StreamRouter>,
+    ready: &'a Arc<AtomicBool>,
 }
 
 fn process_input_chunk(
@@ -389,6 +413,7 @@ fn process_input_chunk(
     if data.is_empty() || channels == 0 {
         return;
     }
+    sinks.ready.store(true, Ordering::SeqCst);
     let mut mono = extract_mono(data, channels, selected_channel);
 
     if let Ok(mut pipe) = sinks.pipeline.lock() {
@@ -663,6 +688,7 @@ pub fn start_audio_capture(
             1,
         )));
         let denoise_cb = Arc::clone(&denoise_pipeline);
+        let ready_cb = Arc::clone(&state_clone.first_chunk);
 
         let (mut _vad_detector, fallback_reason) = vad::build_with_reason(&vad_cfg);
         if let Some(reason) = fallback_reason {
@@ -678,7 +704,7 @@ pub fn start_audio_capture(
                 device.build_input_stream(
                     &config.into(),
                     move |data: &[f32], _: &_| {
-                        let sinks = ChunkSinks { pipeline: &denoise_cb, buffer: &raw_samples_cb, level: &level_cb, router: router.as_deref() };
+                        let sinks = ChunkSinks { pipeline: &denoise_cb, buffer: &raw_samples_cb, level: &level_cb, router: router.as_deref(), ready: &ready_cb };
                         process_input_chunk(data, channels, channel_opt, sample_rate, &sinks);
                     },
                     err_fn,
@@ -694,7 +720,7 @@ pub fn start_audio_capture(
                             .iter()
                             .map(|&s| s as f32 / if s < 0 { 32768.0 } else { 32767.0 })
                             .collect();
-                        let sinks = ChunkSinks { pipeline: &denoise_cb, buffer: &raw_samples_cb, level: &level_cb, router: router.as_deref() };
+                        let sinks = ChunkSinks { pipeline: &denoise_cb, buffer: &raw_samples_cb, level: &level_cb, router: router.as_deref(), ready: &ready_cb };
                         process_input_chunk(&f32_data, channels, channel_opt, sample_rate, &sinks);
                     },
                     err_fn,
@@ -710,7 +736,7 @@ pub fn start_audio_capture(
                             .iter()
                             .map(|&s| (s as f32 - 32768.0) / 32768.0)
                             .collect();
-                        let sinks = ChunkSinks { pipeline: &denoise_cb, buffer: &raw_samples_cb, level: &level_cb, router: router.as_deref() };
+                        let sinks = ChunkSinks { pipeline: &denoise_cb, buffer: &raw_samples_cb, level: &level_cb, router: router.as_deref(), ready: &ready_cb };
                         process_input_chunk(&f32_data, channels, channel_opt, sample_rate, &sinks);
                     },
                     err_fn,
@@ -726,7 +752,7 @@ pub fn start_audio_capture(
                             .iter()
                             .map(|&s| s as f32 / 2147483648.0)
                             .collect();
-                        let sinks = ChunkSinks { pipeline: &denoise_cb, buffer: &raw_samples_cb, level: &level_cb, router: router.as_deref() };
+                        let sinks = ChunkSinks { pipeline: &denoise_cb, buffer: &raw_samples_cb, level: &level_cb, router: router.as_deref(), ready: &ready_cb };
                         process_input_chunk(&f32_data, channels, channel_opt, sample_rate, &sinks);
                     },
                     err_fn,
@@ -745,6 +771,7 @@ pub fn start_audio_capture(
             return Err(CaptureError::RecordingFailed(e.to_string()));
         }
 
+        state_clone.reset_ready();
         state_clone.is_active.store(true, Ordering::SeqCst);
 
         // Wait loop checking for stop_rx or stop_signal
@@ -822,16 +849,26 @@ mod tests {
     }
 
     #[test]
-    fn test_pure_silence_returns_no_speech() {
+    fn test_pure_silence_falls_back_to_raw_for_model() {
+        // 2 seconds of silence: VAD finds no onset, but the model — not the
+        // VAD — decides. Raw audio goes through; only a short buffer errors.
         let silence = vec![0.0f32; 16000 * 2]; // 2 seconds of silence
-        let result = vad_trim_silence(&silence, 16000, 0.015);
+        let result = vad_trim_silence(&silence, 16000, 0.015).unwrap();
+        assert_eq!(result.len(), silence.len());
+    }
+
+    #[test]
+    fn test_short_buffer_returns_no_speech() {
+        let tiny = vec![0.0f32; 1000]; // 62ms < 200ms minimum
+        let result = vad_trim_silence(&tiny, 16000, 0.015);
         assert_eq!(result, Err(CaptureError::NoSpeech));
     }
 
     #[test]
     #[allow(clippy::needless_range_loop)]
-    fn test_isolated_click_is_rejected_as_no_speech() {
-        // 1 second of audio: 30ms loud click surrounded by silence
+    fn test_isolated_click_falls_back_to_raw_for_model() {
+        // 1 second of audio: 30ms loud click surrounded by silence.
+        // Below the onset gate, but long enough to let the model decide.
         let mut audio = vec![0.0f32; 16000];
         let click_start = 16 * 480;
         let click_len = 480; // 30ms
@@ -839,8 +876,8 @@ mod tests {
             audio[i] = 0.5f32;
         }
 
-        let result = vad_trim_silence(&audio, 16000, 0.015);
-        assert_eq!(result, Err(CaptureError::NoSpeech));
+        let result = vad_trim_silence(&audio, 16000, 0.015).unwrap();
+        assert_eq!(result.len(), audio.len());
     }
 
     #[test]

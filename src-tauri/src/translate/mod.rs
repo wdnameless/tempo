@@ -258,13 +258,23 @@ async fn translate_free(text: &str, source: &str, target: &str) -> Result<Transl
         .send()
         .await
         .map_err(|e| map_send_error(e, "google translate unreachable"))?;
-    if resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS || resp.status().is_server_error() {
+    // gtx fails in many ways (429, 403, HTML sorry-page with 200): any
+    // non-JSON success falls through to MyMemory. Only a parsed gtx body wins.
+    if resp.status().is_success() {
+        if let Some(body) = fetch_json_try(resp).await {
+            if let Ok(parsed) = parse_gtx_response(&body, sl) {
+                return Ok(parsed);
+            }
+        }
         return translate_free_mymemory(text, sl, target).await;
     }
-    if !resp.status().is_success() {
-        return Err(TranslateError::Offline(format!("google translate HTTP {}", resp.status())));
-    }
-    parse_gtx_response(&fetch_json(resp, "google translate").await?, sl)
+    translate_free_mymemory(text, sl, target).await
+}
+
+/// Reads a body as JSON, returning None instead of a Model error.
+/// Used where the caller has a fallback provider to try next.
+async fn fetch_json_try(resp: reqwest::Response) -> Option<serde_json::Value> {
+    resp.json().await.ok()
 }
 
 /// Shared reqwest client for the free (keyless) providers.
@@ -318,7 +328,22 @@ fn parse_gtx_response(body: &serde_json::Value, sl: &str) -> Result<TranslateRes
 async fn translate_free_mymemory(text: &str, source: &str, target: &str) -> Result<TranslateResponse, TranslateError> {
     let base = std::env::var("TEMPO_MYMEMORY_BASE")
         .unwrap_or_else(|_| "https://api.mymemory.translated.net".to_string());
-    let sl = if source.is_empty() { "auto".to_string() } else { source.to_string() };
+    // MyMemory rejects `auto` in langpair ("'AUTO' IS AN INVALID SOURCE
+    // LANGUAGE"). Resolve via script heuristic; gibberish falls back to
+    // English, and untranslatable input surfaces as a Model error, not Offline.
+    let sl = if source.is_empty() || source.eq_ignore_ascii_case("auto") {
+        detect_language(text).unwrap_or_else(|| "en".to_string())
+    } else {
+        source.to_string()
+    };
+    // Same language in and out: nothing to translate. MyMemory answers 403
+    // ("SELECT TWO DISTINCT LANGUAGES"); answer locally instead of failing.
+    if sl.eq_ignore_ascii_case(target) {
+        return Ok(TranslateResponse {
+            translated_text: text.to_string(),
+            detected_language: Some(sl),
+        });
+    }
     let url = format!(
         "{}/get?q={}&langpair={}|{}",
         base.trim_end_matches('/'),
@@ -334,7 +359,7 @@ async fn translate_free_mymemory(text: &str, source: &str, target: &str) -> Resu
         .map_err(|e| map_send_error(e, "free translate unreachable (google 429, mymemory"))?;
     if !resp.status().is_success() {
         return Err(TranslateError::Offline(format!(
-            "free translate rate-limited (google 429, mymemory HTTP {})",
+            "free translate rate-limited (google down, mymemory HTTP {})",
             resp.status()
         )));
     }
@@ -354,7 +379,13 @@ fn parse_mymemory_response(body: &serde_json::Value) -> Result<TranslateResponse
         .unwrap_or_default()
         .trim()
         .to_string();
-    if translated_text.is_empty() || translated_text.contains("INVALID EMAIL") || translated_text.contains("QUERY LENGTH LIMIT") {
+    if translated_text.is_empty()
+        || translated_text.contains("INVALID EMAIL")
+        || translated_text.contains("QUERY LENGTH LIMIT")
+        || translated_text.contains("INVALID SOURCE LANGUAGE")
+        || translated_text.contains("INVALID TARGET LANGUAGE")
+        || translated_text.contains("SELECT TWO DISTINCT LANGUAGES")
+    {
         return Err(TranslateError::Model("empty translation".into()));
     }
     Ok(TranslateResponse { translated_text, detected_language: None })
@@ -429,12 +460,19 @@ pub async fn translate_text(
     )
     .await;
 
-    let translated_text = aitext::map_ai_outcome(outcome)?;
-
-    Ok(TranslateResponse {
-        translated_text,
-        detected_language,
-    })
+    // A broken key / dead base URL must not kill translation: the free tier
+    // works without any key. Only Auth errors (user must fix the key) and
+    // good translations return from the AI path.
+    match aitext::map_ai_outcome(outcome) {
+        Ok(translated_text) => Ok(TranslateResponse {
+            translated_text,
+            detected_language,
+        }),
+        Err(TranslateError::Auth) => Err(TranslateError::Auth),
+        Err(_) => {
+            translate_free(trimmed, req.source.trim(), target).await
+        }
+    }
 }
 
 #[cfg(test)]
@@ -473,6 +511,28 @@ mod tests {
 
         let result = translate_text(req, &endpoint).await;
         assert!(matches!(result, Err(TranslateError::Model(_))));
+    }
+
+    #[tokio::test]
+    async fn test_dead_ai_endpoint_falls_back_to_free_tier() {
+        // 127.0.0.1:1 refuses connections: AI fails Offline, free tier must be
+        // attempted (its own failure proves the fallback ran — Offline from
+        // MyMemory, not the raw AI connection error).
+        let endpoint = dummy_endpoint("sk-test");
+        let req = TranslateRequest {
+            text: "Hello world".into(),
+            source: "en".into(),
+            target: "ru".into(),
+        };
+        let result = translate_text(req, &endpoint).await;
+        // Either tier may win depending on network; what must NOT happen is a
+        // raw AI connect error surfacing as the final answer.
+        if let Err(TranslateError::Offline(msg)) = &result {
+            assert!(
+                !msg.contains("127.0.0.1"),
+                "AI connect error leaked instead of falling back: {msg}"
+            );
+        }
     }
 
     #[test]
@@ -574,5 +634,21 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(parse_mymemory_response(&body), Err(TranslateError::Model(_))));
+    }
+
+    #[test]
+    fn test_mymemory_parser_invalid_source_is_model_error() {
+        let body: serde_json::Value = serde_json::from_str(
+            r#"{"responseData":{"translatedText":"'AUTO' IS AN INVALID SOURCE LANGUAGE"},"quotaFinished":null}"#,
+        )
+        .unwrap();
+        assert!(matches!(parse_mymemory_response(&body), Err(TranslateError::Model(_))));
+    }
+
+    #[test]
+    fn test_detect_language_routes_cyrillic_and_latin() {
+        assert_eq!(detect_language("привет мир").as_deref(), Some("ru"));
+        assert_eq!(detect_language("hello world").as_deref(), Some("en"));
+        assert_eq!(detect_language("aasd").as_deref(), Some("en"));
     }
 }
