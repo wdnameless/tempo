@@ -294,6 +294,15 @@ pub fn panic_payload_msg(payload: &Box<dyn std::any::Any + Send>) -> String {
 /// Blocking Edge TTS synthesis: voices lookup, voice match, WebSocket synth.
 /// Runs inside spawn_blocking under catch_unwind (see synthesize_speech).
 fn tts_synthesize_inner(text: &str, voice_id: &str) -> Result<String, String> {
+    // msedge-tts interpolates text raw into SSML: any & < > " ' breaks the
+    // XML and the service answers with an error turn instead of audio.
+    let safe_text = text
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;");
+    let text = safe_text.as_str();
     let voices = get_or_fetch_voices()?;
     let target_voice = voices
         .iter()

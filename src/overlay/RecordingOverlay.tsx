@@ -41,7 +41,9 @@ export const RecordingOverlay: React.FC<RecordingOverlayProps> = ({
   const [streamText, setStreamText] = useState<StreamTextPayload>(initialStreamText);
   const [elapsed, setElapsed] = useState(0);
   const [levels, setLevels] = useState<number[]>(() => Array(WAVE_BARS).fill(0));
-
+  // Handy parity: capture starts arming; `recording-ready` (first hardware
+  // chunk) flips it live. A stuck arming pill means no mic samples, not VAD.
+  const [captureReady, setCaptureReady] = useState(true);
   const smoothedLevelsRef = useRef<number[]>(Array(WAVE_BARS).fill(0));
   const textEndRef = useRef<HTMLDivElement | null>(null);
 
@@ -75,15 +77,22 @@ export const RecordingOverlay: React.FC<RecordingOverlayProps> = ({
         }
         setElapsed(0);
         setPhase('listening');
+        setCaptureReady(false);
         smoothedLevelsRef.current = Array(WAVE_BARS).fill(0);
         setLevels(Array(WAVE_BARS).fill(0));
         setStreamText({ committed: '', tentative: '' });
+      };
+
+      const readyHandler = () => {
+        if (!isMounted) return;
+        setCaptureReady(true);
       };
 
       const hideHandler = () => {
         if (!isMounted) return;
         setIsVisible(false);
         setElapsed(0);
+        setCaptureReady(false);
         smoothedLevelsRef.current = Array(WAVE_BARS).fill(0);
         setLevels(Array(WAVE_BARS).fill(0));
       };
@@ -134,6 +143,8 @@ export const RecordingOverlay: React.FC<RecordingOverlayProps> = ({
         ['overlay-show', (e: Event<unknown>) => showHandler(e?.payload as OverlayShowPayload | undefined)],
         ['stt://overlay-hide', () => hideHandler()],
         ['overlay-hide', () => hideHandler()],
+        ['stt://recording-ready', () => readyHandler()],
+        ['recording-ready', () => readyHandler()],
         ['stt://dictation-stopped', () => hideHandler()],
         ['dictation-stopped', () => hideHandler()],
         ['stt://dictation-cancelled', () => hideHandler()],
@@ -256,8 +267,14 @@ export const RecordingOverlay: React.FC<RecordingOverlayProps> = ({
                 <div className="overlay-dot" />
               </div>
 
-              {/* 9-bar waveform */}
-              <div className="overlay-wave" data-testid="overlay-wave">
+              {/* 9-bar waveform; dimmed until hardware delivers samples */}
+              <div
+                className="overlay-wave"
+                data-testid="overlay-wave"
+                data-ready={captureReady ? 'true' : 'false'}
+                style={captureReady ? undefined : { opacity: 0.35 }}
+                title={captureReady ? undefined : 'Подключаем микрофон…'}
+              >
                 {levels.map((v, i) => (
                   <div
                     key={i}

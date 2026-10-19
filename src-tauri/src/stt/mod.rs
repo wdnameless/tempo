@@ -788,6 +788,30 @@ impl DictationDriver for TempoDictationDriver {
                 };
                 let _ = self.app.emit("stt://dictation-started", serde_json::json!({ "mode": mode_str }));
 
+                // Handy parity: `recording-ready` fires when hardware delivers
+                // the first chunk, so the overlay leaves its arming state only
+                // when samples actually flow (play() is not that signal).
+                {
+                    let app = self.app.clone();
+                    let state = Arc::clone(&self.capture_state);
+                    std::thread::spawn(move || {
+                        let _rt = tauri::async_runtime::handle().inner().clone();
+                        let _rt_guard = _rt.enter();
+                        let deadline = std::time::Instant::now()
+                            + std::time::Duration::from_secs(3);
+                        while std::time::Instant::now() < deadline {
+                            if state.is_ready() {
+                                let _ = app.emit("stt://recording-ready", serde_json::json!({}));
+                                return;
+                            }
+                            if !state.is_recording() {
+                                return;
+                            }
+                            std::thread::sleep(std::time::Duration::from_millis(20));
+                        }
+                    });
+                }
+
                 // Start 20 Hz audio level meter loop
                 self.level_stop.store(false, Ordering::SeqCst);
                 let app_level = self.app.clone();
