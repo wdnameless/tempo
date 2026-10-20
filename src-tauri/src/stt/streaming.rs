@@ -213,7 +213,8 @@ fn run_stream_worker(
             run_options.family = None;
         }
     }
-
+    // Same Handy gate as batch: Translate only when advertised and non-English.
+    crate::stt::engine::gate_translate_task(&mut run_options, loaded_model.capabilities().supports_translate);
     let stream_options = transcribe_cpp::StreamOptions::default();
     let mut stream = match session.stream(&run_options, &stream_options) {
         Ok(s) => s,
