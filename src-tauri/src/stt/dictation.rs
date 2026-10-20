@@ -213,9 +213,12 @@ pub fn remove_filler_words(text: &str) -> String {
         };
 
         let is_filler = match stripped.as_str() {
-            "эээ" | "ээ" | "эм" | "ммм" | "типа" => true,
-            "um" | "uh" | "er" | "erm" => true,
-            "ну" => true,
+            "эээ" | "ээ" | "эм" | "ммм" | "мм" | "типа" => true,
+            "um" | "uh" | "er" | "erm" | "mm" | "hmm" => true,
+            // Bare "ну" claims real words in short utterances ("ну да",
+            // "ну что"). Handy gates fillers on language confidence; we keep
+            // it only mid-sentence with neighbours on both sides.
+            "ну" => i > 0 && i + 1 < tokens.len(),
             "вот" => {
                 let is_demonstrative = matches!(
                     next_stripped.as_str(),
@@ -1037,5 +1040,9 @@ mod tests {
         assert_eq!(remove_filler_words("Вот это дом"), "Вот это дом");
         assert_eq!(remove_filler_words("I like this"), "I like this");
         assert_eq!(remove_filler_words("Look like a bird"), "Look like a bird");
+        // Bare "ну" is a real word at utterance edges — only mid-sentence is filler.
+        assert_eq!(remove_filler_words("Ну да"), "Ну да");
+        assert_eq!(remove_filler_words("Ну что, пошли"), "Ну что, пошли");
+        assert_eq!(remove_filler_words("Давай ну сделаем это"), "Давай сделаем это");
     }
 }

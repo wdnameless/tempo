@@ -65,6 +65,20 @@ pub fn build_run_options(opts: &TranscribeOptions) -> RunOptions {
     }
 }
 
+/// Handy parity (`cpp_translation_task`): downgrade Translate to Transcribe
+/// unless the model advertises `supports_translate` and the source is not
+/// English. Sending Translate blindly makes models reject the run.
+pub fn gate_translate_task(run_options: &mut RunOptions, supports_translate: bool) {
+    let wants_translate = run_options.target_language.as_deref() == Some("en");
+    let source_is_en = run_options.language.as_deref().is_some_and(|l| {
+        l.eq_ignore_ascii_case("en") || l.to_ascii_lowercase().starts_with("en-")
+    });
+    if wants_translate && (!supports_translate || source_is_en) {
+        run_options.task = Task::Transcribe;
+        run_options.target_language = None;
+    }
+}
+
 pub struct EngineManager {
     inner: Mutex<EngineState>,
     pub router: Arc<crate::stt::streaming::StreamRouter>,
@@ -241,7 +255,8 @@ impl EngineManager {
             }
         }
 
-        // Reconcile language with model capabilities if specified
+        // Reconcile language with model capabilities if specified.
+        gate_translate_task(&mut run_options, session.model().capabilities().supports_translate);
         if let Some(lang) = &run_options.language {
             let caps = session.model().capabilities();
             if !caps.languages.is_empty() {
@@ -259,6 +274,20 @@ impl EngineManager {
                         run_options.language = Some(matched.clone());
                     } else if caps.supports_language_detect {
                         run_options.language = None;
+                    } else {
+                        // Handy parity: no detect + unusable intent → concrete
+                        // language (prefer English), never hand the engine junk.
+                        let en = caps
+                            .languages
+                            .iter()
+                            .find(|l| {
+                                l.split(&['-', '_'][..])
+                                    .next()
+                                    .is_some_and(|b| b.eq_ignore_ascii_case("en"))
+                            });
+                        if let Some(matched) = en.or_else(|| caps.languages.first()) {
+                            run_options.language = Some(matched.clone());
+                        }
                     }
                 }
             }
@@ -603,6 +632,42 @@ mod tests {
             custom_words: Vec::new(),
         });
         assert_eq!(ro.language, Some("de".to_string()));
+        assert_eq!(ro.task, Task::Translate);
+        assert_eq!(ro.target_language, Some("en".to_string()));
+    }
+
+    #[test]
+    fn test_gate_translate_downgrades_when_unsupported() {
+        let mut ro = build_run_options(&TranscribeOptions {
+            language: Some("de".to_string()),
+            translate_to_english: true,
+            custom_words: Vec::new(),
+        });
+        gate_translate_task(&mut ro, false);
+        assert_eq!(ro.task, Task::Transcribe);
+        assert_eq!(ro.target_language, None);
+    }
+
+    #[test]
+    fn test_gate_translate_skips_english_source() {
+        let mut ro = build_run_options(&TranscribeOptions {
+            language: Some("en".to_string()),
+            translate_to_english: true,
+            custom_words: Vec::new(),
+        });
+        gate_translate_task(&mut ro, true);
+        assert_eq!(ro.task, Task::Transcribe);
+        assert_eq!(ro.target_language, None);
+    }
+
+    #[test]
+    fn test_gate_translate_keeps_supported_non_english() {
+        let mut ro = build_run_options(&TranscribeOptions {
+            language: Some("de".to_string()),
+            translate_to_english: true,
+            custom_words: Vec::new(),
+        });
+        gate_translate_task(&mut ro, true);
         assert_eq!(ro.task, Task::Translate);
         assert_eq!(ro.target_language, Some("en".to_string()));
     }
