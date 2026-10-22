@@ -328,11 +328,85 @@ export function PlayerView() {
   const queueIds: Record<string, true> = {};
   for (const x of queue.items) queueIds[x.id] = true;
   const activePlaylist = playlists.find((p) => p.id === activePlaylistId) ?? null;
+  const [containerWidth, setContainerWidth] = useState<number>(() =>
+    typeof window !== 'undefined' ? window.innerWidth : 1200
+  );
+  const [activeSideTab, setActiveSideTab] = useState<'player' | 'playlists' | 'queue'>('player');
+  const containerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const updateWidth = () => {
+      const isDrawerOpen = typeof document !== 'undefined' && Boolean(document.querySelector('[data-testid="ai-chat-drawer"]'));
+      const measured = containerRef.current?.getBoundingClientRect().width ?? (typeof window !== 'undefined' ? window.innerWidth : 1200);
+      setContainerWidth(isDrawerOpen ? Math.min(measured, 1000) : measured);
+    };
+
+    updateWidth();
+    window.addEventListener('resize', updateWidth);
+
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined' && containerRef.current) {
+      observer = new ResizeObserver(() => updateWidth());
+      observer.observe(containerRef.current);
+    }
+
+    return () => {
+      window.removeEventListener('resize', updateWidth);
+      observer?.disconnect();
+    };
+  }, []);
+
+  const isNarrow = containerWidth < 1100;
+
 
   return (
-    <div className="flex h-full w-full bg-[var(--bg)] text-[var(--text)] overflow-hidden">
-      {/* Left: import + playlists */}
-      <div className="w-64 shrink-0 flex flex-col border-r border-[var(--border)] bg-[var(--surface)]">
+    <div ref={containerRef} className="flex flex-col h-full w-full bg-[var(--bg)] text-[var(--text)] overflow-hidden">
+      {isNarrow && (
+        <div
+          data-testid="player-responsive-tabs"
+          className="flex items-center border-b border-[var(--border)] bg-[var(--surface)] text-xs shrink-0 select-none"
+        >
+          <button
+            type="button"
+            data-testid="player-tab-player"
+            onClick={() => setActiveSideTab('player')}
+            className={`flex-1 py-2 font-medium border-b-2 text-center transition-colors cursor-pointer ${
+              activeSideTab === 'player'
+                ? 'border-[var(--accent)] text-[var(--accent)]'
+                : 'border-transparent text-[var(--text-muted)] hover:text-[var(--text)]'
+            }`}
+          >
+            {t.navPlayer}
+          </button>
+          <button
+            type="button"
+            data-testid="player-tab-playlists"
+            onClick={() => setActiveSideTab('playlists')}
+            className={`flex-1 py-2 font-medium border-b-2 text-center transition-colors cursor-pointer ${
+              activeSideTab === 'playlists'
+                ? 'border-[var(--accent)] text-[var(--accent)]'
+                : 'border-transparent text-[var(--text-muted)] hover:text-[var(--text)]'
+            }`}
+          >
+            {t.playerPlaylists}
+          </button>
+          <button
+            type="button"
+            data-testid="player-tab-queue"
+            onClick={() => setActiveSideTab('queue')}
+            className={`flex-1 py-2 font-medium border-b-2 text-center transition-colors cursor-pointer ${
+              activeSideTab === 'queue'
+                ? 'border-[var(--accent)] text-[var(--accent)]'
+                : 'border-transparent text-[var(--text-muted)] hover:text-[var(--text)]'
+            }`}
+          >
+            {t.playerQueue}
+          </button>
+        </div>
+      )}
+      <div className="flex flex-1 min-h-0 w-full overflow-hidden">
+        {/* Left: import + playlists */}
+        <div className={`${isNarrow ? (activeSideTab === 'playlists' ? 'flex flex-1' : 'hidden') : 'w-64 shrink-0 flex'} flex-col border-r border-[var(--border)] bg-[var(--surface)]`}>
         <div className="p-3 border-b border-[var(--border)] flex flex-col gap-2">
           {inTauri ? (
             <button
@@ -392,19 +466,29 @@ export function PlayerView() {
           {vkError && <div className="text-[11px] text-red-400 truncate" title={vkError}>{vkError}</div>}
         </div>
 
-        <div className="px-3 pt-2 pb-1 text-[11px] uppercase tracking-wide text-[var(--text-muted)]">
-          {t.playerPlaylists}
-        </div>
+        {!isNarrow && (
+          <div className="px-3 pt-2 pb-1 text-[11px] uppercase tracking-wide text-[var(--text-muted)]">
+            {t.playerPlaylists}
+          </div>
+        )}
         <div className="flex-1 overflow-y-auto px-2 pb-2 flex flex-col gap-1">
           {playlists.map((pl) => (
             <div
               key={pl.id}
-              className={`group flex items-center gap-1.5 px-2 py-1.5 rounded-lg text-xs cursor-pointer border ${
+              role="button"
+              tabIndex={0}
+              className={`group flex items-center gap-1.5 px-2 py-1.5 rounded-lg text-xs cursor-pointer border focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent)] ${
                 pl.id === activePlaylistId
                   ? 'border-[var(--accent)] bg-[var(--surface-active,var(--surface))]'
                   : 'border-transparent hover:bg-[var(--surface-hover,var(--surface))]'
               }`}
               onClick={() => handlePlayPlaylist(pl)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  handlePlayPlaylist(pl);
+                }
+              }}
             >
               <ListMusic size={14} className="shrink-0 text-[var(--accent)]" />
               <span className="truncate flex-1">{pl.name}</span>
@@ -437,7 +521,7 @@ export function PlayerView() {
       </div>
 
       {/* Center: player */}
-      <div className="flex-1 min-w-0 flex flex-col">
+        <div className={`${isNarrow ? (activeSideTab === 'player' ? 'flex flex-1' : 'hidden') : 'flex-1'} min-w-0 flex flex-col`}>
         <div className="flex items-center gap-2 px-4 py-2 border-b border-[var(--border)] text-xs text-[var(--text-muted)] shrink-0">
           <Film size={13} className="shrink-0" />
           <span className="truncate">
@@ -471,7 +555,7 @@ export function PlayerView() {
             <SkipForward size={14} />
           </button>
         </div>
-        <div className="flex-1 min-h-0 relative bg-black overflow-hidden">
+        <div className="flex-1 min-h-0 relative bg-[var(--bg)] overflow-hidden">
           <div data-vjs-player className="w-full h-full">
             <video ref={videoRef} className="video-js vjs-big-play-centered vjs-fill" playsInline />
           </div>
@@ -479,11 +563,13 @@ export function PlayerView() {
       </div>
 
       {/* Right: queue + library */}
-      <div className="w-72 shrink-0 flex flex-col border-l border-[var(--border)] bg-[var(--surface)]">
-        <div className="px-3 py-2 border-b border-[var(--border)] text-[11px] uppercase tracking-wide text-[var(--text-muted)] flex items-center gap-1.5">
-          <ListVideo size={13} />
-          {activePlaylist ? `${t.playerQueue} · ${activePlaylist.name}` : t.playerQueue}
-        </div>
+        <div className={`${isNarrow ? (activeSideTab === 'queue' ? 'flex flex-1' : 'hidden') : 'w-72 shrink-0 flex'} flex-col border-l border-[var(--border)] bg-[var(--surface)]`}>
+        {!isNarrow && (
+          <div className="px-3 py-2 border-b border-[var(--border)] text-[11px] uppercase tracking-wide text-[var(--text-muted)] flex items-center gap-1.5">
+            <ListVideo size={13} />
+            {activePlaylist ? `${t.playerQueue} · ${activePlaylist.name}` : t.playerQueue}
+          </div>
+        )}
         <div className="flex-1 overflow-y-auto p-2 flex flex-col gap-1">
           {queue.items.length === 0 && (
             <div className="text-xs text-[var(--text-muted)] px-2 py-4 text-center">{t.playerEmptyQueue}</div>
@@ -491,12 +577,20 @@ export function PlayerView() {
           {queue.items.map((track, i) => (
             <div
               key={`${track.id}-${i}`}
-              className={`group flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs cursor-pointer border ${
+              role="button"
+              tabIndex={0}
+              className={`group flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs cursor-pointer border focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent)] ${
                 i === queue.currentIndex
                   ? 'border-[var(--accent)] bg-[var(--surface-active,var(--surface))]'
                   : 'border-transparent hover:bg-[var(--surface-hover,var(--surface))]'
               }`}
               onClick={() => setQueue((q) => jumpTo(q, i))}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  setQueue((q) => jumpTo(q, i));
+                }
+              }}
             >
               <span className="truncate flex-1">{track.name}</span>
               <span className="hidden group-hover:flex items-center">
@@ -517,14 +611,23 @@ export function PlayerView() {
           {library.filter((x) => !queueIds[x.id]).map((track) => (
             <div
               key={track.id}
-              className="flex items-center gap-1.5 px-2 py-1 rounded text-[11px] text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface-hover,var(--surface))] cursor-pointer"
+              role="button"
+              tabIndex={0}
+              className="flex items-center gap-1.5 px-2 py-1 rounded text-[11px] text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface-hover,var(--surface))] cursor-pointer focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent)]"
               onClick={() => setQueue((q) => addTracks(q, [track]))}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  setQueue((q) => addTracks(q, [track]));
+                }
+              }}
             >
               <Plus size={12} className="shrink-0" />
               <span className="truncate">{track.name}</span>
             </div>
           ))}
         </div>
+      </div>
       </div>
     </div>
   );

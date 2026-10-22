@@ -582,3 +582,125 @@ export function summarizeAlarmMetrics(stats?: {
     isEmpty,
   };
 }
+
+export interface StatsDigest {
+  alarmCompletionPct: number;
+  alarmDone: number;
+  alarmMissed: number;
+  alarmSnoozed: number;
+  alarmFired: number;
+  currentStreak: number;
+  longestStreak: number;
+  focusSecByDay: number[];
+  peakHour: number | null;
+  pomodoroCount: number;
+}
+
+/**
+ * Single source for stats digest metrics (interfaces.md §3).
+ */
+export function computeStatsDigest(params: {
+  sessions: StoredSession[];
+  alarmStats: { fired: number; done: number; missed: number; snoozed: number; completionRate?: number };
+  period?: 'week' | 'month';
+  now?: Date;
+}): StatsDigest {
+  const now = params.now || new Date();
+  const period = params.period || 'week';
+  const days = period === 'month' ? 30 : 7;
+
+  const focusBuckets = focusByDay(params.sessions, days, now);
+  const focusSecByDay = focusBuckets.map((b) => b.seconds);
+
+  const done = params.alarmStats.done || 0;
+  const fired = params.alarmStats.fired || 0;
+  const missed = params.alarmStats.missed || 0;
+  const snoozed = params.alarmStats.snoozed || 0;
+
+  const completionRate =
+    typeof params.alarmStats.completionRate === 'number'
+      ? Math.min(1, Math.max(0, params.alarmStats.completionRate))
+      : calculateAlarmCompletionRate(done, fired);
+
+  const alarmCompletionPct = Math.round(completionRate * 100);
+
+  return {
+    alarmCompletionPct,
+    alarmDone: done,
+    alarmMissed: missed,
+    alarmSnoozed: snoozed,
+    alarmFired: fired,
+    currentStreak: currentStreak(params.sessions, 1, now),
+    longestStreak: longestStreak(params.sessions, 1),
+    focusSecByDay,
+    peakHour: peakHour(params.sessions),
+    pomodoroCount: pomodoroCount(params.sessions),
+  };
+}
+
+export interface WeekCompareResult {
+  completionPctDelta?: number;
+  focusSecDelta?: number;
+  missedDelta?: number;
+  insufficientData: boolean;
+}
+
+/**
+ * Compares current 7-day window against prior 7-day window (interfaces.md §3, R02).
+ * Cur vs prev via focusByWeek(sessions, 2) + two alarmStats windows.
+ * If prior window is empty, insufficientData=true and no deltas are fabricated.
+ */
+export function computeWeekCompare(params: {
+  sessions: StoredSession[];
+  curAlarmStats?: { fired?: number; done?: number; missed?: number; snoozed?: number; completionRate?: number } | null;
+  prevAlarmStats?: { fired?: number; done?: number; missed?: number; snoozed?: number; completionRate?: number } | null;
+  now?: Date;
+}): WeekCompareResult {
+  const now = params.now || new Date();
+  const weekBuckets = focusByWeek(params.sessions, 2, now);
+  const prevFocusSec = weekBuckets[0]?.seconds ?? 0;
+  const curFocusSec = weekBuckets[1]?.seconds ?? 0;
+
+  const prevFired = params.prevAlarmStats?.fired ?? 0;
+  const prevDone = params.prevAlarmStats?.done ?? 0;
+  const prevMissed = params.prevAlarmStats?.missed ?? 0;
+  const prevSnoozed = params.prevAlarmStats?.snoozed ?? 0;
+
+  const prevAlarmEmpty =
+    !params.prevAlarmStats ||
+    (prevFired === 0 && prevDone === 0 && prevMissed === 0 && prevSnoozed === 0);
+  const prevFocusEmpty = prevFocusSec === 0;
+
+  if (prevAlarmEmpty && prevFocusEmpty) {
+    return {
+      insufficientData: true,
+    };
+  }
+
+  const curFired = params.curAlarmStats?.fired ?? 0;
+  const curDone = params.curAlarmStats?.done ?? 0;
+  const curMissed = params.curAlarmStats?.missed ?? 0;
+
+  const curCompletionRate =
+    typeof params.curAlarmStats?.completionRate === 'number'
+      ? Math.min(1, Math.max(0, params.curAlarmStats.completionRate))
+      : calculateAlarmCompletionRate(curDone, curFired);
+  const curCompletionPct = Math.round(curCompletionRate * 100);
+
+  const prevCompletionRate =
+    typeof params.prevAlarmStats?.completionRate === 'number'
+      ? Math.min(1, Math.max(0, params.prevAlarmStats.completionRate))
+      : calculateAlarmCompletionRate(prevDone, prevFired);
+  const prevCompletionPct = Math.round(prevCompletionRate * 100);
+
+  const completionPctDelta = curCompletionPct - prevCompletionPct;
+  const focusSecDelta = curFocusSec - prevFocusSec;
+  const missedDelta = curMissed - prevMissed;
+
+  return {
+    completionPctDelta,
+    focusSecDelta,
+    missedDelta,
+    insufficientData: false,
+  };
+}

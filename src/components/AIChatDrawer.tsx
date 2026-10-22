@@ -123,18 +123,18 @@ export const ConfirmPreview: React.FC<ConfirmPreviewProps> = ({
   return (
     <div
       data-testid="ai-confirm-preview-card"
-      className="rounded-2xl border border-[var(--border)] bg-[var(--elevated)] p-3.5 space-y-3 shadow-md animate-fadeIn"
+      className="rounded-2xl border border-[var(--border)] bg-[var(--surface-glass)] backdrop-blur-xl p-3.5 space-y-3 shadow-xl animate-fadeIn"
     >
       <div className="flex items-center justify-between">
         <div
           className={`text-xs font-semibold tracking-wide uppercase ${
-            isDestructive ? 'text-red-400' : 'text-[var(--accent)]'
+            isDestructive ? 'text-[var(--danger)]' : 'text-[var(--accent)]'
           }`}
         >
           {title}
         </div>
         {isDestructive && (
-          <span className="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded bg-red-500/15 text-red-400 border border-red-500/30">
+          <span className="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded bg-[var(--danger-soft)] text-[var(--danger)] border border-[var(--danger-border)]">
             Опасно
           </span>
         )}
@@ -165,12 +165,11 @@ export const ConfirmPreview: React.FC<ConfirmPreviewProps> = ({
           data-testid="ai-confirm-btn"
           disabled={isApplying}
           onClick={handleConfirmClick}
-          className={`flex-1 py-1.5 px-3 rounded-xl text-xs font-medium transition-all disabled:opacity-50 ${
+          className={`flex-1 py-1.5 px-3 rounded-xl text-xs font-medium transition-all disabled:opacity-50 cursor-pointer ${
             isDestructive
-              ? 'bg-red-500 hover:bg-red-600 text-white'
+              ? 'bg-[var(--danger)] hover:opacity-90 text-[var(--text)]'
               : 'bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90'
           }`}
-          style={!isDestructive ? { color: 'var(--accent-fg, #000)' } : undefined}
         >
           {isApplying ? 'Выполняю...' : 'Подтвердить'}
         </button>
@@ -179,7 +178,7 @@ export const ConfirmPreview: React.FC<ConfirmPreviewProps> = ({
           data-testid="ai-cancel-btn"
           disabled={isApplying}
           onClick={onCancel}
-          className="py-1.5 px-3 rounded-xl border border-[var(--border)] text-xs text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface)] transition-all disabled:opacity-50"
+          className="py-1.5 px-3 rounded-xl border border-[var(--border)] text-xs text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface-hover)] transition-all disabled:opacity-50 cursor-pointer"
         >
           Отмена
         </button>
@@ -311,7 +310,7 @@ export interface AIChatDrawerProps {
   isOpen: boolean;
   hideHeader?: boolean;
   onClose: () => void;
-  theme: ThemeColors;
+  theme?: ThemeColors;
   currentUi: DynamicUIConfig;
   aiSettings: AISettings;
   onUpdateAISettings?: (settings: AISettings) => void;
@@ -332,7 +331,6 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({
   isOpen,
   hideHeader = false,
   onClose,
-  theme,
   aiSettings,
   onUpdateAISettings,
   onApplyAlarms,
@@ -595,23 +593,28 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({
     if (!pendingAlarms || pendingAlarms.length === 0 || isApplyingAlarms) return;
     setIsApplyingAlarms(true);
     try {
-      const alarmsToCreate: Alarm[] = pendingAlarms.map((draft, idx) => ({
-        id:
-          typeof crypto !== 'undefined' && crypto.randomUUID
-            ? crypto.randomUUID()
-            : `alarm_${Date.now()}_${idx}`,
-        label: draft.label || 'Будильник',
-        time: draft.time,
-        repeat: draft.repeat,
-        days: draft.days || [],
-        date: draft.date ?? null,
-        intervalMinutes: draft.intervalMinutes ?? null,
-        windowStart: draft.windowStart ?? null,
-        windowEnd: draft.windowEnd ?? null,
-        enabled: true,
-        sound: 'gentle',
-        note: draft.note ?? null,
-      }));
+      const alarmsToCreate: Alarm[] = pendingAlarms.map((draft, idx) => {
+        const finalLabel = (draft.label || 'Будильник').slice(0, 60);
+        const combinedNote = draft.note ?? null;
+        return {
+          id:
+            typeof crypto !== 'undefined' && crypto.randomUUID
+              ? crypto.randomUUID()
+              : `alarm_${Date.now()}_${idx}`,
+          label: finalLabel,
+          time: draft.time,
+          repeat: draft.repeat,
+          days: draft.days || [],
+          date: draft.date ?? null,
+          intervalMinutes: draft.intervalMinutes ?? null,
+          windowStart: draft.windowStart ?? null,
+          windowEnd: draft.windowEnd ?? null,
+          enabled: true,
+          sound: draft.sound || 'gentle',
+          voicePrompt: draft.voicePrompt ?? combinedNote ?? null,
+          note: combinedNote,
+        };
+      });
 
       const created = await applyAlarms(alarmsToCreate);
       emitDataChanged('alarms', created.map((a) => a.id));
@@ -778,7 +781,7 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({
         width: `${drawerWidth}px`,
         height: '100%',
       } as React.CSSProperties}
-      data-theme={theme}
+
     >
       {/* Left resize handle */}
       <div
@@ -1037,14 +1040,14 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({
         {/* Preview card for pending alarm proposal (R04) */}
         {pendingAlarms && pendingAlarms.length > 0 && (
           <div
-            data-testid="ai-alarm-preview-card"
-            className="rounded-2xl border border-[var(--border)] bg-[var(--elevated)] p-3.5 space-y-3 shadow-md animate-fadeIn"
+            data-testid="ai-plan-preview"
+            className="rounded-2xl border border-[var(--border)] bg-[var(--surface-glass)] backdrop-blur-xl p-3.5 space-y-3 shadow-xl animate-fadeIn"
           >
             <div className="flex items-center justify-between">
               <div className="text-xs font-semibold tracking-wide uppercase text-[var(--accent)]">
                 Предпросмотр будильников
               </div>
-              <span className="text-[11px] font-mono text-[var(--text-muted)]">
+              <span className="text-[11px] font-mono text-[var(--text-muted)] px-1.5 py-0.5 rounded bg-[var(--surface-hover)] border border-[var(--border)]">
                 {pendingAlarms.length}
               </span>
             </div>
@@ -1079,11 +1082,10 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({
             <div className="flex items-center space-x-2 pt-1">
               <button
                 type="button"
-                data-testid="ai-alarm-confirm-btn"
+                data-testid="ai-plan-confirm"
                 disabled={isApplyingAlarms}
                 onClick={handleConfirmAlarms}
-                className="flex-1 py-1.5 px-3 rounded-xl bg-[var(--accent)] text-[var(--accent-fg)] text-xs font-medium hover:opacity-90 active:scale-95 transition-all disabled:opacity-50"
-                style={{ color: 'var(--accent-fg, #000)' }}
+                className="flex-1 py-1.5 px-3 rounded-xl bg-[var(--accent)] text-[var(--accent-fg)] text-xs font-medium hover:opacity-90 active:scale-95 transition-all disabled:opacity-50 cursor-pointer"
               >
                 {isApplyingAlarms
                   ? 'Создаю...'
@@ -1091,10 +1093,10 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({
               </button>
               <button
                 type="button"
-                data-testid="ai-alarm-cancel-btn"
+                data-testid="ai-plan-cancel"
                 disabled={isApplyingAlarms}
                 onClick={handleCancelAlarms}
-                className="py-1.5 px-3 rounded-xl border border-[var(--border)] text-xs text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface)] transition-all"
+                className="py-1.5 px-3 rounded-xl border border-[var(--border)] text-xs text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface-hover)] transition-all cursor-pointer"
               >
                 Отмена
               </button>

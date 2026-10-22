@@ -200,29 +200,29 @@ export const SpeechPanel: React.FC<SpeechPanelProps> = ({
         </div>
 
         {/* Global enable toggle */}
-        <label className="flex items-center gap-3 cursor-pointer shrink-0 select-none">
-          <div className="flex flex-col text-right">
+        <div className="flex items-center gap-3 shrink-0 select-none">
+          <label
+            htmlFor="speech-global-toggle"
+            className="flex flex-col text-right cursor-pointer"
+            onClick={() => {
+              if (!disabled) handleChange({ enabled: !config.enabled });
+            }}
+          >
             <span className="text-sm font-medium" style={{ color: 'var(--text)' }}>
               {t.settingsSpeechEnable}
             </span>
             <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
               {t.settingsSpeechEnableHint}
             </span>
-          </div>
-          <Toggle
-            checked={config.enabled}
-            onChange={(val) => handleChange({ enabled: val })}
-            disabled={disabled}
-          />
-          <input
-            type="checkbox"
-            aria-label={t.settingsSpeechEnable}
-            checked={config.enabled}
-            disabled={disabled}
-            onChange={(e) => handleChange({ enabled: e.target.checked })}
-            className="sr-only"
-          />
-        </label>
+          </label>
+          <span id="speech-global-toggle" className="inline-flex">
+            <Toggle
+              checked={config.enabled}
+              onChange={(val) => handleChange({ enabled: val })}
+              disabled={disabled}
+            />
+          </span>
+        </div>
       </div>
 
       {/* Body: Left column sidebar + Main content pane */}

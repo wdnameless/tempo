@@ -7,12 +7,15 @@ import { buildDay, dayKey } from './day';
 import { listRecordings, saveRecording, deleteRecording } from './recordings';
 import { emitDataChanged } from './appEvents';
 import { I18nService } from './i18n';
-import { listAlarms, saveAlarm, deleteAlarm, toggleAlarm, type Alarm, type AlarmRepeat } from './alarms';
+import { listAlarms, saveAlarm, deleteAlarm, toggleAlarm, type Alarm, type AlarmRepeat, extractLabelAndNote } from './alarms';
+import { currentStreak, longestStreak, pomodoroCount, computeStatsDigest, computeWeekCompare, type StatsDigest, type WeekCompareResult } from './stats';
+
 import { listEvents, createLocalEvent, updateLocalEvent, deleteEvent } from './events';
 import { googleCalendarStatus, disconnectGoogleCalendar } from './integrations';
 import { ensureDailyNote } from './vault';
-import { recordAlarmEvent } from './alarmEvents';
+import { recordAlarmEvent, getAlarmHistory, alarmStats, type AlarmEvent } from './alarmEvents';
 import { listSessions } from './sessionStore';
+import { buildHistoryDigest, type DayFocusAggregate } from './aiHistory';
 import {
   listTimeEntries,
   listClients,
@@ -84,6 +87,7 @@ export interface AlarmDraft {
   windowStart?: string | null;
   windowEnd?: string | null;
   sound?: string;
+  voicePrompt?: string | null;
   note?: string;
 }
 
@@ -105,13 +109,64 @@ export interface BaseActionPlan {
   answer?: string;
   key?: string;
   value?: unknown;
+  triggers?: Array<'low-adherence' | 'miss-streak' | 'wow-drop' | 'snooze-habit' | 'dead-hour' | string>;
+}
+
+export interface LocalAlarmStatsInput {
+  fired?: number;
+  done?: number;
+  missed?: number;
+  snoozed?: number;
+  completionRate?: number;
+  completionPct?: number;
+  streakDays?: number;
+  perAlarm?: Array<{
+    alarmId?: string;
+    label: string;
+    fired?: number;
+    done?: number;
+    adherencePct?: number;
+    trend?: 'up' | 'flat' | 'down';
+    missStreak?: number;
+  }>;
+  missedByWeekday?: number[];
+  missedByHour?: number[];
+  worstWeekday?: number;
+  worstHour?: number;
+}
+
+export interface LocalStatsInput {
+  currentStreak?: number;
+  longestStreak?: number;
+  pomodoroCount?: number;
+  alarmStats?: LocalAlarmStatsInput | null;
+  weekCompare?: WeekCompareResult | null;
+  alarmCompletionPct?: number;
+  alarmDone?: number;
+  alarmMissed?: number;
+  alarmSnoozed?: number;
+  perAlarm?: LocalAlarmStatsInput['perAlarm'];
+  missedByHour?: number[];
+  completionPctDelta?: number;
 }
 
 // Discriminated union of ALL actions matching interfaces.md §1
 export type AIActionPlan =
   // Alarms & Planning
   | (BaseActionPlan & { action: 'create_alarms'; alarms?: AlarmDraft[] })
-  | (BaseActionPlan & { action: 'update_alarm'; alarmId: string; time?: string; label?: string; enabled?: boolean; note?: string })
+  | (BaseActionPlan & {
+      action: 'update_alarm';
+      alarmId: string;
+      time?: string;
+      label?: string;
+      enabled?: boolean;
+      note?: string;
+      days?: number[];
+      repeat?: AlarmRepeat;
+      intervalMinutes?: number | null;
+      sound?: string;
+      voicePrompt?: string | null;
+    })
   | (BaseActionPlan & { action: 'delete_alarms'; alarmIds: string[] })
   | (BaseActionPlan & { action: 'toggle_alarm'; alarmId: string; enabled: boolean })
   | (BaseActionPlan & { action: 'snooze_alarm'; alarmId: string; minutes?: number })
@@ -188,6 +243,13 @@ export type AIActionPlan =
   // Settings
   | (BaseActionPlan & { action: 'get_setting'; key: string })
   | (BaseActionPlan & { action: 'set_setting'; key: string; value: unknown })
+
+  // Stats & Analytics (interfaces.md §3)
+  | (BaseActionPlan & { action: 'get_stats_digest'; period?: 'week' | 'month' })
+  | (BaseActionPlan & { action: 'get_alarm_history'; alarmId?: string; limit?: number })
+  | (BaseActionPlan & { action: 'query_focus'; days?: number })
+  | (BaseActionPlan & { action: 'get_miss_patterns'; days?: 7 | 14 | 30 | number })
+  | (BaseActionPlan & { action: 'get_week_compare'; now?: Date })
 
   // Conversational
   | (BaseActionPlan & { action: 'answer'; text?: string; answer?: string })
@@ -268,6 +330,7 @@ export const KNOWN_ACTIONS: Record<string, true> = {
   delete_alarms: true,
   toggle_alarm: true,
   snooze_alarm: true,
+  build_plan: true,
   create_task: true,
   update_task: true,
   complete_task: true,
@@ -323,6 +386,11 @@ export const KNOWN_ACTIONS: Record<string, true> = {
   set_setting: true,
   answer: true,
   noop: true,
+  get_stats_digest: true,
+  get_alarm_history: true,
+  query_focus: true,
+  get_miss_patterns: true,
+  get_week_compare: true,
  };
 // Feature-flag ASSISTANT_FULL_TOOLS (default on). When off, only the 12 base actions are allowed.
 export let ASSISTANT_FULL_TOOLS = true;
@@ -359,6 +427,28 @@ export interface ExecutionOutcome {
   value?: unknown;
   expected?: string;
   example?: unknown;
+  statsDigest?: StatsDigest;
+  alarmHistory?: AlarmEvent[];
+  focusData?: {
+    totalSec: number;
+    byDay: DayFocusAggregate[];
+    byHour: number[];
+    streaks: { current: number; longest: number };
+  };
+  missPatterns?: {
+    missedByWeekday: number[];
+    missedByHour: number[];
+    worstWeekday: number;
+    worstHour: number;
+    perAlarm: Array<{
+      alarmId: string;
+      label: string;
+      adherencePct: number;
+      trend: 'up' | 'flat' | 'down';
+      missStreak: number;
+    }>;
+  };
+  weekCompare?: WeekCompareResult;
 }
 
 // Interfaces.md §4: Knowledge Base Topic Router (R07, R12)
@@ -576,11 +666,11 @@ export function isRawFilesystemPath(input: string): boolean {
   return false;
 }
 
-const SYSTEM_PROMPT = `Ты — встроенный персональный ассистент приложения Tempo. Твоя задача: анализировать запрос пользователя и возвращать строго структурированное действие в формате JSON.
+export const SYSTEM_PROMPT = `Ты — встроенный персональный ассистент приложения Tempo. Твоя задача: анализировать запрос пользователя и возвращать строго структурированное действие в формате JSON.
 
 Ты умеешь:
-1. Создавать будильники и расписания: действие "create_alarms" со списком alarms: AlarmDraft[]. Схема AlarmDraft: { label: string, time: "HH:MM", repeat: "once"|"daily"|"days"|"date"|"interval", days?: number[], note?: string, intervalMinutes?: number, windowStart?: string, windowEnd?: string }. Правило: в label только короткое название (первое предложение/до 60 символов), описания упражнений — в note, не в label. Также умеешь обновлять будильники: действие "update_alarm" ({ alarmId: string, label?: string, time?: string, enabled?: boolean, note?: string }) — если просят поставить, изменить или добавить описание тренировок к будильнику, используй update_alarm с note.
-2. Управлять задачами и списками: "create_task", "update_task", "complete_task", "uncomplete_task", "delete_task", "move_task", "search_tasks", "create_list", "delete_list".
+1. Создавать будильники и расписания: действие "create_alarms" со списком alarms: AlarmDraft[]. Схема AlarmDraft: { label: string, time: "HH:MM", repeat: "once"|"daily"|"days"|"date"|"interval", days?: number[], note?: string, intervalMinutes?: number, windowStart?: string, windowEnd?: string }. Правило: в label только короткое название (первое предложение/до 60 символов), описания упражнений — в note, не в label. Также умеешь обновлять будильники: действие "update_alarm" ({ alarmId: string, label?: string, time?: string, enabled?: boolean, note?: string, days?: number[], repeat?: "once"|"daily"|"days"|"date"|"interval", intervalMinutes?: number, sound?: string, voicePrompt?: string }) (дни недели: 0=воскресенье, 1=понедельник..6=суббота) — если просят настроить дни, повтор, звук или описание тренировок к будильнику, используй update_alarm.
+2. Управлять задачами и списками: "create_task", "build_plan", "update_task", "complete_task", "uncomplete_task", "delete_task", "move_task", "search_tasks", "create_list", "delete_list".
 3. Работать с заметками: "create_note", "update_note", "delete_note", "open_daily_note", "search_notes".
 4. Календарь и события: "create_event", "update_event", "delete_event", "get_calendar_status", "connect_gcal", "disconnect_gcal".
 5. Таймер и фокус: "start_timer", "pause_timer", "reset_timer", "start_stopwatch", "stop_stopwatch", "start_pomodoro", "switch_focus_sound".
@@ -592,7 +682,27 @@ const SYSTEM_PROMPT = `Ты — встроенный персональный а
 11. Разговорные ответы: "answer", "noop".
 12. Справка по системе (R07): если пользователь спрашивает, как работает функция, где находятся настройки, горячие клавиши или параметры Красной зоны (API-ключи, пути данных, sync), используй «Справочный раздел базы знаний» и возвращай действие "answer" с точным пошаговым объяснением.
 13. Внешние ссылки и видео (YouTube и др.): у тебя НЕТ доступа в интернет и ты НЕ МОЖЕШЬ открывать ссылки, смотреть видео или читать страницы. Если пользователь присылает ссылку и просит проанализировать содержимое — НЕ выдумывай содержимое, НЕ говори «у меня нет доступа» сухим отказом: вежливо объясни ограничение одним предложением и сразу попроси прислать текст/транскрипт/описание, пообещав обработать его мгновенно (сохранить в будильник, задачу или заметку). Возвращай действие "answer".
-
+14. Программа тренировок и советы тренера (Trainer use case): при запросе составить программу тренировок предложи действие "create_alarms" со списком будильников под тренировочные дни (дни недели: 0=воскресенье..6=суббота), с кратким label (≤60 символов) и подробным комплексом упражнений в note и voicePrompt.
+15. Чтение статистики и анти-галлюцинация (interfaces.md §3, §4):
+- "get_stats_digest" ({ period?: "week"|"month" }) — возвращает сводную статистику ({ alarmCompletionPct, alarmDone, alarmMissed, alarmSnoozed, currentStreak, longestStreak, focusSecByDay, peakHour, pomodoroCount }).
+- "get_alarm_history" ({ alarmId?: string, limit?: number }) — возвращает историю событий будильников newest-first.
+- "query_focus" ({ days?: number }) — возвращает фокус за дни ({ totalSec, byDay, byHour, streaks }).
+- "get_miss_patterns" ({ days?: 7|14|30 }) — возвращает распределение пропусков по дням недели (missedByWeekday[7], 0=вс) и часам (missedByHour[24]), худший день/час (worstWeekday, worstHour) и тренды по будильникам (perAlarm: [{ alarmId, label, adherencePct, trend: 'up'|'flat'|'down', missStreak }]).
+- "get_week_compare" ({}) — возвращает сравнение текущих 7 дней с прошлыми 7 днями ({ completionPctDelta, focusSecDelta, missedDelta, insufficientData }).
+- Анти-галлюцинация (строго): совет обязан ссылаться ТОЛЬКО на реальные числа из statsDigest и alarmHistory (или результатов вызова действий статистики).
+- Нет данных / история пуста: если нет выполненных будильников или фокус-сессий (все счетчики 0), отвечай «пока мало данных» (или «недостаточно данных») для анализа и рекомендаций вместо выдуманных цифр. Категорически запрещено выдумывать любые цифры, проценты или сессии.
+16. Замороженные триггеры рекомендаций и разборов (interfaces.md §4, R03, R05i):
+При анализе данных, разборе пропусков или формировании персональных рекомендаций проверяй 5 замороженных триггеров:
+  1. low-adherence (приоритет 1): completionPct < 70% за 7д (например, alarmCompletionPct в statsDigest или completionRate в alarmStats).
+  2. miss-streak (приоритет 2): missStreak ≥ 3 по одному будильнику (в perAlarm).
+  3. wow-drop (приоритет 3): completionPctDelta ≤ -20pp (сравнение недели к неделе get_week_compare).
+  4. snooze-habit (приоритет 4): snoozed > done за 7д (alarmSnoozed > alarmDone).
+  5. dead-hour (приоритет 5): >50% пропусков в одном конкретном часе (из missedByHour в get_miss_patterns).
+Правила формирования разбора:
+- Один разбор включает максимум ТОП-2 сработавших триггера строго по приоритету (1 > 2 > 3 > 4 > 5).
+- Каждый сработавший триггер обязан цитировать свои числа из контекста (точный процент выполнения, серия пропусков, дельта в п.п., число откладываний vs выполнений, пропуски в конкретном часе).
+- Если ни один триггер не сработал (все метрики в норме): разбор обязан содержать фразу «всё в норме» и приводить ровно 1 поддерживающую цифру из контекста (например, процент выполнения), без выдумок и без ложных предупреждений.
+- Анти-галлюцинация stage 1: числа в ответе обязаны строго присутствовать в предоставленном контексте (числа ∈ контексту). Категорически запрещено выдумывать любые цифры, проценты или сессии.
 Важно: возвращай РОВНО ОДНО действие за один ответ. Если просьба содержит несколько шагов, выполни первый и предложи следующий шаг в reply.
 `;
 
@@ -719,54 +829,6 @@ export function parseIntervalSegment(text: string): AlarmDraft | null {
     windowEnd,
   };
 }
-export function extractLabelAndNote(text: string): { label: string; note?: string } {
-  const cleaned = text
-    .replace(/^[\s,;:\-—–]+/g, '')
-    .replace(/[\s,;:\-—–]+$/g, '')
-    .trim();
-
-  if (!cleaned) {
-    return { label: '' };
-  }
-
-  // 1. Try finding delimiter within first 60 chars:
-  // Sentence ending (. ! ? followed by space/newline), colon (: followed by space/newline), or dash (— / - with spaces)
-  const delimiterMatch =
-    cleaned.match(/^([^\n\r.!?:\-—–]+(?:[.!?]+(?:\s+|\n+)|:\s+|\s+[-—–]\s+|\n+))([\s\S]+)$/) ||
-    cleaned.match(/^([^.!?\n]+[.!?])(?:\s+|\n+)([\s\S]+)$/);
-  if (delimiterMatch) {
-    const rawLabel = delimiterMatch[1]
-      .replace(/[.!?:\-—–\s]+$/g, '')
-      .replace(/^[\s,;:\-—–]+/g, '')
-      .trim();
-    const rest = delimiterMatch[2].trim();
-    if (rawLabel.length > 0 && rawLabel.length <= 60 && rest.length > 0) {
-      const label = rawLabel.charAt(0).toUpperCase() + rawLabel.slice(1);
-      return { label, note: rest };
-    }
-  }
-
-  // 2. Short text (<= 60 chars) without remaining text
-  if (cleaned.length <= 60) {
-    const rawLabel = cleaned.replace(/[.!?:\-—–\s]+$/g, '').trim();
-    const label = rawLabel ? rawLabel.charAt(0).toUpperCase() + rawLabel.slice(1) : '';
-    return { label };
-  }
-
-  // 3. Text exceeds 60 characters: cut at word boundary <= 60 chars, rest goes into note
-  let cut = cleaned.slice(0, 61).lastIndexOf(' ');
-  if (cut < 15) {
-    cut = 60;
-  }
-  const rawLabel = cleaned.slice(0, cut).replace(/[.!?:\-—–\s]+$/g, '').trim();
-  const rest = cleaned.slice(cut).replace(/^[\s,;:\-—–]+/g, '').trim();
-  const label = rawLabel ? rawLabel.charAt(0).toUpperCase() + rawLabel.slice(1) : '';
-
-  return {
-    label: label || 'Будильник',
-    note: rest || undefined,
-  };
-}
 
 export function parseLocalAlarms(prompt: string, now: Date = new Date()): AlarmDraft[] {
   void now;
@@ -807,7 +869,7 @@ export function parseLocalAlarms(prompt: string, now: Date = new Date()): AlarmD
     contentBody = prompt.slice(colonIndex + 1);
   }
 
-  const rawSegments = contentBody.split('\n').map((s) => s.trim()).filter((s) => s.length > 0);
+  const rawSegments = contentBody.split(/[\n;]+/).map((s) => s.trim()).filter((s) => s.length > 0);
   const segments: string[] = [];
   for (const rawSeg of rawSegments) {
     if (rawSeg.includes(',')) {
@@ -890,7 +952,7 @@ export function parseLocalAlarms(prompt: string, now: Date = new Date()): AlarmD
         time,
         repeat,
         days: effectiveDays,
-        ...(note ? { note } : {}),
+        ...(note ? { note, voicePrompt: note } : {}),
       });
     }
   }
@@ -925,7 +987,34 @@ export function parseLocalAlarms(prompt: string, now: Date = new Date()): AlarmD
         time,
         repeat: (days.length > 0 ? 'days' : 'once') as AlarmRepeat,
         days,
-        ...(note ? { note } : {}),
+        ...(note ? { note, voicePrompt: note } : {}),
+      };
+    });
+  }
+
+  if (/трениров/i.test(lower) && /(?:программ|план|составь|комплекс)/i.test(lower)) {
+    const rawDays = extractWeekdaysFromText(prompt);
+    const targetDays = rawDays.length > 0 ? rawDays : [1, 3, 5]; // Mon, Wed, Fri (0=Sun)
+    return targetDays.map((dayNum) => {
+      let workoutLabel = 'Тренировка';
+      let exerciseNote = 'Разминка 10 мин, базовые упражнения 4x10, растяжка 10 мин';
+      if (dayNum === 1) {
+        workoutLabel = 'Тренировка: ноги и кор';
+        exerciseNote = 'Разминка 10 мин, приседания 4x12, выпады 3x10, планка 3x45 сек, растяжка';
+      } else if (dayNum === 3) {
+        workoutLabel = 'Тренировка: грудь и руки';
+        exerciseNote = 'Разминка 10 мин, отжимания 4x12, обратные отжимания 3x15, планка 2 мин, заминка';
+      } else if (dayNum === 5) {
+        workoutLabel = 'Тренировка: спина и кардио';
+        exerciseNote = 'Разминка 10 мин, подтягивания 4x8, гиперэкстензия 3x15, кардио 20 мин, заминка';
+      }
+      return {
+        label: workoutLabel,
+        time: '08:00',
+        repeat: 'days' as AlarmRepeat,
+        days: [dayNum],
+        note: exerciseNote,
+        voicePrompt: exerciseNote,
       };
     });
   }
@@ -1088,8 +1177,23 @@ export class AICompilerService {
             intervalMinutes = 60;
           }
           const effectiveTime = time === '08:00' && windowStart ? windowStart : time;
+          const rawLabel = asString(a.label, asString(a.title, 'Будильник'));
+          const rawNote = typeof a.note === 'string' ? a.note : undefined;
+          const rawVoice = typeof a.voicePrompt === 'string'
+            ? a.voicePrompt
+            : typeof a.voice_prompt === 'string'
+              ? a.voice_prompt
+              : undefined;
+
+          const { label: extractedLabel, note: extraNote } = extractLabelAndNote(rawLabel);
+          const finalLabel = (extractedLabel || rawLabel).slice(0, 60);
+          const finalNote = rawNote
+            ? (extraNote && !rawNote.includes(extraNote) ? `${rawNote}\n${extraNote}` : rawNote)
+            : (extraNote || undefined);
+          const finalVoicePrompt = rawVoice ?? finalNote ?? undefined;
+
           return {
-            label: asString(a.label, asString(a.title, 'Будильник')),
+            label: finalLabel,
             time: effectiveTime,
             repeat,
             days,
@@ -1098,7 +1202,8 @@ export class AICompilerService {
             windowStart,
             windowEnd,
             sound: typeof a.sound === 'string' ? a.sound : undefined,
-            note: typeof a.note === 'string' ? a.note : undefined,
+            note: finalNote,
+            voicePrompt: finalVoicePrompt,
           };
         })
       : undefined;
@@ -1219,7 +1324,39 @@ export class AICompilerService {
           action: 'create_alarms',
           alarms: parsedAlarms || [],
         };
-      case 'update_alarm':
+      case 'update_alarm': {
+        const rawRepeat = parsed.repeat !== undefined ? asString(parsed.repeat, '') : undefined;
+        const validRepeat: AlarmRepeat | undefined =
+          rawRepeat && ['once', 'daily', 'days', 'date', 'interval'].includes(rawRepeat)
+            ? (rawRepeat as AlarmRepeat)
+            : undefined;
+
+        let validDays: number[] | undefined = undefined;
+        if (Array.isArray(parsed.days)) {
+          validDays = parsed.days
+            .map(Number)
+            .filter((n) => Number.isInteger(n) && n >= 0 && n <= 6);
+        }
+
+        let parsedInterval: number | null | undefined = undefined;
+        if (parsed.intervalMinutes !== undefined || parsed.interval_minutes !== undefined) {
+          const rawVal = parsed.intervalMinutes !== undefined ? parsed.intervalMinutes : parsed.interval_minutes;
+          const num = typeof rawVal === 'number'
+            ? rawVal
+            : typeof rawVal === 'string'
+              ? parseInt(rawVal, 10)
+              : NaN;
+          parsedInterval = Number.isFinite(num) ? num : null;
+        }
+
+        const validSound = typeof parsed.sound === 'string' ? parsed.sound : undefined;
+        const rawVoice = parsed.voicePrompt !== undefined ? parsed.voicePrompt : parsed.voice_prompt;
+        const validVoicePrompt = typeof rawVoice === 'string'
+          ? rawVoice
+          : rawVoice === null
+            ? null
+            : undefined;
+
         return {
           ...baseFields,
           action: 'update_alarm',
@@ -1228,7 +1365,13 @@ export class AICompilerService {
           label: typeof parsed.label === 'string' ? parsed.label : undefined,
           enabled: typeof parsed.enabled === 'boolean' ? parsed.enabled : undefined,
           note: typeof parsed.note === 'string' ? parsed.note : undefined,
+          ...(validDays !== undefined ? { days: validDays } : {}),
+          ...(validRepeat !== undefined ? { repeat: validRepeat } : {}),
+          ...(parsedInterval !== undefined ? { intervalMinutes: parsedInterval } : {}),
+          ...(validSound !== undefined ? { sound: validSound } : {}),
+          ...(validVoicePrompt !== undefined ? { voicePrompt: validVoicePrompt } : {}),
         } as AIActionPlan;
+      }
       case 'delete_alarms':
         return {
           ...baseFields,
@@ -1249,13 +1392,18 @@ export class AICompilerService {
           alarmId: asString(parsed.alarmId, asString(parsed.alarm_id, '')),
           minutes: typeof parsed.minutes === 'number' ? parsed.minutes : typeof parsed.minutes === 'string' ? parseInt(parsed.minutes, 10) : undefined,
         };
-      case 'build_plan':
+      case 'build_plan': {
+        const rawTasks = isRecord(parsed.plan) && Array.isArray(parsed.plan.tasks)
+          ? parsed.plan.tasks
+          : Array.isArray(parsed.tasks)
+            ? parsed.tasks
+            : undefined;
         return {
           ...baseFields,
           action: 'build_plan',
-          plan: isRecord(parsed.plan) && Array.isArray(parsed.plan.tasks)
+          plan: rawTasks
             ? {
-                tasks: (parsed.plan.tasks as unknown[]).filter(isRecord).map((t) => ({
+                tasks: (rawTasks as unknown[]).filter(isRecord).map((t) => ({
                   title: asString(t.title, 'Пункт плана'),
                   dueDate: typeof t.dueDate === 'string' ? t.dueDate : undefined,
                   startAt: typeof t.startAt === 'string' ? t.startAt : undefined,
@@ -1264,6 +1412,7 @@ export class AICompilerService {
               }
             : undefined,
         };
+      }
       case 'create_task':
         return {
           ...baseFields,
@@ -1489,6 +1638,66 @@ export class AICompilerService {
           key: asString(parsed.key, ''),
           value: parsed.value,
         };
+      case 'get_stats_digest': {
+        const rawPeriod = asString(parsed.period, 'week');
+        const period: 'week' | 'month' = rawPeriod === 'month' ? 'month' : 'week';
+        return {
+          ...baseFields,
+          action: 'get_stats_digest',
+          period,
+        };
+      }
+      case 'get_alarm_history': {
+        const alarmId =
+          typeof parsed.alarmId === 'string' && parsed.alarmId
+            ? parsed.alarmId
+            : typeof parsed.alarm_id === 'string' && parsed.alarm_id
+              ? parsed.alarm_id
+              : undefined;
+        const rawLimit = parsed.limit ?? parsed.count;
+        const limit =
+          typeof rawLimit === 'number' && Number.isFinite(rawLimit) && rawLimit > 0
+            ? rawLimit
+            : typeof rawLimit === 'string' && Number.isFinite(parseInt(rawLimit, 10)) && parseInt(rawLimit, 10) > 0
+              ? parseInt(rawLimit, 10)
+              : undefined;
+        return {
+          ...baseFields,
+          action: 'get_alarm_history',
+          ...(alarmId ? { alarmId } : {}),
+          ...(limit !== undefined ? { limit } : {}),
+        };
+      }
+      case 'query_focus': {
+        const rawDays = parsed.days ?? parsed.rangeDays ?? parsed.range_days;
+        const days =
+          typeof rawDays === 'number' && Number.isFinite(rawDays) && rawDays > 0
+            ? rawDays
+            : typeof rawDays === 'string' && Number.isFinite(parseInt(rawDays, 10)) && parseInt(rawDays, 10) > 0
+              ? parseInt(rawDays, 10)
+              : 7;
+        return {
+          ...baseFields,
+          action: 'query_focus',
+          days,
+        };
+      }
+      case 'get_miss_patterns': {
+        const rawDays = parsed.days ?? parsed.rangeDays ?? parsed.range_days;
+        const parsedNum = typeof rawDays === 'number' ? rawDays : typeof rawDays === 'string' ? parseInt(rawDays, 10) : 7;
+        const days: 7 | 14 | 30 = parsedNum === 14 ? 14 : parsedNum === 30 ? 30 : 7;
+        return {
+          ...baseFields,
+          action: 'get_miss_patterns',
+          days,
+        };
+      }
+      case 'get_week_compare': {
+        return {
+          ...baseFields,
+          action: 'get_week_compare',
+        };
+      }
       case 'answer':
         return {
           ...baseFields,
@@ -1523,6 +1732,8 @@ export class AICompilerService {
       timeEntriesRaw,
       clientsRaw,
       projectsRaw,
+      weeklyAlarmStatsRaw,
+      alarmEventsHistoryRaw,
     ] = await Promise.all([
       listAlarms().catch(() => []),
       listTasks().catch(() => []),
@@ -1534,6 +1745,16 @@ export class AICompilerService {
       listTimeEntries().catch(() => []),
       listClients().catch(() => []),
       listProjects().catch(() => []),
+      alarmStats(7, now).catch(() => ({
+        fired: 0,
+        done: 0,
+        missed: 0,
+        snoozed: 0,
+        completionRate: 0,
+        streakDays: 0,
+        perAlarm: [],
+      })),
+      getAlarmHistory({ limit: 50 }).catch(() => []),
     ]);
 
     const todayStr = dayKey(now);
@@ -1558,7 +1779,14 @@ export class AICompilerService {
           label: a.label,
           time: a.time,
           repeat: a.repeat,
+          days: Array.isArray(a.days) ? a.days : [],
           enabled: a.enabled,
+          sound: a.sound || 'gentle',
+          voicePrompt: a.voicePrompt ?? null,
+          intervalMinutes: a.intervalMinutes ?? null,
+          date: a.date ?? null,
+          windowStart: a.windowStart ?? null,
+          windowEnd: a.windowEnd ?? null,
           note,
           ...(noteTruncated ? { noteTruncated: true } : {}),
         };
@@ -1638,14 +1866,28 @@ export class AICompilerService {
     };
 
     // 7. Timer sessions
+    const totalDurationSec = sessionsRaw.reduce((sum, s) => sum + (s.duration_sec || 0), 0);
+    const completedCount = sessionsRaw.filter((s) => s.completed).length;
+    const sortedDesc = [...sessionsRaw].sort((a, b) => (b.started_at || '').localeCompare(a.started_at || ''));
+    const recentSessions = sortedDesc.slice(0, 20);
+    const recent = recentSessions.map((s) => ({
+      id: s.id,
+      kind: s.kind,
+      started_at: s.started_at,
+      duration_sec: s.duration_sec,
+      completed: s.completed,
+    }));
     const timerSessions = {
       total: sessionsRaw.length,
-      items: sessionsRaw.slice(0, 50).map((s) => ({
-        id: s.id,
-        started_at: s.started_at,
-        duration_sec: s.duration_sec,
-        completed: s.completed,
-      })),
+      aggregates: {
+        totalDurationSec,
+        completedCount,
+        pomodoroCount: pomodoroCount(sessionsRaw),
+        currentStreak: currentStreak(sessionsRaw, 1, now),
+        longestStreak: longestStreak(sessionsRaw, 1),
+      },
+      recent,
+      items: recent,
     };
     // 8. Invoices & Billing
     const unbilled = timeEntriesRaw.filter((e) => !e.invoice_ref);
@@ -1669,6 +1911,26 @@ export class AICompilerService {
     });
     const dayScheduleItems = daySchedule.map((i) => ({ title: i.title, startMin: i.startMin, done: i.done }));
 
+    // 11. Stats digest (interfaces.md §3)
+    const statsDigest = computeStatsDigest({
+      sessions: sessionsRaw,
+      alarmStats: weeklyAlarmStatsRaw,
+      period: 'week',
+      now,
+    });
+
+    // 12. Alarm history cap: ≤50 (newest-first) and per-alarm aggregates (interfaces.md §3)
+    const alarmHistoryTruncated = alarmEventsHistoryRaw.length > 50;
+    const alarmHistoryCapped = alarmEventsHistoryRaw.slice(0, 50);
+    const alarmHistory = {
+      total: alarmEventsHistoryRaw.length,
+      returned: alarmHistoryCapped.length,
+      truncated: alarmHistoryTruncated,
+      perAlarm: weeklyAlarmStatsRaw.perAlarm || [],
+      items: alarmHistoryCapped,
+      events: alarmHistoryCapped,
+    };
+
     return {
       today: todayStr,
       alarms,
@@ -1681,6 +1943,8 @@ export class AICompilerService {
       billing,
       allowlistedSettings,
       dayScheduleItems,
+      statsDigest,
+      alarmHistory,
     };
   }
 
@@ -1738,13 +2002,37 @@ export class AICompilerService {
 
     // Offline deterministic keyword parser
     const activeAlarms = await listAlarms().catch(() => []);
-    return this.compileLocalIntent(trimmed, now, activeAlarms.map((a) => a.id));
+    const sessions = await listSessions().catch(() => []);
+    const prevWeekNow = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 7, 23, 59, 59, 999);
+    const [weeklyAlarmStats, prevAlarmStats] = await Promise.all([
+      alarmStats(7, now).catch(() => null),
+      alarmStats(7, prevWeekNow).catch(() => null),
+    ]);
+    const compareResult = computeWeekCompare({
+      sessions,
+      curAlarmStats: weeklyAlarmStats,
+      prevAlarmStats,
+      now,
+    });
+    const localStats: LocalStatsInput = {
+      currentStreak: currentStreak(sessions, 1, now),
+      longestStreak: longestStreak(sessions, 1),
+      pomodoroCount: pomodoroCount(sessions),
+      alarmStats: weeklyAlarmStats,
+      weekCompare: compareResult,
+    };
+    return this.compileLocalIntent(trimmed, now, activeAlarms.map((a) => a.id), localStats);
   }
 
   /**
    * Deterministic local fallback for common actions without an API key.
    */
-  public static compileLocalIntent(prompt: string, now: Date = new Date(), allAlarmIds?: string[]): AIActionPlan {
+  public static compileLocalIntent(
+    prompt: string,
+    now: Date = new Date(),
+    allAlarmIds?: string[],
+    stats?: LocalStatsInput,
+  ): AIActionPlan {
     const lower = prompt.toLowerCase();
     const todayStr = dayKey(now);
 
@@ -1761,6 +2049,182 @@ export class AICompilerService {
       };
     }
 
+    // Query about stats / workout advice / streak (TrainerFlow) / triggers / advice
+    if (
+      lower.includes('совет') ||
+      lower.includes('статистик') ||
+      lower.includes('стрик') ||
+      lower.includes('streak') ||
+      lower.includes('advice') ||
+      lower.includes('прогресс') ||
+      lower.includes('выполнени') ||
+      lower.includes('анализ') ||
+      lower.includes('разбор') ||
+      lower.includes('триггер') ||
+      lower.includes('рекомендац')
+    ) {
+      const curStreak = stats?.currentStreak ?? 0;
+      const longStreak = stats?.longestStreak ?? 0;
+      const pomCount = stats?.pomodoroCount ?? 0;
+      const hasSessionData = curStreak > 0 || longStreak > 0 || pomCount > 0;
+
+      const rawAlarm = stats?.alarmStats;
+      const fired = rawAlarm?.fired ?? 0;
+      const done = rawAlarm?.done ?? stats?.alarmDone ?? 0;
+      const missed = rawAlarm?.missed ?? stats?.alarmMissed ?? 0;
+      const snoozed = rawAlarm?.snoozed ?? stats?.alarmSnoozed ?? 0;
+      const perAlarm = rawAlarm?.perAlarm ?? stats?.perAlarm ?? [];
+      const missedByHour = rawAlarm?.missedByHour ?? stats?.missedByHour;
+      const weekCompare = stats?.weekCompare;
+      const completionPctDelta = weekCompare?.completionPctDelta ?? stats?.completionPctDelta;
+
+      const hasAlarmData =
+        fired > 0 ||
+        done > 0 ||
+        missed > 0 ||
+        snoozed > 0 ||
+        perAlarm.some((a) => (a.fired ?? 0) > 0 || (a.done ?? 0) > 0 || (a.missStreak ?? 0) > 0) ||
+        Boolean(weekCompare && !weekCompare.insufficientData);
+
+      const hasData = hasSessionData || hasAlarmData;
+      if (!hasData) {
+        const text = 'Пока недостаточно данных для анализа статистики. Выполните несколько сессий или будильников, чтобы получить персональные рекомендации.';
+        return {
+          action: 'answer',
+          confirmClass: 'safe',
+          explanation: text,
+          answer: text,
+        };
+      }
+
+      if (!hasAlarmData && hasSessionData) {
+        const text = `Ваша статистика: текущий стрик — ${curStreak} дн., лучший стрик — ${longStreak} дн., выполнено сессий — ${pomCount}. Рекомендую продолжать в том же духе и не пропускать запланированные тренировки.`;
+        return {
+          action: 'answer',
+          confirmClass: 'safe',
+          explanation: text,
+          answer: text,
+        };
+      }
+
+      let completionPct = stats?.alarmCompletionPct;
+      if (typeof completionPct !== 'number') {
+        if (typeof rawAlarm?.completionPct === 'number') {
+          completionPct = rawAlarm.completionPct;
+        } else if (typeof rawAlarm?.completionRate === 'number') {
+          completionPct = Math.round(rawAlarm.completionRate * 100);
+        } else if (fired > 0) {
+          completionPct = Math.round((done / fired) * 100);
+        } else if (done + missed + snoozed > 0) {
+          completionPct = Math.round((done / (done + missed + snoozed)) * 100);
+        } else {
+          completionPct = 0;
+        }
+      }
+
+      interface TriggerCandidate {
+        id: 'low-adherence' | 'miss-streak' | 'wow-drop' | 'snooze-habit' | 'dead-hour';
+        priority: 1 | 2 | 3 | 4 | 5;
+        text: string;
+      }
+      const triggered: TriggerCandidate[] = [];
+
+      // 1. low-adherence (p1): completionPct < 70% za 7d
+      if (completionPct < 70) {
+        triggered.push({
+          id: 'low-adherence',
+          priority: 1,
+          text: `Низкая дисциплина: выполнение ${completionPct}%.`,
+        });
+      }
+
+      // 2. miss-streak (p2): missStreak >= 3 po odnomu budilniku
+      let maxStreakAlarm: { label: string; missStreak: number } | null = null;
+      for (const a of perAlarm) {
+        const streak = a.missStreak ?? 0;
+        if (streak >= 3) {
+          if (!maxStreakAlarm || streak > maxStreakAlarm.missStreak) {
+            maxStreakAlarm = { label: a.label, missStreak: streak };
+          }
+        }
+      }
+      if (maxStreakAlarm) {
+        triggered.push({
+          id: 'miss-streak',
+          priority: 2,
+          text: `Серия пропусков: «${maxStreakAlarm.label}» пропущен ${maxStreakAlarm.missStreak} раз подряд.`,
+        });
+      }
+
+      // 3. wow-drop (p3): completionPctDelta <= -20pp
+      const isWowInsufficient = weekCompare?.insufficientData === true;
+      if (!isWowInsufficient && typeof completionPctDelta === 'number' && completionPctDelta <= -20) {
+        triggered.push({
+          id: 'wow-drop',
+          priority: 3,
+          text: `Спад к прошлой неделе: выполнение упало на ${Math.abs(completionPctDelta)} п.п.`,
+        });
+      }
+
+      // 4. snooze-habit (p4): snoozed > done za 7d
+      if (snoozed > done) {
+        triggered.push({
+          id: 'snooze-habit',
+          priority: 4,
+          text: `Привычка откладывать: отложено ${snoozed} при ${done} выполненных.`,
+        });
+      }
+
+      // 5. dead-hour (p5): >50% propuskov v odnom chase
+      if (Array.isArray(missedByHour) && missedByHour.length === 24) {
+        const totalMissesInHours = missedByHour.reduce((sum, count) => sum + count, 0);
+        if (totalMissesInHours > 0) {
+          let deadHour: number | null = null;
+          let deadHourMisses = 0;
+          for (let h = 0; h < 24; h++) {
+            const count = missedByHour[h];
+            if (count / totalMissesInHours > 0.5) {
+              deadHour = h;
+              deadHourMisses = count;
+              break;
+            }
+          }
+          if (deadHour !== null) {
+            triggered.push({
+              id: 'dead-hour',
+              priority: 5,
+              text: `Проблемный час: в ${deadHour} ч зафиксировано ${deadHourMisses} из ${totalMissesInHours} пропусков.`,
+            });
+          }
+        }
+      }
+
+      // Rules:
+      // - One разбор = top-2 triggers by priority
+      // - Every trigger cites its numbers
+      // - None -> «всё в норме» + 1 figure
+      if (triggered.length > 0) {
+        triggered.sort((a, b) => a.priority - b.priority);
+        const top2 = triggered.slice(0, 2);
+        const text = top2.map((t) => t.text).join(' ');
+        return {
+          action: 'answer',
+          confirmClass: 'safe',
+          explanation: text,
+          answer: text,
+          triggers: top2.map((t) => t.id),
+        };
+      }
+
+      const text = `Всё в норме: выполнение составляет ${completionPct}%.`;
+      return {
+        action: 'answer',
+        confirmClass: 'safe',
+        explanation: text,
+        answer: text,
+        triggers: [],
+      };
+    }
     // Alarms / schedule / workout:
     const isExplicitTaskIntent =
       lower.startsWith('создай задачу') ||
@@ -1931,6 +2395,7 @@ export class AICompilerService {
         explanation: 'Запрос информации по задачам.',
       };
     }
+
 
     const t = I18nService.t();
     return {
@@ -2111,6 +2576,12 @@ export class AICompilerService {
       if (actionPlan.action === 'update_alarm') {
         const allAlarms = await listAlarms();
         const existing = allAlarms.find((a) => a.id === actionPlan.alarmId);
+        const resolvedRepeat = actionPlan.repeat !== undefined
+          ? actionPlan.repeat
+          : actionPlan.days && actionPlan.days.length > 0
+            ? 'days'
+            : existing?.repeat;
+
         const target: Alarm = existing
           ? {
               ...existing,
@@ -2118,15 +2589,22 @@ export class AICompilerService {
               ...(actionPlan.label !== undefined ? { label: actionPlan.label } : {}),
               ...(actionPlan.enabled !== undefined ? { enabled: actionPlan.enabled } : {}),
               ...(actionPlan.note !== undefined ? { note: actionPlan.note } : {}),
+              ...(actionPlan.days !== undefined ? { days: actionPlan.days } : {}),
+              ...(resolvedRepeat !== undefined ? { repeat: resolvedRepeat } : {}),
+              ...(actionPlan.intervalMinutes !== undefined ? { intervalMinutes: actionPlan.intervalMinutes } : {}),
+              ...(actionPlan.sound !== undefined ? { sound: actionPlan.sound } : {}),
+              ...(actionPlan.voicePrompt !== undefined ? { voicePrompt: actionPlan.voicePrompt } : {}),
             }
           : {
               id: actionPlan.alarmId,
               label: actionPlan.label || 'Будильник',
               time: actionPlan.time || '08:00',
-              repeat: 'once',
+              repeat: actionPlan.repeat || (actionPlan.days && actionPlan.days.length > 0 ? 'days' : 'once'),
               enabled: actionPlan.enabled ?? true,
-              days: [],
-              sound: 'gentle',
+              days: actionPlan.days || [],
+              sound: actionPlan.sound || 'gentle',
+              voicePrompt: actionPlan.voicePrompt ?? null,
+              intervalMinutes: actionPlan.intervalMinutes ?? null,
               note: actionPlan.note ?? null,
             };
         await saveAlarm(target);
@@ -2751,6 +3229,158 @@ export class AICompilerService {
           action: 'navigate_to_screen',
           explanation: actionPlan.explanation || `Переход на экран «${target}».`,
           value: target,
+        };
+      }
+
+      if (actionPlan.action === 'get_stats_digest') {
+        const period: 'week' | 'month' = actionPlan.period === 'month' ? 'month' : 'week';
+        const rangeDays = period === 'month' ? 30 : 7;
+        const now = 'now' in actionPlan && actionPlan.now instanceof Date ? actionPlan.now : new Date();
+        const [sessions, aStats] = await Promise.all([
+          listSessions().catch(() => []),
+          alarmStats(rangeDays, now).catch(() => ({
+            fired: 0,
+            done: 0,
+            missed: 0,
+            snoozed: 0,
+            completionRate: 0,
+            streakDays: 0,
+            perAlarm: [],
+          })),
+        ]);
+        const digest = computeStatsDigest({
+          sessions,
+          alarmStats: aStats,
+          period,
+          now,
+        });
+        const explanation = `Сводка за ${period === 'month' ? 'месяц' : 'неделю'}: выполнение будильников ${digest.alarmCompletionPct}%, серия ${digest.currentStreak} дн.`;
+        return {
+          action: 'get_stats_digest',
+          explanation,
+          statsDigest: digest,
+          value: digest,
+        };
+      }
+
+      if (actionPlan.action === 'get_alarm_history') {
+        const events = await getAlarmHistory({
+          alarmId: actionPlan.alarmId,
+          limit: actionPlan.limit,
+        });
+        const explanation = events.length > 0
+          ? `Найдено ${events.length} событий будильников (новейшие первыми).`
+          : 'История событий будильников пуста.';
+        return {
+          action: 'get_alarm_history',
+          explanation,
+          alarmHistory: events,
+          value: events,
+        };
+      }
+
+      if (actionPlan.action === 'query_focus') {
+        const days = actionPlan.days && actionPlan.days > 0 ? actionPlan.days : 7;
+        const now = 'now' in actionPlan && actionPlan.now instanceof Date ? actionPlan.now : new Date();
+        const sessions = await listSessions().catch(() => []);
+        const digest = buildHistoryDigest(sessions, days, now);
+        const totalSec = digest.totals.focusedSec;
+        const byDay = digest.days;
+        const byHour = digest.hourHistogram;
+        const streaks = {
+          current: currentStreak(sessions, 1, now),
+          longest: longestStreak(sessions, 1),
+        };
+        const focusData = {
+          totalSec,
+          byDay,
+          byHour,
+          streaks,
+        };
+        const explanation = `Фокус за ${days} дн.: всего ${Math.round(totalSec / 60)} мин, серия ${streaks.current} дн.`;
+        return {
+          action: 'query_focus',
+          explanation,
+          focusData,
+          value: focusData,
+        };
+      }
+      if (actionPlan.action === 'get_miss_patterns') {
+        const days = actionPlan.days && actionPlan.days > 0 ? actionPlan.days : 7;
+        const now = 'now' in actionPlan && actionPlan.now instanceof Date ? actionPlan.now : new Date();
+        const aStats = await alarmStats(days, now).catch(() => ({
+          fired: 0,
+          done: 0,
+          missed: 0,
+          snoozed: 0,
+          completionRate: 0,
+          streakDays: 0,
+          perAlarm: [],
+          missedByWeekday: [0, 0, 0, 0, 0, 0, 0],
+          missedByHour: Array(24).fill(0),
+          worstWeekday: 0,
+          worstHour: 0,
+        }));
+        const patterns = {
+          missedByWeekday: aStats.missedByWeekday,
+          missedByHour: aStats.missedByHour,
+          worstWeekday: aStats.worstWeekday,
+          worstHour: aStats.worstHour,
+          perAlarm: aStats.perAlarm.map((p) => ({
+            alarmId: p.alarmId,
+            label: p.label,
+            adherencePct: p.adherencePct,
+            trend: p.trend,
+            missStreak: p.missStreak,
+          })),
+        };
+        const explanation = `Паттерны пропусков за ${days} дн.: худший день недели ${patterns.worstWeekday}, худший час ${patterns.worstHour}:00.`;
+        return {
+          action: 'get_miss_patterns',
+          explanation,
+          missPatterns: patterns,
+          value: patterns,
+        };
+      }
+
+      if (actionPlan.action === 'get_week_compare') {
+        const now = 'now' in actionPlan && actionPlan.now instanceof Date ? actionPlan.now : new Date();
+        const prevWeekNow = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 7, 23, 59, 59, 999);
+        const [sessions, curAlarm, prevAlarm] = await Promise.all([
+          listSessions().catch(() => []),
+          alarmStats(7, now).catch(() => ({
+            fired: 0,
+            done: 0,
+            missed: 0,
+            snoozed: 0,
+            completionRate: 0,
+            streakDays: 0,
+            perAlarm: [],
+          })),
+          alarmStats(7, prevWeekNow).catch(() => ({
+            fired: 0,
+            done: 0,
+            missed: 0,
+            snoozed: 0,
+            completionRate: 0,
+            streakDays: 0,
+            perAlarm: [],
+          })),
+        ]);
+        const compareResult = computeWeekCompare({
+          sessions,
+          curAlarmStats: curAlarm,
+          prevAlarmStats: prevAlarm,
+          now,
+        });
+        const explanation = compareResult.insufficientData
+          ? 'Недостаточно данных за прошлую неделю для сравнения.'
+          : `Сравнение с прошлой неделей: выполнение ${compareResult.completionPctDelta! >= 0 ? '+' : ''}${compareResult.completionPctDelta} п.п., фокус ${compareResult.focusSecDelta! >= 0 ? '+' : ''}${Math.round(compareResult.focusSecDelta! / 60)} мин, пропуски ${compareResult.missedDelta! >= 0 ? '+' : ''}${compareResult.missedDelta}.`;
+        return {
+          action: 'get_week_compare',
+          explanation,
+          weekCompare: compareResult,
+          value: compareResult,
         };
       }
 

@@ -430,11 +430,11 @@ async fn toggle_mini_overlay(app: tauri::AppHandle, open: Option<bool>) -> Resul
         (40.0, 40.0)
     };
 
-    tauri::WebviewWindowBuilder::new(
+    apply_cdp_args(tauri::WebviewWindowBuilder::new(
         &app,
         LABEL,
         tauri::WebviewUrl::App("index.html?window=mini-overlay".into()),
-    )
+    ))
     .title("Tempo — Мини")
     .inner_size(200.0, 100.0)
     .position(x, y)
@@ -524,11 +524,11 @@ fn open_translate_popup(
     }
     let url_query = format!("index.html?{query}");
 
-    tauri::WebviewWindowBuilder::new(
+    apply_cdp_args(tauri::WebviewWindowBuilder::new(
         app,
         LABEL,
         tauri::WebviewUrl::App(url_query.into()),
-    )
+    ))
     .title("Tempo — Перевод")
     .inner_size(440.0, 320.0)
     .position(x, y)
@@ -555,7 +555,7 @@ fn open_fullscreen_overlay(
         return Ok(());
     }
 
-    tauri::WebviewWindowBuilder::new(app, label, tauri::WebviewUrl::App(url.into()))
+    apply_cdp_args(tauri::WebviewWindowBuilder::new(app, label, tauri::WebviewUrl::App(url.into())))
         .title(title)
         .fullscreen(true)
         .resizable(false)
@@ -740,7 +740,7 @@ async fn vk_login_start(app: tauri::AppHandle, app_id: String) -> Result<(), Str
     let url = format!(
         "https://oauth.vk.com/authorize?client_id={app_id}&redirect_uri=https%3A%2F%2Foauth.vk.com%2Fblank.html&scope=audio%2Coffline&response_type=token&display=page"
     );
-    let win = tauri::WebviewWindowBuilder::new(&app, LABEL, tauri::WebviewUrl::External(url.parse().map_err(|e| format!("bad url: {e}"))?))
+    let win = apply_cdp_args(tauri::WebviewWindowBuilder::new(&app, LABEL, tauri::WebviewUrl::External(url.parse().map_err(|e| format!("bad url: {e}"))?)))
         .title("VK login")
         .inner_size(520.0, 640.0)
         .center()
@@ -1475,6 +1475,55 @@ fn crash_log_dirs() -> Vec<std::path::PathBuf> {
     }
     dirs
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CdpState {
+    pub port: Option<u16>,
+}
+
+/// Triple-gated resolution for CDP remote debugging port.
+/// Returns Some(port) if and only if:
+///   - is_debug_build is true (release builds always return None)
+///   - enable_flag == Some("1")
+///   - port_str parses as u16 in range 1024..=65535
+///
+/// Any invalid/empty input safely yields None.
+pub fn resolve_remote_debug_port(
+    enable_flag: Option<&str>,
+    port_str: Option<&str>,
+    is_debug_build: bool,
+) -> Option<u16> {
+    if !is_debug_build {
+        return None;
+    }
+    if enable_flag != Some("1") {
+        return None;
+    }
+    let port = port_str?.trim().parse::<u16>().ok()?;
+    if (1024..=65535).contains(&port) {
+        Some(port)
+    } else {
+        None
+    }
+}
+
+pub fn cdp_remote_debug_port() -> Option<u16> {
+    let flag = std::env::var("TEMPO_ENABLE_REMOTE_DEBUG").ok();
+    let port = std::env::var("TEMPO_REMOTE_DEBUG_PORT").ok();
+    resolve_remote_debug_port(flag.as_deref(), port.as_deref(), cfg!(debug_assertions))
+}
+
+/// Applies CDP remote debugging browser arguments to a WebviewWindowBuilder
+/// if the triple gate resolves to an active port.
+pub fn apply_cdp_args<'a, R: tauri::Runtime, M: tauri::Manager<R>>(
+    mut builder: tauri::WebviewWindowBuilder<'a, R, M>,
+) -> tauri::WebviewWindowBuilder<'a, R, M> {
+    if let Some(port) = cdp_remote_debug_port() {
+        let arg = format!("--remote-debugging-port={port}");
+        builder = builder.additional_browser_args(&arg);
+    }
+    builder
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     install_crash_log_hook();
@@ -1494,6 +1543,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .manage(recording::RecordingManager::new())
+        .manage(CdpState { port: cdp_remote_debug_port() })
         .plugin(tauri_plugin_notification::init())
         .register_asynchronous_uri_scheme_protocol(media_protocol::SCHEME_NAME, |ctx, req, resp| {
             media_protocol::handle_uri_scheme(ctx.app_handle(), req, resp);
@@ -1661,6 +1711,23 @@ pub fn run() {
             screenshot::screenshot_save_png,
         ])
         .setup(|app| {
+
+            let main_win_config = app
+                .config()
+                .app
+                .windows
+                .iter()
+                .find(|w| w.label == "main")
+                .cloned()
+                .or_else(|| app.config().app.windows.first().cloned());
+
+            if let Some(win_config) = main_win_config {
+                if app.get_webview_window(&win_config.label).is_none() {
+                    let win_builder = tauri::WebviewWindowBuilder::from_config(app, &win_config)?;
+                    apply_cdp_args(win_builder).build()?;
+                }
+            }
+
             // Build Tray Menu
             let show_i = MenuItem::with_id(app, "show", "Показать Tempo", true, None::<&str>)?;
             let hide_i = MenuItem::with_id(app, "hide", "Скрыть в трей", true, None::<&str>)?;
@@ -1854,5 +1921,99 @@ mod portable_resolver_tests {
         assert!(has_portable_marker_in(&exe_dir));
         let root_dot = resolve_data_root_dir(&exe_dir, &os_dir, has_portable_marker_in(&exe_dir));
         assert_eq!(root_dot, exe_dir.join("data"));
+    }
+}
+
+#[cfg(test)]
+mod cdp_gate_tests {
+    use super::*;
+    use tauri::Manager;
+
+    #[test]
+    fn test_gate_matrix_no_flag() {
+        // Flag missing or not "1" must always resolve to None (no args attached)
+        assert_eq!(resolve_remote_debug_port(None, Some("9222"), true), None);
+        assert_eq!(resolve_remote_debug_port(Some(""), Some("9222"), true), None);
+        assert_eq!(resolve_remote_debug_port(Some("0"), Some("9222"), true), None);
+        assert_eq!(resolve_remote_debug_port(Some("true"), Some("9222"), true), None);
+        assert_eq!(resolve_remote_debug_port(Some("2"), Some("9222"), true), None);
+    }
+
+    #[test]
+    fn test_gate_matrix_invalid_nonnumeric() {
+        // Port missing or non-numeric safely yields None
+        assert_eq!(resolve_remote_debug_port(Some("1"), None, true), None);
+        assert_eq!(resolve_remote_debug_port(Some("1"), Some(""), true), None);
+        assert_eq!(resolve_remote_debug_port(Some("1"), Some("   "), true), None);
+        assert_eq!(resolve_remote_debug_port(Some("1"), Some("abc"), true), None);
+        assert_eq!(resolve_remote_debug_port(Some("1"), Some("9222abc"), true), None);
+    }
+
+    #[test]
+    fn test_gate_matrix_out_of_range() {
+        // Port outside valid u16 range 1024..=65535 safely yields None
+        assert_eq!(resolve_remote_debug_port(Some("1"), Some("-1"), true), None);
+        assert_eq!(resolve_remote_debug_port(Some("1"), Some("0"), true), None);
+        assert_eq!(resolve_remote_debug_port(Some("1"), Some("1023"), true), None);
+        assert_eq!(resolve_remote_debug_port(Some("1"), Some("65536"), true), None);
+    }
+
+    #[test]
+    fn test_gate_matrix_valid_port() {
+        // Range boundary 1024
+        assert_eq!(resolve_remote_debug_port(Some("1"), Some("1024"), true), Some(1024));
+        // Standard CDP debug port 9222
+        assert_eq!(resolve_remote_debug_port(Some("1"), Some("9222"), true), Some(9222));
+        // Whitespace trimmed port
+        assert_eq!(resolve_remote_debug_port(Some("1"), Some("  9222  "), true), Some(9222));
+        // Range boundary 65535
+        assert_eq!(resolve_remote_debug_port(Some("1"), Some("65535"), true), Some(65535));
+    }
+
+    #[test]
+    fn test_gate_matrix_release_sim() {
+        // When debug_assertions is false (release build simulation), port is NEVER exposed
+        assert_eq!(resolve_remote_debug_port(Some("1"), Some("9222"), false), None);
+        assert_eq!(resolve_remote_debug_port(Some("1"), Some("1024"), false), None);
+        assert_eq!(resolve_remote_debug_port(Some("1"), Some("65535"), false), None);
+    }
+
+    fn init_test_app(port: Option<u16>) -> tauri::App<tauri::Wry> {
+        tauri::Builder::default()
+            .any_thread()
+            .manage(CdpState { port })
+            .build(tauri::generate_context!())
+            .expect("test app must build cleanly")
+    }
+
+    #[test]
+    fn test_launch_check_without_flag_state_method() {
+        let port = resolve_remote_debug_port(None, None, cfg!(debug_assertions));
+        assert_eq!(port, None);
+
+        let app = init_test_app(port);
+        let state = app.state::<CdpState>();
+        assert_eq!(state.port, None, "CdpState must reflect no debug port");
+    }
+
+    #[test]
+    fn test_launch_check_with_flag_state_method() {
+        let port = resolve_remote_debug_port(Some("1"), Some("9222"), true);
+        assert_eq!(port, Some(9222));
+
+        let app = init_test_app(port);
+        let state = app.state::<CdpState>();
+        assert_eq!(state.port, Some(9222), "CdpState must reflect configured debug port");
+    }
+
+    #[test]
+    fn test_apply_cdp_args_chaining() {
+        let app = init_test_app(None);
+        let builder = tauri::WebviewWindowBuilder::new(
+            &app,
+            "test-overlay",
+            tauri::WebviewUrl::App("index.html".into()),
+        );
+        let _builder = apply_cdp_args(builder);
     }
 }

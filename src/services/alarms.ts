@@ -13,7 +13,7 @@ export interface Alarm {
   label: string;
   time: string; // "HH:MM", 24-hour local time
   repeat: AlarmRepeat;
-  days: number[]; // 0=Mon..6=Sun
+  days: number[]; // 0=Sun..6=Sat (matching scheduler.rs, Date#getDay)
   date?: string | null; // "YYYY-MM-DD"
   intervalMinutes?: number | null; // interval step in minutes
   windowStart?: string | null; // "HH:MM", defaults to "00:00"
@@ -417,4 +417,56 @@ export async function previewAlarms(alarms: Alarm[], count = 3): Promise<AlarmPr
   }
 
   return alarms.map((a) => computeLocalAlarmPreview(a, count));
+}
+
+/**
+ * Extracts a concise title and optional detailed workout/task note from raw text.
+ */
+export function extractLabelAndNote(text: string): { label: string; note?: string } {
+  const cleaned = text
+    .replace(/^[\s,;:\-—–]+/g, '')
+    .replace(/[\s,;:\-—–]+$/g, '')
+    .trim();
+
+  if (!cleaned) {
+    return { label: '' };
+  }
+
+  // 1. Try finding delimiter within first 60 chars:
+  // Sentence ending (. ! ? followed by space/newline), colon (: followed by space/newline), or dash (— / - with spaces)
+  const delimiterMatch = cleaned.match(
+    /^([^\n\r.!?:\-—–]+(?:[.!?]+(?:\s+|\n+)|:\s+|\s+[-—–]\s+|\n+))([\s\S]+)$/,
+  );
+  if (delimiterMatch) {
+    const rawLabel = delimiterMatch[1]
+      .replace(/[.!?:\-—–\s]+$/g, '')
+      .replace(/^[\s,;:\-—–]+/g, '')
+      .trim();
+    const rest = delimiterMatch[2].trim();
+    if (rawLabel.length > 0 && rawLabel.length <= 60 && rest.length > 0) {
+      const label = rawLabel.charAt(0).toUpperCase() + rawLabel.slice(1);
+      return { label, note: rest };
+    }
+  }
+
+  // 2. Short text (<= 60 chars) without remaining text
+  if (cleaned.length <= 60) {
+    const rawLabel = cleaned.replace(/[.!?:\-—–\s]+$/g, '').trim();
+    const label = rawLabel ? rawLabel.charAt(0).toUpperCase() + rawLabel.slice(1) : '';
+    return { label };
+  }
+
+  // 3. Text exceeds 60 characters: cut at word boundary <= 60 chars, rest goes into note
+  let cut = cleaned.slice(0, 61).lastIndexOf(' ');
+  if (cut < 15) {
+    cut = 60;
+  }
+  const rawLabel = cleaned.slice(0, cut).replace(/[.!?:\-—–\s]+$/g, '').trim();
+  const rest = cleaned.slice(cut).replace(/^[\s,;:\-—–]+/g, '').trim();
+  const label = rawLabel ? rawLabel.charAt(0).toUpperCase() + rawLabel.slice(1) : '';
+
+  return {
+    label: label || 'Будильник',
+    note: rest || undefined,
+  };
 }

@@ -555,9 +555,18 @@ export function CalendarView() {
                       {hourSlots.map((time) => (
                         <div
                           key={time}
+                          role="button"
+                          tabIndex={0}
+                          aria-label={`Time slot ${day.dateKey} ${time}`}
                           data-testid={`time-slot-${day.dateKey}-${time}`}
                           onClick={() => openCreateModal(day.dateKey, time)}
-                          className="h-14 border-b border-[var(--border)]/40 hover:bg-[var(--surface-hover)] cursor-pointer transition-colors"
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              openCreateModal(day.dateKey, time);
+                            }
+                          }}
+                          className="h-14 border-b border-[var(--border)]/40 hover:bg-[var(--surface-hover)] cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent)]"
                         />
                       ))}
 
@@ -572,12 +581,21 @@ export function CalendarView() {
                         return (
                           <div
                             key={evt.id}
+                            role="button"
+                            tabIndex={0}
                             data-testid={`event-card-${evt.id}`}
                             onClick={(e) => {
                               e.stopPropagation();
                               if (!isTask) openEditModal(evt);
                             }}
-                            className={`absolute left-1 right-1 rounded-md p-1.5 text-xs shadow-sm border overflow-hidden cursor-pointer transition-all hover:z-20 hover:shadow-md ${
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                if (!isTask) openEditModal(evt);
+                              }
+                            }}
+                            className={`absolute left-1 right-1 rounded-md p-1.5 text-xs shadow-sm border overflow-hidden cursor-pointer transition-all hover:z-20 hover:shadow-md focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent)] ${
                               isTask
                                 ? 'bg-amber-950/60 border-amber-700/50 text-amber-100'
                                 : isGoogle

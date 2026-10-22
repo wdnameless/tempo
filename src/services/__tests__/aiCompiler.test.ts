@@ -4,7 +4,10 @@ import * as alarmsService from '../alarms';
 import { AIGateway } from '../aiGateway';
 import * as tasksService from '../tasks';
 import * as notesService from '../notes';
-import { TaskItem, ListItem, AISettings } from '../../types';
+import * as sessionStore from '../sessionStore';
+import * as alarmEventsService from '../alarmEvents';
+import * as statsService from '../stats';
+import type { TaskItem, ListItem, AISettings } from '../../types';
 
 describe('AICompilerService (R36)', () => {
   beforeEach(() => {
@@ -500,5 +503,377 @@ describe('AICompilerService (R36)', () => {
         windowEnd: '17:00',
       }),
     );
+  });
+
+  describe('T1 FixAiContext regressions (R01, R03, R07)', () => {
+    it('KNOWN_ACTIONS: dispatches build_plan instead of falling back to noop', async () => {
+      const modelJson = JSON.stringify({
+        action: 'build_plan',
+        plan: {
+          tasks: [
+            { title: 'Разминка', dueDate: '2026-10-22' },
+            { title: 'Силовая тренировка', dueDate: '2026-10-22' },
+          ],
+        },
+      });
+
+      const plan = AICompilerService.parseActionJson(modelJson);
+      expect(plan.action).toBe('build_plan');
+      expect(plan.plan?.tasks).toHaveLength(2);
+
+      const createSpy = vi.spyOn(tasksService, 'createTask').mockImplementation(async (draft) => ({
+        id: `t-${draft.title}`,
+        title: draft.title,
+        dueDate: draft.dueDate ?? null,
+        done: false,
+        priority: 0,
+        createdAt: '2026-10-21T10:00:00Z',
+        position: 0,
+      }));
+
+      const outcome = await AICompilerService.executeAction(plan);
+      expect(outcome.action).toBe('build_plan');
+      expect(createSpy).toHaveBeenCalledTimes(2);
+    });
+
+    it('buildDomainContext: preserves full alarm rules (repeat, days 0=Sun, sound, voicePrompt, note)', async () => {
+      vi.spyOn(alarmsService, 'listAlarms').mockResolvedValueOnce([
+        {
+          id: 'alarm-workout',
+          label: 'Тренировка ног',
+          time: '07:15',
+          repeat: 'days',
+          days: [0, 2, 4], // 0=Sun, 2=Tue, 4=Thu
+          enabled: true,
+          sound: 'bell',
+          voicePrompt: 'Приседания 4x12',
+          note: 'Разминка, затем 4 подхода приседаний',
+        },
+      ]);
+
+      const ctx = await AICompilerService.buildDomainContext();
+      const alarms = ctx.alarms as {
+        total: number;
+        items: Array<{
+          id: string;
+          label: string;
+          time: string;
+          repeat: string;
+          days: number[];
+          sound: string;
+          voicePrompt: string | null;
+          note: string | null;
+        }>;
+      };
+      expect(alarms.items).toHaveLength(1);
+      const item = alarms.items[0];
+      expect(item.repeat).toBe('days');
+      expect(item.days).toEqual([0, 2, 4]);
+      expect(item.sound).toBe('bell');
+      expect(item.voicePrompt).toBe('Приседания 4x12');
+      expect(item.note).toBe('Разминка, затем 4 подхода приседаний');
+    });
+
+    it('buildDomainContext: aggregates timer sessions and caps recent to <=20', async () => {
+      const mockSessions: sessionStore.StoredSession[] = Array.from({ length: 30 }, (_, i) => ({
+        id: `sess-${i}`,
+        kind: i % 2 === 0 ? 'pomodoro' : 'stopwatch',
+        started_at: new Date(2026, 9, (i % 28) + 1, 10, 0).toISOString(),
+        ended_at: null,
+        duration_sec: 1800,
+        completed: true,
+        task_id: null,
+      }));
+
+      vi.spyOn(sessionStore, 'listSessions').mockResolvedValueOnce(mockSessions);
+
+      const ctx = await AICompilerService.buildDomainContext();
+      const timerSessions = ctx.timerSessions as {
+        total: number;
+        aggregates: {
+          totalDurationSec: number;
+          completedCount: number;
+          pomodoroCount: number;
+          currentStreak: number;
+          longestStreak: number;
+        };
+        recent: Array<unknown>;
+        items: Array<unknown>;
+      };
+
+      expect(timerSessions.total).toBe(30);
+      expect(timerSessions.aggregates).toBeDefined();
+      expect(timerSessions.aggregates.totalDurationSec).toBe(30 * 1800);
+      expect(timerSessions.aggregates.completedCount).toBe(30);
+      expect(timerSessions.recent.length).toBeLessThanOrEqual(20);
+      expect(timerSessions.items.length).toBeLessThanOrEqual(20);
+    });
+
+    it('update_alarm: parses and validates days (0-6), repeat enum, sound, voicePrompt, and intervalMinutes', async () => {
+      const modelJson = JSON.stringify({
+        action: 'update_alarm',
+        alarmId: 'alarm-patch',
+        label: 'Кардио',
+        days: [0, 1, 7, -1, 3.5, 5], // should filter to 0, 1, 5
+        repeat: 'days',
+        sound: 'radar',
+        voicePrompt: 'Бег 5 км',
+        intervalMinutes: 45,
+      });
+
+      const plan = AICompilerService.parseActionJson(modelJson);
+      expect(plan.action).toBe('update_alarm');
+      if (plan.action === 'update_alarm') {
+        expect(plan.days).toEqual([0, 1, 5]);
+        expect(plan.repeat).toBe('days');
+        expect(plan.sound).toBe('radar');
+        expect(plan.voicePrompt).toBe('Бег 5 км');
+        expect(plan.intervalMinutes).toBe(45);
+      }
+
+      // Invalid repeat enum falls back to undefined
+      const invalidRepeatPlan = AICompilerService.parseActionJson(
+        JSON.stringify({
+          action: 'update_alarm',
+          alarmId: 'alarm-patch',
+          repeat: 'every_other_blue_moon',
+        }),
+      );
+      if (invalidRepeatPlan.action === 'update_alarm') {
+        expect(invalidRepeatPlan.repeat).toBeUndefined();
+      }
+    });
+
+    it('update_alarm: executeAction patches days/repeat/sound/voicePrompt on existing alarm', async () => {
+      const existing: alarmsService.Alarm = {
+        id: 'alarm-existing',
+        label: 'Зарядка',
+        time: '08:00',
+        repeat: 'once',
+        enabled: true,
+        days: [],
+        sound: 'gentle',
+        note: 'старая заметка',
+      };
+      vi.spyOn(alarmsService, 'listAlarms').mockResolvedValueOnce([existing]);
+      const saveSpy = vi.spyOn(alarmsService, 'saveAlarm').mockResolvedValueOnce();
+
+      const plan = AICompilerService.parseActionJson(
+        JSON.stringify({
+          action: 'update_alarm',
+          alarmId: 'alarm-existing',
+          days: [1, 3, 5],
+          sound: 'bell',
+          voicePrompt: 'Пора заниматься',
+        }),
+      );
+
+      const outcome = await AICompilerService.executeAction(plan);
+      expect(outcome.action).toBe('update_alarm');
+      expect(saveSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: 'alarm-existing',
+          label: 'Зарядка',
+          time: '08:00',
+          repeat: 'days',
+          days: [1, 3, 5],
+          sound: 'bell',
+          voicePrompt: 'Пора заниматься',
+          note: 'старая заметка',
+        }),
+      );
+    });
+
+    it('weekday preview: computeLocalAlarmPreview honors 0=Sunday convention', () => {
+      // 2026-10-18 is Sunday (getDay() === 0)
+      const sundayMorning = new Date('2026-10-18T07:00:00');
+      const sundayAlarm: alarmsService.Alarm = {
+        id: 'a-sun',
+        label: 'Воскресный кросс',
+        time: '09:00',
+        repeat: 'days',
+        days: [0], // Sunday
+        enabled: true,
+        sound: 'gentle',
+      };
+
+      const preview = alarmsService.computeLocalAlarmPreview(sundayAlarm, 2, sundayMorning);
+      expect(preview.next).toHaveLength(2);
+      expect(preview.next[0]).toBe('2026-10-18T09:00:00'); // today
+      expect(preview.next[1]).toBe('2026-10-25T09:00:00'); // next Sunday
+    });
+  });
+
+  describe('T2 AddStatsReads regressions (R01, R05)', () => {
+    it('single source: buildDomainContext statsDigest matches get_stats_digest numbers', async () => {
+      const fixedNow = new Date('2026-10-21T12:00:00Z');
+      const mockSessions: sessionStore.StoredSession[] = [
+        {
+          id: 's1',
+          kind: 'pomodoro',
+          started_at: '2026-10-21T09:00:00Z',
+          ended_at: '2026-10-21T09:25:00Z',
+          duration_sec: 1500,
+          completed: true,
+          task_id: null,
+        },
+        {
+          id: 's2',
+          kind: 'pomodoro',
+          started_at: '2026-10-20T10:00:00Z',
+          ended_at: '2026-10-20T10:25:00Z',
+          duration_sec: 1500,
+          completed: true,
+          task_id: null,
+        },
+      ];
+      vi.spyOn(sessionStore, 'listSessions').mockResolvedValue(mockSessions);
+      vi.spyOn(alarmEventsService, 'alarmStats').mockResolvedValue({
+        fired: 5,
+        done: 4,
+        missed: 1,
+        snoozed: 0,
+        completionRate: 0.8,
+        streakDays: 2,
+        perAlarm: [{ alarmId: 'a1', label: 'Тренировка', fired: 5, done: 4, adherencePct: 80, trend: 'flat', missStreak: 0 }],
+        missedByWeekday: [0, 0, 0, 0, 0, 0, 0],
+        missedByHour: Array(24).fill(0),
+        worstWeekday: 0,
+        worstHour: 0,
+      });
+
+      const ctx = await AICompilerService.buildDomainContext({ now: fixedNow });
+      const plan = {
+        action: 'get_stats_digest' as const,
+        explanation: 'Сводка статистики',
+        period: 'week' as const,
+        now: fixedNow,
+      };
+      const outcome = await AICompilerService.executeAction(plan);
+
+      expect(ctx.statsDigest).toBeDefined();
+      expect(outcome.action).toBe('get_stats_digest');
+      expect(outcome.statsDigest).toBeDefined();
+
+      const ctxDigest = ctx.statsDigest as statsService.StatsDigest;
+      const actionDigest = outcome.statsDigest!;
+
+      expect(ctxDigest.alarmCompletionPct).toBe(80);
+      expect(actionDigest.alarmCompletionPct).toBe(ctxDigest.alarmCompletionPct);
+      expect(actionDigest.alarmDone).toBe(ctxDigest.alarmDone);
+      expect(actionDigest.alarmFired).toBe(ctxDigest.alarmFired);
+      expect(actionDigest.alarmMissed).toBe(ctxDigest.alarmMissed);
+      expect(actionDigest.currentStreak).toBe(ctxDigest.currentStreak);
+      expect(actionDigest.longestStreak).toBe(ctxDigest.longestStreak);
+      expect(actionDigest.pomodoroCount).toBe(ctxDigest.pomodoroCount);
+      expect(actionDigest.focusSecByDay).toEqual(ctxDigest.focusSecByDay);
+    });
+
+    it('empty-history honesty: zero stats and honest "мало данных" fallback', async () => {
+      const fixedNow = new Date('2026-10-21T12:00:00Z');
+      vi.spyOn(sessionStore, 'listSessions').mockResolvedValue([]);
+      vi.spyOn(alarmEventsService, 'alarmStats').mockResolvedValue({
+        fired: 0,
+        done: 0,
+        missed: 0,
+        snoozed: 0,
+        completionRate: 0,
+        streakDays: 0,
+        perAlarm: [],
+        missedByWeekday: [0, 0, 0, 0, 0, 0, 0],
+        missedByHour: Array(24).fill(0),
+        worstWeekday: 0,
+        worstHour: 0,
+      });
+      vi.spyOn(alarmEventsService, 'getAlarmHistory').mockResolvedValue([]);
+
+      const ctx = await AICompilerService.buildDomainContext({ now: fixedNow });
+      const ctxDigest = ctx.statsDigest as statsService.StatsDigest;
+      expect(ctxDigest.alarmCompletionPct).toBe(0);
+      expect(ctxDigest.alarmDone).toBe(0);
+      expect(ctxDigest.currentStreak).toBe(0);
+      expect(ctxDigest.pomodoroCount).toBe(0);
+
+      // Local keyword fallback responds honestly with "мало данных" / "недостаточно данных"
+      const emptyPlan = AICompilerService.compileLocalIntent('дай совет по статистике тренировок', fixedNow);
+      expect(emptyPlan.action).toBe('answer');
+      const answerText = 'answer' in emptyPlan && typeof emptyPlan.answer === 'string' ? emptyPlan.answer : '';
+      expect(answerText.toLowerCase()).toMatch(/недостаточно данных|мало данных/);
+    });
+
+    it('alarm history: returns events newest-first and respects limit', async () => {
+      const mockEvents: alarmEventsService.AlarmEvent[] = [
+        {
+          id: 'ev-newest',
+          alarmId: 'alarm-1',
+          label: 'Утро',
+          kind: 'done',
+          firedAt: '2026-10-21T10:00:00.000Z',
+        },
+        {
+          id: 'ev-middle',
+          alarmId: 'alarm-1',
+          label: 'Утро',
+          kind: 'snoozed',
+          firedAt: '2026-10-20T10:00:00.000Z',
+        },
+        {
+          id: 'ev-oldest',
+          alarmId: 'alarm-2',
+          label: 'Вечер',
+          kind: 'missed',
+          firedAt: '2026-10-19T10:00:00.000Z',
+        },
+      ];
+
+      vi.spyOn(alarmEventsService, 'getAlarmHistory').mockImplementation(async (opts) => {
+        let events = [...mockEvents];
+        if (opts?.alarmId) events = events.filter((e) => e.alarmId === opts.alarmId);
+        events.sort((a, b) => new Date(b.firedAt).getTime() - new Date(a.firedAt).getTime());
+        if (opts?.limit && opts.limit > 0) events = events.slice(0, opts.limit);
+        return events;
+      });
+
+      const outcome = await AICompilerService.executeAction({
+        action: 'get_alarm_history',
+        explanation: 'История будильников',
+        limit: 2,
+      });
+
+      expect(outcome.action).toBe('get_alarm_history');
+      expect(outcome.alarmHistory).toHaveLength(2);
+      expect(outcome.alarmHistory![0].id).toBe('ev-newest');
+      expect(outcome.alarmHistory![1].id).toBe('ev-middle');
+    });
+
+    it('query_focus: returns totalSec, byDay, byHour, streaks', async () => {
+      const fixedNow = new Date('2026-10-21T12:00:00Z');
+      const mockSessions: sessionStore.StoredSession[] = [
+        {
+          id: 's1',
+          kind: 'pomodoro',
+          started_at: '2026-10-21T10:00:00Z',
+          ended_at: '2026-10-21T10:25:00Z',
+          duration_sec: 1500,
+          completed: true,
+          task_id: null,
+        },
+      ];
+      vi.spyOn(sessionStore, 'listSessions').mockResolvedValue(mockSessions);
+
+      const outcome = await AICompilerService.executeAction({
+        action: 'query_focus',
+        explanation: 'Запрос фокуса',
+        days: 7,
+        now: fixedNow,
+      } as Parameters<typeof AICompilerService.executeAction>[0]);
+
+      expect(outcome.action).toBe('query_focus');
+      expect(outcome.focusData).toBeDefined();
+      expect(outcome.focusData!.totalSec).toBe(1500);
+      expect(outcome.focusData!.byDay).toHaveLength(7);
+      expect(outcome.focusData!.byHour).toHaveLength(24);
+      expect(outcome.focusData!.streaks).toBeDefined();
+    });
   });
 });

@@ -205,6 +205,22 @@ export function NotesView(): React.ReactElement {
     window.addEventListener('tempo:reveal', handleReveal);
     return () => window.removeEventListener('tempo:reveal', handleReveal);
   }, [reloadNotes]);
+
+  // Listen to tempo:navigate with noteId payload (D-UI5)
+  useEffect(() => {
+    const handleNavigate = (e: Event) => {
+      const custom = e as CustomEvent<{ noteId?: string; id?: string } | string>;
+      if (custom.detail && typeof custom.detail === 'object') {
+        const targetId = custom.detail.noteId || custom.detail.id;
+        if (targetId) {
+          setMobileShowList(false);
+          void reloadNotes(targetId);
+        }
+      }
+    };
+    window.addEventListener('tempo:navigate', handleNavigate);
+    return () => window.removeEventListener('tempo:navigate', handleNavigate);
+  }, [reloadNotes]);
   // Sync outgoing links
   const syncLinks = useCallback(
     async (noteId: string, markdownText: string) => {
@@ -948,14 +964,25 @@ export function NotesView(): React.ReactElement {
                 icon={<FileText className="w-10 h-10 text-[var(--text-faint)]" />}
                 title={t.notesEmpty}
                 action={
-                  <button
-                    type="button"
-                    onClick={handleCreateNote}
-                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-[8px] font-medium text-xs shadow-xs transition-opacity hover:opacity-90 bg-[var(--accent)] text-[var(--bg)]"
-                  >
-                    <Plus size={14} />
-                    <span>{t.notesNew}</span>
-                  </button>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      data-testid="notes-back-to-list-btn"
+                      onClick={() => setMobileShowList(true)}
+                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-[8px] font-medium text-xs border border-[var(--border)] hover:bg-[var(--surface-hover)] text-[var(--text)] transition-colors md:hidden cursor-pointer"
+                    >
+                      <ChevronLeft size={14} />
+                      <span>{t.titleNotes}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleCreateNote}
+                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-[8px] font-medium text-xs shadow-xs transition-opacity hover:opacity-90 bg-[var(--accent)] text-[var(--bg)] cursor-pointer"
+                    >
+                      <Plus size={14} />
+                      <span>{t.notesNew}</span>
+                    </button>
+                  </div>
                 }
               />
             </div>

@@ -25,6 +25,17 @@
   --accent-fg: #000000;
   --accent-contrast: #000000;
   --accent-soft: rgba(255, 255, 255, 0.12);
+  --surface-hover: rgba(255, 255, 255, 0.05);
+  --surface-active: rgba(255, 255, 255, 0.08);
+  --surface-elevated: #18181c;
+  --surface-glass: rgba(10, 10, 14, 0.75);
+  --surface-card: #131317;
+  --border-strong: rgba(255, 255, 255, 0.2);
+  --accent-amber: #F59E0B;
+  --accent-glow: rgba(230, 230, 234, 0.08);
+  --danger: #EF4444;
+  --danger-soft: rgba(239, 68, 68, 0.15);
+  --danger-border: rgba(239, 68, 68, 0.3);
 }
 
 @layer base {

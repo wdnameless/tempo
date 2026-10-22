@@ -439,7 +439,7 @@ export function RecordingsView(): React.ReactElement {
   const windowSources = sources.filter((s) => s.kind === 'window');
 
   return (
-    <div className="flex flex-col gap-6 max-w-5xl mx-auto w-full pb-12">
+    <div data-testid="recordings-view-root" className="flex flex-col gap-6 max-w-5xl mx-auto w-full pb-12">
       {/* Header */}
       {/* Header */}
       <ScreenHeader

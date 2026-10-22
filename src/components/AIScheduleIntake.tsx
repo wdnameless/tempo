@@ -18,6 +18,7 @@ export interface AlarmDraft {
   windowEnd?: string; // "HH:MM"
   sound?: string;
   note?: string;
+  voicePrompt?: string;
 }
 
 export interface AIScheduleIntakeProps {
@@ -91,6 +92,7 @@ export function AIScheduleIntake({ onApplied, onApply }: AIScheduleIntakeProps):
           windowEnd: a.windowEnd ?? undefined,
           sound: a.sound,
           note: a.note,
+          voicePrompt: a.voicePrompt ?? undefined,
         }));
         setDrafts(mappedDrafts);
       } else {
@@ -131,21 +133,25 @@ export function AIScheduleIntake({ onApplied, onApply }: AIScheduleIntakeProps):
     setError(null);
 
     try {
-      const alarmsToCreate: Alarm[] = drafts.map((draft, idx) => ({
-        id: `alarm_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 7)}`,
-        label: draft.label.trim() || 'Будильник',
-        time: draft.time,
-        repeat: draft.repeat,
-        days: draft.days ?? (draft.repeat === 'daily' ? [0, 1, 2, 3, 4, 5, 6] : []),
-        date: draft.date ?? null,
-        intervalMinutes: draft.repeat === 'interval' ? (draft.intervalMinutes || 60) : null,
-        windowStart: draft.windowStart ?? null,
-        windowEnd: draft.windowEnd ?? null,
-        enabled: true,
-        sound: draft.sound || 'gentle',
-        note: draft.note ?? null,
-      }));
-
+      const alarmsToCreate: Alarm[] = drafts.map((draft, idx) => {
+        const finalLabel = (draft.label.trim() || 'Будильник').slice(0, 60);
+        const combinedNote = draft.note ?? null;
+        return {
+          id: `alarm_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 7)}`,
+          label: finalLabel,
+          time: draft.time,
+          repeat: draft.repeat,
+          days: draft.days ?? (draft.repeat === 'daily' ? [0, 1, 2, 3, 4, 5, 6] : []),
+          date: draft.date ?? null,
+          intervalMinutes: draft.repeat === 'interval' ? (draft.intervalMinutes || 60) : null,
+          windowStart: draft.windowStart ?? null,
+          windowEnd: draft.windowEnd ?? null,
+          enabled: true,
+          sound: draft.sound || 'gentle',
+          note: combinedNote,
+          voicePrompt: draft.voicePrompt ?? combinedNote ?? null,
+        };
+      });
       const created = await applyAlarms(alarmsToCreate);
       const count = created && created.length > 0 ? created.length : alarmsToCreate.length;
       await listAlarms().catch(() => []);
@@ -355,6 +361,14 @@ export function AIScheduleIntake({ onApplied, onApply }: AIScheduleIntakeProps):
                 >
                   <Trash2 className="w-3.5 h-3.5" />
                 </button>
+                {draft.note && (
+                  <div
+                    data-testid={`draft-note-${idx}`}
+                    className="w-full text-[11px] text-[var(--text-muted)] mt-1 pl-5 text-left whitespace-pre-wrap break-words"
+                  >
+                    {draft.note}
+                  </div>
+                )}
               </div>
             ))}
           </div>

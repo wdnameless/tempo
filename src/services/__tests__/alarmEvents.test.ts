@@ -139,6 +139,10 @@ describe('alarmEvents service (Slice A / R04)', () => {
         completionRate: 0,
         streakDays: 0,
         perAlarm: [],
+        missedByWeekday: [0, 0, 0, 0, 0, 0, 0],
+        missedByHour: Array(24).fill(0),
+        worstWeekday: 0,
+        worstHour: 0,
       });
     });
 
@@ -221,19 +225,19 @@ describe('alarmEvents service (Slice A / R04)', () => {
       const stats = await alarmStats(undefined, new Date(2026, 8, 25));
 
       expect(stats.perAlarm).toHaveLength(3);
-      expect(stats.perAlarm[0]).toEqual({
+      expect(stats.perAlarm[0]).toMatchObject({
         alarmId: 'alarm-B',
         label: 'Alarm B',
         fired: 10,
         done: 7,
       });
-      expect(stats.perAlarm[1]).toEqual({
+      expect(stats.perAlarm[1]).toMatchObject({
         alarmId: 'alarm-C',
         label: 'Alarm C',
         fired: 5,
         done: 4,
       });
-      expect(stats.perAlarm[2]).toEqual({
+      expect(stats.perAlarm[2]).toMatchObject({
         alarmId: 'alarm-A',
         label: 'Alarm A',
         fired: 5,

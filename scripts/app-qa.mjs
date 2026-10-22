@@ -15,10 +15,24 @@
  */
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:net';
-import { existsSync } from 'node:fs';
+import { existsSync, mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const APP = process.env.TEMPO_EXE ?? 'D:/progg/Tempo/tempo.exe';
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = dirname(__filename);
+const repoRoot = resolve(__dirname, '..');
 
+const CANDIDATES = [
+  process.env.TEMPO_EXE,
+  resolve(repoRoot, 'src-tauri/target/debug/tempo.exe'),
+  resolve(process.cwd(), 'src-tauri/target/debug/tempo.exe'),
+  process.env.LOCALAPPDATA ? join(process.env.LOCALAPPDATA, 'Tempo/tempo.exe') : null,
+  'D:/progg/Tempo/tempo.exe',
+].filter(Boolean);
+
+const APP = CANDIDATES.find((p) => existsSync(p)) ?? 'D:/progg/Tempo/tempo.exe';
 function freePort() {
   return new Promise((resolve, reject) => {
     const srv = createServer();
@@ -50,12 +64,43 @@ console.log(`DEBUG_PORT=${port}`);
 if (args.includes('--no-launch')) {
   process.exit(0);
 }
+const tmpBase = existsSync(resolve(process.cwd(), '.tmp'))
+  ? resolve(process.cwd(), '.tmp')
+  : tmpdir();
+const userDataDir = mkdtempSync(join(tmpBase, 'qa-ud-'));
+console.log(`USER_DATA_DIR=${userDataDir}`);
+// Ensure Vite dev server is running on port 1420 for debug binary
+try {
+  await fetch('http://localhost:1420/', { signal: AbortSignal.timeout(1000) });
+} catch {
+  console.log('Starting frontend dev server on port 1420...');
+  const devProc = spawn('bun', ['run', 'dev'], {
+    cwd: repoRoot,
+    detached: true,
+    stdio: 'ignore',
+  });
+  devProc.unref();
+  const devDeadline = Date.now() + 15_000;
+  while (Date.now() < devDeadline) {
+    await new Promise((r) => setTimeout(r, 500));
+    try {
+      const ping = await fetch('http://localhost:1420/', { signal: AbortSignal.timeout(1000) });
+      if (ping.ok) break;
+    } catch {}
+  }
+}
 
-// The app reads this at startup; it is how WebView2 is told to expose CDP.
+// The app reads this at startup; WebView2 is told to expose CDP and isolate user profile.
 const child = spawn(APP, [], {
   detached: true,
   stdio: 'ignore',
-  env: { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}` },
+  env: {
+    ...process.env,
+    TEMPO_ENABLE_REMOTE_DEBUG: '1',
+    TEMPO_REMOTE_DEBUG_PORT: String(port),
+    WEBVIEW2_USER_DATA_FOLDER: userDataDir,
+    WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port} --user-data-dir="${userDataDir}"`,
+  },
 });
 child.unref();
 
@@ -69,7 +114,8 @@ for (;;) {
       const page = (await res.json()).find((t) => t.type === 'page' && !t.url.startsWith('about:'));
       if (page) {
         console.log(`READY ${page.url}`);
-        process.exit(0);
+        process.exitCode = 0;
+        break;
       }
     }
   } catch {

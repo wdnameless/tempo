@@ -1,4 +1,5 @@
 import type { SessionRecord } from '../types';
+import type { StoredSession } from './sessionStore';
 
 export interface DayFocusAggregate {
   /** YYYY-MM-DD in the user's local timezone. */
@@ -32,7 +33,7 @@ export function localDayKey(d: Date): string {
 }
 
 export function buildHistoryDigest(
-  sessions: SessionRecord[],
+  sessions: Array<SessionRecord | StoredSession>,
   daysCount = 14,
   now: Date = new Date(),
 ): HistoryDigest {
@@ -59,19 +60,31 @@ export function buildHistoryDigest(
   let totalSessions = 0;
 
   for (const s of sessions) {
-    const started = new Date(s.startedAt);
+    const raw = s as unknown as Record<string, unknown>;
+    const rawStarted = typeof raw.startedAt === 'string'
+      ? raw.startedAt
+      : typeof raw.started_at === 'string'
+        ? raw.started_at
+        : null;
+    if (!rawStarted) continue;
+    const started = new Date(rawStarted);
     if (isNaN(started.getTime())) continue;
 
     const key = localDayKey(started);
-    const sec = Math.max(0, s.focusedSec || 0);
-
+    const rawSec = typeof raw.focusedSec === 'number'
+      ? raw.focusedSec
+      : typeof raw.duration_sec === 'number'
+        ? raw.duration_sec
+        : 0;
+    const sec = Math.max(0, rawSec || 0);
     if (dayKeySet.has(key)) {
       const bucket = byDay.get(key)!;
       bucket.focusedSec += sec;
-      if (s.completed) bucket.completed += 1;
+      if ('completed' in s && s.completed) bucket.completed += 1;
       else bucket.abandoned += 1;
-      if (typeof s.quality === 'number' && s.quality >= 1 && s.quality <= 5) {
-        bucket.qualitySum += s.quality;
+      const quality = 'quality' in s && typeof s.quality === 'number' ? s.quality : undefined;
+      if (quality !== undefined && quality >= 1 && quality <= 5) {
+        bucket.qualitySum += quality;
         bucket.qualityCount += 1;
       }
 

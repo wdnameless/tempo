@@ -161,7 +161,7 @@ export function ListsView() {
   );
 
   return (
-    <div className="flex h-full w-full overflow-hidden">
+    <div data-testid="lists-view-root" className="flex h-full w-full overflow-hidden">
       {/* Sidebar: Lists directory */}
       <div
         className="w-64 flex-shrink-0 flex flex-col border-r overflow-y-auto"

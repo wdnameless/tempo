@@ -320,7 +320,7 @@ function MainShell() {
       const target = custom.detail?.toLowerCase();
       if (
         target &&
-        ['dashboard', 'day', 'calendar', 'alarms', 'tasks', 'lists', 'notes', 'drawings', 'recordings', 'stats', 'stt', 'translate', 'settings'].includes(target)
+        ['dashboard', 'day', 'calendar', 'alarms', 'tasks', 'lists', 'notes', 'drawings', 'recordings', 'player', 'stats', 'stt', 'translate', 'settings'].includes(target)
       ) {
         setActiveTab(target as ScreenId);
       }

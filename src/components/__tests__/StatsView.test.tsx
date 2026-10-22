@@ -31,6 +31,10 @@ describe('StatsView', () => {
       completionRate: 0,
       streakDays: 0,
       perAlarm: [],
+      missedByWeekday: [0, 0, 0, 0, 0, 0, 0],
+      missedByHour: Array(24).fill(0),
+      worstWeekday: 0,
+      worstHour: 0,
     });
   });
 
@@ -349,6 +353,10 @@ describe('StatsView', () => {
       completionRate: 0,
       streakDays: 0,
       perAlarm: [],
+      missedByWeekday: [0, 0, 0, 0, 0, 0, 0],
+      missedByHour: Array(24).fill(0),
+      worstWeekday: 0,
+      worstHour: 0,
     });
 
     render(<StatsView />);
@@ -384,11 +392,14 @@ describe('StatsView', () => {
       completionRate: 0.833,
       streakDays: 4,
       perAlarm: [
-        { alarmId: 'a1', label: 'Утренняя зарядка', fired: 8, done: 7 },
-        { alarmId: 'a2', label: 'Разминка шеи', fired: 4, done: 3 },
+        { alarmId: 'a1', label: 'Утренняя зарядка', fired: 8, done: 7, adherencePct: 88, trend: 'flat', missStreak: 0 },
+        { alarmId: 'a2', label: 'Разминка шеи', fired: 4, done: 3, adherencePct: 75, trend: 'flat', missStreak: 0 },
       ],
+      missedByWeekday: [0, 0, 0, 0, 0, 0, 0],
+      missedByHour: Array(24).fill(0),
+      worstWeekday: 0,
+      worstHour: 0,
     });
-
     render(<StatsView />);
 
     await waitFor(() => {

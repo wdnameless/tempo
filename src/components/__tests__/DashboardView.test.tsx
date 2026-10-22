@@ -347,7 +347,7 @@ describe('DashboardView Component (ambient cleanup)', () => {
 
     expect(navigateSpy).toHaveBeenCalledTimes(1);
     let event = navigateSpy.mock.calls[0][0] as CustomEvent;
-    expect(event.detail).toBe('notes');
+    expect(event.detail).toEqual(expect.objectContaining({ noteId: 'note-1' }));
 
     // Click all notes button
     fireEvent.click(screen.getByTestId('ambient-notes-all'));
