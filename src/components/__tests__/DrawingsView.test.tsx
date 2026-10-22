@@ -80,7 +80,7 @@ describe('DrawingsView', () => {
       expect(drawingsService.listDrawings).toHaveBeenCalled();
     });
 
-    expect(screen.getByText(t.drawingsEmpty)).toBeDefined();
+    expect(await screen.findByText(t.drawingsEmpty)).toBeDefined();
   });
 
   it('selecting a drawing loads its scene and renders Excalidraw with dark theme', async () => {
