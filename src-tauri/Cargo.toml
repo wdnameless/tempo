@@ -46,7 +46,8 @@ serde_json = "1"
 # Local wall-clock time for the scheduler. The previous hand-rolled offset maths
 # reported UTC outside Windows, so every alarm was shifted by the timezone.
 chrono = "0.4"
-msedge-tts = "0.4"
+# 0.4.1+: Sec-MS-GEC v2 token (MS mandatory Oct 2026); 0.4.0 gets WS 403.
+msedge-tts = "0.4.1"
 base64 = "0.22"
 tauri-plugin-store = "2.4.4"
 tokio = "1.53.1"
