@@ -97,22 +97,25 @@ jobs:
             if (!fs.existsSync(dir)) return;
             for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
               const full = path.join(dir, entry.name);
-              if (entry.isDirectory()) { if (!/node_modules|target|\.git/.test(full)) walk(full); }
+              if (entry.isDirectory()) { if (!/node_modules|\.git/.test(full)) walk(full); }
               else files.push(full);
             }
           })('.');
-          const has = (name) => files.find((f) => path.basename(f) === name);
+          // Skip build intermediates, keep release bundles.
+          const skip = (f) => /src-tauri[\\/]target[\\/]release[\\/](build|deps|\.fingerprint)/.test(f);
+          const usable = files.filter((f) => !skip(f));
+          const has = (name) => usable.find((f) => path.basename(f) === name);
           const sigOf = (file) => {
             const sig = file && has(path.basename(file) + '.sig');
             return sig ? fs.readFileSync(sig, 'utf8').trim() : '';
           };
           const urlOf = (file) => file ? `${base}/${encodeURIComponent(path.basename(file))}` : '';
-          const platforms = {};
-          const setup = files.find((f) => /-setup\.exe$/.test(f) && !f.endsWith('.sig'));
-          if (setup) platforms['windows-x86_64'] = { signature: sigOf(setup), url: urlOf(setup) };
-          const portable = {};
+          const setup = usable.find((f) => /-setup\.exe$/.test(f) && !f.endsWith('.sig'));
+          if (!setup) throw new Error('setup exe not found in bundle output');
           const zp = has(`tempo-${tag}-portable-windows.zip`);
-          if (zp) portable['windows-x86_64'] = { signature: sigOf(zp), url: urlOf(zp) };
+          if (!zp) throw new Error('portable zip not found');
+          const platforms = { 'windows-x86_64': { signature: sigOf(setup), url: urlOf(setup) } };
+          const portable = { 'windows-x86_64': { signature: sigOf(zp), url: urlOf(zp) } };
           const missing = Object.entries(platforms).filter(([, v]) => !v.signature);
           if (missing.length) throw new Error('unsigned: ' + missing.map(([k]) => k).join(','));
           const manifest = { version, notes: `Tempo ${version}`, pub_date: new Date().toISOString(), platforms, portable };
