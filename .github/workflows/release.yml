@@ -71,13 +71,57 @@ jobs:
             Write-Host "signed tempo-portable.exe"
           }
 
-      # Collect every artifact this platform produced, so the publish job has
-      # them all in one place.
-      - name: Collect artifacts
-        uses: actions/upload-artifact@v4
+      # NOTE (2026-10-23): upload-artifact removed — GitHub artifact storage
+      # quota blocks the pipeline for 6–12h at a time even at 0 stored bytes
+      # (stale usage counter). Everything below runs in THIS job on local files.
+
+      # `latest.json` is what the app actually queries: the running build reads
+      # it from `releases/latest/download`, so it must live on every release or
+      # the update check 404s. Assembled here from the real artifacts and their
+      # signatures rather than hand-written.
+      - name: Build latest.json
+        shell: pwsh
+        env:
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+        run: |
+          @'
+          const fs = require('fs');
+          const path = require('path');
+          const tag = process.env.GITHUB_REF_NAME;
+          const version = tag.replace(/^v/, '');
+          const base = 'https://get-tempo.space/dl';
+          const files = [];
+          (function walk(dir) {
+            if (!fs.existsSync(dir)) return;
+            for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+              const full = path.join(dir, entry.name);
+              if (entry.isDirectory()) { if (!/node_modules|target|\.git/.test(full)) walk(full); }
+              else files.push(full);
+            }
+          })('.');
+          const has = (name) => files.find((f) => path.basename(f) === name);
+          const sigOf = (file) => {
+            const sig = file && has(path.basename(file) + '.sig');
+            return sig ? fs.readFileSync(sig, 'utf8').trim() : '';
+          };
+          const urlOf = (file) => file ? `${base}/${encodeURIComponent(path.basename(file))}` : '';
+          const platforms = {};
+          const setup = files.find((f) => /-setup\.exe$/.test(f) && !f.endsWith('.sig'));
+          if (setup) platforms['windows-x86_64'] = { signature: sigOf(setup), url: urlOf(setup) };
+          const portable = {};
+          const zp = has(`tempo-${tag}-portable-windows.zip`);
+          if (zp) portable['windows-x86_64'] = { signature: sigOf(zp), url: urlOf(zp) };
+          const missing = Object.entries(platforms).filter(([, v]) => !v.signature);
+          if (missing.length) throw new Error('unsigned: ' + missing.map(([k]) => k).join(','));
+          const manifest = { version, notes: `Tempo ${version}`, pub_date: new Date().toISOString(), platforms, portable };
+          fs.writeFileSync('latest.json', JSON.stringify(manifest, null, 2));
+          console.log(JSON.stringify(manifest, null, 2));
+          '@ | Set-Content -Path build-latest.cjs -Encoding UTF8
+          node build-latest.cjs
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
         with:
-          name: tempo-windows
-          path: |
+          files: |
             tempo-${{ github.ref_name }}-portable-windows.zip
             tempo-${{ github.ref_name }}-portable-windows.zip.sig
             tempo-portable.exe
@@ -86,134 +130,23 @@ jobs:
             src-tauri/target/release/bundle/**/*-setup.exe.sig
             src-tauri/target/release/bundle/**/*.msi
             src-tauri/target/release/bundle/**/*.msi.sig
-          if-no-files-found: warn
-
-  # One job owns the release, so three parallel builds cannot race to edit it.
-  publish:
-    needs: release
-    runs-on: ubuntu-latest
-    if: startsWith(github.ref, 'refs/tags/')
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          path: artifacts
-          merge-multiple: true
-
-      # `latest.json` is what the app actually queries: the running build reads
-      # it from `releases/latest/download`, so it must live on every release or
-      # the update check 404s. Assembled here from the real artifacts and their
-      # signatures rather than hand-written.
-      - name: Build latest.json
-        run: |
-          node <<'NODE'
-          const fs = require('fs');
-          const path = require('path');
-
-          const root = 'artifacts';
-          const tag = process.env.GITHUB_REF_NAME;
-          const version = tag.replace(/^v/, '');
-          const base = 'https://get-tempo.space/dl';
-
-          const files = [];
-          (function walk(dir) {
-            for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-              const full = path.join(dir, entry.name);
-              if (entry.isDirectory()) walk(full);
-              else files.push(full);
-            }
-          })(root);
-
-          const has = (name) => files.find((f) => path.basename(f) === name);
-          const sigOf = (file) => {
-            const sig = file && has(path.basename(file) + '.sig');
-            return sig ? fs.readFileSync(sig, 'utf8').trim() : '';
-          };
-          const urlOf = (file) =>
-            file ? `${base}/${encodeURIComponent(path.basename(file))}` : '';
-
-          // One entry per platform the updater understands: Windows installer.
-          const targets = [
-            { key: 'windows-x86_64', match: (f) => /-setup\.exe$/.test(f) },
-          ];
-
-          const platforms = {};
-          for (const t of targets) {
-            const file = files.find((f) => t.match(f) && !f.endsWith('.sig'));
-            if (!file) continue;
-            platforms[t.key] = { signature: sigOf(file), url: urlOf(file) };
-          }
-
-          // Portable archives under their own keys, so a portable build can
-          // find its own update without running an installer.
-          const portable = {};
-          const windowsPortable = has(`tempo-${tag}-portable-windows.zip`);
-          if (windowsPortable) {
-            portable['windows-x86_64'] = {
-              signature: sigOf(windowsPortable),
-              url: urlOf(windowsPortable),
-            };
-          }
-
-          const missing = Object.entries(platforms).filter(([, v]) => !v.signature);
-          if (missing.length) {
-            throw new Error(`unsigned updater artifacts: ${missing.map(([k]) => k).join(', ')}`);
-          }
-
-          const manifest = {
-            version,
-            notes: `Tempo ${version}`,
-            pub_date: new Date().toISOString(),
-            platforms,
-            portable,
-          };
-
-          fs.writeFileSync('latest.json', JSON.stringify(manifest, null, 2));
-          console.log(JSON.stringify(manifest, null, 2));
-          NODE
-        env:
-          GITHUB_REF_NAME: ${{ github.ref_name }}
-      - name: Upload latest.json artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: tempo-manifest
-          path: latest.json
-
-      - name: Publish release
-        uses: softprops/action-gh-release@v2
-        with:
-          files: |
-            artifacts/**
             latest.json
           fail_on_unmatched_files: false
 
-  deploy-dl:
-    needs: publish
-    runs-on: ubuntu-latest
-    if: startsWith(github.ref, 'refs/tags/')
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          path: artifacts
-          merge-multiple: true
-
       - name: Upload binaries and latest.json to VPS
+        shell: pwsh
         env:
           VPS_HOST: ${{ secrets.VPS_HOST }}
           VPS_USER: ${{ secrets.VPS_USER }}
           VPS_KEY_B64: ${{ secrets.VPS_KEY_B64 }}
           DL_PATH: ${{ secrets.DL_PATH }}
         run: |
-          install -m 600 /dev/null ~/.ssh_key
-          printf '%s' "$VPS_KEY_B64" | base64 -d > ~/.ssh_key
-          chmod 600 ~/.ssh_key
-          trap 'rm -f ~/.ssh_key' EXIT
-          SETUP_EXE=$(find artifacts -type f -name '*-setup.exe' | head -n 1)
-          PORTABLE_ZIP="artifacts/tempo-${{ github.ref_name }}-portable-windows.zip"
-          scp -i ~/.ssh_key -o StrictHostKeyChecking=accept-new \
-            "$SETUP_EXE" "$PORTABLE_ZIP" \
-            "$VPS_USER@$VPS_HOST:$DL_PATH/"
-          scp -i ~/.ssh_key -o StrictHostKeyChecking=accept-new \
-            artifacts/latest.json \
-            "$VPS_USER@$VPS_HOST:$DL_PATH/latest.json"
+          $keyFile = Join-Path $env:RUNNER_TEMP 'vps_key'
+          [IO.File]::WriteAllBytes($keyFile, [Convert]::FromBase64String($env:VPS_KEY_B64))
+          try {
+            $setup = Get-ChildItem -Recurse 'src-tauri/target/release/bundle' -Filter '*-setup.exe' | Select-Object -First 1 -ExpandProperty FullName
+            $zip = "tempo-${{ github.ref_name }}-portable-windows.zip"
+            scp -i $keyFile -o StrictHostKeyChecking=accept-new "$setup" "$zip" "$($env:VPS_USER)@$($env:VPS_HOST):$($env:DL_PATH)/"
+            scp -i $keyFile -o StrictHostKeyChecking=accept-new 'latest.json' "$($env:VPS_USER)@$($env:VPS_HOST):$($env:DL_PATH)/latest.json"
+          } finally { Remove-Item -Force $keyFile -ErrorAction SilentlyContinue }
+
