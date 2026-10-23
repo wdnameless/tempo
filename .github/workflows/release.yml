@@ -137,6 +137,7 @@ jobs:
 
       - name: Upload binaries and latest.json to VPS
         shell: pwsh
+        timeout-minutes: 10
         env:
           VPS_HOST: ${{ secrets.VPS_HOST }}
           VPS_USER: ${{ secrets.VPS_USER }}
@@ -145,10 +146,12 @@ jobs:
         run: |
           $keyFile = Join-Path $env:RUNNER_TEMP 'vps_key'
           [IO.File]::WriteAllBytes($keyFile, [Convert]::FromBase64String($env:VPS_KEY_B64))
+          icacls $keyFile /inheritance:r /grant:r "$($env:USERNAME):R" | Out-Null
+          $sshOpts = @('-i', $keyFile, '-o', 'StrictHostKeyChecking=accept-new', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=30')
           try {
             $setup = Get-ChildItem -Recurse 'src-tauri/target/release/bundle' -Filter '*-setup.exe' | Select-Object -First 1 -ExpandProperty FullName
             $zip = "tempo-${{ github.ref_name }}-portable-windows.zip"
-            scp -i $keyFile -o StrictHostKeyChecking=accept-new "$setup" "$zip" "$($env:VPS_USER)@$($env:VPS_HOST):$($env:DL_PATH)/"
-            scp -i $keyFile -o StrictHostKeyChecking=accept-new 'latest.json' "$($env:VPS_USER)@$($env:VPS_HOST):$($env:DL_PATH)/latest.json"
+            scp @sshOpts "$setup" "$zip" "$($env:VPS_USER)@$($env:VPS_HOST):$($env:DL_PATH)/"
+            scp @sshOpts 'latest.json' "$($env:VPS_USER)@$($env:VPS_HOST):$($env:DL_PATH)/latest.json"
           } finally { Remove-Item -Force $keyFile -ErrorAction SilentlyContinue }
 
