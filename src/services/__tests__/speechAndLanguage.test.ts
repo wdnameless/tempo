@@ -200,8 +200,44 @@ describe('speech queue', () => {
     expect(invokeMock).not.toHaveBeenCalled();
     expect(FakeAudio.instances.length).toBe(elementCountBefore);
   });
-});
 
+  it('reroutes Cyrillic text from an EN voice to Svetlana', async () => {
+    const spoken = EdgeTtsService.speak('Проверка русского текста', 'en-US-JennyNeural');
+    await flush();
+    element().end();
+    await spoken;
+
+    expect(invokeMock).toHaveBeenCalledWith(
+      'synthesize_speech',
+      expect.objectContaining({ voiceId: 'ru-RU-SvetlanaNeural' }),
+    );
+  });
+
+  it('reroutes Latin text from a RU voice to Jenny', async () => {
+    const spoken = EdgeTtsService.speak('English line here', 'ru-RU-SvetlanaNeural');
+    await flush();
+    element().end();
+    await spoken;
+
+    expect(invokeMock).toHaveBeenCalledWith(
+      'synthesize_speech',
+      expect.objectContaining({ voiceId: 'en-US-JennyNeural' }),
+    );
+  });
+
+  it('keeps preferred voice for matching script and mixed text', () => {
+    expect(EdgeTtsService.resolveVoice('Проверка', 'ru-RU-DmitryNeural')).toBe('ru-RU-DmitryNeural');
+    expect(EdgeTtsService.resolveVoice('Hello', 'en-US-GuyNeural')).toBe('en-US-GuyNeural');
+    expect(EdgeTtsService.resolveVoice('Hi By', 'ru-RU-SvetlanaNeural')).toBe('en-US-JennyNeural');
+    expect(EdgeTtsService.resolveVoice('Hi Ок', 'en-US-JennyNeural')).toBe('en-US-JennyNeural');
+    expect(EdgeTtsService.resolveVoice('123 !!!', 'ru-RU-SvetlanaNeural')).toBe('ru-RU-SvetlanaNeural');
+  });
+
+  it('keeps male-voice preference across reroute', () => {
+    expect(EdgeTtsService.resolveVoice('Проверка', 'en-US-GuyNeural')).toBe('ru-RU-DmitryNeural');
+    expect(EdgeTtsService.resolveVoice('Hello', 'ru-RU-DmitryNeural')).toBe('en-US-GuyNeural');
+  });
+});
 describe('interface language', () => {
   beforeEach(() => {
     prefs.clear();

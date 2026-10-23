@@ -45,6 +45,25 @@ export class EdgeTtsService {
   private static draining = false;
   /** Bumped by `stop()` so an in-flight drain abandons the queue it had. */
   private static generation = 0;
+  /**
+   * Picks a voice matching the text script. Edge returns 0 bytes (silent turn)
+   * when the voice language mismatches the text (EN voice + Cyrillic), so the
+   * preferred voice is kept only when its language fits; otherwise the default
+   * voice of the detected script is used. Mixed/short text keeps preferred.
+   */
+  static resolveVoice(text: string, preferred: string): string {
+    const cyr = (text.match(/[\u0400-\u04FF]/g) || []).length;
+    const lat = (text.match(/[A-Za-z]/g) || []).length;
+    if (cyr === 0 && lat === 0) return preferred;
+    const isRuPreferred = preferred.includes('ru-RU');
+    if (cyr > lat && !isRuPreferred) {
+      return preferred.includes('Guy') ? 'ru-RU-DmitryNeural' : 'ru-RU-SvetlanaNeural';
+    }
+    if (lat > cyr && isRuPreferred) {
+      return preferred.includes('Dmitry') ? 'en-US-GuyNeural' : 'en-US-JennyNeural';
+    }
+    return preferred;
+  }
 
   /**
    * Speaks `text`, resolving once that line has finished.
@@ -55,13 +74,14 @@ export class EdgeTtsService {
    */
   static async speak(text: string, voiceId: string = 'none'): Promise<void> {
     if (!voiceId || voiceId === 'none' || !text.trim()) return;
+    const resolvedVoice = this.resolveVoice(text, voiceId);
 
     // A direct request supersedes anything still waiting: the user asked for
     // this line now, and the stale queue behind it is no longer what they want.
     this.releaseQueue();
 
     const { promise, resolve } = Promise.withResolvers<void>();
-    this.queue.push({ text, voiceId, done: resolve });
+    this.queue.push({ text, voiceId: resolvedVoice, done: resolve });
 
     if (!this.draining) void this.drain();
     await promise;
@@ -105,38 +125,28 @@ export class EdgeTtsService {
       return;
     }
 
-    const dataUri = await this.synthesize(utterance.text, utterance.voiceId);
-    if (!dataUri) return;
+    const { uri: dataUri, reason } = await this.synthesize(utterance.text, utterance.voiceId);
+    if (!dataUri) {
+      console.warn(`TTS silent (${utterance.voiceId}): ${reason || 'unknown reason'}`);
+      return;
+    }
     if (myGeneration !== this.generation) return;
 
     this.audioCache.set(cacheKey, dataUri);
     await this.playSrc(dataUri, volume, myGeneration);
   }
 
-  /** Native neural synthesis, with an honest fallback chain. */
-  private static async synthesize(text: string, voiceId: string): Promise<string | null> {
+  /** Native neural synthesis. Returns null with a reason when silent. */
+  private static async synthesize(text: string, voiceId: string): Promise<{ uri: string | null; reason: string }> {
     try {
       const dataUri = await invoke<string>('synthesize_speech', { text, voiceId });
-      if (dataUri && dataUri.startsWith('data:audio/')) return dataUri;
+      if (dataUri && dataUri.startsWith('data:audio/')) return { uri: dataUri, reason: '' };
+      return { uri: null, reason: 'backend returned non-audio payload' };
     } catch (err) {
-      console.warn('Native Edge TTS synthesis failed, trying fallback:', err);
+      const reason = err instanceof Error ? err.message : String(err);
+      console.warn('Native Edge TTS synthesis failed:', reason);
+      return { uri: null, reason };
     }
-
-    const isEnglish = voiceId.includes('en-US');
-    const lang = isEnglish ? 'en' : 'ru';
-    const cleanText = encodeURIComponent(text.slice(0, 150));
-    const fallback = `https://translate.google.com/translate_tts?ie=UTF-8&q=${cleanText}&tl=${lang}&client=tw-ob`;
-
-    try {
-      // Probe the fallback before queueing it, so a dead endpoint fails here
-      // rather than becoming a silent entry that stalls the queue.
-      const response = await fetch(fallback, { method: 'HEAD' });
-      if (response.ok) return fallback;
-    } catch {
-      // Fall through to the local synthesiser.
-    }
-
-    return null;
   }
 
   /**
