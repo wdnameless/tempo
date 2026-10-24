@@ -8,7 +8,7 @@ const stopSpy = vi.fn();
 // vi.mock is hoisted above the imports, so the static import below receives the stub.
 vi.mock('../edgeTts', () => ({
   EdgeTtsService: {
-    speak: (text: string, voiceId: string) => speakSpy(text, voiceId),
+    speak: (text: string, voiceId: string) => Promise.resolve(speakSpy(text, voiceId)),
     stop: () => stopSpy(),
   },
 }));
@@ -91,6 +91,18 @@ describe('SoundService voice gate and sound toggles', () => {
     soundService.speak('Тест', 'en-US-JennyNeural');
 
     expect(speakSpy).toHaveBeenCalledWith('Тест', 'en-US-JennyNeural');
+  });
+
+  it('returns an awaitable promise both when disabled and when speaking', async () => {
+    StoreService.setPreference('alarmer_voice_id', 'none');
+    const pNone = soundService.speak('Тишина');
+    expect(pNone).toBeInstanceOf(Promise);
+    await expect(pNone).resolves.toBeUndefined();
+
+    StoreService.setPreference('alarmer_voice_id', 'ru-RU-DmitryNeural');
+    const pSpeak = soundService.speak('Привет');
+    expect(pSpeak).toBeInstanceOf(Promise);
+    await expect(pSpeak).resolves.toBeUndefined();
   });
 
   it('does not throw when playing countdown ticks', () => {

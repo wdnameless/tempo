@@ -252,12 +252,12 @@ export class SoundService {
       console.warn('Finish alarm sound error:', e);
     }
   }
-  speak(text: string, voiceId?: string) {
+  speak(text: string, voiceId?: string): Promise<void> {
     const savedVoice = voiceId || StoreService.getPreference('alarmer_voice_id', 'none');
     if (savedVoice === 'none') {
-      return; // Disabled by default
+      return Promise.resolve(); // Disabled by default
     }
-    EdgeTtsService.speak(text, savedVoice);
+    return EdgeTtsService.speak(text, savedVoice);
   }
 
   stopSpeaking() {

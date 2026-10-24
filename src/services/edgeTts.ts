@@ -16,6 +16,13 @@ export const CLOUD_VOICES: CloudVoice[] = [
   { id: 'en-US-GuyNeural', name: 'Guy (English US, Male Coach)', lang: 'en-US', gender: 'Male' },
 ];
 
+export type TtsPlaybackEvent =
+  | { type: 'play-start'; text: string; voiceId: string }
+  | { type: 'play-end' }
+  | { type: 'stop' };
+
+export type TtsPlaybackListener = (event: TtsPlaybackEvent) => void;
+
 interface Utterance {
   text: string;
   voiceId: string;
@@ -40,11 +47,33 @@ const UTTERANCE_TIMEOUT_MS = 20_000;
 export class EdgeTtsService {
   private static audioEl: HTMLAudioElement | null = null;
   private static audioCache = new Map<string, string>();
+  private static listeners = new Set<TtsPlaybackListener>();
 
   private static queue: Utterance[] = [];
   private static draining = false;
   /** Bumped by `stop()` so an in-flight drain abandons the queue it had. */
   private static generation = 0;
+
+  static subscribe(listener: TtsPlaybackListener): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  private static emit(event: TtsPlaybackEvent): void {
+    for (const listener of this.listeners) {
+      try {
+        listener(event);
+      } catch (err) {
+        console.warn('TTS playback listener error:', err);
+      }
+    }
+  }
+
+  static getAudioEl(): HTMLAudioElement | null {
+    return this.audioEl;
+  }
   /**
    * Picks a voice matching the text script. Edge returns 0 bytes (silent turn)
    * when the voice language mismatches the text (EN voice + Cyrillic), so the
@@ -121,6 +150,8 @@ export class EdgeTtsService {
 
     const cached = this.audioCache.get(cacheKey);
     if (cached) {
+      if (myGeneration !== this.generation) return;
+      this.emit({ type: 'play-start', text: utterance.text, voiceId: utterance.voiceId });
       await this.playSrc(cached, volume, myGeneration);
       return;
     }
@@ -133,6 +164,7 @@ export class EdgeTtsService {
     if (myGeneration !== this.generation) return;
 
     this.audioCache.set(cacheKey, dataUri);
+    this.emit({ type: 'play-start', text: utterance.text, voiceId: utterance.voiceId });
     await this.playSrc(dataUri, volume, myGeneration);
   }
 
@@ -171,6 +203,9 @@ export class EdgeTtsService {
       window.clearTimeout(timer);
       el.removeEventListener('ended', finish);
       el.removeEventListener('error', finish);
+      if (myGeneration === this.generation) {
+        this.emit({ type: 'play-end' });
+      }
       resolve();
     };
 
@@ -206,5 +241,6 @@ export class EdgeTtsService {
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       window.speechSynthesis.cancel();
     }
+    this.emit({ type: 'stop' });
   }
 }

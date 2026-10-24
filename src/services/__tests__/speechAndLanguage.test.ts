@@ -237,6 +237,39 @@ describe('speech queue', () => {
     expect(EdgeTtsService.resolveVoice('Проверка', 'en-US-GuyNeural')).toBe('ru-RU-DmitryNeural');
     expect(EdgeTtsService.resolveVoice('Hello', 'ru-RU-DmitryNeural')).toBe('en-US-GuyNeural');
   });
+
+  it('emits play-start and play-end playback events during speech', async () => {
+    const events: Array<{ type: string; text?: string; voiceId?: string }> = [];
+    const unsub = EdgeTtsService.subscribe((e) => events.push(e));
+
+    const spoken = EdgeTtsService.speak('События', 'ru-RU-SvetlanaNeural');
+    await flush();
+
+    expect(events).toContainEqual(
+      expect.objectContaining({ type: 'play-start', text: 'События', voiceId: 'ru-RU-SvetlanaNeural' })
+    );
+
+    element().end();
+    await spoken;
+    await flush();
+
+    expect(events).toContainEqual({ type: 'play-end' });
+    unsub();
+  });
+
+  it('emits stop playback event and getAudioEl returns audio element safely', async () => {
+    const events: Array<{ type: string }> = [];
+    const unsub = EdgeTtsService.subscribe((e) => events.push(e));
+
+    void EdgeTtsService.speak('Остановка', 'ru-RU-SvetlanaNeural');
+    await flush();
+
+    expect(EdgeTtsService.getAudioEl()).not.toBeNull();
+
+    EdgeTtsService.stop();
+    expect(events).toContainEqual({ type: 'stop' });
+    unsub();
+  });
 });
 describe('interface language', () => {
   beforeEach(() => {

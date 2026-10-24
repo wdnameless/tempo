@@ -42,7 +42,7 @@ const DEFAULT_AI_SETTINGS: AISettings = {
 import { type BlockSettings } from '../types/focus';
 import { type AccentId } from '../constants/design';
 import { rolloverSettings, setRolloverSettings } from '../services/rollover';
-import { EdgeTtsService } from '../services/edgeTts';
+import { EdgeTtsService, CLOUD_VOICES } from '../services/edgeTts';
 import { I18nService, type Translations } from '../services/i18n';
 import { getPref, setPref } from '../services/settings';
 import { StoreService } from '../services/store';
@@ -228,6 +228,9 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
   const [apiKeyInput, setApiKeyInput] = useState<string>('');
   const [isKeySaving, setIsKeySaving] = useState<boolean>(false);
   const [isPlayingVoice, setIsPlayingVoice] = useState<boolean>(false);
+  const [selectedVoice, setSelectedVoice] = useState<string>(() =>
+    StoreService.getPreference<string>('alarmer_voice_id', 'none')
+  );
   // AI Model list fetching state
   const [fetchedModels, setFetchedModels] = useState<string[]>([]);
   const [isFetchingModels, setIsFetchingModels] = useState<boolean>(false);
@@ -532,11 +535,19 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
     }
   };
 
+  const handleVoiceChange = async (newVoiceId: string) => {
+    setSelectedVoice(newVoiceId);
+    await StoreService.setPreference('alarmer_voice_id', newVoiceId);
+    await setPref('alarmer_voice_id', newVoiceId);
+    notifySaved();
+  };
+
   const handleVoiceTest = async () => {
+    if (!selectedVoice || selectedVoice === 'none') return;
     setIsPlayingVoice(true);
     try {
-      const voice = getPref<string>('alarmer_voice_id', 'en-US-JennyNeural');
-      await EdgeTtsService.speak('Tempo voice test', voice);
+      const phrase = selectedVoice.startsWith('ru') ? 'Проверка голоса Tempo' : 'Tempo voice test';
+      await EdgeTtsService.speak(phrase, selectedVoice);
     } catch (err) {
       setSaveStatus('error');
       setSaveErrorMessage(err instanceof Error ? err.message : 'Voice test failed');
@@ -1179,21 +1190,38 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
                   </div>
                 </div>
 
-                <button
-                  type="button"
-                  aria-label={t.settingsTestVoice}
-                  onClick={handleVoiceTest}
-                  disabled={isPlayingVoice}
-                  className="px-3 py-1.5 rounded-md border text-xs font-medium inline-flex items-center gap-1.5 transition-colors"
-                  style={{
-                    backgroundColor: 'var(--elevated)',
-                    borderColor: 'var(--border)',
-                    color: 'var(--text)',
-                  }}
-                >
-                  {isPlayingVoice ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5" />}
-                  {t.settingsTestVoice}
-                </button>
+                <div className="flex items-center gap-2">
+                  <select
+                    aria-label={t.settingsVoice || 'Voice'}
+                    data-testid="voice-select"
+                    value={selectedVoice}
+                    onChange={(e) => void handleVoiceChange(e.target.value)}
+                    className="px-2.5 py-1.5 rounded-md border text-xs bg-[var(--elevated)] text-[var(--text)] border-[var(--border)] focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
+                  >
+                    {CLOUD_VOICES.map((v) => (
+                      <option key={v.id} value={v.id}>
+                        {v.name}
+                      </option>
+                    ))}
+                  </select>
+
+                  <button
+                    type="button"
+                    aria-label={t.settingsTestVoice}
+                    data-testid="voice-test-button"
+                    onClick={handleVoiceTest}
+                    disabled={isPlayingVoice || selectedVoice === 'none'}
+                    className="px-3 py-1.5 rounded-md border text-xs font-medium inline-flex items-center gap-1.5 transition-colors disabled:opacity-50"
+                    style={{
+                      backgroundColor: 'var(--elevated)',
+                      borderColor: 'var(--border)',
+                      color: 'var(--text)',
+                    }}
+                  >
+                    {isPlayingVoice ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5" />}
+                    {t.settingsTestVoice}
+                  </button>
+                </div>
               </div>
             </div>
           </section>
