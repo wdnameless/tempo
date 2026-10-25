@@ -5,7 +5,6 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { SettingsView } from '../SettingsView';
 import { I18nService } from '../../services/i18n';
 import * as rolloverModule from '../../services/rollover';
-import { StoreService } from '../../services/store';
 
 const mockLoadGeneralSettings = vi.fn().mockReturnValue({
   timerMode: 'pomodoro',
@@ -221,20 +220,6 @@ vi.mock('../../services/sound', () => ({
   },
 }));
 
-const mockSpeak = vi.fn().mockResolvedValue(undefined);
-vi.mock('../../services/edgeTts', () => ({
-  EdgeTtsService: {
-    speak: (...args: unknown[]) => mockSpeak(...args),
-    speakText: vi.fn().mockResolvedValue(undefined),
-    stop: vi.fn(),
-    isPlaying: false,
-  },
-  CLOUD_VOICES: [
-    { id: 'none', name: 'Без озвучки', lang: 'ru-RU', gender: 'Female' },
-    { id: 'ru-RU-SvetlanaNeural', name: 'Светлана', lang: 'ru-RU', gender: 'Female' },
-    { id: 'en-US-JennyNeural', name: 'Jenny', lang: 'en-US', gender: 'Female' },
-  ],
-}));
 const mockGetSyncStatus = vi.fn().mockResolvedValue({
   device_id: 'a1b2c3d4-e5f6-7890-abcd-ef1234567890',
   transport: 'folder',
@@ -563,22 +548,26 @@ describe('SettingsView Component', () => {
     );
   });
 
-  it('renders vertical sidebar with all five sections and keeps ARIA wiring intact', () => {
+  it('renders vertical sidebar with every settings section and keeps ARIA wiring intact', () => {
     render(<SettingsView />);
 
     const tablist = screen.getByRole('tablist');
     expect(tablist.getAttribute('aria-orientation')).toBe('vertical');
 
     const tabs = screen.getAllByRole('tab');
-    expect(tabs).toHaveLength(5);
 
+    // Ordered list of the sections the sidebar must expose. Update it together
+    // with SECTION_DEFS: a section that exists but is missing here is a tab the
+    // user can never reach.
     const expectedSectionIds = [
       'section-general',
       'section-ai',
+      'section-voice',
       'section-integrations',
       'section-shortcuts',
       'section-about',
     ];
+    expect(tabs).toHaveLength(expectedSectionIds.length);
 
     tabs.forEach((tab, idx) => {
       expect(tab.getAttribute('aria-controls')).toBe(expectedSectionIds[idx]);
@@ -704,42 +693,4 @@ describe('SettingsView Component', () => {
     });
   });
 
-  it('persists selected voice and uses it for voice test with matching phrase', async () => {
-    mockSpeak.mockClear();
-    StoreService.setPreference('alarmer_voice_id', 'none');
-    render(<SettingsView />);
-
-    // Navigate to AI section where voice settings live
-    const aiTab = screen.getByRole('tab', { name: t.settingsAiTab });
-    fireEvent.click(aiTab);
-
-    const voiceSelect = screen.getByTestId('voice-select');
-    const testBtn = screen.getByTestId('voice-test-button');
-
-    expect((voiceSelect as HTMLSelectElement).value).toBe('none');
-    expect((testBtn as HTMLButtonElement).disabled).toBe(true);
-
-    fireEvent.change(voiceSelect, { target: { value: 'ru-RU-SvetlanaNeural' } });
-    await waitFor(() => {
-      expect((voiceSelect as HTMLSelectElement).value).toBe('ru-RU-SvetlanaNeural');
-      expect((testBtn as HTMLButtonElement).disabled).toBe(false);
-    });
-    expect(StoreService.getPreference('alarmer_voice_id', 'none')).toBe('ru-RU-SvetlanaNeural');
-
-    fireEvent.click(testBtn);
-    await waitFor(() => {
-      expect(mockSpeak).toHaveBeenCalledWith('Проверка голоса Tempo', 'ru-RU-SvetlanaNeural');
-    });
-
-    fireEvent.change(voiceSelect, { target: { value: 'en-US-JennyNeural' } });
-    await waitFor(() => {
-      expect((voiceSelect as HTMLSelectElement).value).toBe('en-US-JennyNeural');
-    });
-    expect(StoreService.getPreference('alarmer_voice_id', 'none')).toBe('en-US-JennyNeural');
-
-    fireEvent.click(testBtn);
-    await waitFor(() => {
-      expect(mockSpeak).toHaveBeenCalledWith('Tempo voice test', 'en-US-JennyNeural');
-    });
-  });
 });

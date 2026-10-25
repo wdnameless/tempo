@@ -171,7 +171,6 @@ export const AlarmCenter: React.FC<AlarmCenterProps> = ({
           // One resolution point for every ring path: an alarm that does not carry
           // its own choice rings with the app-wide default, not with 'gentle'.
           soundService.startAlarmRamp(resolveAlarmSound(alarm), alarm.id);
-          soundService.speak(payload.voice_prompt || `Внимание! Будильник: ${payload.label}`);
         });
     }).then((fn) => {
       if (cancelled) fn();
@@ -210,7 +209,6 @@ export const AlarmCenter: React.FC<AlarmCenterProps> = ({
 
   const stopRinging = useCallback(() => {
     soundService.stopAlarmRamp();
-    soundService.stopSpeaking();
     setIsMuted(false);
     setDoneChecked(false);
     setRinging(null);
@@ -223,7 +221,6 @@ export const AlarmCenter: React.FC<AlarmCenterProps> = ({
       setIsMuted(false);
     } else {
       soundService.stopAlarmRamp();
-      soundService.stopSpeaking();
       if (isTauri()) {
         void invoke('stop_alarm_sound').catch(() => {});
       }

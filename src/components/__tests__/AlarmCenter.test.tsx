@@ -27,8 +27,6 @@ vi.mock('../../services/sound', () => ({
     startAlarmRamp: vi.fn(),
     stopAlarmRamp: vi.fn(),
     playCountdownTick: vi.fn(),
-    speak: vi.fn(),
-    stopSpeaking: vi.fn(),
   },
 }));
 const recordAlarmEventMock = vi.fn().mockResolvedValue(undefined);
@@ -92,7 +90,6 @@ describe('AlarmCenter', () => {
     recordAlarmEventMock.mockClear();
     vi.mocked(soundService.startAlarmRamp).mockClear();
     vi.mocked(soundService.stopAlarmRamp).mockClear();
-    vi.mocked(soundService.stopSpeaking).mockClear();
     cleanup();
   });
 
@@ -438,7 +435,6 @@ describe('AlarmCenter', () => {
     });
 
     expect(soundService.stopAlarmRamp).toHaveBeenCalled();
-    expect(soundService.stopSpeaking).toHaveBeenCalled();
     expect(invokeMock).toHaveBeenCalledWith('stop_alarm_sound', undefined);
 
     expect(screen.getByText('Остановить')).toBeDefined();

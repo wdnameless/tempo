@@ -50,6 +50,8 @@ export const ModelLibrary: React.FC<ModelLibraryProps> = ({
   const [models, setModels] = useState<ModelInfo[]>([]);
   const [downloads, setDownloads] = useState<Record<string, DownloadProgress>>({});
   const [searchQuery, setSearchQuery] = useState('');
+  const [streamingOnly, setStreamingOnly] = useState(false);
+  const [translateOnly, setTranslateOnly] = useState(false);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
   const [sizeFilter] = useState<SizeFilter>('all');
   const [languageFilter, setLanguageFilter] = useState<string>('all');
@@ -262,9 +264,14 @@ export const ModelLibrary: React.FC<ModelLibraryProps> = ({
         const isMulti = !isRussianModel(m) && !isEnglishOnlyModel(m);
         if (!isMulti) return false;
       }
+      // Capability filters. `streaming` is the one that matters: only these show
+      // live text while you speak, so filtering on it is how you find them.
+      if (streamingOnly && !m.streaming) return false;
+      if (translateOnly && !(m.supportsTranslation ?? m.supports_translation)) return false;
+
       return true;
     });
-  }, [models, searchQuery, statusFilter, sizeFilter, languageFilter]);
+  }, [models, searchQuery, statusFilter, sizeFilter, languageFilter, streamingOnly, translateOnly]);
 
   const groupedModels = useMemo(() => {
     return groupAndSortModels(filteredModels);
@@ -417,6 +424,30 @@ export const ModelLibrary: React.FC<ModelLibraryProps> = ({
           <option value="multilingual">{t.speechModelMultilingual}</option>
           <option value="en">{t.speechModelEnglishOnly}</option>
         </select>
+
+        {/* Capability chips: streaming is what enables live text. */}
+        <div className="flex items-center gap-1.5">
+          {[
+            { on: streamingOnly, toggle: () => setStreamingOnly((v) => !v), label: t.settingsSpeechCapabilityStreaming, tid: 'filter-streaming' },
+            { on: translateOnly, toggle: () => setTranslateOnly((v) => !v), label: t.settingsSpeechCapabilityTranslate, tid: 'filter-translate' },
+          ].map((chip) => (
+            <button
+              key={chip.tid}
+              type="button"
+              data-testid={chip.tid}
+              aria-pressed={chip.on}
+              onClick={chip.toggle}
+              className="text-xs px-2.5 py-1.5 rounded-[8px] border font-medium cursor-pointer transition-colors"
+              style={{
+                backgroundColor: chip.on ? 'var(--accent)' : 'var(--surface)',
+                borderColor: chip.on ? 'var(--accent)' : 'var(--border)',
+                color: chip.on ? 'var(--bg)' : 'var(--text-muted)',
+              }}
+            >
+              {chip.label}
+            </button>
+          ))}
+        </div>
       </div>
 
       {/* Import Modal */}

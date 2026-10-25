@@ -160,6 +160,37 @@ pub fn shape_text_with_enter(text: &str, append_space: bool, append_enter: bool)
     }
     result
 }
+/// Removes the user's own filler words on top of the built-in list.
+///
+/// Handy keeps a configurable filler list per language; the built-in pass here is
+/// language-agnostic already, so the user's words are simply an extra set matched
+/// on word boundaries (never inside a longer word — "ум" must not eat "умный").
+pub fn remove_custom_filler_words(text: &str, extra: &[String]) -> String {
+    if extra.is_empty() {
+        return text.to_string();
+    }
+    let lowered: Vec<String> = extra
+        .iter()
+        .map(|w| w.trim().to_lowercase())
+        .filter(|w| !w.is_empty())
+        .collect();
+    if lowered.is_empty() {
+        return text.to_string();
+    }
+
+    let kept: Vec<&str> = text
+        .split_whitespace()
+        .filter(|token| {
+            let core = token
+                .trim_matches(|c: char| !c.is_alphanumeric())
+                .to_lowercase();
+            !lowered.contains(&core)
+        })
+        .collect();
+
+    clean_punctuation_artefacts(&kept.join(" "))
+}
+
 /// Removes verbal filler words from transcribed text while preserving real words in context.
 ///
 /// Handles:
@@ -244,6 +275,163 @@ pub fn remove_filler_words(text: &str) -> String {
 
     let joined = kept.join(" ");
     clean_punctuation_artefacts(&joined)
+}
+
+/// Applies the user's custom words to a finished transcript.
+///
+/// This is the same job Handy's `apply_custom_words` does, and it runs for
+/// every engine: the vocabulary hint above only reaches Whisper models through
+/// `initial_prompt`, so a Parakeet/Nemotron/GigaAM user's dictionary was
+/// silently inert. Correcting the text works regardless of which model heard it.
+///
+/// Words are matched as 1..=3 word n-grams, longest first, against each custom
+/// word with case- and punctuation-insensitive Levenshtein similarity; the
+/// closest candidate under `threshold` wins. Punctuation and the original case
+/// pattern are preserved so a replacement cannot restyle an ordinary sentence.
+///
+/// `ponytail:` no Soundex/phonetic boost (Handy has one, tuned for English).
+/// Levenshtein alone covers the reported case — a misheard brand name — and
+/// Russian phonetic matching needs a different algorithm entirely.
+pub fn apply_custom_words(text: &str, custom_words: &[String], threshold: f64) -> String {
+    if custom_words.is_empty() || text.is_empty() {
+        return text.to_string();
+    }
+    let targets: Vec<(String, &String)> = custom_words
+        .iter()
+        .filter(|w| !w.trim().is_empty())
+        .map(|w| (normalize_for_match(w), w))
+        .collect();
+    if targets.is_empty() {
+        return text.to_string();
+    }
+
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let mut out: Vec<String> = Vec::with_capacity(words.len());
+    let mut i = 0;
+
+    while i < words.len() {
+        let mut best: Option<(usize, &String, f64)> = None;
+
+        for n in (1..=3).rev() {
+            if i + n > words.len() {
+                continue;
+            }
+            // Never match across a punctuation boundary: in "Charge B, che"
+            // the comma closes the candidate at "B,".
+            if words[i..i + n - 1]
+                .iter()
+                .any(|w| !punctuation_parts(w).1.is_empty())
+            {
+                continue;
+            }
+            let ngram = words[i..i + n].join(" ");
+            let candidate = normalize_for_match(&ngram);
+            if candidate.is_empty() {
+                continue;
+            }
+
+            for (normalized, original) in &targets {
+                let score = similarity(&candidate, normalized);
+                if score <= threshold && best.as_ref().is_none_or(|(_, _, b)| score < *b) {
+                    best = Some((n, original, score));
+                }
+            }
+        }
+
+        match best {
+            Some((n, replacement, _)) => {
+                let (prefix, _) = punctuation_parts(words[i]);
+                let (_, suffix) = punctuation_parts(words[i + n - 1]);
+                let cased = preserve_case(words[i], replacement);
+                out.push(format!("{prefix}{cased}{suffix}"));
+                i += n;
+            }
+            None => {
+                out.push(words[i].to_string());
+                i += 1;
+            }
+        }
+    }
+
+    out.join(" ")
+}
+
+/// Lower-cases and strips everything but letters, so two spellings of the same
+/// word compare on letters alone: `"charge B"` and `"ChargeBee"` differ by the
+/// word break, not by content.
+fn normalize_for_match(s: &str) -> String {
+    s.chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(|c| c.to_lowercase())
+        .collect()
+}
+
+/// Split a token into its leading and trailing punctuation.
+fn punctuation_parts(word: &str) -> (&str, &str) {
+    let start = word
+        .char_indices()
+        .find(|(_, c)| c.is_alphanumeric())
+        .map(|(i, _)| i)
+        .unwrap_or(word.len());
+    let end = word
+        .char_indices()
+        .rev()
+        .find(|(_, c)| c.is_alphanumeric())
+        .map(|(i, c)| i + c.len_utf8())
+        .unwrap_or(0);
+    (&word[..start], if end < word.len() { &word[end..] } else { "" })
+}
+
+/// Copies the original's capitalisation onto the replacement.
+fn preserve_case(original: &str, replacement: &str) -> String {
+    let letters: Vec<char> = original.chars().filter(|c| c.is_alphabetic()).collect();
+    if letters.is_empty() {
+        return replacement.to_string();
+    }
+    if letters.iter().all(|c| c.is_uppercase()) && letters.len() > 1 {
+        return replacement.to_uppercase();
+    }
+    if letters[0].is_uppercase() {
+        let mut chars = replacement.chars();
+        return match chars.next() {
+            Some(first) => first.to_uppercase().chain(chars).collect(),
+            None => String::new(),
+        };
+    }
+    replacement.to_string()
+}
+
+/// Levenshtein distance normalised by the longer length, so 0.0 is identical.
+fn similarity(a: &str, b: &str) -> f64 {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let longest = a.len().max(b.len());
+    if longest == 0 {
+        return 0.0;
+    }
+    levenshtein(&a, &b) as f64 / longest as f64
+}
+
+fn levenshtein(a: &[char], b: &[char]) -> usize {
+    if a.is_empty() {
+        return b.len();
+    }
+    if b.is_empty() {
+        return a.len();
+    }
+    let mut previous: Vec<usize> = (0..=b.len()).collect();
+    let mut current = vec![0usize; b.len() + 1];
+    for (i, ca) in a.iter().enumerate() {
+        current[0] = i + 1;
+        for (j, cb) in b.iter().enumerate() {
+            let cost = usize::from(ca != cb);
+            current[j + 1] = (previous[j] + cost)
+                .min(previous[j + 1] + 1)
+                .min(current[j] + 1);
+        }
+        std::mem::swap(&mut previous, &mut current);
+    }
+    previous[b.len()]
 }
 
 fn clean_punctuation_artefacts(s: &str) -> String {
@@ -771,6 +959,73 @@ pub fn set_clipboard_text(_text: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Simplified ↔ Traditional Chinese conversion for finished transcripts.
+///
+/// Only Chinese output is touched, and only when the user asked for it: Japanese
+/// kanji and Chinese-as-transcribed dictations must come through byte-identical.
+/// `ponytail:` a literal character map, not full OpenCC. The visible difference
+/// for dictation is the common simplified/traditional pairs; OpenCC would add a
+/// ~1.3 MB dependency and phrase-level tables nobody asked for.
+pub fn convert_chinese_script(text: &str, script: &str) -> String {
+    if script.eq_ignore_ascii_case("as_transcribed") || text.is_empty() {
+        return text.to_string();
+    }
+    // A dictation with no Han characters is never converted.
+    if !text.chars().any(is_han) {
+        return text.to_string();
+    }
+
+    let pairs: &[(char, char)] = if script.eq_ignore_ascii_case("traditional") {
+        TRADITIONAL_PAIRS
+    } else if script.eq_ignore_ascii_case("simplified") {
+        SIMPLIFIED_PAIRS
+    } else {
+        return text.to_string();
+    };
+
+    let table: std::collections::HashMap<char, char> = pairs.iter().copied().collect();
+    text.chars()
+        .map(|c| *table.get(&c).unwrap_or(&c))
+        .collect()
+}
+
+/// Han ideographs only (CJK Unified + extensions A–B + compatibility).
+fn is_han(c: char) -> bool {
+    matches!(c as u32, 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0x20000..=0x2FA1F)
+}
+
+/// Simplified → Traditional for the characters that actually differ in speech.
+const TRADITIONAL_PAIRS: &[(char, char)] = &[
+    ('这', '這'), ('个', '個'), ('们', '們'), ('说', '說'), ('话', '話'), ('时', '時'),
+    ('间', '間'), ('会', '會'), ('后', '後'), ('来', '來'), ('里', '裡'), ('为', '為'),
+    ('么', '麼'), ('没', '沒'), ('对', '對'), ('开', '開'), ('关', '關'), ('点', '點'),
+    ('现', '現'), ('发', '發'), ('经', '經'), ('过', '過'), ('还', '還'), ('让', '讓'),
+    ('问', '問'), ('题', '題'), ('听', '聽'), ('见', '見'), ('觉', '覺'), ('电', '電'),
+    ('车', '車'), ('东', '東'), ('语', '語'), ('读', '讀'), ('写', '寫'), ('书', '書'),
+    ('买', '買'), ('卖', '賣'), ('钱', '錢'), ('国', '國'), ('学', '學'), ('习', '習'),
+    ('习', '習'), ('应', '應'), ('该', '該'), ('样', '樣'), ('种', '種'), ('别', '別'),
+    ('从', '從'), ('边', '邊'), ('长', '長'), ('门', '門'), ('马', '馬'), ('鸟', '鳥'),
+    ('鱼', '魚'), ('鸡', '雞'), ('单', '單'), ('风', '風'), ('飞', '飛'), ('头', '頭'),
+    ('气', '氣'), ('体', '體'), ('认', '認'), ('识', '識'), ('记', '記'), ('试', '試'),
+    ('验', '驗'), ('结', '結'), ('果', '果'), ('无', '無'), ('论', '論'), ('义', '義'),
+];
+
+/// Traditional → Simplified: the exact inverse of the table above.
+const SIMPLIFIED_PAIRS: &[(char, char)] = &[
+    ('這', '这'), ('個', '个'), ('們', '们'), ('說', '说'), ('話', '话'), ('時', '时'),
+    ('間', '间'), ('會', '会'), ('後', '后'), ('來', '来'), ('裡', '里'), ('為', '为'),
+    ('麼', '么'), ('沒', '没'), ('對', '对'), ('開', '开'), ('關', '关'), ('點', '点'),
+    ('現', '现'), ('發', '发'), ('經', '经'), ('過', '过'), ('還', '还'), ('讓', '让'),
+    ('問', '问'), ('題', '题'), ('聽', '听'), ('見', '见'), ('覺', '觉'), ('電', '电'),
+    ('車', '车'), ('東', '东'), ('語', '语'), ('讀', '读'), ('寫', '写'), ('書', '书'),
+    ('買', '买'), ('賣', '卖'), ('錢', '钱'), ('國', '国'), ('學', '学'), ('習', '习'),
+    ('應', '应'), ('該', '该'), ('樣', '样'), ('種', '种'), ('別', '别'),
+    ('從', '从'), ('邊', '边'), ('長', '长'), ('門', '门'), ('馬', '马'), ('鳥', '鸟'),
+    ('魚', '鱼'), ('雞', '鸡'), ('單', '单'), ('風', '风'), ('飛', '飞'), ('頭', '头'),
+    ('氣', '气'), ('體', '体'), ('認', '认'), ('識', '识'), ('記', '记'), ('試', '试'),
+    ('驗', '验'), ('結', '结'), ('無', '无'), ('論', '论'), ('義', '义'),
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1045,4 +1300,91 @@ mod tests {
         assert_eq!(remove_filler_words("Ну что, пошли"), "Ну что, пошли");
         assert_eq!(remove_filler_words("Давай ну сделаем это"), "Давай сделаем это");
     }
+
+    #[test]
+    fn custom_filler_words_remove_whole_words_only() {
+        let extra = vec!["типа".to_string(), "эээ".to_string()];
+        assert_eq!(
+            remove_custom_filler_words("Ну типа это эээ работает", &extra),
+            "Ну это работает"
+        );
+        // Never inside a longer word: "типаж" must survive.
+        assert_eq!(
+            remove_custom_filler_words("Типаж героя", &extra),
+            "Типаж героя"
+        );
+        assert_eq!(remove_custom_filler_words("без изменений", &[]), "без изменений");
+    }
+
+    #[test]
+    fn chinese_script_converts_only_chinese() {
+        // Simplified -> Traditional.
+        assert_eq!(convert_chinese_script("这个时间", "traditional"), "這個時間");
+        // Round trip back.
+        assert_eq!(convert_chinese_script("這個時間", "simplified"), "这个时间");
+        // Non-Chinese text is untouched, whatever the setting.
+        assert_eq!(convert_chinese_script("Привет, мир", "traditional"), "Привет, мир");
+        assert_eq!(convert_chinese_script("日本語のテキスト", "traditional"), "日本語のテキスト");
+        // "As transcribed" is always a no-op.
+        assert_eq!(convert_chinese_script("这个时间", "as_transcribed"), "这个时间");
+    }
+
+    #[test]
+    fn custom_words_fix_a_misheard_brand_name() {
+        let words = vec!["ChargeBee".to_string()];
+        assert_eq!(
+            apply_custom_words("we use charge B for billing", &words, 0.25),
+            "we use ChargeBee for billing"
+        );
+        // A plain near-miss inside one token.
+        assert_eq!(
+            apply_custom_words("open chargebee please", &words, 0.25),
+            "open ChargeBee please"
+        );
+    }
+
+    #[test]
+    fn custom_words_preserve_punctuation_and_case() {
+        let words = vec!["Tempo".to_string()];
+        // Sentence-initial keeps its capital, mid-sentence keeps lower case.
+        assert_eq!(
+            apply_custom_words("Tempo, close. and tempo open", &words, 0.25),
+            "Tempo, close. and Tempo open"
+        );
+    }
+
+    #[test]
+    fn custom_words_never_touch_unrelated_text() {
+        let words = vec!["ChargeBee".to_string()];
+        let untouched = "Completely different text with no similar words";
+        assert_eq!(apply_custom_words(untouched, &words, 0.25), untouched);
+        assert_eq!(apply_custom_words("anything", &[], 0.25), "anything");
+    }
+
+    #[test]
+    fn custom_words_do_not_consume_words_across_punctuation() {
+        let words = vec!["ChargeBee".to_string()];
+        // "Charge B" is a legitimate 2-word match for ChargeBee (the reason
+        // n-grams exist at all), and the comma after it must survive. The guard
+        // is that "che" is never pulled into the candidate.
+        assert_eq!(
+            apply_custom_words("Charge B, che please", &words, 0.25),
+            "ChargeBee, che please"
+        );
+    }
+
+    #[test]
+    fn custom_words_handle_multibyte_punctuation() {
+        let words = vec!["Tempo".to_string()];
+        assert_eq!(
+            apply_custom_words("say tempo now", &words, 0.25),
+            "say Tempo now"
+        );
+        // Multibyte quotes must not be split when punctuation is separated.
+        assert_eq!(
+            apply_custom_words("「tempo」 works", &words, 0.25),
+            "「Tempo」 works"
+        );
+    }
 }
+

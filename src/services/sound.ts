@@ -1,4 +1,3 @@
-import { EdgeTtsService } from './edgeTts';
 import { ticking } from '../constants/defaults';
 import { StoreService } from '../services/store';
 import {
@@ -251,17 +250,6 @@ export class SoundService {
     } catch (e) {
       console.warn('Finish alarm sound error:', e);
     }
-  }
-  speak(text: string, voiceId?: string): Promise<void> {
-    const savedVoice = voiceId || StoreService.getPreference('alarmer_voice_id', 'none');
-    if (savedVoice === 'none') {
-      return Promise.resolve(); // Disabled by default
-    }
-    return EdgeTtsService.speak(text, savedVoice);
-  }
-
-  stopSpeaking() {
-    EdgeTtsService.stop();
   }
 }
 

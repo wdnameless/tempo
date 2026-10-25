@@ -195,8 +195,6 @@ export interface Translations {
   settingsBaseUrlAria: string;
   settingsModel: string;
   settingsModelAria: string;
-  settingsVoiceHint: string;
-  settingsTestVoice: string;
   settingsAiTab: string;
   settingsFetchModels: string;
   settingsFetchingModels: string;
@@ -298,6 +296,34 @@ export interface Translations {
   settingsSpeechVadSilero: string;
   settingsSpeechVadSileroDesc: string;
   settingsSpeechVadSileroReady: string;
+  settingsSpeechOverlayStyle: string;
+  settingsSpeechOverlayStyleHint: string;
+  settingsSpeechOverlayNone: string;
+  settingsSpeechOverlayMinimal: string;
+  settingsSpeechOverlayLive: string;
+  settingsSpeechOverlayPosition: string;
+  settingsSpeechOverlayBottom: string;
+  settingsSpeechOverlayTop: string;
+  settingsSpeechMuteWhileRecording: string;
+  settingsSpeechMuteWhileRecordingHint: string;
+  settingsSpeechOutputDevice: string;
+  settingsSpeechOutputDefault: string;
+  settingsSpeechCustomFillers: string;
+  settingsSpeechCustomFillersHint: string;
+  settingsSpeechChineseScript: string;
+  settingsSpeechChineseScriptHint: string;
+  settingsSpeechChineseAsTranscribed: string;
+  settingsSpeechChineseSimplified: string;
+  settingsSpeechChineseTraditional: string;
+  settingsSpeechPreferredLanguages: string;
+  settingsSpeechPreferredLanguagesHint: string;
+  settingsSpeechUnloadTimeout: string;
+  settingsSpeechUnloadNever: string;
+  settingsSpeechUnloadImmediately: string;
+  settingsSpeechUnloadMinutes: string;
+  settingsSpeechUnloadHour: string;
+  settingsSpeechCapabilityStreaming: string;
+  settingsSpeechCapabilityTranslate: string;
   settingsSpeechVadSileroNeedsDownload: string;
   settingsSpeechVadSileroDownloadBtn: string;
   settingsSpeechVadSileroDownloading: string;
@@ -748,7 +774,6 @@ export interface Translations {
   settingsGeneral: string;
   settingsAppearance: string;
   settingsSound: string;
-  settingsVoice: string;
   settingsAI: string;
   settingsShortcuts: string;
   settingsIntegrations: string;
@@ -970,8 +995,6 @@ export interface Translations {
   tempo_translate_source: string;
   tempo_translate_target: string;
   tempo_translate_replace: string;
-  tempo_translate_speak: string;
-  tempo_translate_speaking: string;
   tempo_translate_copy: string;
   tempo_translate_copied: string;
   tempo_translate_close: string;
@@ -991,7 +1014,6 @@ export interface Translations {
   tempo_translate_panel_unwrap: string;
   tempo_translate_panel_copy: string;
   tempo_translate_panel_paste: string;
-  tempo_translate_panel_speak: string;
   tempo_translate_panel_clear: string;
   tempo_translate_panel_swap: string;
   tempo_translate_panel_pinned: string;
@@ -1004,7 +1026,6 @@ export interface Translations {
   tempo_translate_hist_delete: string;
   tempo_translate_hist_count: string;
   tempo_translate_panel_source_auto: string;
-  tempo_translate_panel_stop_speak: string;
   tempo_translate_panel_source_placeholder: string;
   tempo_translate_panel_target_placeholder: string;
   // Translation Comparison & Presets (T4)
@@ -1088,7 +1109,6 @@ export interface Translations {
   tempo_translate_ai_processing: string;
   tempo_translate_ai_result_placeholder: string;
   tempo_translate_ai_copy: string;
-  tempo_translate_ai_speak: string;
   tempo_translate_ai_to_cabinet: string;
   tempo_translate_ai_rules_title: string;
   tempo_translate_ai_rules_applied: string;
@@ -1146,6 +1166,58 @@ export interface Translations {
   notes_canvas_invalid: string;
   notes_canvas_corrupt: string;
   notes_canvas_loading: string;
+  // Gemini Live Voice (Slice 5)
+  settingsVoiceTab: string;
+  settingsVoiceModel: string;
+  settingsVoiceVoice: string;
+  settingsVoiceLanguage: string;
+  settingsVoiceHotkey: string;
+  settingsVoiceVisionDefault: string;
+  settingsVoiceGoogleKey: string;
+  settingsVoiceGoogleKeyPlaceholder: string;
+  settingsVoiceCheckKey: string;
+  settingsVoiceCheckingKey: string;
+  settingsVoiceKeyOk: string;
+  settingsVoiceVisionOff: string;
+  settingsVoiceVisionOnce: string;
+  settingsVoiceVisionContinuous: string;
+  liveErrorNoKey: string;
+  liveErrorNoMic: string;
+  liveErrorAuth: string;
+  liveErrorQuota: string;
+  liveErrorBusy: string;
+  liveErrorNetwork: string;
+  liveErrorProtocol: string;
+  liveErrorUnknown: string;
+  liveStateIdle: string;
+  liveStateConnecting: string;
+  liveStateListening: string;
+  liveStateThinking: string;
+  liveStateSpeaking: string;
+  liveStateReconnecting: string;
+  liveStateError: string;
+  liveStop: string;
+  liveVisionMode: string;
+  livePcControl: string;
+  livePcControlEnabled: string;
+  livePcControlDisabled: string;
+  /** Compact toggle label: "ПК: вкл" / "PC: on". */
+  livePcControlOn: string;
+  livePcControlOff: string;
+  /** Empty-state hint inside the voice panel (not the chat drawer's prompt). */
+  liveEmptyHint: string;
+  /** Mode tabs inside the assistant panel. */
+  assistantTabChat: string;
+  assistantTabLive: string;
+  liveAllowPcControl: string;
+  liveAwaitingArmPrompt: string;
+  liveOpenSettings: string;
+  confirmOsShell: string;
+  confirmOsWindowClose: string;
+  confirmOsRecycleFile: string;
+  confirmOsApprove: string;
+  confirmOsDecline: string;
+  liveConfirmTitle: string;
 }
 
 export const TRANSLATIONS: Record<Language, Translations> = {
@@ -1160,7 +1232,8 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     quickAddTask: 'Задача добавлена',
     voiceActionFailed: 'Не удалось распознать голосовую команду',
     networkError: 'Ошибка сети при обращении к ассистенту',
-    noSpeechDetected: 'Речь не обнаружена',
+    noSpeechDetected:
+      'Речь не обнаружена. Проверьте микрофон по умолчанию: если система выбрала молчащее устройство (например, линейный вход без сигнала), выберите другое в STT → Audio.',
     unrecognizedCommand: 'Команда не распознана',
     soundPreviewFailed: 'Не удалось воспроизвести звук',
     // Alarms MVP
@@ -1316,8 +1389,6 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     settingsBaseUrlAria: 'Базовый URL ассистента',
     settingsModel: 'Модель',
     settingsModelAria: 'Модель ассистента',
-    settingsVoiceHint: 'Проверка облачного голоса Edge TTS',
-    settingsTestVoice: 'Проверить голос',
     settingsAiTab: 'ИИ',
     settingsFetchModels: 'Загрузить список моделей',
     settingsEnabled: 'Включено',
@@ -1445,6 +1516,36 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     settingsSpeechVadSilero: 'Silero (Нейросеть)',
     settingsSpeechVadSileroDesc: 'Нейросетевой детектор находит речь при низком отношении сигнал/шум, где пороги по энергии бессильны.',
     settingsSpeechVadSileroReady: 'Модель Silero VAD установлена и готова к работе.',
+    settingsSpeechOverlayStyle: 'Стиль оверлея',
+    settingsSpeechOverlayStyleHint:
+      'Живой показывает текст по мере речи, минимальный — только индикатор, «нет» скрывает оверлей.',
+    settingsSpeechOverlayNone: 'Нет',
+    settingsSpeechOverlayMinimal: 'Минимальный',
+    settingsSpeechOverlayLive: 'Живой текст',
+    settingsSpeechOverlayPosition: 'Положение оверлея',
+    settingsSpeechOverlayBottom: 'Снизу',
+    settingsSpeechOverlayTop: 'Сверху',
+    settingsSpeechMuteWhileRecording: 'Глушить звук при записи',
+    settingsSpeechMuteWhileRecordingHint:
+      'Выключает звук системы на время диктовки, чтобы микрофон не слышал колонки. Исходное состояние восстанавливается.',
+    settingsSpeechOutputDevice: 'Устройство вывода',
+    settingsSpeechOutputDefault: 'Системное по умолчанию',
+    settingsSpeechCustomFillers: 'Свои слова-паразиты',
+    settingsSpeechCustomFillersHint: 'Удаляются из готового текста целиком, не внутри других слов.',
+    settingsSpeechChineseScript: 'Китайский шрифт',
+    settingsSpeechChineseScriptHint: 'Применяется только к китайской речи.',
+    settingsSpeechChineseAsTranscribed: 'Как распознано',
+    settingsSpeechChineseSimplified: 'Упрощённый',
+    settingsSpeechChineseTraditional: 'Традиционный',
+    settingsSpeechPreferredLanguages: 'Предпочитаемые языки',
+    settingsSpeechPreferredLanguagesHint: 'Показываются первыми в выборе языка.',
+    settingsSpeechUnloadTimeout: 'Выгружать модель через',
+    settingsSpeechUnloadNever: 'Никогда',
+    settingsSpeechUnloadImmediately: 'Сразу',
+    settingsSpeechUnloadMinutes: '{n} мин',
+    settingsSpeechUnloadHour: '1 час',
+    settingsSpeechCapabilityStreaming: 'Потоковая',
+    settingsSpeechCapabilityTranslate: 'Перевод',
     settingsSpeechVadSileroNeedsDownload: 'Требуется загрузка модели Silero VAD (каталог: silero-vad, ~1.8 МБ).',
     settingsSpeechVadSileroDownloadBtn: 'Скачать silero-vad',
     settingsSpeechVadSileroDownloading: 'Загрузка silero-vad...',
@@ -1888,7 +1989,6 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     settingsGeneral: 'Основные',
     settingsAppearance: 'Внешний вид и тема',
     settingsSound: 'Звук',
-    settingsVoice: 'Синтез голоса ассистента',
     settingsAI: 'ИИ ассистент',
     settingsShortcuts: 'Горячие клавиши',
     settingsIntegrations: 'Внешние календари и сервисы',
@@ -2110,8 +2210,6 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     tempo_translate_source: 'Исходный язык',
     tempo_translate_target: 'Целевой язык',
     tempo_translate_replace: 'Заменить в окне',
-    tempo_translate_speak: 'Озвучить',
-    tempo_translate_speaking: 'Озвучивание...',
     tempo_translate_copy: 'Копировать',
     tempo_translate_copied: 'Скопировано!',
     tempo_translate_close: 'Закрыть',
@@ -2131,7 +2229,6 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     tempo_translate_panel_unwrap: 'Убрать переносы',
     tempo_translate_panel_copy: 'Копировать',
     tempo_translate_panel_paste: 'Вставить из буфера',
-    tempo_translate_panel_speak: 'Озвучить',
     tempo_translate_panel_clear: 'Очистить',
     tempo_translate_panel_swap: 'Поменять языки местами',
     tempo_translate_panel_pinned: 'Быстрые языки',
@@ -2144,7 +2241,6 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     tempo_translate_hist_delete: 'Удалить из истории',
     tempo_translate_hist_count: 'записей (макс. 200)',
     tempo_translate_panel_source_auto: 'Авто',
-    tempo_translate_panel_stop_speak: 'Остановить',
     tempo_translate_panel_source_placeholder: 'Введите текст для перевода...',
     tempo_translate_panel_target_placeholder: 'Перевод появится здесь...',
     // Translation Comparison & Presets (T4)
@@ -2228,7 +2324,6 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     tempo_translate_ai_processing: 'Обработка AI...',
     tempo_translate_ai_result_placeholder: 'Результат AI появится здесь...',
     tempo_translate_ai_copy: 'Копировать результат',
-    tempo_translate_ai_speak: 'Озвучить результат',
     tempo_translate_ai_to_cabinet: 'В кабинет',
     tempo_translate_ai_rules_title: 'Правила автозамены',
     tempo_translate_ai_rules_applied: 'Применено правил',
@@ -2283,6 +2378,55 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     notes_canvas_invalid: 'Недопустимый путь к рисунку',
     notes_canvas_corrupt: 'Файл рисунка повреждён',
     notes_canvas_loading: 'Загрузка рисунка...',
+    // Gemini Live Voice (Slice 5)
+    settingsVoiceTab: 'Голос',
+    settingsVoiceModel: 'Модель',
+    settingsVoiceVoice: 'Голос',
+    settingsVoiceLanguage: 'Язык',
+    settingsVoiceHotkey: 'Горячая клавиша',
+    settingsVoiceVisionDefault: 'Режим зрения по умолчанию',
+    settingsVoiceGoogleKey: 'Ключ Google API',
+    settingsVoiceGoogleKeyPlaceholder: 'Вставьте ключ Gemini Live...',
+    settingsVoiceCheckKey: 'Проверить ключ',
+    settingsVoiceCheckingKey: 'Проверка ключа...',
+    settingsVoiceKeyOk: 'Ключ действителен',
+    settingsVoiceVisionOff: 'Выключено',
+    settingsVoiceVisionOnce: 'Один кадр',
+    settingsVoiceVisionContinuous: 'Непрерывно (1 к/с)',
+    liveErrorNoKey: 'Ключ Google API не настроен. Укажите ключ в настройках.',
+    liveErrorNoMic: 'Микрофон не найден или недоступен. Проверьте подключение микрофона.',
+    liveErrorAuth: 'Ошибка авторизации Google API. Проверьте правильность ключа.',
+    liveErrorQuota: 'Превышена квота запросов к Google API. Попробуйте позже.',
+    liveErrorBusy: 'Микрофон занят диктовкой или другой записью.',
+    liveErrorNetwork: 'Ошибка сетевого соединения с сервером Google Live.',
+    liveErrorProtocol: 'Ошибка протокола обмена данными с Google Live.',
+    liveErrorUnknown: 'Произошла непредвиденная ошибка голосовой сессии.',
+    liveStateIdle: 'Не активен',
+    liveStateConnecting: 'Подключение...',
+    liveStateListening: 'Слушаю...',
+    liveStateThinking: 'Думаю...',
+    liveStateSpeaking: 'Говорю...',
+    liveStateReconnecting: 'Переподключение...',
+    liveStateError: 'Ошибка',
+    liveStop: 'Остановить',
+    liveVisionMode: 'Зрение',
+    livePcControl: 'Управление ПК',
+    livePcControlEnabled: 'Управление ПК разрешено',
+    livePcControlDisabled: 'Управление ПК запрещено',
+    livePcControlOn: 'ПК: вкл',
+    livePcControlOff: 'ПК: выкл',
+    liveEmptyHint: 'Нажмите «Live» и говорите',
+    assistantTabChat: 'Чат',
+    assistantTabLive: 'Live',
+    liveAllowPcControl: 'Разрешить управление ПК',
+    liveAwaitingArmPrompt: 'Модель запрашивает управление компьютером (клавиатура, мышь)',
+    liveOpenSettings: 'Открыть настройки',
+    confirmOsShell: 'Выполнение команды оболочки',
+    confirmOsWindowClose: 'Закрытие окна',
+    confirmOsRecycleFile: 'Перемещение файла в корзину',
+    confirmOsApprove: 'Разрешить',
+    confirmOsDecline: 'Отклонить',
+    liveConfirmTitle: 'Подтверждение голосового действия',
   },
 
   en: {
@@ -2444,6 +2588,36 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     settingsSpeechVadSilero: 'Silero (Neural)',
     settingsSpeechVadSileroDesc: 'Neural detector finds speech at a low signal-to-noise ratio where energy thresholds give up.',
     settingsSpeechVadSileroReady: 'Silero VAD model is installed and ready.',
+    settingsSpeechOverlayStyle: 'Overlay style',
+    settingsSpeechOverlayStyleHint:
+      'Live shows the transcript as you speak, minimal shows only the indicator, none hides the overlay.',
+    settingsSpeechOverlayNone: 'None',
+    settingsSpeechOverlayMinimal: 'Minimal',
+    settingsSpeechOverlayLive: 'Live transcript',
+    settingsSpeechOverlayPosition: 'Overlay position',
+    settingsSpeechOverlayBottom: 'Bottom',
+    settingsSpeechOverlayTop: 'Top',
+    settingsSpeechMuteWhileRecording: 'Mute audio while recording',
+    settingsSpeechMuteWhileRecordingHint:
+      'Silences system playback during dictation so the microphone cannot hear your speakers. The previous state is restored.',
+    settingsSpeechOutputDevice: 'Output device',
+    settingsSpeechOutputDefault: 'System default',
+    settingsSpeechCustomFillers: 'Custom filler words',
+    settingsSpeechCustomFillersHint: 'Removed from the final text as whole words, never inside longer words.',
+    settingsSpeechChineseScript: 'Chinese script',
+    settingsSpeechChineseScriptHint: 'Applies to Chinese speech only.',
+    settingsSpeechChineseAsTranscribed: 'As transcribed',
+    settingsSpeechChineseSimplified: 'Simplified',
+    settingsSpeechChineseTraditional: 'Traditional',
+    settingsSpeechPreferredLanguages: 'Preferred languages',
+    settingsSpeechPreferredLanguagesHint: 'Shown first in the language picker.',
+    settingsSpeechUnloadTimeout: 'Unload model after',
+    settingsSpeechUnloadNever: 'Never',
+    settingsSpeechUnloadImmediately: 'Immediately',
+    settingsSpeechUnloadMinutes: '{n} min',
+    settingsSpeechUnloadHour: '1 hour',
+    settingsSpeechCapabilityStreaming: 'Streaming',
+    settingsSpeechCapabilityTranslate: 'Translate',
     settingsSpeechVadSileroNeedsDownload: 'Silero VAD model needs downloading (catalog: silero-vad, ~1.8 MB).',
     settingsSpeechVadSileroDownloadBtn: 'Download silero-vad',
     settingsSpeechVadSileroDownloading: 'Downloading silero-vad...',
@@ -2565,7 +2739,6 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     dictationIndicatorCancel: 'Cancel',
     dictationIndicatorStop: 'Stop',
     settingsSubtitle: 'Configure Tempo behavior, shortcuts, and integrations',
-    settingsTestVoice: 'Test Voice',
     settingsTimeZone: 'Time Zone',
     settingsTimerFocus: 'Timer & Focus',
     syncTitle: 'Device Sync',
@@ -2606,7 +2779,6 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     settingsUpdateHint: 'Check for available releases',
     settingsVersion: 'Tempo Version',
     settingsVersionHint: 'Application build version',
-    settingsVoiceHint: 'Edge TTS cloud voice test',
     settingsWhisperBase: 'Whisper Base (~145 MB)',
     settingsWhisperHint: 'The model downloads automatically on first use.',
     settingsWhisperModel: 'Whisper Model',
@@ -2643,7 +2815,8 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     quickAddTask: 'Task added',
     voiceActionFailed: 'Voice command failed',
     networkError: 'Network error contacting assistant',
-    noSpeechDetected: 'No speech detected',
+    noSpeechDetected:
+      'No speech detected. Check the system default microphone: if the OS picked a silent input (an unused line-in, for example), pick another one in STT → Audio.',
     unrecognizedCommand: 'Unrecognized command',
     soundPreviewFailed: 'Failed to play sound preview',
     // Alarms MVP
@@ -3024,7 +3197,6 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     settingsGeneral: 'General',
     settingsAppearance: 'Appearance & Theme',
     settingsSound: 'Sound',
-    settingsVoice: 'Assistant Voice Synthesis',
     settingsAI: 'AI Assistant',
     settingsShortcuts: 'Registered Keyboard Shortcuts',
     settingsIntegrations: 'External Calendars & Services',
@@ -3246,8 +3418,6 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     tempo_translate_source: 'Source Language',
     tempo_translate_target: 'Target Language',
     tempo_translate_replace: 'Replace in window',
-    tempo_translate_speak: 'Speak',
-    tempo_translate_speaking: 'Speaking...',
     tempo_translate_copy: 'Copy',
     tempo_translate_copied: 'Copied!',
     tempo_translate_close: 'Close',
@@ -3267,7 +3437,6 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     tempo_translate_panel_unwrap: 'Remove line breaks',
     tempo_translate_panel_copy: 'Copy',
     tempo_translate_panel_paste: 'Paste from clipboard',
-    tempo_translate_panel_speak: 'Listen',
     tempo_translate_panel_clear: 'Clear',
     tempo_translate_panel_swap: 'Swap languages',
     tempo_translate_panel_pinned: 'Pinned languages',
@@ -3280,7 +3449,6 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     tempo_translate_hist_delete: 'Delete from history',
     tempo_translate_hist_count: 'entries (max 200)',
     tempo_translate_panel_source_auto: 'Auto',
-    tempo_translate_panel_stop_speak: 'Stop speaking',
     tempo_translate_panel_source_placeholder: 'Enter text to translate...',
     tempo_translate_panel_target_placeholder: 'Translation will appear here...',
     // Translation Comparison & Presets (T4)
@@ -3364,7 +3532,6 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     tempo_translate_ai_processing: 'Processing AI...',
     tempo_translate_ai_result_placeholder: 'AI result will appear here...',
     tempo_translate_ai_copy: 'Copy result',
-    tempo_translate_ai_speak: 'Speak result',
     tempo_translate_ai_to_cabinet: 'To cabinet',
     tempo_translate_ai_rules_title: 'Auto-replace Rules',
     tempo_translate_ai_rules_applied: 'Rules applied',
@@ -3419,6 +3586,55 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     notes_canvas_invalid: 'Invalid canvas path',
     notes_canvas_corrupt: 'Corrupt canvas file',
     notes_canvas_loading: 'Loading canvas...',
+    // Gemini Live Voice (Slice 5)
+    settingsVoiceTab: 'Voice',
+    settingsVoiceModel: 'Model',
+    settingsVoiceVoice: 'Voice',
+    settingsVoiceLanguage: 'Language',
+    settingsVoiceHotkey: 'Hotkey',
+    settingsVoiceVisionDefault: 'Default vision mode',
+    settingsVoiceGoogleKey: 'Google API key',
+    settingsVoiceGoogleKeyPlaceholder: 'Paste Gemini Live API key...',
+    settingsVoiceCheckKey: 'Check key',
+    settingsVoiceCheckingKey: 'Checking key...',
+    settingsVoiceKeyOk: 'Key is valid',
+    settingsVoiceVisionOff: 'Off',
+    settingsVoiceVisionOnce: 'Once',
+    settingsVoiceVisionContinuous: 'Continuous (1 fps)',
+    liveErrorNoKey: 'Google API key is not configured. Set the key in Settings.',
+    liveErrorNoMic: 'Microphone not found or unavailable. Check your microphone.',
+    liveErrorAuth: 'Google API authorization error. Check your API key.',
+    liveErrorQuota: 'Google API quota exceeded. Please try again later.',
+    liveErrorBusy: 'Microphone is busy with dictation or another recording.',
+    liveErrorNetwork: 'Network connection error with Google Live server.',
+    liveErrorProtocol: 'Protocol error communicating with Google Live.',
+    liveErrorUnknown: 'An unexpected voice session error occurred.',
+    liveStateIdle: 'Idle',
+    liveStateConnecting: 'Connecting...',
+    liveStateListening: 'Listening...',
+    liveStateThinking: 'Thinking...',
+    liveStateSpeaking: 'Speaking...',
+    liveStateReconnecting: 'Reconnecting...',
+    liveStateError: 'Error',
+    liveStop: 'Stop',
+    liveVisionMode: 'Vision',
+    livePcControl: 'PC Control',
+    livePcControlEnabled: 'PC control allowed',
+    livePcControlDisabled: 'PC control forbidden',
+    livePcControlOn: 'PC: on',
+    livePcControlOff: 'PC: off',
+    liveEmptyHint: 'Switch to Live and speak',
+    assistantTabChat: 'Chat',
+    assistantTabLive: 'Live',
+    liveAllowPcControl: 'Allow PC control',
+    liveAwaitingArmPrompt: 'Model requests computer control (keyboard, mouse)',
+    liveOpenSettings: 'Open settings',
+    confirmOsShell: 'Execute shell command',
+    confirmOsWindowClose: 'Close window',
+    confirmOsRecycleFile: 'Move file to recycle bin',
+    confirmOsApprove: 'Approve',
+    confirmOsDecline: 'Decline',
+    liveConfirmTitle: 'Confirm voice action',
   },
 };
 

@@ -7,7 +7,6 @@
 import React, { useEffect, useState, useMemo, useRef } from 'react';
 import { Square, Mic, X, Loader2 } from 'lucide-react';
 import { dictationState, stopDictation, cancelDictation } from '../services/stt';
-import { listen } from '@tauri-apps/api/event';
 
 /** Shape of the dictation snapshot this indicator renders. Declared here, not in
  *  the service: a test that mocks the service would otherwise erase the type the
@@ -90,7 +89,6 @@ export const DictationIndicator: React.FC<DictationIndicatorProps> = ({
     }
   });
 
-  const [overlayVisible, setOverlayVisible] = useState(false);
   // Fade out state: keep rendering while exiting
   const [isExiting, setIsExiting] = useState(false);
   const prefersReducedMotion = usePrefersReducedMotion();
@@ -111,10 +109,13 @@ export const DictationIndicator: React.FC<DictationIndicatorProps> = ({
         return { heightPct, opacity: 0.8 + 0.2 * clampedEnvelope };
       }
 
-      const phase = Math.sin((i / count) * Math.PI * 4);
-      const dynamicLevel = Math.max(0, levelNormalized + (levelNormalized > 0.05 ? phase * 0.15 * levelNormalized : 0));
-      const heightPct = Math.round(Math.min(100, Math.max(12, dynamicLevel * clampedEnvelope * 100)));
-      const opacity = 0.5 + 0.5 * clampedEnvelope;
+      // A live floor: with a quiet mic the bars still breathe, so "recording"
+      // never looks like "frozen". Real speech dwarfs it.
+      const floor = 0.14 + 0.06 * Math.sin((i / count) * Math.PI * 6);
+      const driven = Math.pow(levelNormalized, 0.6);
+      const dynamicLevel = Math.max(floor, driven * (0.55 + 0.45 * clampedEnvelope));
+      const heightPct = Math.round(Math.min(100, Math.max(10, dynamicLevel * 100)));
+      const opacity = 0.55 + 0.45 * clampedEnvelope;
       return { heightPct, opacity };
     });
   }, [waveBarsCount, levelNormalized, prefersReducedMotion]);
@@ -137,51 +138,13 @@ export const DictationIndicator: React.FC<DictationIndicatorProps> = ({
   }, []);
 
   // Suppress indicator while external overlay window is active (R06)
-  useEffect(() => {
-    let isMounted = true;
-    const cleanups: (() => void)[] = [];
 
-    const setup = async () => {
-      const bindings: [string, () => void][] = [
-        ['stt://overlay-show', () => setOverlayVisible(true)],
-        ['overlay-show', () => setOverlayVisible(true)],
-        ['stt://overlay-hide', () => setOverlayVisible(false)],
-        ['overlay-hide', () => setOverlayVisible(false)],
-        ['stt://dictation-stopped', () => setOverlayVisible(false)],
-        ['stt://dictation-cancelled', () => setOverlayVisible(false)],
-        ['stt://speech-error', () => setOverlayVisible(false)],
-      ];
-
-      for (const [eventName, handler] of bindings) {
-        try {
-          const unlisten = await listen(eventName, () => {
-            if (isMounted) handler();
-          });
-          if (isMounted) {
-            cleanups.push(unlisten);
-          } else {
-            unlisten();
-          }
-        } catch {
-          // Ignored if outside Tauri
-        }
-      }
-    };
-
-    void setup();
-
-    return () => {
-      isMounted = false;
-      cleanups.forEach((u) => u());
-    };
-  }, []);
-
-  // Timer ticker while recording
+  // Timer ticker while recording. Ten hertz so the tenths digit actually moves.
   useEffect(() => {
     if (!state.recording) return;
     const interval = window.setInterval(() => {
       setNow(Date.now());
-    }, 250);
+    }, 100);
     return () => window.clearInterval(interval);
   }, [state.recording]);
 
@@ -247,7 +210,6 @@ export const DictationIndicator: React.FC<DictationIndicatorProps> = ({
         if (e.type === 'dictation-stopped') {
           onStop?.();
         }
-        setOverlayVisible(false);
       }
     });
 
@@ -329,20 +291,26 @@ export const DictationIndicator: React.FC<DictationIndicatorProps> = ({
   }
 
 
-  // Gate indicator when external overlay is active (suppression: R06)
-  if (overlayVisible) {
-    return null;
-  }
+  // The in-app pill is the primary animation. It used to be hidden whenever the
+  // backend announced its separate overlay window, on the assumption that the
+  // window takes over. On Windows that window is created but its webview never
+  // loads, so the announcement hid the only animation the user could see and a
+  // hotkey produced no visible feedback at all. The window still hides itself
+  // when it cannot render (see `show_overlay`), so gating on it again would just
+  // reintroduce the same silence.
   // If not recording, not processing, and not exiting, render nothing
   if (!state.recording && !isProcessing && !isExiting) {
     return null;
   }
-  const elapsedSeconds = state.since && now > 0
-    ? Math.max(0, Math.floor((now - state.since) / 1000))
+  // Tenths, like the reference pill. A whole-second counter freezes during a
+  // short dictation and reads as "not recording".
+  const elapsedTenths = state.since && now > 0
+    ? Math.max(0, Math.floor((now - state.since) / 100))
     : 0;
-  const mins = Math.floor(elapsedSeconds / 60);
-  const secs = elapsedSeconds % 60;
-  const formattedTimer = `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  const mins = Math.floor(elapsedTenths / 600);
+  const secs = Math.floor((elapsedTenths % 600) / 10);
+  const tenths = elapsedTenths % 10;
+  const formattedTimer = `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}.${tenths}`;
   const renderVisualizer = (isMini: boolean) => {
     if (waveEnabled) {
       return (

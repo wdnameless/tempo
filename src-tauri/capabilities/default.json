@@ -6,7 +6,10 @@
     "main",
     "ai-copilot",
     "mini-overlay",
-    "screenshot-overlay"
+    "screenshot-overlay",
+    "tempo_stt_overlay",
+    "translate-popup",
+    "translate-ocr"
   ],
   "permissions": [
     "core:default",
@@ -42,6 +45,10 @@
     "global-shortcut:allow-is-registered",
     "updater:default",
     "process:default",
-    "process:allow-restart"
+    "process:allow-restart",
+    "core:window:allow-is-visible",
+    "core:window:allow-outer-size",
+    "core:window:allow-inner-size",
+    "core:window:allow-set-position"
   ]
 }

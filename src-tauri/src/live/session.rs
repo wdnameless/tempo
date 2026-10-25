@@ -1,0 +1,660 @@
+//! WebSocket client and frame parsing for Gemini Live BidiGenerateContent API.
+
+use std::time::Duration;
+use base64::Engine as _;
+use futures_util::{SinkExt, StreamExt};
+use serde::{Deserialize, Serialize};
+use tokio_tungstenite::connect_async;
+
+use crate::live::{LiveError, LiveErrorCode};
+
+pub struct SessionConfig {
+    pub model: String,
+    pub voice: String,
+    pub system_instruction: String,
+    pub language_hint: String,
+}
+
+pub type WsStream = tokio_tungstenite::WebSocketStream<
+    tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+>;
+
+#[derive(Debug, Clone)]
+pub struct SetupAck {
+    pub model: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ServerEvent {
+    SetupComplete,
+    AudioChunk(Vec<u8>),
+    InputTranscription {
+        text: String,
+        is_final: bool,
+    },
+    OutputTranscription {
+        text: String,
+        is_final: bool,
+    },
+    Interrupted,
+    TurnComplete,
+    ToolCall {
+        function_calls: Vec<FunctionCall>,
+    },
+    ToolCallCancellation {
+        ids: Vec<String>,
+    },
+    GoAway {
+        time_left: Option<String>,
+    },
+    SessionResumptionUpdate {
+        new_handle: Option<String>,
+        resumable: Option<bool>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FunctionCall {
+    pub id: String,
+    pub name: String,
+    pub args: serde_json::Value,
+}
+
+/// Builds the setup JSON frame for BidiGenerateContent.
+pub fn build_setup_payload(
+    cfg: &SessionConfig,
+    tools: Option<Vec<serde_json::Value>>,
+    resumption_handle: Option<&str>,
+) -> serde_json::Value {
+    let model_full = if cfg.model.starts_with("models/") {
+        cfg.model.clone()
+    } else {
+        format!("models/{}", cfg.model)
+    };
+
+    let mut setup_obj = serde_json::json!({
+        "model": model_full,
+        "generationConfig": {
+            "responseModalities": ["AUDIO"],
+            "speechConfig": {
+                "voiceConfig": {
+                    "prebuiltVoiceConfig": {
+                        "voiceName": cfg.voice
+                    }
+                }
+            }
+        },
+        "systemInstruction": {
+            "parts": [
+                {
+                    "text": cfg.system_instruction
+                }
+            ]
+        },
+        "inputAudioTranscription": {},
+        "outputAudioTranscription": {},
+        "contextWindowCompression": {
+            "slidingWindow": {}
+        }
+    });
+
+    if let Some(t) = tools {
+        if !t.is_empty() {
+            setup_obj["tools"] = serde_json::json!([
+                {
+                    "functionDeclarations": t
+                }
+            ]);
+        }
+    }
+
+    if let Some(h) = resumption_handle {
+        setup_obj["sessionResumption"] = serde_json::json!({ "handle": h });
+    } else {
+        setup_obj["sessionResumption"] = serde_json::json!({});
+    }
+
+    serde_json::json!({
+        "setup": setup_obj
+    })
+}
+
+/// Maps WebSocket close frame code and reason to typed LiveErrorCode and human description.
+/// Removes anything that looks like a Google API key from a string that is about
+/// to be shown or logged.
+///
+/// Server close reasons are server-authored today, but a caller could hand this
+/// function a URL (which carries `?key=...`); one scrub here means no future
+/// caller can leak the secret through an error message.
+pub fn redact_secret(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(idx) = rest.find("key=") {
+        out.push_str(&rest[..idx + 4]);
+        out.push_str("[REDACTED]");
+        let after = &rest[idx + 4..];
+        let end = after
+            .find(['&', ' ', '"', '\\'])
+            .unwrap_or(after.len());
+        rest = &after[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+pub fn map_close_error(code: u16, reason: &str) -> (LiveErrorCode, String) {
+    let upper = reason.to_uppercase();
+    let lower = reason.to_lowercase();
+
+    if reason.contains("API key")
+        || upper.contains("API_KEY")
+        || upper.contains("PERMISSION_DENIED")
+        || upper.contains("UNAUTHENTICATED")
+        || upper.contains("UNAUTHORIZED")
+        // A bare HTTP 401 is an auth failure too, and it used to be classified as
+        // `network`, which told the user to check their connection instead of the key.
+        || reason.contains("401")
+    {
+        let msg = if reason.is_empty() {
+            "Invalid or expired API key".into()
+        } else {
+            redact_secret(reason)
+        };
+        return (LiveErrorCode::Auth, msg);
+    }
+
+    if upper.contains("RESOURCE_EXHAUSTED") || lower.contains("quota") || reason.contains("429") {
+        let msg = if reason.is_empty() {
+            "API quota exceeded (429)".into()
+        } else {
+            redact_secret(reason)
+        };
+        return (LiveErrorCode::Quota, msg);
+    }
+
+    if reason.contains("Invalid JSON payload") || reason.contains("Unknown name") {
+        let msg = if reason.is_empty() {
+            "Invalid Live API protocol payload".into()
+        } else {
+            redact_secret(reason)
+        };
+        return (LiveErrorCode::Protocol, msg);
+    }
+
+    let msg = if reason.is_empty() {
+        format!("WebSocket closed with code {code}")
+    } else {
+        redact_secret(reason)
+    };
+    (LiveErrorCode::Network, msg)
+}
+
+/// Parses a server JSON value into a list of parsed events.
+pub fn parse_server_message(val: &serde_json::Value) -> Vec<ServerEvent> {
+    let mut events = Vec::new();
+
+    if val.get("setupComplete").is_some() {
+        events.push(ServerEvent::SetupComplete);
+    }
+
+    if let Some(sc) = val.get("serverContent") {
+        if sc.get("interrupted").and_then(|v| v.as_bool()) == Some(true) {
+            events.push(ServerEvent::Interrupted);
+        }
+
+        if let Some(model_turn) = sc.get("modelTurn") {
+            if let Some(parts) = model_turn.get("parts").and_then(|p| p.as_array()) {
+                for part in parts {
+                    if let Some(inline) = part.get("inlineData") {
+                        if let Some(b64_data) = inline.get("data").and_then(|d| d.as_str()) {
+                            if let Ok(bytes) =
+                                base64::engine::general_purpose::STANDARD.decode(b64_data)
+                            {
+                                events.push(ServerEvent::AudioChunk(bytes));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if let Some(interim) = sc.get("interimInputTranscription") {
+            if let Some(text) = interim.get("text").and_then(|t| t.as_str()) {
+                events.push(ServerEvent::InputTranscription {
+                    text: text.to_string(),
+                    is_final: false,
+                });
+            }
+        }
+
+        if let Some(input_tx) = sc
+            .get("inputAudioTranscription")
+            .or_else(|| sc.get("inputTranscription"))
+        {
+            if let Some(text) = input_tx.get("text").and_then(|t| t.as_str()) {
+                events.push(ServerEvent::InputTranscription {
+                    text: text.to_string(),
+                    is_final: true,
+                });
+            }
+        }
+
+        if let Some(output_tx) = sc
+            .get("outputAudioTranscription")
+            .or_else(|| sc.get("outputTranscription"))
+        {
+            if let Some(text) = output_tx.get("text").and_then(|t| t.as_str()) {
+                events.push(ServerEvent::OutputTranscription {
+                    text: text.to_string(),
+                    is_final: false,
+                });
+            }
+        }
+
+        if sc.get("turnComplete").and_then(|v| v.as_bool()) == Some(true) {
+            events.push(ServerEvent::TurnComplete);
+        }
+    }
+
+    if let Some(tc) = val.get("toolCall") {
+        if let Some(calls_arr) = tc.get("functionCalls").and_then(|c| c.as_array()) {
+            let mut calls = Vec::new();
+            for c in calls_arr {
+                let id = c.get("id").and_then(|i| i.as_str()).unwrap_or("").to_string();
+                let name = c.get("name").and_then(|n| n.as_str()).unwrap_or("").to_string();
+                let args = c.get("args").cloned().unwrap_or(serde_json::Value::Null);
+                calls.push(FunctionCall { id, name, args });
+            }
+            if !calls.is_empty() {
+                events.push(ServerEvent::ToolCall {
+                    function_calls: calls,
+                });
+            }
+        }
+    }
+
+    if let Some(tcc) = val.get("toolCallCancellation") {
+        if let Some(ids_arr) = tcc.get("ids").and_then(|i| i.as_array()) {
+            let ids: Vec<String> = ids_arr
+                .iter()
+                .filter_map(|id| id.as_str().map(|s| s.to_string()))
+                .collect();
+            if !ids.is_empty() {
+                events.push(ServerEvent::ToolCallCancellation { ids });
+            }
+        }
+    }
+
+    if let Some(ga) = val.get("goAway") {
+        let time_left = ga
+            .get("timeLeft")
+            .and_then(|t| t.as_str())
+            .map(|s| s.to_string());
+        events.push(ServerEvent::GoAway { time_left });
+    }
+
+    if let Some(sru) = val.get("sessionResumptionUpdate") {
+        let new_handle = sru
+            .get("newHandle")
+            .and_then(|h| h.as_str())
+            .map(|s| s.to_string());
+        let resumable = sru.get("resumable").and_then(|r| r.as_bool());
+        events.push(ServerEvent::SessionResumptionUpdate {
+            new_handle,
+            resumable,
+        });
+    }
+
+    events
+}
+
+/// Connects to Gemini Live BidiGenerateContent WebSocket, sends setup, and waits for setupComplete.
+pub async fn connect(
+    api_key: &str,
+    cfg: &SessionConfig,
+    tools: Vec<serde_json::Value>,
+) -> Result<(WsStream, SetupAck), LiveError> {
+    connect_internal(api_key, cfg, Some(tools), None).await
+}
+
+/// Reconnects with an active session resumption handle.
+pub async fn reconnect(
+    api_key: &str,
+    handle: &str,
+    cfg: &SessionConfig,
+) -> Result<(WsStream, SetupAck), LiveError> {
+    connect_internal(api_key, cfg, None, Some(handle)).await
+}
+
+async fn connect_internal(
+    api_key: &str,
+    cfg: &SessionConfig,
+    tools: Option<Vec<serde_json::Value>>,
+    resumption_handle: Option<&str>,
+) -> Result<(WsStream, SetupAck), LiveError> {
+    let url = format!(
+        "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key={}",
+        percent_encoding::utf8_percent_encode(api_key, percent_encoding::NON_ALPHANUMERIC)
+    );
+
+    // The handshake error can embed the request URI, and the URI carries `?key=`.
+    // Scrub it: `redact_secret` is a no-op on text without a `key=` segment.
+    let (mut ws_stream, _) = connect_async(&url).await.map_err(|e| LiveError {
+        code: LiveErrorCode::Network,
+        message: format!("WebSocket handshake failed: {}", redact_secret(&e.to_string())),
+    })?;
+
+    let setup_payload = build_setup_payload(cfg, tools, resumption_handle);
+    let setup_msg = serde_json::to_string(&setup_payload).map_err(|e| LiveError {
+        code: LiveErrorCode::Protocol,
+        message: format!("Failed to serialize setup frame: {e}"),
+    })?;
+
+    ws_stream
+        .send(tokio_tungstenite::tungstenite::Message::Text(setup_msg.into()))
+        .await
+        .map_err(|e| LiveError {
+            code: LiveErrorCode::Network,
+            message: format!("Failed to send setup frame: {e}"),
+        })?;
+
+    // Wait for setupComplete with 10 s timeout
+    let setup_timeout = Duration::from_secs(10);
+    let ack = tokio::time::timeout(setup_timeout, async {
+        while let Some(msg_res) = ws_stream.next().await {
+            match msg_res {
+                // Gemini Live sends its frames as BINARY websocket messages whose
+                // payload is plain JSON. Handling only `Text` meant `setupComplete`
+                // was never seen: the socket stayed open, no error arrived, and the
+                // client reported a 10-second timeout that looked like a network
+                // fault. Verified against the live endpoint: the first reply is a
+                // Binary frame starting with `{`.
+                Ok(msg) if matches!(
+                    msg,
+                    tokio_tungstenite::tungstenite::Message::Text(_)
+                        | tokio_tungstenite::tungstenite::Message::Binary(_)
+                ) => {
+                    // Both variants carry the same JSON; unify to bytes first.
+                    let text = match msg {
+                        tokio_tungstenite::tungstenite::Message::Text(t) => t.as_str().to_string(),
+                        tokio_tungstenite::tungstenite::Message::Binary(b) => {
+                            String::from_utf8_lossy(&b).into_owned()
+                        }
+                        _ => unreachable!(),
+                    };
+                    match serde_json::from_str::<serde_json::Value>(&text) {
+                        Ok(v) => {
+                            // During setup the server may reject the frame instead of
+                            // completing it. Without this branch the rejection looked
+                            // identical to silence and surfaced as a 10 s timeout, which
+                            // sent the investigation to the network instead of the frame.
+                            if let Some(err) = v.get("error") {
+                                let code = err
+                                    .get("code")
+                                    .and_then(|c| c.as_i64())
+                                    .unwrap_or(0);
+                                let msg = err
+                                    .get("message")
+                                    .and_then(|m| m.as_str())
+                                    .unwrap_or("setup rejected")
+                                    .to_string();
+                                let mapped = if code == 400 && msg.contains("API key") {
+                                    LiveErrorCode::Auth
+                                } else if code == 429 {
+                                    LiveErrorCode::Quota
+                                } else {
+                                    LiveErrorCode::Protocol
+                                };
+                                return Err(LiveError {
+                                    code: mapped,
+                                    message: redact_secret(&msg),
+                                });
+                            }
+                            let events = parse_server_message(&v);
+                            if events.contains(&ServerEvent::SetupComplete) {
+                                return Ok(SetupAck {
+                                    model: cfg.model.clone(),
+                                });
+                            }
+                        }
+                        Err(e) => {
+                            return Err(LiveError {
+                                code: LiveErrorCode::Protocol,
+                                message: format!("unparsable server frame during setup: {e}"),
+                            });
+                        }
+                    }
+                }
+                Ok(tokio_tungstenite::tungstenite::Message::Close(cf)) => {
+                    let (code, reason) = cf
+                        .as_ref()
+                        .map(|c| (c.code.into(), c.reason.as_ref()))
+                        .unwrap_or((1006, ""));
+                    let (err_code, err_msg) = map_close_error(code, reason);
+                    return Err(LiveError {
+                        code: err_code,
+                        message: err_msg,
+                    });
+                }
+                Err(e) => {
+                    return Err(LiveError {
+                        code: LiveErrorCode::Network,
+                        message: format!(
+                            "WebSocket error during setup: {}",
+                            redact_secret(&e.to_string())
+                        ),
+                    });
+                }
+                _ => {}
+            }
+        }
+        Err(LiveError {
+            code: LiveErrorCode::Network,
+            message: "WebSocket closed before setupComplete".into(),
+        })
+    })
+    .await
+    .map_err(|_| LiveError {
+        code: LiveErrorCode::Network,
+        message: "Timed out waiting for setupComplete (10s)".into(),
+    })??;
+
+    Ok((ws_stream, ack))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_map_close_error_auth() {
+        let (code, msg) = map_close_error(
+            1007,
+            "API key not valid. Please pass a valid API key.",
+        );
+        assert_eq!(code, LiveErrorCode::Auth);
+        assert!(msg.contains("API key not valid"));
+
+        let (code2, _) = map_close_error(
+            1007,
+            "PERMISSION_DENIED: The caller does not have permission",
+        );
+        assert_eq!(code2, LiveErrorCode::Auth);
+
+        let (code3, _) = map_close_error(1007, "UNAUTHENTICATED: Request lacks credentials");
+        assert_eq!(code3, LiveErrorCode::Auth);
+    }
+
+    #[test]
+    fn test_map_close_error_quota() {
+        let (code, _) = map_close_error(1008, "RESOURCE_EXHAUSTED: Quota exceeded for model");
+        assert_eq!(code, LiveErrorCode::Quota);
+
+        let (code2, _) = map_close_error(1008, "429: Too Many Requests");
+        assert_eq!(code2, LiveErrorCode::Quota);
+    }
+
+    #[test]
+    fn test_map_close_error_protocol() {
+        let (code, msg) = map_close_error(
+            1007,
+            "Invalid JSON payload received. Unknown name \"responseModalities\" at 'setup'",
+        );
+        assert_eq!(code, LiveErrorCode::Protocol);
+        assert!(msg.contains("Invalid JSON payload"));
+    }
+
+    #[test]
+    fn test_map_close_error_network() {
+        let (code, msg) = map_close_error(1006, "");
+        assert_eq!(code, LiveErrorCode::Network);
+        assert!(msg.contains("1006"));
+
+        let (code2, msg2) = map_close_error(1000, "Normal closure");
+        assert_eq!(code2, LiveErrorCode::Network);
+        assert_eq!(msg2, "Normal closure");
+    }
+
+    #[test]
+    fn test_parse_server_message_fixtures() {
+        // 1. setupComplete
+        let sc_val = serde_json::json!({ "setupComplete": {} });
+        assert_eq!(parse_server_message(&sc_val), vec![ServerEvent::SetupComplete]);
+
+        // 2. serverContent with inline audio and transcripts
+        let pcm_dummy = vec![0x12, 0x34, 0x56, 0x78];
+        let pcm_b64 = base64::engine::general_purpose::STANDARD.encode(&pcm_dummy);
+        let audio_val = serde_json::json!({
+            "serverContent": {
+                "modelTurn": {
+                    "parts": [
+                        {
+                            "inlineData": {
+                                "mimeType": "audio/pcm;rate=24000",
+                                "data": pcm_b64
+                            }
+                        }
+                    ]
+                },
+                "interimInputTranscription": { "text": "при" },
+                "inputAudioTranscription": { "text": "привет" },
+                "outputAudioTranscription": { "text": "здравствуйте" },
+                "turnComplete": true
+            }
+        });
+        let events = parse_server_message(&audio_val);
+        assert_eq!(events.len(), 5);
+        assert_eq!(events[0], ServerEvent::AudioChunk(pcm_dummy));
+        assert_eq!(
+            events[1],
+            ServerEvent::InputTranscription {
+                text: "при".into(),
+                is_final: false
+            }
+        );
+        assert_eq!(
+            events[2],
+            ServerEvent::InputTranscription {
+                text: "привет".into(),
+                is_final: true
+            }
+        );
+        assert_eq!(
+            events[3],
+            ServerEvent::OutputTranscription {
+                text: "здравствуйте".into(),
+                is_final: false
+            }
+        );
+        assert_eq!(events[4], ServerEvent::TurnComplete);
+
+        // 3. interrupted
+        let int_val = serde_json::json!({
+            "serverContent": {
+                "interrupted": true
+            }
+        });
+        assert_eq!(parse_server_message(&int_val), vec![ServerEvent::Interrupted]);
+
+        // 4. toolCall
+        let tool_val = serde_json::json!({
+            "toolCall": {
+                "functionCalls": [
+                    {
+                        "id": "call_123",
+                        "name": "tempo_command",
+                        "args": { "command": "поставь будильник на 7" }
+                    }
+                ]
+            }
+        });
+        let tool_events = parse_server_message(&tool_val);
+        assert_eq!(
+            tool_events,
+            vec![ServerEvent::ToolCall {
+                function_calls: vec![FunctionCall {
+                    id: "call_123".into(),
+                    name: "tempo_command".into(),
+                    args: serde_json::json!({ "command": "поставь будильник на 7" }),
+                }]
+            }]
+        );
+
+        // 5. goAway and sessionResumptionUpdate
+        let goaway_val = serde_json::json!({
+            "goAway": { "timeLeft": "15s" },
+            "sessionResumptionUpdate": {
+                "newHandle": "handle_abc_xyz",
+                "resumable": true
+            }
+        });
+        let ga_events = parse_server_message(&goaway_val);
+        assert_eq!(
+            ga_events,
+            vec![
+                ServerEvent::GoAway {
+                    time_left: Some("15s".into())
+                },
+                ServerEvent::SessionResumptionUpdate {
+                    new_handle: Some("handle_abc_xyz".into()),
+                    resumable: Some(true)
+                }
+            ]
+        );
+    }
+}
+
+#[cfg(test)]
+mod secret_tests {
+    use super::{map_close_error, redact_secret};
+
+    #[test]
+    fn redacts_a_key_in_a_url() {
+        let raw = "error connecting to wss://host/path?key=AIzaSyREALSECRET123&alt=sse";
+        let out = redact_secret(raw);
+        assert!(!out.contains("AIzaSyREALSECRET123"), "key survived: {out}");
+        assert!(out.contains("[REDACTED]"));
+        assert!(out.contains("&alt=sse"), "scrub ate the query tail: {out}");
+    }
+
+    #[test]
+    fn redacts_every_occurrence() {
+        let out = redact_secret("a?key=AAA&b?key=BBB");
+        assert!(!out.contains("AAA") && !out.contains("BBB"), "{out}");
+    }
+
+    #[test]
+    fn leaves_clean_text_alone() {
+        assert_eq!(redact_secret("API key not valid. Please pass a valid API key."),
+                   "API key not valid. Please pass a valid API key.");
+    }
+
+    #[test]
+    fn close_reason_carrying_a_key_never_reaches_the_error_message() {
+        // The exact failure the security audit found: an error string built from a
+        // URL put `?key=...` on the IPC wire.
+        let (code, msg) = map_close_error(1007, "401 Unauthorized: https://x/y?key=AIzaLEAK");
+        assert!(!msg.contains("AIzaLEAK"), "key leaked through map_close_error: {msg}");
+        assert!(format!("{code:?}").eq_ignore_ascii_case("auth"));
+    }
+}

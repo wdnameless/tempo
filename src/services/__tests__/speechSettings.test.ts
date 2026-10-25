@@ -29,7 +29,8 @@ describe('speechSettings', () => {
     const settings = loadSpeechSettings();
     expect(settings).toEqual(DEFAULT_SPEECH_SETTINGS);
     expect(settings.enabled).toBe(false);
-    expect(settings.hotkey).toBe('Ctrl+S');
+    // Handy's Windows default; Ctrl+S collides with "save" in editors.
+    expect(settings.hotkey).toBe('Ctrl+Space');
     expect(settings.dictationWave).toBe(true);
     expect(settings.dictationWaveBars).toBe(24);
     expect(settings.modelId).toBe(null);

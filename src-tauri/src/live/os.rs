@@ -1,0 +1,1169 @@
+//! Operating system actions, window management, and input synthesis with terminal guard.
+
+use std::collections::HashMap;
+use std::path::Path;
+use serde::{Deserialize, Serialize};
+
+use crate::live::vision::{normalize_click, MonitorRect, VisionMode};
+use crate::live::{LiveError, LiveErrorCode};
+use crate::stt::dictation::{build_direct_sequence, send_key_actions, KeyAction};
+
+const VK_RETURN: u16 = 13;
+const VK_VOLUME_MUTE: u16 = 0xAD;
+const VK_VOLUME_DOWN: u16 = 0xAE;
+const VK_VOLUME_UP: u16 = 0xAF;
+
+type Hwnd = windows_sys::Win32::Foundation::HWND;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WindowAction {
+    Minimize,
+    Maximize,
+    Close,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Button {
+    Left,
+    Right,
+    Middle,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum OsAction {
+    LaunchApp { name: String },
+    FocusWindow { title: String },
+    WindowAction { title: String, action: WindowAction },
+    TypeText { text: String },
+    PressKeys { keys: Vec<String> },
+    Click { x: f64, y: f64, button: Button },
+    MoveMouse { x: f64, y: f64 },
+    Scroll { dx: i32, dy: i32 },
+    Volume { delta: i32 },
+    LockScreen,
+    RecycleFile { path: String },
+    Shell { command: String },
+    LookAtScreen { mode: VisionMode },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActionClass {
+    Safe,
+    Armed,
+    Confirm,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowKind {
+    Console,
+    WindowsTerminal,
+    VsCodeTerminal,
+    Mintty,
+    PuTTY,
+    RunDialog,
+    BrowserShell,
+    Other,
+}
+
+impl WindowKind {
+    pub fn is_terminal(&self) -> bool {
+        !matches!(self, Self::Other)
+    }
+}
+
+/// Classifies an active window by its class, owning process, and title.
+/// Used to guard terminals and shell hosts against unconfirmed command injection.
+pub fn classify_window(class: &str, process: &str, title: &str) -> WindowKind {
+    // 1. Match by window class
+    if class == "ConsoleWindowClass" {
+        return WindowKind::Console;
+    }
+    if class == "CASCADIA_HOSTING_WINDOW_CLASS" {
+        return WindowKind::WindowsTerminal;
+    }
+    if class.eq_ignore_ascii_case("mintty") {
+        return WindowKind::Mintty;
+    }
+    if class.eq_ignore_ascii_case("putty") {
+        return WindowKind::PuTTY;
+    }
+    if class == "VirtualConsoleClass" {
+        return WindowKind::Console;
+    }
+
+    // 2. Extract clean process filename in lowercase
+    let proc_clean = process
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(process)
+        .to_lowercase();
+
+    // 3. Match by owner process
+    match proc_clean.as_str() {
+        "windowsterminal.exe" | "wt.exe" => return WindowKind::WindowsTerminal,
+        "conhost.exe" | "alacritty.exe" | "wezterm-gui.exe" | "wezterm.exe" | "cmder.exe"
+        | "conemu64.exe" | "conemu.exe" | "pwsh.exe" | "powershell.exe" | "cmd.exe"
+        | "wsl.exe" | "kitty.exe" => return WindowKind::Console,
+        "mintty.exe" => return WindowKind::Mintty,
+        "putty.exe" => return WindowKind::PuTTY,
+        "code.exe" | "cursor.exe" if title.to_uppercase().contains("TERMINAL") => {
+            return WindowKind::VsCodeTerminal;
+        }
+        _ => {}
+    }
+
+    // 4. Run dialog: #32770 in explorer.exe with title "Run" or "Выполнить"
+    if class == "#32770"
+        && proc_clean == "explorer.exe"
+        && (title.contains("Run") || title.contains("Выполнить"))
+    {
+        return WindowKind::RunDialog;
+    }
+
+    // 5. Browser shell: keywords in window/tab title
+    let title_upper = title.to_uppercase();
+    if title_upper.contains("JUPYTER")
+        || title_upper.contains("CODESPACES")
+        || title_upper.contains("CLOUD SHELL")
+        || title_upper.contains("TERMINAL")
+        || title_upper.contains("CONSOLE")
+        || title_upper.contains("SSH")
+    {
+        return WindowKind::BrowserShell;
+    }
+
+    WindowKind::Other
+}
+
+pub struct ForegroundWindowInfo {
+    pub hwnd: isize,
+    pub class: String,
+    pub process: String,
+    pub title: String,
+    pub kind: WindowKind,
+}
+
+pub fn get_foreground_window_info() -> Option<ForegroundWindowInfo> {
+    unsafe {
+        let hwnd = windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow();
+        if hwnd.is_null() {
+            return None;
+        }
+
+        let mut title_buf = [0u16; 512];
+        let len = windows_sys::Win32::UI::WindowsAndMessaging::GetWindowTextW(
+            hwnd,
+            title_buf.as_mut_ptr(),
+            512,
+        );
+        let title = String::from_utf16_lossy(&title_buf[..len as usize]);
+
+        let mut class_buf = [0u16; 256];
+        let len = windows_sys::Win32::UI::WindowsAndMessaging::GetClassNameW(
+            hwnd,
+            class_buf.as_mut_ptr(),
+            256,
+        );
+        let class = String::from_utf16_lossy(&class_buf[..len as usize]);
+
+        let mut pid: u32 = 0;
+        windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(hwnd, &mut pid);
+
+        let mut proc_name = String::new();
+        if pid != 0 {
+            let proc_handle = windows_sys::Win32::System::Threading::OpenProcess(
+                windows_sys::Win32::System::Threading::PROCESS_QUERY_LIMITED_INFORMATION,
+                0,
+                pid,
+            );
+            if !proc_handle.is_null() {
+                let mut path_buf = [0u16; 1024];
+                let mut path_len = 1024u32;
+                if windows_sys::Win32::System::Threading::QueryFullProcessImageNameW(
+                    proc_handle,
+                    0,
+                    path_buf.as_mut_ptr(),
+                    &mut path_len,
+                ) != 0
+                {
+                    proc_name = String::from_utf16_lossy(&path_buf[..path_len as usize]);
+                }
+                windows_sys::Win32::Foundation::CloseHandle(proc_handle);
+            }
+        }
+
+        let kind = classify_window(&class, &proc_name, &title);
+        Some(ForegroundWindowInfo {
+            hwnd: hwnd as isize,
+            class,
+            process: proc_name,
+            title,
+            kind,
+        })
+    }
+}
+
+/// Checks if an action belongs to Safe, Armed, or Confirm.
+/// If active window is a terminal, typing a newline or pressing Enter escalates to Confirm.
+pub fn classify_action(action: &OsAction, fg_info: Option<&ForegroundWindowInfo>) -> ActionClass {
+    match action {
+        OsAction::Shell { .. }
+        | OsAction::RecycleFile { .. }
+        | OsAction::WindowAction {
+            action: WindowAction::Close,
+            ..
+        } => ActionClass::Confirm,
+
+        OsAction::TypeText { text } => {
+            if let Some(fg) = fg_info {
+                if fg.kind.is_terminal() && (text.contains('\n') || text.contains('\r')) {
+                    return ActionClass::Confirm;
+                }
+            }
+            ActionClass::Armed
+        }
+
+        OsAction::PressKeys { keys } => {
+            if let Some(fg) = fg_info {
+                if fg.kind.is_terminal() && has_enter_or_newline_keys(keys) {
+                    return ActionClass::Confirm;
+                }
+            }
+            ActionClass::Armed
+        }
+
+        OsAction::Click { .. }
+        | OsAction::MoveMouse { .. }
+        | OsAction::Scroll { .. } => ActionClass::Armed,
+
+        OsAction::LaunchApp { .. }
+        | OsAction::FocusWindow { .. }
+        | OsAction::WindowAction {
+            action: WindowAction::Minimize | WindowAction::Maximize,
+            ..
+        }
+        | OsAction::Volume { .. }
+        | OsAction::LockScreen
+        | OsAction::LookAtScreen { .. } => ActionClass::Safe,
+    }
+}
+
+fn has_enter_or_newline_keys(keys: &[String]) -> bool {
+    let mut has_ctrl = false;
+    let mut has_j_or_m = false;
+    for k in keys {
+        let upper = k.trim().to_uppercase();
+        if upper == "ENTER" || upper == "RETURN" || upper == "CTRL+J" || upper == "CTRL+M" {
+            return true;
+        }
+        if upper == "CTRL" || upper == "CONTROL" {
+            has_ctrl = true;
+        }
+        if upper == "J" || upper == "M" {
+            has_j_or_m = true;
+        }
+    }
+    has_ctrl && has_j_or_m
+}
+
+/// Checks whether keys chord matches a denylisted shell-spawning shortcut.
+pub fn is_chord_denylisted(keys: &[String]) -> bool {
+    if keys.is_empty() {
+        return false;
+    }
+    let uppers: Vec<String> = keys.iter().map(|k| k.trim().to_uppercase()).collect();
+
+    // 1. Single WIN key
+    if uppers.len() == 1
+        && matches!(
+            uppers[0].as_str(),
+            "WIN" | "LWIN" | "RWIN" | "SUPER" | "META"
+        )
+    {
+        return true;
+    }
+
+    // 2. WIN+R
+    let has_win = uppers.iter().any(|k| {
+        matches!(k.as_str(), "WIN" | "LWIN" | "RWIN" | "SUPER" | "META") || k.contains("WIN+")
+    });
+    let has_r = uppers.iter().any(|k| k == "R" || k.ends_with("+R"));
+    if (has_win && has_r) || uppers.iter().any(|k| k == "WIN+R") {
+        return true;
+    }
+
+    // 3. CTRL+SHIFT+ESC
+    let has_ctrl = uppers.iter().any(|k| k == "CTRL" || k == "CONTROL" || k.starts_with("CTRL+"));
+    let has_shift = uppers.iter().any(|k| k == "SHIFT" || k.contains("+SHIFT"));
+    let has_esc = uppers.iter().any(|k| k == "ESC" || k == "ESCAPE" || k.ends_with("+ESC"));
+    if (has_ctrl && has_shift && has_esc) || uppers.iter().any(|k| k == "CTRL+SHIFT+ESC") {
+        return true;
+    }
+
+    // 4. CTRL+ALT+DEL
+    let has_alt = uppers.iter().any(|k| k == "ALT" || k.contains("+ALT"));
+    let has_del = uppers.iter().any(|k| k == "DEL" || k == "DELETE" || k.ends_with("+DEL"));
+    if (has_ctrl && has_alt && has_del) || uppers.iter().any(|k| k == "CTRL+ALT+DEL") {
+        return true;
+    }
+
+    false
+}
+
+/// Maps key name to Windows Virtual-Key code.
+pub fn map_key_to_vk(key: &str) -> Result<u16, String> {
+    let upper = key.trim().to_uppercase();
+    match upper.as_str() {
+        "ENTER" | "RETURN" => Ok(VK_RETURN),
+        "ESC" | "ESCAPE" => Ok(27),
+        "TAB" => Ok(9),
+        "SPACE" => Ok(32),
+        "BACKSPACE" => Ok(8),
+        "DELETE" | "DEL" => Ok(46),
+        "INSERT" => Ok(45),
+        "HOME" => Ok(36),
+        "END" => Ok(35),
+        "PAGEUP" | "PRIOR" => Ok(33),
+        "PAGEDOWN" | "NEXT" => Ok(34),
+        "UP" => Ok(38),
+        "DOWN" => Ok(40),
+        "LEFT" => Ok(37),
+        "RIGHT" => Ok(39),
+        "CTRL" | "CONTROL" | "LCTRL" | "RCTRL" => Ok(17),
+        "ALT" | "LALT" | "RALT" => Ok(18),
+        "SHIFT" | "LSHIFT" | "RSHIFT" => Ok(16),
+        "WIN" | "LWIN" | "RWIN" | "SUPER" | "META" => Ok(91),
+        "VOLUME_UP" => Ok(VK_VOLUME_UP),
+        "VOLUME_DOWN" => Ok(VK_VOLUME_DOWN),
+        "VOLUME_MUTE" => Ok(VK_VOLUME_MUTE),
+        "F1" => Ok(112),
+        "F2" => Ok(113),
+        "F3" => Ok(114),
+        "F4" => Ok(115),
+        "F5" => Ok(116),
+        "F6" => Ok(117),
+        "F7" => Ok(118),
+        "F8" => Ok(119),
+        "F9" => Ok(120),
+        "F10" => Ok(121),
+        "F11" => Ok(122),
+        "F12" => Ok(123),
+        _ => {
+            // `len()` is byte length, so a single non-ASCII character falls through
+            // to the error rather than producing a bogus virtual-key code.
+            if let Some(ch) = upper.chars().next().filter(|_| upper.len() == 1) {
+                if ch.is_ascii_alphanumeric() {
+                    return Ok(ch as u16);
+                }
+            }
+            Err("unknown_key".into())
+        }
+    }
+}
+
+pub fn parse_apps_allowlist(json_str: &str) -> Result<HashMap<String, String>, String> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Entry {
+        Detailed { path: String },
+        Simple(String),
+    }
+
+    let raw: HashMap<String, Entry> =
+        serde_json::from_str(json_str).map_err(|e| format!("Invalid apps.json: {e}"))?;
+
+    let mut map = HashMap::new();
+    for (k, v) in raw {
+        let path = match v {
+            Entry::Detailed { path } => path,
+            Entry::Simple(p) => p,
+        };
+        map.insert(k.to_lowercase(), path);
+    }
+    Ok(map)
+}
+
+pub fn load_allowlist(app: &tauri::AppHandle) -> HashMap<String, String> {
+    let root = match crate::app_data_root(app) {
+        Ok(r) => r,
+        Err(_) => return HashMap::new(),
+    };
+    let apps_path = root.join("apps.json");
+    if !apps_path.exists() {
+        let default_content = include_str!("apps.default.json");
+        let _ = std::fs::write(&apps_path, default_content);
+    }
+    let content = match std::fs::read_to_string(&apps_path) {
+        Ok(c) => c,
+        Err(_) => return HashMap::new(),
+    };
+    parse_apps_allowlist(&content).unwrap_or_default()
+}
+
+fn is_inside_home(path_str: &str) -> bool {
+    let p = Path::new(path_str);
+    if !p.is_absolute() {
+        return false;
+    }
+    let home = std::env::var_os("USERPROFILE").map(std::path::PathBuf::from);
+    if let Some(home_dir) = home {
+        if let (Ok(can_p), Ok(can_home)) = (p.canonicalize(), home_dir.canonicalize()) {
+            can_p.starts_with(can_home)
+        } else {
+            p.starts_with(home_dir)
+        }
+    } else {
+        false
+    }
+}
+
+/// Executes a safe or armed OsAction in Rust.
+pub fn execute(
+    action: OsAction,
+    app: &tauri::AppHandle,
+    last_monitor: Option<&MonitorRect>,
+) -> Result<serde_json::Value, LiveError> {
+    match action {
+        OsAction::LaunchApp { name } => {
+            let allowlist = load_allowlist(app);
+            let mut allowed_keys: Vec<String> = allowlist.keys().cloned().collect();
+            allowed_keys.sort();
+
+            let target_path = match allowlist.get(&name.trim().to_lowercase()) {
+                Some(p) => p.clone(),
+                None => {
+                    return Ok(serde_json::json!({
+                        "ok": false,
+                        "error": "app_not_allowed",
+                        "allowed": allowed_keys
+                    }));
+                }
+            };
+
+            const CREATE_NO_WINDOW: u32 = 0x08000000;
+            use std::os::windows::process::CommandExt;
+            let child = std::process::Command::new(&target_path)
+                .creation_flags(CREATE_NO_WINDOW)
+                .spawn()
+                .map_err(|e| LiveError {
+                    code: LiveErrorCode::Unknown,
+                    message: format!("Failed to spawn {target_path}: {e}"),
+                })?;
+
+            Ok(serde_json::json!({
+                "ok": true,
+                "pid": child.id()
+            }))
+        }
+
+        OsAction::FocusWindow { title } => {
+            let target_hwnd = find_window_by_title(&title);
+            match target_hwnd {
+                Some(hwnd) => {
+                    focus_window_native(hwnd);
+                    Ok(serde_json::json!({ "ok": true }))
+                }
+                None => Ok(serde_json::json!({ "ok": false, "error": "window_not_found" })),
+            }
+        }
+
+        OsAction::WindowAction { title, action } => {
+            let target_hwnd = find_window_by_title(&title);
+            let hwnd = match target_hwnd {
+                Some(h) => h,
+                None => return Ok(serde_json::json!({ "ok": false, "error": "window_not_found" })),
+            };
+
+            unsafe {
+                match action {
+                    WindowAction::Minimize => {
+                        windows_sys::Win32::UI::WindowsAndMessaging::ShowWindow(
+                            hwnd,
+                            windows_sys::Win32::UI::WindowsAndMessaging::SW_MINIMIZE,
+                        );
+                    }
+                    WindowAction::Maximize => {
+                        windows_sys::Win32::UI::WindowsAndMessaging::ShowWindow(
+                            hwnd,
+                            windows_sys::Win32::UI::WindowsAndMessaging::SW_MAXIMIZE,
+                        );
+                    }
+                    WindowAction::Close => {
+                        windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(
+                            hwnd,
+                            windows_sys::Win32::UI::WindowsAndMessaging::WM_CLOSE,
+                            0,
+                            0,
+                        );
+                    }
+                }
+            }
+            Ok(serde_json::json!({ "ok": true }))
+        }
+
+        OsAction::TypeText { text } => {
+            let initial_fg =
+                unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
+            if initial_fg.is_null() {
+                return Ok(serde_json::json!({ "ok": false, "error": "no_foreground_window" }));
+            }
+
+            // Immediately before SendInput, check that focus has not changed
+            let current_fg =
+                unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
+            if current_fg != initial_fg {
+                return Ok(serde_json::json!({ "ok": false, "error": "focus_changed" }));
+            }
+
+            let seq = build_direct_sequence(&text);
+            send_key_actions(&seq).map_err(|e| LiveError {
+                code: LiveErrorCode::Unknown,
+                message: format!("SendInput failed: {e}"),
+            })?;
+
+            Ok(serde_json::json!({ "ok": true }))
+        }
+
+        OsAction::PressKeys { keys } => {
+            if is_chord_denylisted(&keys) {
+                return Ok(serde_json::json!({ "ok": false, "error": "chord_not_allowed" }));
+            }
+
+            let initial_fg =
+                unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
+            if initial_fg.is_null() {
+                return Ok(serde_json::json!({ "ok": false, "error": "no_foreground_window" }));
+            }
+
+            let mut vk_codes = Vec::new();
+            for k in &keys {
+                match map_key_to_vk(k) {
+                    Ok(vk) => vk_codes.push(vk),
+                    Err(_) => {
+                        return Ok(serde_json::json!({ "ok": false, "error": "unknown_key" }));
+                    }
+                }
+            }
+
+            let mut actions = Vec::new();
+            for &vk in &vk_codes {
+                actions.push(KeyAction::KeyDown(vk));
+            }
+            for &vk in vk_codes.iter().rev() {
+                actions.push(KeyAction::KeyUp(vk));
+            }
+
+            // Immediately before SendInput, check focus
+            let current_fg =
+                unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
+            if current_fg != initial_fg {
+                return Ok(serde_json::json!({ "ok": false, "error": "focus_changed" }));
+            }
+
+            send_key_actions(&actions).map_err(|e| LiveError {
+                code: LiveErrorCode::Unknown,
+                message: format!("SendInput failed: {e}"),
+            })?;
+
+            Ok(serde_json::json!({ "ok": true }))
+        }
+
+        OsAction::Click { x, y, button } => {
+            let rect = match last_monitor {
+                Some(r) => r,
+                None => {
+                    return Ok(serde_json::json!({ "ok": false, "error": "vision_required" }));
+                }
+            };
+
+            let (vx, vy, vw, vh) = get_virtual_desktop_bounds();
+            let (norm_x, norm_y) = normalize_click(rect, (vx, vy, vw, vh), x, y);
+
+            send_mouse_click(norm_x, norm_y, button)?;
+            Ok(serde_json::json!({ "ok": true }))
+        }
+
+        OsAction::MoveMouse { x, y } => {
+            let rect = match last_monitor {
+                Some(r) => r,
+                None => {
+                    return Ok(serde_json::json!({ "ok": false, "error": "vision_required" }));
+                }
+            };
+
+            let (vx, vy, vw, vh) = get_virtual_desktop_bounds();
+            let (norm_x, norm_y) = normalize_click(rect, (vx, vy, vw, vh), x, y);
+
+            send_mouse_move(norm_x, norm_y)?;
+            Ok(serde_json::json!({ "ok": true }))
+        }
+
+        OsAction::Scroll { dx, dy } => {
+            send_mouse_scroll(dx, dy)?;
+            Ok(serde_json::json!({ "ok": true }))
+        }
+
+        OsAction::Volume { delta } => {
+            let vk = if delta > 0 {
+                VK_VOLUME_UP
+            } else {
+                VK_VOLUME_DOWN
+            };
+            let steps = (delta.abs() / 2).max(1) as usize;
+            let mut actions = Vec::with_capacity(steps * 2);
+            for _ in 0..steps {
+                actions.push(KeyAction::KeyDown(vk));
+                actions.push(KeyAction::KeyUp(vk));
+            }
+            send_key_actions(&actions).map_err(|e| LiveError {
+                code: LiveErrorCode::Unknown,
+                message: format!("Volume SendInput failed: {e}"),
+            })?;
+            Ok(serde_json::json!({ "ok": true }))
+        }
+
+        OsAction::LockScreen => {
+            let res = unsafe { windows_sys::Win32::System::Shutdown::LockWorkStation() };
+            if res != 0 {
+                Ok(serde_json::json!({ "ok": true }))
+            } else {
+                Ok(serde_json::json!({ "ok": false, "error": "LockWorkStation failed" }))
+            }
+        }
+
+        OsAction::RecycleFile { path } => {
+            if !is_inside_home(&path) {
+                return Ok(serde_json::json!({ "ok": false, "error": "path_not_allowed" }));
+            }
+
+            let mut wide: Vec<u16> = path.encode_utf16().collect();
+            wide.push(0);
+            wide.push(0);
+
+            let mut op: windows_sys::Win32::UI::Shell::SHFILEOPSTRUCTW =
+                unsafe { std::mem::zeroed() };
+            op.wFunc = windows_sys::Win32::UI::Shell::FO_DELETE;
+            op.pFrom = wide.as_ptr();
+            op.fFlags = (windows_sys::Win32::UI::Shell::FOF_ALLOWUNDO
+                | windows_sys::Win32::UI::Shell::FOF_NOCONFIRMATION
+                | windows_sys::Win32::UI::Shell::FOF_SILENT
+                | windows_sys::Win32::UI::Shell::FOF_NOERRORUI) as u16;
+
+            let res = unsafe { windows_sys::Win32::UI::Shell::SHFileOperationW(&mut op) };
+            if res == 0 && op.fAnyOperationsAborted == 0 {
+                Ok(serde_json::json!({ "ok": true }))
+            } else {
+                Ok(serde_json::json!({
+                    "ok": false,
+                    "error": format!("Recycle failed with code {res}")
+                }))
+            }
+        }
+
+        OsAction::Shell { command } => {
+            const CREATE_NO_WINDOW: u32 = 0x08000000;
+            use std::os::windows::process::CommandExt;
+            let output = std::process::Command::new("cmd")
+                .args(["/C", &command])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()
+                .map_err(|e| LiveError {
+                    code: LiveErrorCode::Unknown,
+                    message: format!("Failed to run shell command: {e}"),
+                })?;
+
+            let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+            let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+            let code = output.status.code().unwrap_or(-1);
+
+            Ok(serde_json::json!({
+                "ok": output.status.success(),
+                "exitCode": code,
+                "stdout": stdout,
+                "stderr": stderr
+            }))
+        }
+
+        OsAction::LookAtScreen { .. } => Ok(serde_json::json!({ "ok": true })),
+    }
+}
+
+pub fn list_open_windows() -> Vec<String> {
+    unsafe extern "system" fn enum_proc(
+        hwnd: Hwnd,
+        lparam: windows_sys::Win32::Foundation::LPARAM,
+    ) -> windows_sys::Win32::Foundation::BOOL {
+        unsafe {
+            if windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible(hwnd) != 0 {
+                let mut title_buf = [0u16; 512];
+                let len = windows_sys::Win32::UI::WindowsAndMessaging::GetWindowTextW(
+                    hwnd,
+                    title_buf.as_mut_ptr(),
+                    512,
+                );
+                if len > 0 {
+                    let title = String::from_utf16_lossy(&title_buf[..len as usize]);
+                    let list = &mut *(lparam as *mut Vec<String>);
+                    if !title.trim().is_empty() {
+                        list.push(title);
+                    }
+                }
+            }
+            1
+        }
+    }
+
+    let mut list = Vec::new();
+    unsafe {
+        windows_sys::Win32::UI::WindowsAndMessaging::EnumWindows(
+            Some(enum_proc),
+            &mut list as *mut Vec<String> as isize,
+        );
+    }
+    list
+}
+
+fn find_window_by_title(title_query: &str) -> Option<Hwnd> {
+    struct Search {
+        query: String,
+        found_hwnd: Option<Hwnd>,
+    }
+
+    unsafe extern "system" fn enum_proc(
+        hwnd: Hwnd,
+        lparam: windows_sys::Win32::Foundation::LPARAM,
+    ) -> windows_sys::Win32::Foundation::BOOL {
+        unsafe {
+            let search = &mut *(lparam as *mut Search);
+            if windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible(hwnd) != 0 {
+                let mut title_buf = [0u16; 512];
+                let len = windows_sys::Win32::UI::WindowsAndMessaging::GetWindowTextW(
+                    hwnd,
+                    title_buf.as_mut_ptr(),
+                    512,
+                );
+                if len > 0 {
+                    let title = String::from_utf16_lossy(&title_buf[..len as usize]);
+                    if title
+                        .to_lowercase()
+                        .contains(&search.query.to_lowercase())
+                    {
+                        search.found_hwnd = Some(hwnd);
+                        return 0; // stop enumerating
+                    }
+                }
+            }
+            1
+        }
+    }
+
+    let mut search = Search {
+        query: title_query.to_string(),
+        found_hwnd: None,
+    };
+    unsafe {
+        windows_sys::Win32::UI::WindowsAndMessaging::EnumWindows(
+            Some(enum_proc),
+            &mut search as *mut Search as isize,
+        );
+    }
+    search.found_hwnd
+}
+
+fn focus_window_native(target_hwnd: Hwnd) {
+    unsafe {
+        let foreground_hwnd =
+            windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow();
+        let current_thread_id =
+            windows_sys::Win32::System::Threading::GetCurrentThreadId();
+        let target_thread_id =
+            windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(
+                target_hwnd,
+                std::ptr::null_mut(),
+            );
+        let foreground_thread_id =
+            windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(
+                foreground_hwnd,
+                std::ptr::null_mut(),
+            );
+
+        if foreground_thread_id != current_thread_id {
+            windows_sys::Win32::System::Threading::AttachThreadInput(
+                current_thread_id,
+                foreground_thread_id,
+                1,
+            );
+        }
+        if target_thread_id != current_thread_id {
+            windows_sys::Win32::System::Threading::AttachThreadInput(
+                current_thread_id,
+                target_thread_id,
+                1,
+            );
+        }
+
+        windows_sys::Win32::UI::WindowsAndMessaging::ShowWindow(
+            target_hwnd,
+            windows_sys::Win32::UI::WindowsAndMessaging::SW_RESTORE,
+        );
+        windows_sys::Win32::UI::WindowsAndMessaging::SetForegroundWindow(target_hwnd);
+
+        if foreground_thread_id != current_thread_id {
+            windows_sys::Win32::System::Threading::AttachThreadInput(
+                current_thread_id,
+                foreground_thread_id,
+                0,
+            );
+        }
+        if target_thread_id != current_thread_id {
+            windows_sys::Win32::System::Threading::AttachThreadInput(
+                current_thread_id,
+                target_thread_id,
+                0,
+            );
+        }
+    }
+}
+
+fn get_virtual_desktop_bounds() -> (i32, i32, u32, u32) {
+    unsafe {
+        let vx = windows_sys::Win32::UI::WindowsAndMessaging::GetSystemMetrics(
+            windows_sys::Win32::UI::WindowsAndMessaging::SM_XVIRTUALSCREEN,
+        );
+        let vy = windows_sys::Win32::UI::WindowsAndMessaging::GetSystemMetrics(
+            windows_sys::Win32::UI::WindowsAndMessaging::SM_YVIRTUALSCREEN,
+        );
+        let vw = windows_sys::Win32::UI::WindowsAndMessaging::GetSystemMetrics(
+            windows_sys::Win32::UI::WindowsAndMessaging::SM_CXVIRTUALSCREEN,
+        );
+        let vh = windows_sys::Win32::UI::WindowsAndMessaging::GetSystemMetrics(
+            windows_sys::Win32::UI::WindowsAndMessaging::SM_CYVIRTUALSCREEN,
+        );
+        (vx, vy, vw.max(0) as u32, vh.max(0) as u32)
+    }
+}
+
+fn send_mouse_move(norm_x: i32, norm_y: i32) -> Result<(), LiveError> {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        SendInput, INPUT, INPUT_MOUSE, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_MOVE,
+        MOUSEEVENTF_VIRTUALDESK, MOUSEINPUT,
+    };
+
+    let mut input: INPUT = unsafe { std::mem::zeroed() };
+    input.r#type = INPUT_MOUSE;
+    input.Anonymous.mi = MOUSEINPUT {
+        dx: norm_x,
+        dy: norm_y,
+        mouseData: 0,
+        dwFlags: MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+        time: 0,
+        dwExtraInfo: 0,
+    };
+
+    let sent = unsafe { SendInput(1, &input, std::mem::size_of::<INPUT>() as i32) };
+    if sent == 1 {
+        Ok(())
+    } else {
+        Err(LiveError {
+            code: LiveErrorCode::Unknown,
+            message: "SendInput mouse move failed".into(),
+        })
+    }
+}
+
+fn send_mouse_click(norm_x: i32, norm_y: i32, button: Button) -> Result<(), LiveError> {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        SendInput, INPUT, INPUT_MOUSE, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN,
+        MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE,
+        MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEINPUT,
+    };
+
+    let (down_flag, up_flag) = match button {
+        Button::Left => (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
+        Button::Right => (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
+        Button::Middle => (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP),
+    };
+
+    let mut inputs: [INPUT; 3] = unsafe { std::mem::zeroed() };
+
+    // 1. Move
+    inputs[0].r#type = INPUT_MOUSE;
+    inputs[0].Anonymous.mi = MOUSEINPUT {
+        dx: norm_x,
+        dy: norm_y,
+        mouseData: 0,
+        dwFlags: MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+        time: 0,
+        dwExtraInfo: 0,
+    };
+
+    // 2. Down
+    inputs[1].r#type = INPUT_MOUSE;
+    inputs[1].Anonymous.mi = MOUSEINPUT {
+        dx: norm_x,
+        dy: norm_y,
+        mouseData: 0,
+        dwFlags: down_flag | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+        time: 0,
+        dwExtraInfo: 0,
+    };
+
+    // 3. Up
+    inputs[2].r#type = INPUT_MOUSE;
+    inputs[2].Anonymous.mi = MOUSEINPUT {
+        dx: norm_x,
+        dy: norm_y,
+        mouseData: 0,
+        dwFlags: up_flag | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+        time: 0,
+        dwExtraInfo: 0,
+    };
+
+    let sent = unsafe { SendInput(3, inputs.as_mut_ptr(), std::mem::size_of::<INPUT>() as i32) };
+    if sent == 3 {
+        Ok(())
+    } else {
+        Err(LiveError {
+            code: LiveErrorCode::Unknown,
+            message: "SendInput mouse click failed".into(),
+        })
+    }
+}
+
+fn send_mouse_scroll(dx: i32, dy: i32) -> Result<(), LiveError> {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        SendInput, INPUT, INPUT_MOUSE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_WHEEL, MOUSEINPUT,
+    };
+
+    let mut inputs = Vec::new();
+    if dy != 0 {
+        let mut input: INPUT = unsafe { std::mem::zeroed() };
+        input.r#type = INPUT_MOUSE;
+        input.Anonymous.mi = MOUSEINPUT {
+            dx: 0,
+            dy: 0,
+            mouseData: (dy * 120) as u32,
+            dwFlags: MOUSEEVENTF_WHEEL,
+            time: 0,
+            dwExtraInfo: 0,
+        };
+        inputs.push(input);
+    }
+    if dx != 0 {
+        let mut input: INPUT = unsafe { std::mem::zeroed() };
+        input.r#type = INPUT_MOUSE;
+        input.Anonymous.mi = MOUSEINPUT {
+            dx: 0,
+            dy: 0,
+            mouseData: (dx * 120) as u32,
+            dwFlags: MOUSEEVENTF_HWHEEL,
+            time: 0,
+            dwExtraInfo: 0,
+        };
+        inputs.push(input);
+    }
+
+    if inputs.is_empty() {
+        return Ok(());
+    }
+
+    let count = inputs.len() as u32;
+    let sent = unsafe {
+        SendInput(
+            count,
+            inputs.as_mut_ptr(),
+            std::mem::size_of::<INPUT>() as i32,
+        )
+    };
+    if sent == count {
+        Ok(())
+    } else {
+        Err(LiveError {
+            code: LiveErrorCode::Unknown,
+            message: "SendInput scroll failed".into(),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_classify_window_classes() {
+        assert_eq!(
+            classify_window("ConsoleWindowClass", "app.exe", "Title"),
+            WindowKind::Console
+        );
+        assert_eq!(
+            classify_window("CASCADIA_HOSTING_WINDOW_CLASS", "app.exe", "Title"),
+            WindowKind::WindowsTerminal
+        );
+        assert_eq!(
+            classify_window("mintty", "app.exe", "Title"),
+            WindowKind::Mintty
+        );
+        assert_eq!(
+            classify_window("PuTTY", "app.exe", "Title"),
+            WindowKind::PuTTY
+        );
+        assert_eq!(
+            classify_window("VirtualConsoleClass", "app.exe", "Title"),
+            WindowKind::Console
+        );
+    }
+
+    #[test]
+    fn test_classify_window_processes() {
+        assert_eq!(
+            classify_window("SomeClass", "WindowsTerminal.exe", "Title"),
+            WindowKind::WindowsTerminal
+        );
+        assert_eq!(
+            classify_window("SomeClass", "wt.exe", "Title"),
+            WindowKind::WindowsTerminal
+        );
+        assert_eq!(
+            classify_window("SomeClass", "conhost.exe", "Title"),
+            WindowKind::Console
+        );
+        assert_eq!(
+            classify_window("SomeClass", "alacritty.exe", "Title"),
+            WindowKind::Console
+        );
+        assert_eq!(
+            classify_window("SomeClass", "wezterm-gui.exe", "Title"),
+            WindowKind::Console
+        );
+        assert_eq!(
+            classify_window("SomeClass", "cmder.exe", "Title"),
+            WindowKind::Console
+        );
+        assert_eq!(
+            classify_window("SomeClass", "ConEmu64.exe", "Title"),
+            WindowKind::Console
+        );
+        assert_eq!(
+            classify_window("SomeClass", "pwsh.exe", "Title"),
+            WindowKind::Console
+        );
+        assert_eq!(
+            classify_window("SomeClass", "powershell.exe", "Title"),
+            WindowKind::Console
+        );
+        assert_eq!(
+            classify_window("SomeClass", "cmd.exe", "Title"),
+            WindowKind::Console
+        );
+        assert_eq!(
+            classify_window("SomeClass", "mintty.exe", "Title"),
+            WindowKind::Mintty
+        );
+        assert_eq!(
+            classify_window("SomeClass", "putty.exe", "Title"),
+            WindowKind::PuTTY
+        );
+        assert_eq!(
+            classify_window("SomeClass", "wsl.exe", "Title"),
+            WindowKind::Console
+        );
+        assert_eq!(
+            classify_window("SomeClass", "Code.exe", "Project - TERMINAL"),
+            WindowKind::VsCodeTerminal
+        );
+        assert_eq!(
+            classify_window("SomeClass", "Cursor.exe", "File - Terminal"),
+            WindowKind::VsCodeTerminal
+        );
+        assert_eq!(
+            classify_window("SomeClass", "Code.exe", "Regular File - Editor"),
+            WindowKind::Other
+        );
+    }
+
+    #[test]
+    fn test_classify_window_run_dialog() {
+        assert_eq!(
+            classify_window("#32770", "explorer.exe", "Run"),
+            WindowKind::RunDialog
+        );
+        assert_eq!(
+            classify_window("#32770", "explorer.exe", "Выполнить"),
+            WindowKind::RunDialog
+        );
+        assert_eq!(
+            classify_window("#32770", "other.exe", "Run"),
+            WindowKind::Other
+        );
+    }
+
+    #[test]
+    fn test_classify_window_browser_shells() {
+        assert_eq!(
+            classify_window("Chrome_WidgetWin_1", "chrome.exe", "Jupyter Notebook - Chrome"),
+            WindowKind::BrowserShell
+        );
+        assert_eq!(
+            classify_window("Chrome_WidgetWin_1", "msedge.exe", "GitHub Codespaces - Edge"),
+            WindowKind::BrowserShell
+        );
+        assert_eq!(
+            classify_window("Chrome_WidgetWin_1", "chrome.exe", "Google Cloud Shell"),
+            WindowKind::BrowserShell
+        );
+        assert_eq!(
+            classify_window("Chrome_WidgetWin_1", "chrome.exe", "Web Terminal - Session"),
+            WindowKind::BrowserShell
+        );
+        assert_eq!(
+            classify_window("Chrome_WidgetWin_1", "chrome.exe", "Router Admin Console"),
+            WindowKind::BrowserShell
+        );
+        assert_eq!(
+            classify_window("Chrome_WidgetWin_1", "chrome.exe", "SSH Session Web Client"),
+            WindowKind::BrowserShell
+        );
+        assert_eq!(
+            classify_window("Chrome_WidgetWin_1", "chrome.exe", "Normal Web Page"),
+            WindowKind::Other
+        );
+    }
+
+    #[test]
+    fn test_chord_denylist() {
+        assert!(is_chord_denylisted(&["WIN".into()]));
+        assert!(is_chord_denylisted(&["LWIN".into()]));
+        assert!(is_chord_denylisted(&["WIN".into(), "R".into()]));
+        assert!(is_chord_denylisted(&["WIN+R".into()]));
+        assert!(is_chord_denylisted(&[
+            "CTRL".into(),
+            "SHIFT".into(),
+            "ESC".into()
+        ]));
+        assert!(is_chord_denylisted(&["CTRL+SHIFT+ESC".into()]));
+        assert!(is_chord_denylisted(&[
+            "CTRL".into(),
+            "ALT".into(),
+            "DEL".into()
+        ]));
+        assert!(is_chord_denylisted(&["CTRL+ALT+DEL".into()]));
+
+        // Allowed chords
+        assert!(!is_chord_denylisted(&["CTRL".into(), "C".into()]));
+        assert!(!is_chord_denylisted(&["CTRL".into(), "V".into()]));
+        assert!(!is_chord_denylisted(&["ALT".into(), "TAB".into()]));
+    }
+
+    #[test]
+    fn test_parse_apps_allowlist() {
+        let json = r#"{
+            "notepad": { "path": "notepad.exe", "description": "Notes" },
+            "calc": "calc.exe"
+        }"#;
+        let map = parse_apps_allowlist(json).unwrap();
+        assert_eq!(map.get("notepad"), Some(&"notepad.exe".to_string()));
+        assert_eq!(map.get("calc"), Some(&"calc.exe".to_string()));
+    }
+}

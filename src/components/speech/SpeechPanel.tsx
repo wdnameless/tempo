@@ -26,6 +26,8 @@ import {
 import { ModelLibrary } from './ModelLibrary';
 import { PttSettings } from './PttSettings';
 import { AudioSettings } from './AudioSettings';
+import { OverlaySettings } from './OverlaySettings';
+import { TextProcessingSettings } from './TextProcessingSettings';
 import { DeliverySettings } from './DeliverySettings';
 import { FeedbackSettings } from './FeedbackSettings';
 import { LanguageSettings } from './LanguageSettings';
@@ -455,6 +457,9 @@ export const SpeechPanel: React.FC<SpeechPanelProps> = ({
               <div data-testid="speech-panel-audio">
                 <AudioSettings config={config} onChange={handleChange} disabled={disabled} />
               </div>
+              <div data-testid="speech-panel-overlay">
+                <OverlaySettings config={config} onChange={handleChange} disabled={disabled} />
+              </div>
             </section>
           )}
 
@@ -473,6 +478,7 @@ export const SpeechPanel: React.FC<SpeechPanelProps> = ({
               <div data-testid="speech-panel-language" className="space-y-4">
                 <LanguageSettings config={config} onChange={handleChange} disabled={disabled} />
                 <CustomWordsSettings config={config} onChange={handleChange} disabled={disabled} />
+                <TextProcessingSettings config={config} onChange={handleChange} disabled={disabled} />
               </div>
               <div data-testid="speech-panel-postprocess">
                 <PostProcessSettings config={config} onChange={handleChange} disabled={disabled} />

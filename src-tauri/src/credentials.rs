@@ -61,6 +61,18 @@ pub fn has() -> bool {
     get().is_some()
 }
 
+const GOOGLE_LIVE_ACCOUNT: &str = "google-live-key";
+
+/// Stores the Gemini Live API key, or clears it when `key` is empty.
+pub fn set_live(key: &str) -> Result<(), String> {
+    set_for(GOOGLE_LIVE_ACCOUNT, key)
+}
+
+/// Reads the stored Gemini Live API key. `None` when nothing is stored or the store is absent.
+pub fn get_live() -> Option<String> {
+    get_for(GOOGLE_LIVE_ACCOUNT)
+}
+
 /// Validates that a preset key id contains only `[a-z0-9-]` to prevent injection into credential account names.
 pub fn validate_key_id(id: &str) -> Result<(), String> {
     if id.is_empty() {

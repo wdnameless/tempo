@@ -1,0 +1,374 @@
+import React, { useEffect, useState, useRef } from 'react';
+import { Square, Eye, Monitor, Settings, ShieldCheck, ShieldAlert, AlertCircle } from 'lucide-react';
+import { LiveVoice, type LiveStatus, type LiveTurn, type LiveErrorCode } from '../services/liveVoice';
+import { setCurrentScreen } from '../services/liveTools';
+import { LiveAudioVisualizer } from './LiveAudioVisualizer';
+import { I18nService } from '../services/i18n';
+
+export interface LiveVoicePanelProps {
+  activeScreen?: string | null;
+  onOpenSettings?: () => void;
+  onClose?: () => void;
+}
+
+const DEFAULT_STATUS: LiveStatus = {
+  state: 'idle',
+  model: 'gemini-3.1-flash-live-preview',
+  vision: 'off',
+  osArmed: false,
+  awaitingArm: false,
+  sinceMs: null,
+  error: null,
+};
+
+export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
+  activeScreen,
+  onOpenSettings,
+  onClose,
+}) => {
+  const t = I18nService.t();
+  const [status, setStatus] = useState<LiveStatus>(() => LiveVoice.status() ?? DEFAULT_STATUS);
+  const [transcripts, setTranscripts] = useState<LiveTurn[]>([]);
+  const [micLevel, setMicLevel] = useState(0);
+  const scrollRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    setCurrentScreen(activeScreen ?? 'dashboard');
+
+    const unsubStatus = LiveVoice.subscribe((nextStatus) => {
+      setStatus(nextStatus);
+    });
+
+    const unsubTranscript = LiveVoice.subscribeTranscript((turn) => {
+      setTranscripts((prev) => {
+        const idIdx = prev.findIndex((item) => item.id === turn.id);
+        if (idIdx >= 0) {
+          const next = [...prev];
+          next[idIdx] = turn;
+          return next;
+        }
+
+        const interimIdx = prev.findIndex((item) => item.role === turn.role && !item.final);
+        if (interimIdx >= 0) {
+          const next = [...prev];
+          next[interimIdx] = turn;
+          return next;
+        }
+
+        return [...prev, turn];
+      });
+    });
+
+    return () => {
+      unsubStatus();
+      unsubTranscript();
+      setCurrentScreen(null);
+    };
+  }, [activeScreen]);
+
+  // Sample the microphone while the session owns it. 8 fps is enough for bars at
+  // 100 ms transitions and costs one cheap IPC read per tick; polling stops the
+  // moment the session leaves a live state, so the panel is quiet at rest.
+  useEffect(() => {
+    const live = status.state === 'listening' || status.state === 'speaking';
+    if (!live) {
+      setMicLevel(0);
+      return;
+    }
+    let cancelled = false;
+    const id = window.setInterval(() => {
+      void LiveVoice.micLevel().then((level) => {
+        if (!cancelled) setMicLevel(level);
+      });
+    }, 125);
+    return () => {
+      cancelled = true;
+      window.clearInterval(id);
+    };
+  }, [status.state]);
+
+  useEffect(() => {
+    if (scrollRef.current) {
+      scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+    }
+  }, [transcripts]);
+
+  const handleStop = async () => {
+    await LiveVoice.stop();
+    if (onClose) {
+      onClose();
+    }
+  };
+
+  const handleCycleVision = async () => {
+    const nextMode =
+      status.vision === 'off' ? 'once' : status.vision === 'once' ? 'continuous' : 'off';
+    await LiveVoice.setVision(nextMode);
+  };
+
+  const handleTogglePcControl = async () => {
+    if (status.osArmed) {
+      await LiveVoice.armOs(false);
+    }
+  };
+
+  const handleArmOs = async () => {
+    await LiveVoice.armOs(true);
+  };
+
+  const getStateLabel = (): string => {
+    switch (status.state) {
+      case 'idle':
+        return t.liveStateIdle;
+      case 'connecting':
+        return t.liveStateConnecting;
+      case 'listening':
+        return t.liveStateListening;
+      case 'thinking':
+        return t.liveStateThinking;
+      case 'speaking':
+        return t.liveStateSpeaking;
+      case 'reconnecting':
+        return t.liveStateReconnecting;
+      case 'error':
+        return t.liveStateError;
+      default:
+        return status.state;
+    }
+  };
+
+  const getErrorMessage = (code?: LiveErrorCode): string => {
+    switch (code) {
+      case 'no_key':
+        return t.liveErrorNoKey;
+      case 'no_mic':
+        return t.liveErrorNoMic;
+      case 'auth':
+        return t.liveErrorAuth;
+      case 'quota':
+        return t.liveErrorQuota;
+      case 'busy':
+        return t.liveErrorBusy;
+      case 'network':
+        return t.liveErrorNetwork;
+      case 'protocol':
+        return t.liveErrorProtocol;
+      default:
+        return t.liveErrorUnknown;
+    }
+  };
+
+  const getVisionLabel = (): string => {
+    switch (status.vision) {
+      case 'once':
+        return t.settingsVoiceVisionOnce;
+      case 'continuous':
+        return t.settingsVoiceVisionContinuous;
+      default:
+        return t.settingsVoiceVisionOff;
+    }
+  };
+
+  const isError = Boolean(status.error) || status.state === 'error';
+
+  return (
+    <div
+      data-testid="live-voice-panel"
+      className="rounded-2xl border border-[var(--border)] bg-[var(--surface-glass)] backdrop-blur-xl p-3.5 space-y-3 shadow-xl flex flex-col"
+    >
+      {/* State line & actions toolbar. The three controls on the right eat ~150px,
+          which used to squeeze the model id into "gemini-3.1-flash-live-pr…" — the
+          user could not read which Live model was actually running. */}
+      <div className="flex items-start justify-between gap-2 border-b border-[var(--border)]/60 pb-2.5">
+        <div className="flex items-center gap-2 min-w-0 flex-1">
+          <span
+            data-testid="live-state-dot"
+            className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+              isError
+                ? 'bg-[var(--danger)] animate-pulse'
+                : status.state === 'listening'
+                  ? 'bg-[var(--accent)] animate-pulse'
+                  : status.state === 'speaking'
+                    ? 'bg-emerald-500 animate-pulse'
+                    : status.state === 'thinking' || status.state === 'connecting'
+                      ? 'bg-amber-400 animate-pulse'
+                      : status.state === 'reconnecting'
+                        ? 'bg-amber-500 animate-spin'
+                        : 'bg-[var(--text-muted)]'
+            }`}
+          />
+          <div className="flex flex-col min-w-0 flex-1">
+            <span
+              data-testid="live-state-label"
+              className="text-xs font-semibold text-[var(--text)] truncate"
+            >
+              {getStateLabel()}
+            </span>
+            {/* `break-all` keeps the whole id visible on narrow drawers instead of
+                truncating it to an indistinguishable prefix. */}
+            <span
+              data-testid="live-model-label"
+              className="text-[10px] font-mono text-[var(--text-muted)] leading-tight break-all"
+            >
+              {status.model.replace('models/', '')}
+            </span>
+          </div>
+        </div>
+
+        {/* Toolbar buttons */}
+        <div className="flex items-center gap-1 shrink-0">
+          {/* Vision mode button */}
+          <button
+            type="button"
+            data-testid="live-vision-btn"
+            onClick={handleCycleVision}
+            title={`${t.liveVisionMode}: ${getVisionLabel()}`}
+            className={`p-1.5 rounded-lg border text-xs transition-all cursor-pointer flex items-center gap-1 ${
+              status.vision !== 'off'
+                ? 'border-[var(--accent)] text-[var(--accent)] bg-[var(--accent-soft)]'
+                : 'border-[var(--border)] text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--elevated)]'
+            }`}
+          >
+            <Eye className="w-3.5 h-3.5" />
+            <span className="text-[10px] font-medium hidden sm:inline">{getVisionLabel()}</span>
+          </button>
+
+          {/* Computer-control toggle */}
+          <button
+            type="button"
+            data-testid="live-arm-toggle-btn"
+            onClick={handleTogglePcControl}
+            disabled={!status.osArmed}
+            title={status.osArmed ? t.livePcControlEnabled : t.livePcControlDisabled}
+            className={`p-1.5 rounded-lg border text-xs transition-all cursor-pointer flex items-center gap-1 ${
+              status.osArmed
+                ? 'border-emerald-500 text-emerald-500 bg-emerald-500/10 cursor-pointer'
+                : 'border-[var(--border)] text-[var(--text-muted)] opacity-60 cursor-default'
+            }`}
+          >
+            {status.osArmed ? (
+              <ShieldCheck className="w-3.5 h-3.5" />
+            ) : (
+              <ShieldAlert className="w-3.5 h-3.5" />
+            )}
+            <span className="text-[10px] font-medium hidden sm:inline">
+              {status.osArmed ? t.livePcControlOn : t.livePcControlOff}
+            </span>
+          </button>
+
+          {/* Stop button */}
+          <button
+            type="button"
+            data-testid="live-stop-btn"
+            onClick={handleStop}
+            title={t.liveStop}
+            className="p-1.5 rounded-lg border border-[var(--danger-border)] bg-[var(--danger-soft)] text-[var(--danger)] hover:bg-[var(--danger)] hover:text-white transition-all cursor-pointer"
+          >
+            <Square className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      </div>
+
+      {/* Inline arming prompt: ONLY shown when awaitingArm is true and session is not yet armed */}
+      {status.awaitingArm && !status.osArmed && (
+        <div
+          data-testid="live-awaiting-arm-prompt"
+          className="p-3 rounded-xl border border-[var(--accent)]/40 bg-[var(--accent-soft)] space-y-2 text-xs animate-fadeIn"
+        >
+          <div className="flex items-start gap-2">
+            <Monitor className="w-4 h-4 text-[var(--accent)] shrink-0 mt-0.5" />
+            <div className="text-[var(--text)] font-medium leading-relaxed">
+              {t.liveAwaitingArmPrompt}
+            </div>
+          </div>
+          <button
+            type="button"
+            data-testid="live-arm-btn"
+            onClick={handleArmOs}
+            className="w-full py-1.5 px-3 rounded-lg text-xs font-semibold bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 transition-all cursor-pointer shadow-sm"
+          >
+            {t.liveAllowPcControl}
+          </button>
+        </div>
+      )}
+
+      {/* Error display */}
+      {isError && (
+        <div
+          data-testid="live-error-box"
+          className="p-3 rounded-xl border border-[var(--danger-border)] bg-[var(--danger-soft)] text-xs text-[var(--danger)] space-y-2 animate-fadeIn"
+        >
+          <div className="flex items-start gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+            <div data-testid="live-error-message" className="leading-relaxed font-medium">
+              {getErrorMessage(status.error?.code)}
+            </div>
+          </div>
+          {status.error?.code === 'no_key' && onOpenSettings && (
+            <button
+              type="button"
+              data-testid="live-settings-shortcut-btn"
+              onClick={onOpenSettings}
+              className="text-xs text-[var(--accent)] hover:underline flex items-center gap-1 font-medium cursor-pointer pt-1"
+            >
+              <Settings className="w-3.5 h-3.5" />
+              <span>{t.liveOpenSettings}</span>
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Audio visualizer: the panel's only "is it hearing me" signal, so it sits
+          above the transcript where the eye lands first. */}
+      <div className="flex items-center justify-center gap-3 rounded-xl border border-[var(--border)] bg-[var(--surface)]/40 py-2">
+        <LiveAudioVisualizer level={micLevel} state={status.state} barCount={9} height={28} />
+        <span className="text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
+          {getStateLabel()}
+        </span>
+      </div>
+
+      {/* Live transcript list */}
+      <div
+        ref={scrollRef}
+        data-testid="live-transcript-list"
+        className="flex-1 overflow-y-auto space-y-2 pr-1 max-h-52 min-h-24 scrollbar-thin select-text"
+      >
+        {transcripts.length === 0 ? (
+          <div className="h-full flex items-center justify-center text-xs text-[var(--text-muted)] italic py-6 text-center">
+            {t.liveEmptyHint}
+          </div>
+        ) : (
+          transcripts.map((turn) => {
+            const isUser = turn.role === 'user';
+            return (
+              <div
+                key={turn.id}
+                data-testid={`live-turn-${turn.id}`}
+                className={`text-xs p-2.5 rounded-xl border transition-all ${
+                  isUser
+                    ? 'bg-[var(--surface)] border-[var(--border)] ml-3'
+                    : 'bg-[var(--elevated)]/40 border-[var(--border)] mr-3'
+                } ${!turn.final ? 'opacity-60 italic' : ''}`}
+              >
+                <div className="flex items-center justify-between text-[10px] text-[var(--text-muted)] font-medium mb-1">
+                  <span data-testid="live-turn-role">{isUser ? 'Вы' : 'Gemini'}</span>
+                  {!turn.final && (
+                    <span className="text-[9px] uppercase font-mono tracking-wider text-[var(--accent)]">
+                      interim
+                    </span>
+                  )}
+                </div>
+                <div
+                  data-testid="live-turn-text"
+                  className="text-[var(--text)] leading-relaxed break-words"
+                >
+                  {turn.text}
+                </div>
+              </div>
+            );
+          })
+        )}
+      </div>
+    </div>
+  );
+};

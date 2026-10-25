@@ -8,11 +8,8 @@ import {
   Languages,
   RefreshCw,
   Replace,
-  Volume2,
-  VolumeX,
   X,
 } from 'lucide-react';
-import { EdgeTtsService } from '../../services/edgeTts';
 import { I18nService } from '../../services/i18n';
 import {
   COMMON_TRANSLATE_LANGUAGES,
@@ -57,7 +54,6 @@ export const QuickPopup: React.FC = () => {
     return getTranslateTargetPref() || DEFAULT_TRANSLATE_TARGET;
   });
   const [copied, setCopied] = useState(false);
-  const [speaking, setSpeaking] = useState(false);
   const [elevatedNotice, setElevatedNotice] = useState(false);
 
   const t = I18nService.t();
@@ -74,7 +70,6 @@ export const QuickPopup: React.FC = () => {
   }, [sourceLang, targetLang]);
 
   const handleClose = useCallback(async () => {
-    EdgeTtsService.stop();
     try {
       await getCurrentWindow().hide();
     } catch {
@@ -321,31 +316,6 @@ export const QuickPopup: React.FC = () => {
     }
   };
 
-  const handleSpeak = async () => {
-    if (speaking) {
-      EdgeTtsService.stop();
-      setSpeaking(false);
-      return;
-    }
-
-    if (!translatedText) return;
-
-    // Determine voice based on target language
-    const voiceId =
-      targetLang.toLowerCase() === 'en'
-        ? 'en-US-JennyNeural'
-        : targetLang.toLowerCase() === 'ru'
-          ? 'ru-RU-SvetlanaNeural'
-          : 'ru-RU-SvetlanaNeural';
-
-    setSpeaking(true);
-    try {
-      await EdgeTtsService.speak(translatedText, voiceId);
-    } finally {
-      setSpeaking(false);
-    }
-  };
-
   const handleRetry = () => {
     if (sourceText) {
       void executeTranslation(sourceText, { source: sourceLang, target: targetLang });
@@ -496,21 +466,6 @@ export const QuickPopup: React.FC = () => {
           >
             <Replace className="w-3 h-3" />
             <span>{t.tempo_translate_replace}</span>
-          </button>
-
-          {/* Speak */}
-          <button
-            type="button"
-            onClick={() => void handleSpeak()}
-            disabled={!translatedText || loading}
-            title={speaking ? t.tempo_translate_speaking : t.tempo_translate_speak}
-            className="flex items-center gap-1 px-2 py-1 rounded text-xs bg-[var(--elevated)] hover:bg-[var(--accent-soft)] text-[var(--text)] disabled:opacity-40 disabled:cursor-not-allowed transition-colors border border-[var(--border)]"
-          >
-            {speaking ? (
-              <VolumeX className="w-3 h-3 text-red-400" />
-            ) : (
-              <Volume2 className="w-3 h-3 text-[var(--text-muted)]" />
-            )}
           </button>
         </div>
 

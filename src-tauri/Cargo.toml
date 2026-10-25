@@ -1,6 +1,6 @@
 [package]
 name = "tempo"
-version = "0.26.1"
+version = "0.27.0"
 description = "Tempo backend: alarm scheduler, countdown timer, alarm audio and AI gateway"
 authors = ["Tempo"]
 edition = "2021"
@@ -46,8 +46,6 @@ serde_json = "1"
 # Local wall-clock time for the scheduler. The previous hand-rolled offset maths
 # reported UTC outside Windows, so every alarm was shifted by the timezone.
 chrono = "0.4"
-# 0.4.1+: Sec-MS-GEC v2 token (MS mandatory Oct 2026); 0.4.0 gets WS 403.
-msedge-tts = "0.4.1"
 base64 = "0.22"
 tauri-plugin-store = "2.4.4"
 tokio = "1.53.1"
@@ -72,7 +70,8 @@ tar = "0.4"
 flate2 = "1.0"
 xcap = "0.9"
 arboard = "3.4"
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+tokio-tungstenite = { version = "0.29", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
 
 [target.'cfg(windows)'.dependencies]
 # System sound is a render device read backwards, and cpal exposes no loopback.
@@ -85,13 +84,18 @@ keyring = { version = "3", features = ["windows-native", "apple-native", "sync-s
 rustls = { version = "0.23", default-features = false, features = ["log", "logging", "ring", "std", "tls12"] }
 tauri-plugin-updater = "2.11.0"
 tauri-plugin-process = "2.3.1"
+# One process per machine. Without it a second launch starts a full second app:
+# two trays, two global-hotkey owners, and two windows competing for the same
+# labels — the overlay stopped appearing because its label already belonged to
+# the other instance. Handy ships this for the same reason.
+tauri-plugin-single-instance = "2.3.2"
 minisign-verify = "0.2"
 zip = { version = "4.6.1", default-features = false, features = ["deflate"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
 uuid = { version = "1", features = ["v4"] }
 
-windows = { version = "0.62", features = ["Media_Ocr", "Graphics_Imaging", "Storage_Streams", "Foundation", "Foundation_Collections"] }
-windows-sys = { version = "0.59", features = ["Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_Security", "Win32_System_Threading", "Win32_Storage_FileSystem", "Win32_Foundation", "Win32_Graphics_Gdi"] }
+windows = { version = "0.62", features = ["Media_Ocr", "Graphics_Imaging", "Storage_Streams", "Foundation", "Foundation_Collections", "Win32_Media_Audio", "Win32_Media_Audio_Endpoints", "Win32_System_Com", "Win32_System_Com_StructuredStorage"] }
+windows-sys = { version = "0.59", features = ["Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_Security", "Win32_System_Threading", "Win32_Storage_FileSystem", "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_Shell", "Win32_System_Shutdown"] }
 percent-encoding = "2.3"
 [dev-dependencies]
 tempfile = "3"

@@ -111,6 +111,24 @@ pub struct SpeechConfig {
     pub postprocess_enabled: bool,
     pub postprocess_prompt: String,
     pub overlay_enabled: bool,
+    /// `none` | `minimal` | `live`. Handy's overlay style; `live` shows the
+    /// transcript panel, `minimal` only the pill, `none` hides it entirely.
+    pub overlay_style: String,
+    /// `bottom` | `top`.
+    pub overlay_position: String,
+    /// Mute system playback while recording, so speakers do not get transcribed.
+    pub mute_while_recording: bool,
+    /// Playback device for dictation feedback; `None` = system default.
+    pub output_device: Option<String>,
+    /// Extra filler words removed on top of the built-in list.
+    #[serde(rename = "customFillerWords", alias = "custom_filler_words")]
+    pub custom_filler_words: Vec<String>,
+    /// `as_transcribed` | `simplified` | `traditional`. Only touches Chinese output.
+    #[serde(rename = "chineseScript", alias = "chinese_script")]
+    pub chinese_script: String,
+    /// Languages offered first in the picker (Handy's "preferred languages").
+    #[serde(rename = "preferredLanguages", alias = "preferred_languages")]
+    pub preferred_languages: Vec<String>,
     pub onboarded: bool,
     pub accelerator: String,
     pub gpu_device: Option<String>,
@@ -135,7 +153,10 @@ impl Default for SpeechConfig {
         Self {
             enabled: true,
             activation: ShortcutActivation::HoldOrToggle,
-            hotkey: "Ctrl+S".to_string(),
+            // Handy's default on Windows (`ctrl+space`). `Ctrl+S` collides with
+            // "save" in most editors, which is the worst possible neighbour for
+            // a dictation key.
+            hotkey: "Ctrl+Space".to_string(),
             cancel_hotkey: "Escape".to_string(),
             hold_threshold_ms: 300,
             engine: "local".to_string(),
@@ -164,6 +185,13 @@ impl Default for SpeechConfig {
             postprocess_enabled: false,
             postprocess_prompt: String::new(),
             overlay_enabled: true,
+            overlay_style: "live".to_string(),
+            overlay_position: "bottom".to_string(),
+            mute_while_recording: false,
+            output_device: None,
+            custom_filler_words: Vec::new(),
+            chinese_script: "as_transcribed".to_string(),
+            preferred_languages: Vec::new(),
             onboarded: false,
             accelerator: "auto".to_string(),
             gpu_device: None,
@@ -190,12 +218,18 @@ pub struct SpeechConfigPatch {
     pub hold_threshold_ms: Option<u64>,
     pub engine: Option<String>,
     pub model_id: Option<String>,
-    pub device: Option<String>,
-    pub channel: Option<u16>,
+    /// Tri-state on purpose: `None` = the caller did not mention it, `Some(None)`
+    /// = clear it, `Some(Some(v))` = set it. A plain `Option<String>` collapses
+    /// the first two, which is why choosing "Auto" in the UI never took effect.
+    #[serde(default, deserialize_with = "double_option")]
+    pub device: Option<Option<String>>,
+    #[serde(default, deserialize_with = "double_option")]
+    pub channel: Option<Option<u16>>,
     pub vad_backend: Option<String>,
     pub vad_energy_threshold: Option<f32>,
     pub vad_fallback_reason: Option<String>,
-    pub language: Option<String>,
+    #[serde(default, deserialize_with = "double_option")]
+    pub language: Option<Option<String>>,
     pub translate_to_english: Option<bool>,
     pub custom_words: Option<Vec<String>>,
     pub remove_filler_words: Option<bool>,
@@ -214,9 +248,21 @@ pub struct SpeechConfigPatch {
     pub postprocess_enabled: Option<bool>,
     pub postprocess_prompt: Option<String>,
     pub overlay_enabled: Option<bool>,
+    pub overlay_style: Option<String>,
+    pub overlay_position: Option<String>,
+    pub mute_while_recording: Option<bool>,
+    #[serde(default, deserialize_with = "double_option")]
+    pub output_device: Option<Option<String>>,
+    #[serde(rename = "customFillerWords", alias = "custom_filler_words")]
+    pub custom_filler_words: Option<Vec<String>>,
+    #[serde(rename = "chineseScript", alias = "chinese_script")]
+    pub chinese_script: Option<String>,
+    #[serde(rename = "preferredLanguages", alias = "preferred_languages")]
+    pub preferred_languages: Option<Vec<String>>,
     pub onboarded: Option<bool>,
     pub accelerator: Option<String>,
-    pub gpu_device: Option<String>,
+    #[serde(default, deserialize_with = "double_option")]
+    pub gpu_device: Option<Option<String>>,
     pub model_unload_secs: Option<u64>,
     #[serde(rename = "denoise_highpass", alias = "denoiseHighpass")]
     pub denoise_highpass: Option<bool>,
@@ -330,6 +376,19 @@ pub fn resolve_silero_path_for_app(app: &AppHandle) -> Option<PathBuf> {
 // Preference helpers
 // ----------------------------------------------------------------------------
 
+/// Deserialises a JSON field that distinguishes "absent" from "null".
+///
+/// `Option<Option<T>>` would otherwise fold `null` into `None`, losing the
+/// difference between "the caller did not mention this setting" and "the caller
+/// wants it cleared" — the distinction an empty select in the UI depends on.
+fn double_option<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
+}
+
 fn pref_read_raw(conn: &rusqlite::Connection, key: &str, fallback_key: Option<&str>) -> Option<String> {
     if let Ok(Some(val)) = crate::storage::repo::pref_get(conn, key) {
         return Some(val);
@@ -365,6 +424,12 @@ fn pref_read_string(
     if let Some(raw) = pref_read_raw(conn, key, fallback_key) {
         if let Ok(val) = serde_json::from_str::<String>(&raw) {
             return val;
+        }
+        // A nullable preference is written as JSON `null` when the user clears
+        // it. Falling through to the unquoted branch below would hand back the
+        // literal text "null" as a device name or a model id.
+        if raw.trim() == "null" {
+            return default.to_string();
         }
         let unquoted = raw.trim_matches('"').trim();
         if !unquoted.is_empty() {
@@ -416,7 +481,7 @@ pub fn load_speech_config(app: &AppHandle) -> SpeechConfig {
             _ => ShortcutActivation::HoldOrToggle,
         };
 
-        let hotkey = pref_read_string(conn, "tempo_speech_hotkey", Some("alarmer_speech_hotkey"), "Ctrl+S");
+        let hotkey = pref_read_string(conn, "tempo_speech_hotkey", Some("alarmer_speech_hotkey"), DEFAULT_HOTKEY);
         let cancel_hotkey = pref_read_cancel_hotkey(conn);
         let hold_threshold_ms: u64 = pref_read(conn, "tempo_speech_hold_threshold_ms", Some("alarmer_speech_hold_threshold_ms"), 300);
         let engine = pref_read_string(conn, "tempo_speech_engine", Some("alarmer_speech_engine"), "local");
@@ -425,7 +490,12 @@ pub fn load_speech_config(app: &AppHandle) -> SpeechConfig {
         let channel: Option<u16> = pref_read(conn, "tempo_speech_channel", Some("alarmer_speech_channel"), None);
         let vad_backend = pref_read_string(conn, "tempo_speech_vad_backend", Some("alarmer_speech_vad_backend"), "earshot");
         let vad_energy_threshold: f32 = pref_read(conn, "tempo_speech_vad_energy_threshold", Some("alarmer_speech_vad_energy_threshold"), 0.015);
-        let language = pref_read_opt_string(conn, "tempo_speech_language", Some("alarmer_speech_language"));
+        // Fall back to the interface language, not to nothing. A streaming model
+        // fed no language hint guesses: Nemotron on Russian audio returned
+        // "Vāras dvarasts laiku" for auto, and "Раз два разцва" once told `ru`.
+        // The user's own language is the only defensible default.
+        let language = pref_read_opt_string(conn, "tempo_speech_language", Some("alarmer_speech_language"))
+            .or_else(|| pref_read_opt_string(conn, "tempo_lang", Some("alarmer_lang")));
         let translate_to_english: bool = pref_read(conn, "tempo_speech_translate_to_english", Some("alarmer_speech_translate_to_english"), false);
         let custom_words: Vec<String> = pref_read(conn, "tempo_speech_custom_words", Some("alarmer_speech_custom_words"), Vec::new());
         let remove_filler_words: bool = pref_read(conn, "tempo_speech_remove_filler_words", Some("alarmer_speech_remove_filler_words"), false);
@@ -444,6 +514,13 @@ pub fn load_speech_config(app: &AppHandle) -> SpeechConfig {
         let postprocess_enabled: bool = pref_read(conn, "tempo_speech_postprocess_enabled", Some("alarmer_speech_postprocess_enabled"), false);
         let postprocess_prompt = pref_read_string(conn, "tempo_speech_postprocess_prompt", Some("alarmer_speech_postprocess_prompt"), "");
         let overlay_enabled: bool = pref_read(conn, "tempo_speech_overlay_enabled", Some("alarmer_speech_overlay_enabled"), true);
+        let overlay_style = pref_read_string(conn, "tempo_speech_overlay_style", None, "live");
+        let overlay_position = pref_read_string(conn, "tempo_speech_overlay_position", None, "bottom");
+        let mute_while_recording: bool = pref_read(conn, "tempo_speech_mute_while_recording", None, false);
+        let output_device = pref_read_opt_string(conn, "tempo_speech_output_device", None);
+        let custom_filler_words: Vec<String> = pref_read(conn, "tempo_speech_custom_filler_words", None, Vec::new());
+        let chinese_script = pref_read_string(conn, "tempo_speech_chinese_script", None, "as_transcribed");
+        let preferred_languages: Vec<String> = pref_read(conn, "tempo_speech_preferred_languages", None, Vec::new());
         let onboarded: bool = pref_read(conn, "tempo_speech_onboarded", Some("alarmer_speech_onboarded"), false);
         let accelerator = pref_read_string(conn, "tempo_speech_accelerator", None, "auto");
         let gpu_device = pref_read_opt_string(conn, "tempo_speech_gpu_device", None);
@@ -504,6 +581,13 @@ pub fn load_speech_config(app: &AppHandle) -> SpeechConfig {
             postprocess_enabled,
             postprocess_prompt,
             overlay_enabled,
+            overlay_style,
+            overlay_position,
+            mute_while_recording,
+            output_device,
+            custom_filler_words,
+            chinese_script,
+            preferred_languages,
             onboarded,
             accelerator,
             gpu_device,
@@ -520,6 +604,10 @@ pub fn load_speech_config(app: &AppHandle) -> SpeechConfig {
     .unwrap_or_default()
 }
 
+/// Handy's Windows default (`ctrl+space`). One constant so the config default,
+/// the preference fallback and the docs cannot drift apart.
+pub const DEFAULT_HOTKEY: &str = "Ctrl+Space";
+
 pub const OVERLAY_LABEL: &str = "tempo_stt_overlay";
 
 /// Last overlay state for late subscribers: the window is created lazily on
@@ -527,127 +615,221 @@ pub const OVERLAY_LABEL: &str = "tempo_stt_overlay";
 /// The page-load hook re-emits this so the first recording is never invisible.
 static OVERLAY_LAST_STATE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
-/// Ensures the transparent, always-on-top overlay window is created (hidden).
-/// Window creation runs on the main thread: called from the coordinator's bare
-/// thread, `builder.build()` off-main can silently fail and the Handy-style
-/// animation never appears. show/position stay synchronous (cheap, thread-safe).
-pub fn ensure_overlay_window(app: &AppHandle) {
-    if app.get_webview_window(OVERLAY_LABEL).is_some() {
-        return;
-    }
-    let app_clone = app.clone();
-    let created = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let created_flag = std::sync::Arc::clone(&created);
-    let _ = app.run_on_main_thread(move || {
-        if app_clone.get_webview_window(OVERLAY_LABEL).is_some() {
-            created_flag.store(true, std::sync::atomic::Ordering::SeqCst);
-            return;
-        }
-        let builder = tauri::WebviewWindowBuilder::new(
-            &app_clone,
-            OVERLAY_LABEL,
-            tauri::WebviewUrl::App("src/overlay/index.html".into()),
-        )
-        .title("Tempo STT")
-        .resizable(false)
-        .inner_size(400.0, 120.0)
-        .shadow(false)
-        .maximizable(false)
-        .minimizable(false)
-        .closable(false)
-        .accept_first_mouse(true)
-        .decorations(false)
-        .always_on_top(true)
-        .skip_taskbar(true)
-        .transparent(true)
-        .focusable(false)
-        .focused(false)
-        .visible(false)
-        .on_page_load(|window, _payload| {
-            // Late-subscriber catch-up: the overlay React tree mounts after the
-            // first overlay-show emit, so replay the last state on page load.
-            let state = OVERLAY_LAST_STATE
-                .lock()
-                .ok()
-                .and_then(|guard| guard.clone());
-            if let Some(state) = state {
-                let _ = window.emit(
-                    "stt://overlay-show",
-                    serde_json::json!({ "state": state }),
-                );
-            }
-        });
-        match builder.build() {
-            Ok(_) => created_flag.store(true, std::sync::atomic::Ordering::SeqCst),
-            Err(e) => eprintln!("[stt/overlay] ensure_overlay_window build error: {e}"),
-        }
-    });
-    // Best-effort sync wait: the caller shows the window right after. The flag
-    // flips on the main thread; a short spin beats a missing first frame.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
-    while !created.load(std::sync::atomic::Ordering::SeqCst) {
-        if std::time::Instant::now() > deadline {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-}
+/// System playback mute used while recording.
+///
+/// Handy mutes playback during dictation so the microphone does not transcribe
+/// whatever the speakers are playing. The user's own mute state is snapshotted
+/// first and restored afterwards, so an app that was already muted stays muted.
+mod output_mute {
+    #[cfg(windows)]
+    mod win {
+        use std::sync::Mutex;
+        use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
+        use windows::Win32::Media::Audio::{eConsole, eRender, IMMDeviceEnumerator, MMDeviceEnumerator};
+        use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_APARTMENTTHREADED};
 
-fn get_monitor_with_cursor(app: &AppHandle) -> Option<tauri::Monitor> {
-    #[cfg(target_os = "windows")]
-    {
-        let mut pt = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
-        if unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt) } != 0 {
-            if let Ok(monitors) = app.available_monitors() {
-                for monitor in monitors {
-                    let pos = monitor.position();
-                    let size = monitor.size();
-                    if pt.x >= pos.x
-                        && pt.x < pos.x + size.width as i32
-                        && pt.y >= pos.y
-                        && pt.y < pos.y + size.height as i32
-                    {
-                        return Some(monitor);
+        /// Whether we muted it, plus the state to put back.
+        static SNAPSHOT: Mutex<Option<bool>> = Mutex::new(None);
+
+        fn endpoint_volume() -> Option<IAudioEndpointVolume> {
+            unsafe {
+                // Best effort: an already-initialised apartment returns S_FALSE,
+                // which is fine. COM stays initialised for the process lifetime.
+                let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+                let enumerator: IMMDeviceEnumerator =
+                    CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
+                let device = enumerator.GetDefaultAudioEndpoint(eRender, eConsole).ok()?;
+                device.Activate(CLSCTX_ALL, None).ok()
+            }
+        }
+
+        pub fn mute_for_recording() {
+            let Some(volume) = endpoint_volume() else { return };
+            // Serialise the snapshot: a double apply must not overwrite the
+            // original state with our own forced mute.
+            let Ok(mut snapshot) = SNAPSHOT.lock() else { return };
+            if snapshot.is_some() {
+                return;
+            }
+            unsafe {
+                if let Ok(was_muted) = volume.GetMute() {
+                    if volume.SetMute(true, std::ptr::null()).is_ok() {
+                        *snapshot = Some(was_muted.as_bool());
                     }
                 }
             }
         }
+
+        pub fn restore_after_recording() {
+            let Some(volume) = endpoint_volume() else { return };
+            let Ok(mut snapshot) = SNAPSHOT.lock() else { return };
+            let Some(was_muted) = snapshot.take() else { return };
+            unsafe {
+                let _ = volume.SetMute(was_muted, std::ptr::null());
+            }
+        }
     }
 
-    app.primary_monitor().ok().flatten()
+    #[cfg(not(windows))]
+    mod win {
+        pub fn mute_for_recording() {}
+        pub fn restore_after_recording() {}
+    }
+
+    pub use win::{mute_for_recording, restore_after_recording};
 }
 
-fn position_overlay_window(app: &AppHandle, window: &tauri::WebviewWindow, state: &str) {
-    let (width, height) = match state {
-        "streaming" => (400.0, 120.0),
-        _ => (256.0, 50.0),
-    };
+/// Last requested overlay state, so a late-mounting overlay can catch up.
+pub fn last_overlay_state() -> Option<String> {
+    OVERLAY_LAST_STATE.lock().ok().and_then(|g| g.clone())
+}
 
-    if let Some(monitor) = get_monitor_with_cursor(app) {
-        let scale = monitor.scale_factor();
-        let phys_w = (width * scale).round() as u32;
-        let phys_h = (height * scale).round() as u32;
-        let phys_x = monitor.position().x + (monitor.size().width as i32 - phys_w as i32) / 2;
-        let phys_y = monitor.position().y + monitor.size().height as i32 - phys_h as i32 - (40.0 * scale).round() as i32;
+/// Why the last overlay build failed, readable from the UI and the log.
+static OVERLAY_BUILD_ERROR: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
-        let _ = window.set_size(tauri::PhysicalSize::new(phys_w, phys_h));
-        let _ = window.set_position(tauri::PhysicalPosition::new(phys_x, phys_y));
-    } else {
-        let _ = window.set_size(tauri::LogicalSize::new(width, height));
+/// One place for overlay diagnostics: stderr is invisible in the GUI binary.
+fn log_overlay(message: &str) {
+    let line = format!("[{}] [stt/overlay] {message}\n", chrono::Local::now().to_rfc3339());
+    eprintln!("{line}");
+    crate::append_crash_log(&line);
+}
+
+/// Builds the overlay window.
+///
+/// Called from a Tauri command on the UI path, which is the creation pattern the
+/// translate popup uses and the only one that reliably produced a live WebView2
+/// controller on Windows. Every other attempt — from `setup`, from the dictation
+/// thread, via `run_on_main_thread`, or through the webview IPC — left an OS
+/// window whose webview never answered and never rendered.
+pub fn build_overlay_window(app: &AppHandle) -> Result<(), String> {
+    if app.get_webview_window(OVERLAY_LABEL).is_some() {
+        return Ok(());
+    }
+    // Delegates to the helper behind the screenshot/OCR overlays: those are the
+    // only runtime windows on this machine that come up visible and alive.
+    crate::open_stt_overlay(app).map_err(|e| {
+        log_overlay(&format!("build error: {e}"));
+        if let Ok(mut slot) = OVERLAY_BUILD_ERROR.lock() {
+            *slot = Some(e.clone());
+        }
+        e
+    })?;
+    if let Some(window) = app.get_webview_window(OVERLAY_LABEL) {
+        log_overlay(&format!(
+            "built: visible={:?} size={:?}",
+            window.is_visible(),
+            window.outer_size()
+        ));
+        // Do NOT hide it. A hidden window on this platform never came back, and
+        // the card itself paints nothing until it receives `overlay-show`, so a
+        // visible-but-idle transparent window is invisible to the user anyway.
+        // `hide_overlay` is the only thing that hides it afterwards.
+    }
+    Ok(())
+}
+
+/// Makes sure the overlay window exists.
+///
+/// Synchronous on purpose. It is called from `show_overlay`, which needs the
+/// window in the very next statement: the async variant returned before the
+/// build finished, so `show()` looked up a window that did not exist yet and the
+/// dictation produced no visible overlay. Window builders in Tauri may be called
+/// from any thread; the previous "must be main thread" belief was wrong and cost
+/// several iterations.
+pub fn ensure_overlay_window(app: &AppHandle) -> bool {
+    if app.get_webview_window(OVERLAY_LABEL).is_some() {
+        return true;
+    }
+    match build_overlay_window(app) {
+        Ok(()) => true,
+        Err(e) => {
+            let line = format!(
+                "[{}] [stt/overlay] overlay build failed: {e}\n",
+                chrono::Local::now().to_rfc3339()
+            );
+            eprintln!("{line}");
+            crate::append_crash_log(&line);
+            false
+        }
     }
 }
 
+/// Places the overlay near the bottom centre of the monitor under the cursor,
+/// resizing it to the card the state draws.
 /// Shows the STT overlay with the specified state ("recording" | "streaming" | "transcribing").
 pub fn show_overlay(app: &AppHandle, state: &str) {
     if let Ok(mut guard) = OVERLAY_LAST_STATE.lock() {
         *guard = Some(state.to_string());
     }
-    ensure_overlay_window(app);
-    let _ = app.emit("stt://overlay-show", serde_json::json!({ "state": state }));
+    // Style `none` means the user asked for no overlay at all; the in-app pill is
+    // still the fallback animation, so nothing else has to change.
+    let cfg = load_speech_config(app);
+    if cfg.overlay_style.eq_ignore_ascii_case("none") || !cfg.overlay_enabled {
+        let _ = app.emit("stt://overlay-hide", serde_json::json!({}));
+        return;
+    }
+    if !ensure_overlay_window(app) {
+        // No window means the in-app pill is the only animation there is.
+        let _ = app.emit("stt://overlay-hide", serde_json::json!({}));
+        return;
+    }
 
-    if let Some(window) = app.get_webview_window(OVERLAY_LABEL) {
-        position_overlay_window(app, &window, state);
-        let _ = window.show();
+    match app.get_webview_window(OVERLAY_LABEL) {
+        Some(window) => {
+            // The window stays realised (never hidden — a hidden one never came
+            // back on this platform), so presenting it means moving it back on
+            // screen and raising it, not merely calling `show()`.
+            // NO positioning: this window is fullscreen, and moving a fullscreen
+            // window is what put it at (750,876) on a 1920x1080 screen — alive,
+            // visible, and entirely below the work area. The pill is placed
+            // inside the page by CSS (bottom centre), which is the whole point of
+            // one fullscreen surface.
+            // `show()` ONLY. Focusing this window would steal the caret from
+            // whatever the user was typing in, and the paste that follows would
+            // land inside the overlay instead of their text field.
+            let show_res = window.show();
+            // A `show()` that returns Ok while the window stays invisible is the
+            // exact state this feature kept failing in, and it is invisible to
+            // every other check. Record both facts.
+            let visible = window.is_visible().unwrap_or(false);
+            let line = format!(
+                "[{}] [stt/overlay] show={:?} visible={visible} size={:?}\n",
+                chrono::Local::now().to_rfc3339(),
+                show_res.err().map(|e| e.to_string()),
+                window.outer_size().ok(),
+            );
+            eprintln!("{line}");
+            crate::append_crash_log(&line);
+            // Announce only once the window exists. Emitting first meant that a
+            // failed build left the in-app pill suppressed forever: it hides
+            // itself while "the overlay is active", and nothing ever cleared
+            // that flag, so pressing the hotkey showed no animation at all.
+            let _ = app.emit(
+                "stt://overlay-show",
+                serde_json::json!({
+                    "state": state,
+                    "style": cfg.overlay_style,
+                    "position": cfg.overlay_position,
+                }),
+            );
+        }
+        None => {
+            let reason = OVERLAY_BUILD_ERROR
+                .lock()
+                .ok()
+                .and_then(|g| g.clone())
+                .unwrap_or_else(|| "window was never built".to_string());
+            // The app is a GUI subsystem binary: stderr goes nowhere the user
+            // can see. The crash log is the one place that survives.
+            let line = format!(
+                "[{}] [stt/overlay] overlay window missing after ensure: {reason}\n",
+                chrono::Local::now().to_rfc3339()
+            );
+            eprintln!("{line}");
+            crate::append_crash_log(&line);
+            // No overlay means the in-app pill is the only animation there is.
+            let _ = app.emit("stt://overlay-hide", serde_json::json!({}));
+        }
     }
 }
 
@@ -702,10 +884,19 @@ impl DictationDriver for TempoDictationDriver {
             return false;
         }
 
-        if cfg.feedback_enabled {
-            let theme = SoundTheme::from_str(&cfg.sound_theme).unwrap_or(SoundTheme::Default);
-            feedback::play(SoundKind::Start, theme, cfg.feedback_volume);
+        // A live voice session owns the microphone for its whole lifetime. The
+        // IPC command `stt_start_dictation` checks this, but the PTT hotkey path
+        // does not go through that command — without this guard, pressing the
+        // dictation key during a voice call opened a second CPAL stream on the
+        // same device and both recordings were garbage.
+        if let Some(live) = self.app.try_state::<crate::live::LiveManager>() {
+            if live.is_active() {
+                return false;
+            }
         }
+
+        // No start cue: the pill appearing is the feedback. A beep on every
+        // dictation was the loudest thing this app did.
 
         let vad_mode = match cfg.vad_backend.to_ascii_lowercase().as_str() {
             "energy" => VadBackend::Energy,
@@ -744,6 +935,38 @@ impl DictationDriver for TempoDictationDriver {
             },
         };
 
+        // Begin the live stream BEFORE capture starts. The audio callback reads
+        // `state.stream_router()` once, when the CPAL stream is built; setting the
+        // router afterwards left `router = None` for the whole session, so no
+        // audio ever reached the model and live text stayed empty even though the
+        // session was "open". Batch transcription hid this completely.
+        let mut overlay_state = "recording";
+        if cfg.engine != "cloud" {
+            if let Some(model_id) = cfg.model_id.as_deref() {
+                let streams = crate::stt::catalog::find(model_id)
+                    .map(|c| c.streaming)
+                    .unwrap_or(false);
+                if streams {
+                    if let Some(model_path) = self.models.installed_path(model_id) {
+                        self.stream_router.begin_session(
+                            self.app.clone(),
+                            Arc::clone(&self.engine),
+                            LoadedStreamModel {
+                                path: model_path,
+                                run_options: run_options_from_cfg(&cfg),
+                            },
+                        );
+                        self.capture_state.set_stream_router(Some(Arc::clone(&self.stream_router)));
+                        overlay_state = "streaming";
+                    }
+                }
+            }
+        }
+
+        if cfg.mute_while_recording {
+            output_mute::mute_for_recording();
+        }
+
         match capture::start_audio_capture(opts, (*self.capture_state).clone()) {
             Ok(handle) => {
                 if let Ok(mut lock) = self.current_capture.try_lock() {
@@ -752,27 +975,14 @@ impl DictationDriver for TempoDictationDriver {
                 if let Ok(mut lock) = self.recording_started_at.try_lock() {
                     *lock = Some(Instant::now());
                 }
-                // Begin live streaming session for stream-capable models; the worker
-                // verifies supports_streaming and no-ops otherwise (batch fallback).
-                let mut overlay_state = "recording";
-                if cfg.engine != "cloud" {
-                    if let Some(model_id) = cfg.model_id.as_deref() {
-                        if let Some(model_path) = self.models.installed_path(model_id) {
-                            self.stream_router.begin_session(
-                                self.app.clone(),
-                                Arc::clone(&self.engine),
-                                LoadedStreamModel {
-                                    path: model_path,
-                                    run_options: run_options_from_cfg(&cfg),
-                                },
-                            );
-                            self.capture_state.set_stream_router(Some(Arc::clone(&self.stream_router)));
-                            overlay_state = "streaming";
-                        }
-                    }
-                }
                 if cfg.overlay_enabled {
+                    // Capture the user's window before the overlay exists, then
+                    // give focus straight back: showing a fullscreen window on
+                    // this platform activates it, and a focused overlay is where
+                    // the dictation text would otherwise be pasted.
+                    let previous = foreground_window();
                     show_overlay(&self.app, overlay_state);
+                    restore_foreground(previous);
                 }
                 if let Some(reason) = self.capture_state.fallback_reason() {
                     let _ = self.app.emit(
@@ -887,6 +1097,10 @@ impl DictationDriver for TempoDictationDriver {
             return;
         };
 
+        if cfg.mute_while_recording {
+            output_mute::restore_after_recording();
+        }
+
         if cancel {
             handle.cancel();
             finish_streaming(&self.app, &self.capture_state, &self.stream_router);
@@ -900,9 +1114,6 @@ impl DictationDriver for TempoDictationDriver {
             return;
         }
 
-        if cfg.feedback_enabled {
-            feedback::play(SoundKind::Stop, theme, cfg.feedback_volume);
-        }
 
         let pcm_res = handle.stop();
         let samples = match pcm_res {
@@ -946,7 +1157,9 @@ impl DictationDriver for TempoDictationDriver {
         let streamed_text = self.stream_router.finalize();
         self.capture_state.set_stream_router(None);
         if streamed_text.is_none() && cfg.overlay_enabled {
+            let previous = foreground_window();
             show_overlay(&self.app, "transcribing");
+            restore_foreground(previous);
         }
 
         tauri::async_runtime::spawn(async move {
@@ -1027,12 +1240,25 @@ impl DictationDriver for TempoDictationDriver {
                 }
                 return;
             }
-            // 1. Verbal filler word removal
-            let cleaned_text = if cfg.remove_filler_words {
-                dictation::remove_filler_words(&raw_text)
-            } else {
+            // 1. Custom dictionary, then verbal filler word removal. Order
+            // matters: a dictionary entry may itself contain a word the filler
+            // list treats as hesitation, and the user's correction is the one
+            // that must survive.
+            let corrected_text = if cfg.custom_words.is_empty() {
                 raw_text
+            } else {
+                dictation::apply_custom_words(&raw_text, &cfg.custom_words, 0.25)
             };
+            let cleaned_text = if cfg.remove_filler_words {
+                dictation::remove_filler_words(&corrected_text)
+            } else {
+                corrected_text
+            };
+
+            // 1b. User filler list, then Chinese script. Both run on text only, so
+            // they behave the same for every engine.
+            let cleaned_text = dictation::remove_custom_filler_words(&cleaned_text, &cfg.custom_filler_words);
+            let cleaned_text = dictation::convert_chinese_script(&cleaned_text, &cfg.chinese_script);
 
             // 2. Post-processing with user's AI provider
             let final_text = if cfg.postprocess_enabled {
@@ -1199,11 +1425,17 @@ pub async fn stt_engine(
     state: State<'_, SttState>,
 ) -> Result<EngineInfo, String> {
     let cfg = load_speech_config(&app);
+    // `available` answers "will the next dictation work?", so it must be about
+    // the *selected* model. Asking whether *any* model is installed reported
+    // `true` while the configured one was missing, and the user only discovered
+    // the truth after speaking — as a `no_model` error with their words lost.
     let available = if cfg.engine == "cloud" {
         true
     } else {
-        let list = state.models.list().await;
-        list.iter().any(|m| m.installed)
+        match cfg.model_id.as_deref() {
+            Some(id) => state.models.installed_path(id).is_some(),
+            None => false,
+        }
     };
 
     Ok(EngineInfo {
@@ -1234,6 +1466,11 @@ pub async fn stt_set_engine(
 
 #[tauri::command]
 pub async fn stt_start_dictation(app: AppHandle) -> Result<(), String> {
+    if let Some(live) = app.try_state::<crate::live::LiveManager>() {
+        if live.is_active() {
+            return Err("busy".into());
+        }
+    }
     if let Some(coordinator) = app.try_state::<TranscriptionCoordinator>() {
         coordinator.send_external(true);
         Ok(())
@@ -1262,12 +1499,85 @@ pub async fn stt_cancel_dictation(app: AppHandle) -> Result<(), String> {
     }
 }
 
+/// Creates the overlay window on demand.
+///
+/// The frontend calls this once after hydration. Timing is the point: the
+/// translate popup — the only runtime window that reliably appears here — is
+/// also built after the app is fully initialised, never during `setup`. Building
+/// from `setup` produced a window whose WebView2 controller answered
+/// `FailedToReceiveMessage` forever.
+/// Current overlay state, for an overlay that mounted after the event fired.
+///
+/// The window is built on demand, so its React tree appears after
+/// `stt://overlay-show` has already been emitted. Without this the freshly built
+/// overlay painted nothing until the next dictation.
+/// Remembers the window that had focus, so it can be handed back after the
+/// overlay is shown.
+///
+/// `WS_EX_NOACTIVATE` alone did not stop this platform from activating the
+/// overlay window, and an activated overlay swallows the paste: the dictated
+/// text lands in the overlay instead of the field the user was typing in.
+#[cfg(windows)]
+fn foreground_window() -> isize {
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+    unsafe { GetForegroundWindow() as isize }
+}
+
+#[cfg(not(windows))]
+fn foreground_window() -> isize {
+    0
+}
+
+/// Puts activation back on `hwnd` (no-op when it is gone).
+#[cfg(windows)]
+fn restore_foreground(hwnd: isize) {
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{IsWindow, SetForegroundWindow};
+    if hwnd == 0 {
+        return;
+    }
+    unsafe {
+        let hwnd = hwnd as HWND;
+        if IsWindow(hwnd) != 0 {
+            SetForegroundWindow(hwnd);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn restore_foreground(_hwnd: isize) {}
+
+#[tauri::command]
+pub async fn stt_overlay_state() -> Result<Option<String>, String> {
+    Ok(last_overlay_state())
+}
+
+#[tauri::command]
+pub async fn stt_prepare_overlay(app: AppHandle) -> Result<bool, String> {
+    if app.get_webview_window(OVERLAY_LABEL).is_some() {
+        return Ok(true);
+    }
+    // Build inline, in the command body, exactly like `open_translate_popup`.
+    // Every other dispatch (setup, bare thread, run_on_main_thread, async spawn,
+    // spawn_blocking) produced a window whose WebView2 controller answered
+    // FailedToReceiveMessage. The blocking pool was the last untested path.
+    build_overlay_window(&app)?;
+    Ok(true)
+}
+
 #[tauri::command]
 pub async fn stt_dictation_state(state: State<'_, SttState>) -> Result<DictationState, String> {
     let recording = state.capture_state.is_recording();
     let level = state.capture_state.level();
+    // Epoch milliseconds, matching what the webview's `Date.now()` compares
+    // against. This used to send `elapsed().as_millis()` — a *duration* — which
+    // the indicator subtracted from the current time and rendered as
+    // "29881424:53" instead of a running 0:03 timer.
     let since = if let Ok(lock) = state.recording_started_at.try_lock() {
-        lock.map(|t| t.elapsed().as_millis() as u64)
+        lock.map(|started| {
+            let elapsed = started.elapsed().as_millis() as u64;
+            now_epoch_millis().saturating_sub(elapsed)
+        })
     } else {
         None
     };
@@ -1277,6 +1587,14 @@ pub async fn stt_dictation_state(state: State<'_, SttState>) -> Result<Dictation
         level,
         since,
     })
+}
+
+/// Milliseconds since the Unix epoch, for values the webview compares with `Date.now()`.
+fn now_epoch_millis() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 #[tauri::command]
@@ -1427,13 +1745,16 @@ pub async fn stt_apply_speech_settings(
             pref_write(conn, "tempo_speech_model_id", v)?;
             pref_write(conn, "alarmer_speech_model_id", v)?;
         }
+        // Nullable settings carry three states (see `SpeechConfigPatch::device`):
+        // `None` leaves the preference alone, `Some(None)` clears it, `Some(Some)`
+        // sets it. Writing `null` is what lets the UI's empty option work.
         if let Some(v) = &patch.device {
             pref_write(conn, "tempo_speech_device", v)?;
             pref_write(conn, "alarmer_speech_device", v)?;
         }
-        if let Some(v) = patch.channel {
-            pref_write(conn, "tempo_speech_channel", &v)?;
-            pref_write(conn, "alarmer_speech_channel", &v)?;
+        if let Some(v) = &patch.channel {
+            pref_write(conn, "tempo_speech_channel", v)?;
+            pref_write(conn, "alarmer_speech_channel", v)?;
         }
         if let Some(v) = &patch.vad_backend {
             pref_write(conn, "tempo_speech_vad_backend", v)?;
@@ -1443,9 +1764,11 @@ pub async fn stt_apply_speech_settings(
             pref_write(conn, "tempo_speech_vad_energy_threshold", &v)?;
             pref_write(conn, "alarmer_speech_vad_energy_threshold", &v)?;
         }
-        if let Some(v) = &patch.language {
-            pref_write(conn, "tempo_speech_language", v)?;
-            pref_write(conn, "alarmer_speech_language", v)?;
+        // Same nullable rule as `device`: `null` must reach the database, or
+        // choosing "Auto" would leave the previous language pinned forever.
+        if patch.language.is_some() {
+            pref_write(conn, "tempo_speech_language", &patch.language)?;
+            pref_write(conn, "alarmer_speech_language", &patch.language)?;
         }
         if let Some(v) = patch.translate_to_english {
             pref_write(conn, "tempo_speech_translate_to_english", &v)?;
@@ -1519,6 +1842,28 @@ pub async fn stt_apply_speech_settings(
             pref_write(conn, "tempo_speech_overlay_enabled", &v)?;
             pref_write(conn, "alarmer_speech_overlay_enabled", &v)?;
         }
+        if let Some(v) = &patch.overlay_style {
+            pref_write(conn, "tempo_speech_overlay_style", v)?;
+        }
+        if let Some(v) = &patch.overlay_position {
+            pref_write(conn, "tempo_speech_overlay_position", v)?;
+        }
+        if let Some(v) = patch.mute_while_recording {
+            pref_write(conn, "tempo_speech_mute_while_recording", &v)?;
+        }
+        // Nullable like `device`: an empty picker choice must clear it.
+        if let Some(v) = &patch.output_device {
+            pref_write(conn, "tempo_speech_output_device", v)?;
+        }
+        if let Some(v) = &patch.custom_filler_words {
+            pref_write(conn, "tempo_speech_custom_filler_words", v)?;
+        }
+        if let Some(v) = &patch.chinese_script {
+            pref_write(conn, "tempo_speech_chinese_script", v)?;
+        }
+        if let Some(v) = &patch.preferred_languages {
+            pref_write(conn, "tempo_speech_preferred_languages", v)?;
+        }
         if let Some(v) = patch.onboarded {
             pref_write(conn, "tempo_speech_onboarded", &v)?;
             pref_write(conn, "alarmer_speech_onboarded", &v)?;
@@ -1526,8 +1871,8 @@ pub async fn stt_apply_speech_settings(
         if let Some(v) = &patch.accelerator {
             pref_write(conn, "tempo_speech_accelerator", v)?;
         }
-        if let Some(v) = &patch.gpu_device {
-            pref_write(conn, "tempo_speech_gpu_device", v)?;
+        if patch.gpu_device.is_some() {
+            pref_write(conn, "tempo_speech_gpu_device", &patch.gpu_device)?;
         }
         if let Some(v) = patch.model_unload_secs {
             pref_write(conn, "tempo_speech_model_unload_secs", &v)?;
@@ -1758,6 +2103,36 @@ pub async fn stt_accelerators() -> Result<Vec<AcceleratorInfo>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn speech_patch_distinguishes_absent_from_null() {
+        // The bug this locks down: a plain `Option<String>` folded JSON `null`
+        // into "field absent", so the UI's "Auto"/"no device" choice was a
+        // no-op and the previous value stayed on disk forever.
+        let absent: SpeechConfigPatch = serde_json::from_str(r#"{"enabled":true}"#).unwrap();
+        assert!(absent.language.is_none(), "an absent field must stay untouched");
+        assert!(absent.device.is_none());
+        assert!(absent.gpu_device.is_none());
+
+        let cleared: SpeechConfigPatch = serde_json::from_str(r#"{"language":null,"device":null}"#).unwrap();
+        assert_eq!(cleared.language, Some(None), "null must mean 'clear it'");
+        assert_eq!(cleared.device, Some(None));
+
+        let set: SpeechConfigPatch = serde_json::from_str(r#"{"language":"ru","channel":2}"#).unwrap();
+        assert_eq!(set.language, Some(Some("ru".to_string())));
+        assert_eq!(set.channel, Some(Some(2)));
+    }
+
+    #[test]
+    fn cleared_string_preference_reads_back_as_none() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        crate::storage::migrations::migrate(&conn).expect("migration must succeed");
+
+        // Writing the cleared state and reading it back must not yield "null".
+        pref_write(&conn, "tempo_speech_language", &Option::<String>::None).unwrap();
+        let read = pref_read_opt_string(&conn, "tempo_speech_language", None);
+        assert_eq!(read, None, "cleared preference must not read as the text \"null\"");
+    }
 
     #[test]
     fn test_history_retry_persistence_updates_db_row() {

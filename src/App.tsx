@@ -40,7 +40,6 @@ import { CommandPalette } from './components/CommandPalette';
 import { SectionTabs } from './components/SectionTabs';
 
 import { DictationIndicator } from './components/DictationIndicator';
-import { TtsIndicator } from './components/TtsIndicator';
 import { SttNotices } from './components/SttNotices';
 import { CaptureOverlay } from './components/screenshot/CaptureOverlay';
 import { onOpenCapture } from './services/screenshots';
@@ -754,7 +753,6 @@ function MainShell() {
           )}
           {/* Dictation pill indicator: visible only while recording */}
           <DictationIndicator />
-          <TtsIndicator />
         </div>
       </div>
     </ErrorBoundary>

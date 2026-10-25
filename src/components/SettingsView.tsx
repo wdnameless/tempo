@@ -2,7 +2,6 @@ import React, { useState, useEffect, useTransition, useRef } from 'react';
 import {
   Sparkles,
   Check,
-  Play,
   RefreshCw,
   Loader2,
   Sliders,
@@ -18,6 +17,7 @@ import {
   RotateCcw,
   AlertTriangle,
   FileJson,
+  Mic,
 } from 'lucide-react';
 import {
   formatShortcutKeys,
@@ -42,7 +42,6 @@ const DEFAULT_AI_SETTINGS: AISettings = {
 import { type BlockSettings } from '../types/focus';
 import { type AccentId } from '../constants/design';
 import { rolloverSettings, setRolloverSettings } from '../services/rollover';
-import { EdgeTtsService, CLOUD_VOICES } from '../services/edgeTts';
 import { I18nService, type Translations } from '../services/i18n';
 import { getPref, setPref } from '../services/settings';
 import { StoreService } from '../services/store';
@@ -74,6 +73,13 @@ import {
   type SyncOutcome,
 } from '../services/sync';
 
+import {
+  loadLiveSettings,
+  saveLiveSettings,
+  subscribeLiveSettings,
+  type LiveSettings,
+} from '../services/liveSettings';
+import { LiveVoice } from '../services/liveVoice';
 export interface SettingsViewProps {
   theme?: ThemeColors;
   accentKey?: AccentId;
@@ -90,7 +96,7 @@ export interface SettingsViewProps {
   [key: string]: unknown;
 }
 
-export type SettingsSection = 'general' | 'ai' | 'integrations' | 'shortcuts' | 'about';
+export type SettingsSection = 'general' | 'ai' | 'voice' | 'integrations' | 'shortcuts' | 'about';
 
 
 /**
@@ -100,6 +106,7 @@ export type SettingsSection = 'general' | 'ai' | 'integrations' | 'shortcuts' | 
 const SECTION_DEFS: Array<{ id: SettingsSection; labelKey: keyof Translations; icon: React.ReactNode }> = [
   { id: 'general', labelKey: 'settingsGeneral', icon: <Sliders className="w-4 h-4" /> },
   { id: 'ai', labelKey: 'settingsAiTab', icon: <Sparkles className="w-4 h-4" /> },
+  { id: 'voice', labelKey: 'settingsVoiceTab', icon: <Mic className="w-4 h-4" /> },
   { id: 'integrations', labelKey: 'settingsIntegrationsTab', icon: <Calendar className="w-4 h-4" /> },
   { id: 'shortcuts', labelKey: 'settingsShortcutsTab', icon: <Keyboard className="w-4 h-4" /> },
   { id: 'about', labelKey: 'settingsAboutTab', icon: <Info className="w-4 h-4" /> },
@@ -227,10 +234,6 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
   const [keyStored, setKeyStored] = useState<boolean>(false);
   const [apiKeyInput, setApiKeyInput] = useState<string>('');
   const [isKeySaving, setIsKeySaving] = useState<boolean>(false);
-  const [isPlayingVoice, setIsPlayingVoice] = useState<boolean>(false);
-  const [selectedVoice, setSelectedVoice] = useState<string>(() =>
-    StoreService.getPreference<string>('alarmer_voice_id', 'none')
-  );
   // AI Model list fetching state
   const [fetchedModels, setFetchedModels] = useState<string[]>([]);
   const [isFetchingModels, setIsFetchingModels] = useState<boolean>(false);
@@ -239,6 +242,79 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
   /** Spreading a partial prop would drop the fields the caller did not mention. */
   const ai = aiSettings ?? DEFAULT_AI_SETTINGS;
 
+  // Live Voice Settings
+  const [liveSettings, setLiveSettings] = useState<LiveSettings>(() => loadLiveSettings());
+  const [googleKeyInput, setGoogleKeyInput] = useState('');
+  const [isSavingGoogleKey, setIsSavingGoogleKey] = useState(false);
+  const [googleKeySaved, setGoogleKeySaved] = useState(false);
+  const [isCheckingGoogleKey, setIsCheckingGoogleKey] = useState(false);
+  const [googleKeyCheckResult, setGoogleKeyCheckResult] = useState<{ ok: boolean; code?: string | null } | null>(null);
+  const [voiceHotkeyError, setVoiceHotkeyError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const unsub = subscribeLiveSettings((next) => {
+      setLiveSettings(next);
+    });
+    return () => unsub();
+  }, []);
+
+  const handleLiveModelChange = async (model: string) => {
+    const updated = await saveLiveSettings({ model });
+    setLiveSettings(updated);
+  };
+
+  const handleLiveVoiceChange = async (voice: string) => {
+    const updated = await saveLiveSettings({ voice });
+    setLiveSettings(updated);
+  };
+
+  const handleLiveLanguageChange = async (language: string) => {
+    const updated = await saveLiveSettings({ language });
+    setLiveSettings(updated);
+  };
+
+  const handleLiveHotkeyChange = async (hotkey: string) => {
+    try {
+      setVoiceHotkeyError(null);
+      const updated = await saveLiveSettings({ hotkey });
+      setLiveSettings(updated);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setVoiceHotkeyError(msg);
+    }
+  };
+
+  const handleLiveVisionChange = async (visionDefault: LiveSettings['visionDefault']) => {
+    const updated = await saveLiveSettings({ visionDefault });
+    setLiveSettings(updated);
+  };
+
+  const handleSaveGoogleKey = async () => {
+    if (!googleKeyInput.trim() || isSavingGoogleKey) return;
+    setIsSavingGoogleKey(true);
+    try {
+      await LiveVoice.setKey(googleKeyInput.trim());
+      setGoogleKeyInput('');
+      setGoogleKeySaved(true);
+      setGoogleKeyCheckResult(null);
+    } finally {
+      setIsSavingGoogleKey(false);
+    }
+  };
+
+  const handleCheckGoogleKey = async () => {
+    if (isCheckingGoogleKey) return;
+    setIsCheckingGoogleKey(true);
+    try {
+      const res = await LiveVoice.checkKey();
+      setGoogleKeyCheckResult(res);
+    } catch (err: unknown) {
+      const code = err instanceof Error ? err.message : 'error';
+      setGoogleKeyCheckResult({ ok: false, code });
+    } finally {
+      setIsCheckingGoogleKey(false);
+    }
+  };
   // About & Version
   const [appVersion, setAppVersion] = useState<string>('0.13.0');
   const [isPortable, setIsPortable] = useState<boolean>(false);
@@ -532,27 +608,6 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
       setFetchModelsError(err instanceof Error ? err.message : t.settingsModelsFailed);
     } finally {
       setIsFetchingModels(false);
-    }
-  };
-
-  const handleVoiceChange = async (newVoiceId: string) => {
-    setSelectedVoice(newVoiceId);
-    await StoreService.setPreference('alarmer_voice_id', newVoiceId);
-    await setPref('alarmer_voice_id', newVoiceId);
-    notifySaved();
-  };
-
-  const handleVoiceTest = async () => {
-    if (!selectedVoice || selectedVoice === 'none') return;
-    setIsPlayingVoice(true);
-    try {
-      const phrase = selectedVoice.startsWith('ru') ? 'Проверка голоса Tempo' : 'Tempo voice test';
-      await EdgeTtsService.speak(phrase, selectedVoice);
-    } catch (err) {
-      setSaveStatus('error');
-      setSaveErrorMessage(err instanceof Error ? err.message : 'Voice test failed');
-    } finally {
-      setIsPlayingVoice(false);
     }
   };
 
@@ -1180,48 +1235,199 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
                   </p>
                 </div>
               </div>
+            </div>
+          </section>
+        )}
+        {/* ========================================================================= */}
+        {/* VOICE SECTION (Gemini Live)                                               */}
+        {/* ========================================================================= */}
+        {activeSection === 'voice' && (
+          <section id="section-voice" role="tabpanel" aria-label={t.settingsVoiceTab} className="space-y-7">
+            <div
+              className="p-5 rounded-xl border space-y-5"
+              style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
+            >
+              <div className="flex items-center gap-2">
+                <Mic className="w-4 h-4" style={{ color: 'var(--accent)' }} />
+                <h2 className="text-sm font-semibold tracking-wide" style={{ color: 'var(--text-muted)' }}>
+                  {t.settingsVoiceTab} (Gemini Live)
+                </h2>
+              </div>
 
-              {/* Voice Test Preview */}
-              <div className="pt-2 flex items-center justify-between border-t" style={{ borderColor: 'var(--border)' }}>
-                <div>
-                  <div className="text-sm font-medium">{t.settingsVoice}</div>
-                  <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                    {t.settingsVoiceHint}
-                  </div>
-                </div>
-
+              {/* Google API Key */}
+              <div className="space-y-2">
+                <label className="block text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
+                  {t.settingsVoiceGoogleKey}
+                </label>
                 <div className="flex items-center gap-2">
-                  <select
-                    aria-label={t.settingsVoice || 'Voice'}
-                    data-testid="voice-select"
-                    value={selectedVoice}
-                    onChange={(e) => void handleVoiceChange(e.target.value)}
-                    className="px-2.5 py-1.5 rounded-md border text-xs bg-[var(--elevated)] text-[var(--text)] border-[var(--border)] focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
-                  >
-                    {CLOUD_VOICES.map((v) => (
-                      <option key={v.id} value={v.id}>
-                        {v.name}
-                      </option>
-                    ))}
-                  </select>
-
+                  <div className="relative flex-1">
+                    <input
+                      data-testid="voice-google-key-input"
+                      type="password"
+                      placeholder={t.settingsVoiceGoogleKeyPlaceholder}
+                      value={googleKeyInput}
+                      onChange={(e) => setGoogleKeyInput(e.target.value)}
+                      className="w-full px-3 py-2 rounded-md border text-sm font-mono"
+                      style={{
+                        backgroundColor: 'var(--elevated)',
+                        borderColor: 'var(--border)',
+                        color: 'var(--text)',
+                      }}
+                    />
+                  </div>
                   <button
                     type="button"
-                    aria-label={t.settingsTestVoice}
-                    data-testid="voice-test-button"
-                    onClick={handleVoiceTest}
-                    disabled={isPlayingVoice || selectedVoice === 'none'}
-                    className="px-3 py-1.5 rounded-md border text-xs font-medium inline-flex items-center gap-1.5 transition-colors disabled:opacity-50"
+                    data-testid="voice-google-key-save-btn"
+                    onClick={handleSaveGoogleKey}
+                    disabled={isSavingGoogleKey || !googleKeyInput.trim()}
+                    className="px-4 py-2 rounded-md text-xs font-medium transition-colors cursor-pointer disabled:opacity-50"
+                    style={{
+                      backgroundColor: 'var(--accent)',
+                      color: 'var(--bg)',
+                    }}
+                  >
+                    {isSavingGoogleKey ? t.settingsSaving : t.settingsSaveKey}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="voice-google-key-check-btn"
+                    onClick={handleCheckGoogleKey}
+                    disabled={isCheckingGoogleKey}
+                    className="px-3 py-2 rounded-md border text-xs font-medium cursor-pointer transition-colors"
                     style={{
                       backgroundColor: 'var(--elevated)',
                       borderColor: 'var(--border)',
                       color: 'var(--text)',
                     }}
                   >
-                    {isPlayingVoice ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Play className="w-3.5 h-3.5" />}
-                    {t.settingsTestVoice}
+                    {isCheckingGoogleKey ? t.settingsVoiceCheckingKey : t.settingsVoiceCheckKey}
                   </button>
                 </div>
+                {googleKeyCheckResult && (
+                  <div data-testid="voice-key-check-result" className="text-xs pt-1">
+                    {googleKeyCheckResult.ok ? (
+                      <span className="text-emerald-500 font-medium">ok</span>
+                    ) : (
+                      <span className="text-[var(--danger)] font-mono">{googleKeyCheckResult.code || 'error'}</span>
+                    )}
+                  </div>
+                )}
+                {googleKeySaved && !googleKeyCheckResult && (
+                  <p className="text-xs text-emerald-500">{t.settingsKeyStored}</p>
+                )}
+              </div>
+
+              {/* Model select */}
+              <div className="space-y-2 pt-2 border-t border-[var(--border)]">
+                <label className="block text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
+                  {t.settingsVoiceModel}
+                </label>
+                <select
+                  data-testid="voice-model-select"
+                  value={liveSettings.model}
+                  onChange={(e) => handleLiveModelChange(e.target.value)}
+                  className="w-full px-3 py-2 rounded-md border text-sm font-mono cursor-pointer"
+                  style={{
+                    backgroundColor: 'var(--elevated)',
+                    borderColor: 'var(--border)',
+                    color: 'var(--text)',
+                  }}
+                >
+                  <option value="gemini-3.1-flash-live-preview">gemini-3.1-flash-live-preview</option>
+                  <option value="gemini-3.8-live">gemini-3.8-live</option>
+                </select>
+              </div>
+
+              {/* Voice select */}
+              <div className="space-y-2 pt-2 border-t border-[var(--border)]">
+                <label className="block text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
+                  {t.settingsVoiceVoice}
+                </label>
+                <select
+                  data-testid="voice-voice-select"
+                  value={liveSettings.voice}
+                  onChange={(e) => handleLiveVoiceChange(e.target.value)}
+                  className="w-full px-3 py-2 rounded-md border text-sm cursor-pointer"
+                  style={{
+                    backgroundColor: 'var(--elevated)',
+                    borderColor: 'var(--border)',
+                    color: 'var(--text)',
+                  }}
+                >
+                  <option value="Puck">Puck</option>
+                  <option value="Charon">Charon</option>
+                  <option value="Kore">Kore</option>
+                  <option value="Fenrir">Fenrir</option>
+                  <option value="Aoede">Aoede</option>
+                </select>
+              </div>
+
+              {/* Language select */}
+              <div className="space-y-2 pt-2 border-t border-[var(--border)]">
+                <label className="block text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
+                  {t.settingsVoiceLanguage}
+                </label>
+                <select
+                  data-testid="voice-language-select"
+                  value={liveSettings.language}
+                  onChange={(e) => handleLiveLanguageChange(e.target.value)}
+                  className="w-full px-3 py-2 rounded-md border text-sm cursor-pointer"
+                  style={{
+                    backgroundColor: 'var(--elevated)',
+                    borderColor: 'var(--border)',
+                    color: 'var(--text)',
+                  }}
+                >
+                  <option value="ru-RU">Русский (ru-RU)</option>
+                  <option value="en-US">English (en-US)</option>
+                </select>
+              </div>
+
+              {/* Vision default */}
+              <div className="space-y-2 pt-2 border-t border-[var(--border)]">
+                <label className="block text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
+                  {t.settingsVoiceVisionDefault}
+                </label>
+                <select
+                  data-testid="voice-vision-select"
+                  value={liveSettings.visionDefault}
+                  onChange={(e) => handleLiveVisionChange(e.target.value as LiveSettings['visionDefault'])}
+                  className="w-full px-3 py-2 rounded-md border text-sm cursor-pointer"
+                  style={{
+                    backgroundColor: 'var(--elevated)',
+                    borderColor: 'var(--border)',
+                    color: 'var(--text)',
+                  }}
+                >
+                  <option value="off">{t.settingsVoiceVisionOff}</option>
+                  <option value="once">{t.settingsVoiceVisionOnce}</option>
+                  <option value="continuous">{t.settingsVoiceVisionContinuous}</option>
+                </select>
+              </div>
+
+              {/* Hotkey input */}
+              <div className="space-y-2 pt-2 border-t border-[var(--border)]">
+                <label className="block text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
+                  {t.settingsVoiceHotkey}
+                </label>
+                <input
+                  data-testid="voice-hotkey-input"
+                  type="text"
+                  value={liveSettings.hotkey}
+                  onChange={(e) => handleLiveHotkeyChange(e.target.value)}
+                  placeholder="Ctrl+Alt+Space"
+                  className="w-full px-3 py-2 rounded-md border text-sm font-mono"
+                  style={{
+                    backgroundColor: 'var(--elevated)',
+                    borderColor: voiceHotkeyError ? 'var(--danger)' : 'var(--border)',
+                    color: 'var(--text)',
+                  }}
+                />
+                {voiceHotkeyError && (
+                  <p data-testid="voice-hotkey-error" className="text-xs text-[var(--danger)]">
+                    {voiceHotkeyError}
+                  </p>
+                )}
               </div>
             </div>
           </section>

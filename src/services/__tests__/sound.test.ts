@@ -1,17 +1,6 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach } from 'vitest';
 import { soundService } from '../sound';
 import { StoreService } from '../store';
-
-const speakSpy = vi.fn();
-const stopSpy = vi.fn();
-
-// vi.mock is hoisted above the imports, so the static import below receives the stub.
-vi.mock('../edgeTts', () => ({
-  EdgeTtsService: {
-    speak: (text: string, voiceId: string) => Promise.resolve(speakSpy(text, voiceId)),
-    stop: () => stopSpy(),
-  },
-}));
 
 class InMemoryLocalStorage {
   private store = new Map<string, string>();
@@ -43,8 +32,6 @@ class InMemoryLocalStorage {
 
 describe('SoundService voice gate and sound toggles', () => {
   beforeEach(() => {
-    speakSpy.mockClear();
-    stopSpy.mockClear();
     StoreService.resetCache();
     StoreService.setPreference('alarmer_voice_id', 'none');
     StoreService.setPreference('alarmer_ui_clicks', true);
@@ -64,46 +51,12 @@ describe('SoundService voice gate and sound toggles', () => {
     expect(typeof soundService.playClockTick).toBe('function');
     expect(typeof soundService.playCountdownTick).toBe('function');
     expect(typeof soundService.playFinishAlarm).toBe('function');
-    expect(typeof soundService.speak).toBe('function');
-    expect(typeof soundService.stopSpeaking).toBe('function');
   });
 
 
-  it('does not synthesise speech when the voice is set to none', () => {
-    StoreService.setPreference('alarmer_voice_id', 'none');
 
-    soundService.speak('Время вышло!');
 
-    expect(speakSpy).not.toHaveBeenCalled();
-  });
 
-  it('synthesises speech with the configured voice when a voice is selected', () => {
-    StoreService.setPreference('alarmer_voice_id', 'ru-RU-DmitryNeural');
-
-    soundService.speak('Время вышло!');
-
-    expect(speakSpy).toHaveBeenCalledWith('Время вышло!', 'ru-RU-DmitryNeural');
-  });
-
-  it('prefers an explicitly passed voice over the stored one', () => {
-    StoreService.setPreference('alarmer_voice_id', 'ru-RU-DmitryNeural');
-
-    soundService.speak('Тест', 'en-US-JennyNeural');
-
-    expect(speakSpy).toHaveBeenCalledWith('Тест', 'en-US-JennyNeural');
-  });
-
-  it('returns an awaitable promise both when disabled and when speaking', async () => {
-    StoreService.setPreference('alarmer_voice_id', 'none');
-    const pNone = soundService.speak('Тишина');
-    expect(pNone).toBeInstanceOf(Promise);
-    await expect(pNone).resolves.toBeUndefined();
-
-    StoreService.setPreference('alarmer_voice_id', 'ru-RU-DmitryNeural');
-    const pSpeak = soundService.speak('Привет');
-    expect(pSpeak).toBeInstanceOf(Promise);
-    await expect(pSpeak).resolves.toBeUndefined();
-  });
 
   it('does not throw when playing countdown ticks', () => {
     StoreService.setPreference('alarmer_countdown_ticks', false);
@@ -135,9 +88,4 @@ describe('SoundService voice gate and sound toggles', () => {
     expect(() => soundService.playHourglassFlip()).not.toThrow();
   });
 
-  it('stops speech through the edge TTS service', () => {
-    soundService.stopSpeaking();
-
-    expect(stopSpy).toHaveBeenCalledTimes(1);
-  });
 });

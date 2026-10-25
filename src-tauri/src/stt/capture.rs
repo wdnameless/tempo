@@ -36,6 +36,11 @@ pub const PADDING_DURATION: Duration = Duration::from_millis(150);
 pub const MIN_SPEECH_FRAMES: usize = 10;
 pub const MIN_SPEECH_RUN_FRAMES: usize = 5;
 
+/// Trait for watching 16 kHz mono PCM audio chunks as they are captured.
+pub trait AudioWatcher: Send + Sync {
+    fn on_chunk(&self, pcm16k_mono: &[f32]);
+}
+
 // ---------------------------------------------------------------------------
 // Device Enumeration & Types
 // ---------------------------------------------------------------------------
@@ -161,6 +166,7 @@ pub struct AudioCaptureState {
     /// Flips on the first processed input chunk: `play()` returning does not
     /// mean hardware callbacks flow (Handy `recording-ready` equivalent).
     first_chunk: Arc<AtomicBool>,
+    audio_watchers: Arc<std::sync::RwLock<Vec<Arc<dyn AudioWatcher>>>>,
 }
 
 pub type CaptureState = AudioCaptureState;
@@ -175,6 +181,7 @@ impl AudioCaptureState {
             fallback_reason: Arc::new(Mutex::new(None)),
             stream_router: Arc::new(std::sync::RwLock::new(None)),
             first_chunk: Arc::new(AtomicBool::new(false)),
+            audio_watchers: Arc::new(std::sync::RwLock::new(Vec::new())),
         }
     }
 
@@ -213,6 +220,21 @@ impl AudioCaptureState {
         self.stop_signal.store(true, Ordering::SeqCst);
     }
 
+    /// Clears the stop flag for a new capture session.
+    ///
+    /// `AudioCaptureState` outlives every recording (it is app state, polled by
+    /// the UI), while `stop_signal` is per-session. `request_stop` sets it and
+    /// nothing used to clear it, so the *second* dictation began with the stop
+    /// flag already raised and ended inside the first 20 ms poll — no animation,
+    /// no transcript, and no error the user could see.
+    pub fn begin_session(&self) {
+        self.stop_signal.store(false, Ordering::SeqCst);
+        self.first_chunk.store(false, Ordering::SeqCst);
+        if let Ok(mut level) = self.current_level.lock() {
+            *level = 0.0;
+        }
+    }
+
     pub fn set_stream_router(&self, router: Option<Arc<crate::stt::streaming::StreamRouter>>) {
         if let Ok(mut lock) = self.stream_router.write() {
             *lock = router;
@@ -221,6 +243,22 @@ impl AudioCaptureState {
 
     pub fn stream_router(&self) -> Option<Arc<crate::stt::streaming::StreamRouter>> {
         self.stream_router.read().ok().and_then(|g| g.clone())
+    }
+
+    pub fn set_audio_watchers(&self, watchers: Vec<Arc<dyn AudioWatcher>>) {
+        if let Ok(mut lock) = self.audio_watchers.write() {
+            *lock = watchers;
+        }
+    }
+
+    pub fn clear_audio_watchers(&self) {
+        if let Ok(mut lock) = self.audio_watchers.write() {
+            lock.clear();
+        }
+    }
+
+    pub fn audio_watchers(&self) -> Vec<Arc<dyn AudioWatcher>> {
+        self.audio_watchers.read().ok().map(|g| g.clone()).unwrap_or_default()
     }
 }
 impl Default for AudioCaptureState {
@@ -401,6 +439,7 @@ struct ChunkSinks<'a> {
     level: &'a Arc<Mutex<f32>>,
     router: Option<&'a crate::stt::streaming::StreamRouter>,
     ready: &'a Arc<AtomicBool>,
+    watchers: &'a [Arc<dyn AudioWatcher>],
 }
 
 fn process_input_chunk(
@@ -433,14 +472,23 @@ fn process_input_chunk(
         buf.extend_from_slice(&mono);
     }
 
-    if let Some(r) = sinks.router {
-        if r.is_open() {
-            let chunk_16k = if sample_rate == SAMPLE_RATE {
-                mono
-            } else {
-                resample_linear(&mono, sample_rate, SAMPLE_RATE)
-            };
-            r.feed(&chunk_16k);
+    let has_router = sinks.router.is_some_and(|r| r.is_open());
+    let has_watchers = !sinks.watchers.is_empty();
+    if has_router || has_watchers {
+        let resampled;
+        let chunk_16k: &[f32] = if sample_rate == SAMPLE_RATE {
+            &mono
+        } else {
+            resampled = resample_linear(&mono, sample_rate, SAMPLE_RATE);
+            &resampled
+        };
+        if let Some(r) = sinks.router {
+            if r.is_open() {
+                r.feed(chunk_16k);
+            }
+        }
+        for watcher in sinks.watchers {
+            watcher.on_chunk(chunk_16k);
         }
     }
 }
@@ -650,6 +698,12 @@ pub fn start_audio_capture(
     // Release any background settings probe so it doesn't contend for the device
     stop_probe();
 
+    // The capture state is shared with the app for its whole lifetime, and the
+    // previous session left `stop_signal` set. Without this reset every dictation
+    // after the first one started and stopped within one polling tick — the
+    // animation never appeared and the text never arrived.
+    state.begin_session();
+
     let (stop_tx, stop_rx) = channel::<()>();
     let state_clone = state.clone();
 
@@ -697,14 +751,16 @@ pub fn start_audio_capture(
 
         let err_fn = |err| eprintln!("STT CPAL stream error: {err}");
         let router_cb = state_clone.stream_router();
+        let watchers_cb = state_clone.audio_watchers();
 
         let stream_res = match config.sample_format() {
             cpal::SampleFormat::F32 => {
                 let router = router_cb.clone();
+                let watchers = watchers_cb.clone();
                 device.build_input_stream(
                     &config.into(),
                     move |data: &[f32], _: &_| {
-                        let sinks = ChunkSinks { pipeline: &denoise_cb, buffer: &raw_samples_cb, level: &level_cb, router: router.as_deref(), ready: &ready_cb };
+                        let sinks = ChunkSinks { pipeline: &denoise_cb, buffer: &raw_samples_cb, level: &level_cb, router: router.as_deref(), ready: &ready_cb, watchers: &watchers };
                         process_input_chunk(data, channels, channel_opt, sample_rate, &sinks);
                     },
                     err_fn,
@@ -713,6 +769,7 @@ pub fn start_audio_capture(
             }
             cpal::SampleFormat::I16 => {
                 let router = router_cb.clone();
+                let watchers = watchers_cb.clone();
                 device.build_input_stream(
                     &config.into(),
                     move |data: &[i16], _: &_| {
@@ -720,7 +777,7 @@ pub fn start_audio_capture(
                             .iter()
                             .map(|&s| s as f32 / if s < 0 { 32768.0 } else { 32767.0 })
                             .collect();
-                        let sinks = ChunkSinks { pipeline: &denoise_cb, buffer: &raw_samples_cb, level: &level_cb, router: router.as_deref(), ready: &ready_cb };
+                        let sinks = ChunkSinks { pipeline: &denoise_cb, buffer: &raw_samples_cb, level: &level_cb, router: router.as_deref(), ready: &ready_cb, watchers: &watchers };
                         process_input_chunk(&f32_data, channels, channel_opt, sample_rate, &sinks);
                     },
                     err_fn,
@@ -729,6 +786,7 @@ pub fn start_audio_capture(
             }
             cpal::SampleFormat::U16 => {
                 let router = router_cb.clone();
+                let watchers = watchers_cb.clone();
                 device.build_input_stream(
                     &config.into(),
                     move |data: &[u16], _: &_| {
@@ -736,7 +794,7 @@ pub fn start_audio_capture(
                             .iter()
                             .map(|&s| (s as f32 - 32768.0) / 32768.0)
                             .collect();
-                        let sinks = ChunkSinks { pipeline: &denoise_cb, buffer: &raw_samples_cb, level: &level_cb, router: router.as_deref(), ready: &ready_cb };
+                        let sinks = ChunkSinks { pipeline: &denoise_cb, buffer: &raw_samples_cb, level: &level_cb, router: router.as_deref(), ready: &ready_cb, watchers: &watchers };
                         process_input_chunk(&f32_data, channels, channel_opt, sample_rate, &sinks);
                     },
                     err_fn,
@@ -745,6 +803,7 @@ pub fn start_audio_capture(
             }
             cpal::SampleFormat::I32 => {
                 let router = router_cb.clone();
+                let watchers = watchers_cb.clone();
                 device.build_input_stream(
                     &config.into(),
                     move |data: &[i32], _: &_| {
@@ -752,7 +811,7 @@ pub fn start_audio_capture(
                             .iter()
                             .map(|&s| s as f32 / 2147483648.0)
                             .collect();
-                        let sinks = ChunkSinks { pipeline: &denoise_cb, buffer: &raw_samples_cb, level: &level_cb, router: router.as_deref(), ready: &ready_cb };
+                        let sinks = ChunkSinks { pipeline: &denoise_cb, buffer: &raw_samples_cb, level: &level_cb, router: router.as_deref(), ready: &ready_cb, watchers: &watchers };
                         process_input_chunk(&f32_data, channels, channel_opt, sample_rate, &sinks);
                     },
                     err_fn,

@@ -1,0 +1,18 @@
+{
+  "notepad": {
+    "path": "notepad.exe",
+    "description": "Текстовый редактор Блокнот"
+  },
+  "calc": {
+    "path": "calc.exe",
+    "description": "Калькулятор Windows"
+  },
+  "explorer": {
+    "path": "explorer.exe",
+    "description": "Проводник Windows"
+  },
+  "mspaint": {
+    "path": "mspaint.exe",
+    "description": "Графический редактор Paint"
+  }
+}

@@ -45,7 +45,10 @@ export default defineConfig(() => ({
       : undefined,
     watch: {
       // 3. tell Vite to ignore watching `src-tauri`
-      ignored: ["**/src-tauri/**"],
+      // 4. `.tmp` holds QA WebView2 profiles. Watching them crashed the dev
+      //    server outright: WebView2 holds a lock on its Cookies file and the
+      //    watcher died with EBUSY, taking `bun run dev` down with it.
+      ignored: ["**/src-tauri/**", "**/.tmp/**"],
     },
   },
 }));

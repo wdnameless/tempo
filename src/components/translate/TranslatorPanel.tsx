@@ -11,8 +11,6 @@ import {
   Pin,
   RotateCcw,
   Trash2,
-  Volume2,
-  VolumeX,
   WrapText,
   Plus,
   SlidersHorizontal,
@@ -24,7 +22,6 @@ import {
 import { ReferencePanel } from './ReferencePanel';
 import { DocsPanel } from './DocsPanel';
 import { CompareView } from './CompareView';
-import { EdgeTtsService } from '../../services/edgeTts';
 import { I18nService } from '../../services/i18n';
 import { isTauri } from '../../services/platform';
 import { getPref, setPref } from '../../services/settings';
@@ -88,7 +85,6 @@ export const TranslatorPanel: React.FC = () => {
   const [customError, setCustomError] = useState<string | null>(null);
 
   const [copied, setCopied] = useState(false);
-  const [speaking, setSpeaking] = useState(false);
   const [historyItems, setHistoryItems] = useState<TranslateHistoryEntry[]>([]);
   const [sidebarTab, setSidebarTab] = useState<'history' | 'reference'>('history');
   const [selectedTerm, setSelectedTerm] = useState<string>('');
@@ -100,7 +96,6 @@ export const TranslatorPanel: React.FC = () => {
   const [aiLoading, setAiLoading] = useState<boolean>(false);
   const [aiError, setAiError] = useState<string | null>(null);
   const [aiCopied, setAiCopied] = useState<boolean>(false);
-  const [aiSpeaking, setAiSpeaking] = useState<boolean>(false);
 
   const [rulesAppliedCount, setRulesAppliedCount] = useState<number>(0);
   const [showRulesDrawer, setShowRulesDrawer] = useState<boolean>(false);
@@ -314,24 +309,6 @@ export const TranslatorPanel: React.FC = () => {
     }
   };
 
-  const handleSpeak = async () => {
-    if (speaking) {
-      EdgeTtsService.stop();
-      setSpeaking(false);
-      return;
-    }
-    if (!translatedText) return;
-    const voiceId = targetLang.toLowerCase() === 'en' ? 'en-US-JennyNeural' : 'ru-RU-SvetlanaNeural';
-    setSpeaking(true);
-    try {
-      await EdgeTtsService.speak(translatedText, voiceId);
-    } catch (err) {
-      console.warn('TTS playback error:', err);
-    } finally {
-      setSpeaking(false);
-    }
-  };
-
   const handleClear = () => {
     setSourceText('');
     setTranslatedText('');
@@ -388,24 +365,6 @@ export const TranslatorPanel: React.FC = () => {
       window.setTimeout(() => setAiCopied(false), 2000);
     } catch (e) {
       console.error('Failed to copy AI text:', e);
-    }
-  };
-
-  const handleAiSpeak = async () => {
-    if (!aiResult) return;
-    if (aiSpeaking) {
-      EdgeTtsService.stop();
-      setAiSpeaking(false);
-      return;
-    }
-    const voiceId = targetLang.toLowerCase() === 'en' ? 'en-US-JennyNeural' : 'ru-RU-SvetlanaNeural';
-    setAiSpeaking(true);
-    try {
-      await EdgeTtsService.speak(aiResult, voiceId);
-    } catch (err) {
-      console.warn('AI TTS playback error:', err);
-    } finally {
-      setAiSpeaking(false);
     }
   };
 
@@ -701,18 +660,6 @@ export const TranslatorPanel: React.FC = () => {
               </button>
 
             <div className="flex items-center gap-2">
-              <button
-                onClick={() => void handleSpeak()}
-                disabled={!translatedText}
-                title={speaking ? t.tempo_translate_panel_stop_speak || 'Остановить' : t.tempo_translate_panel_speak || 'Озвучить'}
-                className={`p-2 rounded-lg border transition-colors ${
-                  speaking
-                    ? 'bg-amber-500/20 text-amber-300 border-amber-500/30'
-                    : 'bg-[var(--surface)] border-white/10 text-[var(--text-muted)] hover:text-white hover:bg-white/10 disabled:opacity-40'
-                }`}
-              >
-                {speaking ? <VolumeX size={15} /> : <Volume2 size={15} />}
-              </button>
               <button
                 onClick={() => void handleCopy()}
                 disabled={!translatedText && !sourceText}
@@ -1018,19 +965,6 @@ export const TranslatorPanel: React.FC = () => {
                   >
                     {aiCopied ? <Check size={12} className="text-emerald-400" /> : <Copy size={12} />}
                     <span>{aiCopied ? (t.tempo_translate_copied || 'Скопировано!') : (t.tempo_translate_ai_copy || 'Копировать')}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void handleAiSpeak()}
-                    title={aiSpeaking ? (t.tempo_translate_panel_stop_speak || 'Остановить') : (t.tempo_translate_ai_speak || 'Озвучить')}
-                    className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors ${
-                      aiSpeaking
-                        ? 'bg-amber-500/20 text-amber-300 border-amber-500/30'
-                        : 'border-white/10 text-[var(--text)] hover:bg-white/10'
-                    }`}
-                  >
-                    {aiSpeaking ? <VolumeX size={12} /> : <Volume2 size={12} />}
-                    <span>{aiSpeaking ? (t.tempo_translate_panel_stop_speak || 'Остановить') : (t.tempo_translate_ai_speak || 'Озвучить')}</span>
                   </button>
                   <button
                     type="button"

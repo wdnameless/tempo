@@ -1,14 +1,9 @@
-use std::collections::hash_map::DefaultHasher;
-use std::collections::HashMap;
-use std::hash::{Hash, Hasher};
-use std::sync::{Mutex, OnceLock};
 use tauri::{
     menu::{Menu, MenuItem},
     tray::TrayIconBuilder,
     Emitter, Listener, Manager,
 };
 use scheduler::ScheduledAlarm;
-use base64::Engine;
 mod ai;
 mod alarm_sound;
 mod credentials;
@@ -26,6 +21,7 @@ pub mod vault;
 pub mod setup_export;
 pub mod translate;
 pub mod screenshot;
+pub mod live;
 
 /// Whether this build keeps its data beside the executable.
 #[tauri::command]
@@ -266,121 +262,6 @@ async fn pick_alarm_sound_file(app: tauri::AppHandle) -> Result<Option<String>, 
         });
     rx.await.map_err(|e| format!("dialog cancelled or failed: {e}"))
 }
-use msedge_tts::{tts::client::connect, tts::SpeechConfig, voice::{get_voices_list, Voice}};
-
-static AUDIO_CACHE: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
-static VOICES_CACHE: OnceLock<Mutex<Option<Vec<Voice>>>> = OnceLock::new();
-
-fn get_or_fetch_voices() -> Result<Vec<Voice>, String> {
-    let cell = VOICES_CACHE.get_or_init(|| Mutex::new(None));
-    let mut guard = cell.lock().map_err(|e| format!("Voices lock error: {e}"))?;
-    if let Some(voices) = &*guard {
-        return Ok(voices.clone());
-    }
-    let voices = get_voices_list().map_err(|e| format!("Failed to fetch voices: {e}"))?;
-    *guard = Some(voices.clone());
-    Ok(voices)
-}
-
-/// Extracts a readable message from a caught panic payload.
-pub fn panic_payload_msg(payload: &Box<dyn std::any::Any + Send>) -> String {
-    payload
-        .downcast_ref::<&str>()
-        .map(|s| s.to_string())
-        .or_else(|| payload.downcast_ref::<String>().cloned())
-        .unwrap_or_else(|| "unknown panic payload".to_string())
-}
-
-/// Blocking Edge TTS synthesis: voices lookup, voice match, WebSocket synth.
-/// Runs inside spawn_blocking under catch_unwind (see synthesize_speech).
-fn tts_synthesize_inner(text: &str, voice_id: &str) -> Result<String, String> {
-    // msedge-tts interpolates text raw into SSML: any & < > " ' breaks the
-    // XML and the service answers with an error turn instead of audio.
-    let safe_text = text
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&apos;");
-    let text = safe_text.as_str();
-    let voices = get_or_fetch_voices()?;
-    let target_voice = voices
-        .iter()
-        .find(|v| {
-            v.name.contains(voice_id)
-                || v.short_name.as_deref().is_some_and(|s| s.contains(voice_id))
-        })
-        .or_else(|| {
-            if voice_id.contains("Jenny") {
-                voices.iter().find(|v| v.name.contains("JennyNeural"))
-            } else if voice_id.contains("Guy") {
-                voices.iter().find(|v| v.name.contains("GuyNeural"))
-            } else if voice_id.contains("Dmitry") {
-                voices.iter().find(|v| v.name.contains("DmitryNeural"))
-            } else if voice_id.contains("Svetlana") {
-                voices.iter().find(|v| v.name.contains("SvetlanaNeural"))
-            } else {
-                None
-            }
-        })
-        .ok_or_else(|| format!("Voice {voice_id} not found in Edge TTS voice catalog"))?;
-    let config = SpeechConfig::from(target_voice);
-    let mut client = connect().map_err(|e| format!("WebSocket connect failed: {e}"))?;
-    let audio = client
-        .synthesize(text, &config)
-        .map_err(|e| format!("Synthesis failed: {e}"))?;
-    if audio.audio_bytes.is_empty() {
-        return Err("Synthesized 0 bytes".to_string());
-    }
-    let b64 = base64::engine::general_purpose::STANDARD.encode(&audio.audio_bytes);
-    Ok(format!("data:audio/mp3;base64,{b64}"))
-}
-
-#[tauri::command]
-async fn synthesize_speech(text: String, voice_id: String) -> Result<String, String> {
-    let mut hasher = DefaultHasher::new();
-    text.hash(&mut hasher);
-    let text_hash = hasher.finish();
-    let cache_key = format!("{voice_id}::{text_hash:x}");
-
-    let cache_mutex = AUDIO_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Ok(guard) = cache_mutex.lock() {
-        if let Some(cached_data) = guard.get(&cache_key) {
-            return Ok(cached_data.clone());
-        }
-    }
-
-    let audio_uri = tauri::async_runtime::spawn_blocking(move || {
-        // msedge-tts panics in two places (rustls provider conflict, blocking
-        // handshake): a panic here must become an honest error for the
-        // frontend fallback chain, plus a crash.log line — never a dead app.
-        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            tts_synthesize_inner(&text, &voice_id)
-        }));
-        match outcome {
-            Ok(res) => res,
-            Err(payload) => {
-                let msg = panic_payload_msg(&payload);
-                let line = format!(
-                    "[{}] TTS synth panicked (caught, frontend falls back): {msg}\n",
-                    chrono::Local::now().to_rfc3339()
-                );
-                eprintln!("{line}");
-                append_crash_log(&line);
-                Err(format!("TTS internal error (logged): {msg}"))
-            }
-        }
-    })
-    .await
-    .map_err(|e| format!("Task join error: {e}"))??;
-
-    if let Ok(mut guard) = cache_mutex.lock() {
-        guard.insert(cache_key, audio_uri.clone());
-    }
-
-    Ok(audio_uri)
-}
-
 #[tauri::command]
 async fn set_companion_mode(app: tauri::AppHandle, open: bool) -> Result<(), String> {
     if let Some(win) = app.get_webview_window("main") {
@@ -543,6 +424,62 @@ fn open_translate_popup(
 
     Ok(())
 }
+/// Builds the dictation overlay through the same helper the screenshot and OCR
+/// overlays use. Those two produce real, visible windows on this machine; every
+/// hand-rolled builder for the STT overlay produced a window whose WebView2
+/// controller answered `FailedToReceiveMessage`.
+pub fn open_stt_overlay(app: &tauri::AppHandle) -> Result<(), String> {
+    // Fullscreen is load-bearing: on this platform a small transparent window
+    // never came up (the webview answered FailedToReceiveMessage), while a
+    // fullscreen one does. Measured, not assumed — do not "simplify" it back to
+    // an inner_size window.
+    //
+    // The cost is that per-pixel transparency is ignored in fullscreen, so the
+    // page paints an opaque dark backdrop and the pill sits on it. That reads as
+    // a dimmed desktop strip, which is the usual dictation-overlay look anyway.
+    open_fullscreen_overlay(
+        app,
+        stt::OVERLAY_LABEL,
+        "index.html?window=stt-overlay",
+        "Tempo STT",
+    )?;
+    make_overlay_non_activating(app);
+    Ok(())
+}
+
+/// Marks the overlay as a tool window that never takes activation.
+///
+/// Without this the overlay becomes the foreground window the moment it appears,
+/// so the dictated text is pasted into the overlay instead of the field the user
+/// was typing in — the "auto-paste does nothing" report. Handy's overlay is a
+/// non-activating panel for exactly this reason.
+fn make_overlay_non_activating(app: &tauri::AppHandle) {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::HWND;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GetWindowLongPtrW, SetWindowLongPtrW, GWL_EXSTYLE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+        };
+
+        let Some(window) = app.get_webview_window(stt::OVERLAY_LABEL) else {
+            return;
+        };
+        let Ok(hwnd) = window.hwnd() else { return };
+        let hwnd = hwnd.0 as HWND;
+        unsafe {
+            let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            let next = style | (WS_EX_NOACTIVATE as isize) | (WS_EX_TOOLWINDOW as isize);
+            if next != style {
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next);
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = app;
+    }
+}
+
 fn open_fullscreen_overlay(
     app: &tauri::AppHandle,
     label: &str,
@@ -1263,12 +1200,32 @@ async fn register_shortcuts(app: tauri::AppHandle) -> Result<(), String> {
         Err(e) => eprintln!("shortcut unavailable: {e}"),
     }
 
+    let live_shortcut = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::Space);
+    match app
+        .global_shortcut()
+        .on_shortcut(live_shortcut, move |app, _shortcut, press| {
+            if press.state() == ShortcutState::Pressed {
+                let app = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Some(mgr) = app.try_state::<crate::live::LiveManager>() {
+                        if mgr.is_active() {
+                            let _ = mgr.stop().await;
+                        } else {
+                            let _ = mgr.start().await;
+                        }
+                    }
+                });
+            }
+        }) {
+        Ok(()) => bound += 1,
+        Err(e) => eprintln!("live shortcut unavailable: {e}"),
+    }
+
     if bound == 0 {
         return Err("no global shortcuts could be bound".to_string());
     }
     Ok(())
 }
-
 /// Replaces the alarm schedule enforced by the backend.
 #[tauri::command]
 async fn sync_alarms(alarms: Vec<ScheduledAlarm>) -> Result<(), String> {
@@ -1540,6 +1497,17 @@ pub fn run() {
 
     tauri::Builder::default()
         .manage(storage::DbState(std::sync::Mutex::new(None)))
+        // Must precede every other plugin: it decides whether this process runs.
+        // Without it a second launch starts a rival app with its own tray, its
+        // own global-hotkey ownership and its own claim on every window label —
+        // which is why the overlay window could exist and never appear.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+        }))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .manage(recording::RecordingManager::new())
@@ -1561,7 +1529,6 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .invoke_handler(tauri::generate_handler![
-            synthesize_speech,
             set_companion_mode,
             sync_alarms,
             snooze_alarm,
@@ -1643,6 +1610,8 @@ pub fn run() {
             recording::recording_preview,
             recording::recording_channels,
             recording::recording_set_channels,
+            stt::stt_prepare_overlay,
+            stt::stt_overlay_state,
             stt::stt_catalog,
             stt::stt_download,
             stt::stt_download_cancel,
@@ -1709,6 +1678,19 @@ pub fn run() {
             screenshot::screenshot_capture,
             screenshot::screenshot_copy_png,
             screenshot::screenshot_save_png,
+            live::live_start,
+            live::live_stop,
+            live::live_status,
+            live::live_mic_level,
+            live::live_send_text,
+            live::live_set_vision,
+            live::live_arm_os,
+            live::live_tool_result,
+            live::live_confirm,
+            live::live_settings_get,
+            live::live_settings_set,
+            live::live_set_key,
+            live::live_check_key,
         ])
         .setup(|app| {
 
@@ -1727,6 +1709,7 @@ pub fn run() {
                     apply_cdp_args(win_builder).build()?;
                 }
             }
+
 
             // Build Tray Menu
             let show_i = MenuItem::with_id(app, "show", "Показать Tempo", true, None::<&str>)?;
@@ -1840,7 +1823,13 @@ pub fn run() {
             };
             let coordinator = stt::TranscriptionCoordinator::new(driver);
             app.manage(coordinator);
+            let capture_state = std::sync::Arc::clone(&stt_state.capture_state);
             app.manage(stt_state);
+            let live_manager = live::LiveManager::new(
+                app.handle().clone(),
+                capture_state,
+            );
+            app.manage(live_manager);
 
             let speech_cfg = stt::load_speech_config(app.handle());
             if speech_cfg.enabled {

@@ -1,4 +1,11 @@
 import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
+import { Mic } from 'lucide-react';
+import { applyAlarmDrafts } from '../services/alarmIntents';
+import { LiveVoice, type LiveConfirmRequest } from '../services/liveVoice';
+import { installLiveToolHost } from '../services/liveTools';
+import { LiveVoicePanel } from './LiveVoicePanel';
+import { LiveConfirmCard } from './LiveConfirmCard';
+import { ConfirmOsCard } from './ConfirmOsCard';
 import { AIGateway } from '../services/aiGateway';
 import {
   ThemeColors,
@@ -8,7 +15,6 @@ import {
 } from '../types';
 import { soundService } from '../services/sound';
 import { ChatMessage, AICompilerService, AlarmDraft, AIActionPlan, ConfirmPreviewProps } from '../services/aiCompiler';
-import { applyAlarms, type Alarm } from '../services/alarms';
 import { emitDataChanged } from '../services/appEvents';
 import { StoreService } from '../services/store';
 import { I18nService, type Language } from '../services/i18n';
@@ -348,6 +354,46 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({
   const [isApplyingAlarms, setIsApplyingAlarms] = useState(false);
   const [hasRemoteKey, setHasRemoteKey] = useState<boolean>(Boolean(aiSettings.apiKey));
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  // One surface, two modes. The voice UI used to hide behind a 28px mic button and
+  // users reported "I cannot find the interface" — a mode nobody can see is a mode
+  // nobody has. The tab is the entry point; the button is gone.
+  const [assistantTab, setAssistantTab] = useState<'chat' | 'live'>('chat');
+  const [pendingOsConfirm, setPendingOsConfirm] = useState<LiveConfirmRequest | null>(null);
+  const [voicePendingPlan, setVoicePendingPlan] = useState<{
+    plan: AIActionPlan;
+    resolve: (approved: boolean) => void;
+  } | null>(null);
+
+
+
+  const selectAssistantTab = async (next: 'chat' | 'live') => {
+    if (next === assistantTab) return;
+    setAssistantTab(next);
+    if (next === 'live') {
+      if (LiveVoice.status()?.state === 'idle') {
+        await LiveVoice.start();
+      }
+    } else if (LiveVoice.status()?.state !== 'idle') {
+      // Leaving the tab ends the session: a microphone left open in a mode the
+      // user is no longer looking at is exactly how "always listening" happens
+      // by accident.
+      await LiveVoice.stop();
+    }
+  };
+
+  const handleApproveOs = async () => {
+    if (!pendingOsConfirm) return;
+    const id = pendingOsConfirm.id;
+    setPendingOsConfirm(null);
+    await LiveVoice.confirm(id, true);
+  };
+
+  const handleDeclineOs = async () => {
+    if (!pendingOsConfirm) return;
+    const id = pendingOsConfirm.id;
+    setPendingOsConfirm(null);
+    await LiveVoice.confirm(id, false);
+  };
 
   // Resize state
   const [drawerWidth, setDrawerWidth] = useState<number>(() =>
@@ -364,7 +410,7 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({
   );
   const [showSessionsMenu, setShowSessionsMenu] = useState(false);
   const sendAssistantMsg = useCallback(
-    (text: string, speak = true, prefix = 'asst') => {
+    (text: string, prefix = 'asst') => {
       const assistantMsg: ChatMessage = {
         id: createMessageId(prefix),
         sender: 'assistant',
@@ -373,12 +419,39 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({
         sessionId: currentSessionId,
       };
       onSendMessage(assistantMsg);
-      if (speak) {
-        soundService.speak(text.slice(0, 100));
-      }
     },
     [currentSessionId, onSendMessage],
   );
+  useEffect(() => {
+    const unsubTools = installLiveToolHost({
+      confirm: (plan: AIActionPlan) => {
+        const { promise, resolve } = Promise.withResolvers<boolean>();
+        setVoicePendingPlan({ plan, resolve });
+        return promise;
+      },
+      onOutcome: (outcome) => {
+        if (outcome.explanation) {
+          sendAssistantMsg(outcome.explanation);
+        }
+      },
+    });
+
+    const unsubConfirm = LiveVoice.subscribeConfirm((req) => {
+      setPendingOsConfirm(req);
+    });
+
+    const unsubState = LiveVoice.subscribe((status) => {
+      if (status.state !== 'idle') {
+        setAssistantTab('live');
+      }
+    });
+
+    return () => {
+      unsubTools();
+      unsubConfirm();
+      unsubState();
+    };
+  }, [sendAssistantMsg]);
 
   // Model selection state
   const [activeModel, setActiveModel] = useState<string>(() =>
@@ -593,30 +666,7 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({
     if (!pendingAlarms || pendingAlarms.length === 0 || isApplyingAlarms) return;
     setIsApplyingAlarms(true);
     try {
-      const alarmsToCreate: Alarm[] = pendingAlarms.map((draft, idx) => {
-        const finalLabel = (draft.label || 'Будильник').slice(0, 60);
-        const combinedNote = draft.note ?? null;
-        return {
-          id:
-            typeof crypto !== 'undefined' && crypto.randomUUID
-              ? crypto.randomUUID()
-              : `alarm_${Date.now()}_${idx}`,
-          label: finalLabel,
-          time: draft.time,
-          repeat: draft.repeat,
-          days: draft.days || [],
-          date: draft.date ?? null,
-          intervalMinutes: draft.intervalMinutes ?? null,
-          windowStart: draft.windowStart ?? null,
-          windowEnd: draft.windowEnd ?? null,
-          enabled: true,
-          sound: draft.sound || 'gentle',
-          voicePrompt: draft.voicePrompt ?? combinedNote ?? null,
-          note: combinedNote,
-        };
-      });
-
-      const created = await applyAlarms(alarmsToCreate);
+      const created = await applyAlarmDrafts(pendingAlarms);
       emitDataChanged('alarms', created.map((a) => a.id));
 
       if (onApplyAlarms) {
@@ -634,7 +684,6 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({
         sessionId: currentSessionId,
       };
       onSendMessage(assistantMsg);
-      soundService.speak(confirmText);
       setPendingAlarms(null);
     } catch (err: unknown) {
       const errorMsg = err instanceof Error ? err.message : 'Неизвестная ошибка';
@@ -699,8 +748,7 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({
             sessionId: currentSessionId,
           };
           onSendMessage(assistantMsg);
-          soundService.speak(`Таймер на ${mins} минут установлен`);
-          return;
+            return;
         }
       }
       if ((lower.includes('открой будильник') || lower.includes('покажи будильник')) && onNavigateToModule) {
@@ -739,14 +787,14 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({
               sendAssistantMsg(outcome.explanation || 'Действие успешно выполнено.');
             } catch (err: unknown) {
               const errorMsg = err instanceof Error ? err.message : 'Неизвестная ошибка';
-              sendAssistantMsg(`Ошибка выполнения: ${errorMsg}.`, false, 'err');
+              sendAssistantMsg(`Ошибка выполнения: ${errorMsg}.`, 'err');
             } finally {
               setIsApplyingConfirm(false);
             }
           },
           onCancel: () => {
             setPendingConfirm(null);
-            sendAssistantMsg(`Действие «${actionPlan.action}» отменено.`, false);
+            sendAssistantMsg(`Действие «${actionPlan.action}» отменено.`);
           },
         };
 
@@ -764,7 +812,7 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({
       sendAssistantMsg(outcome.explanation);
     } catch (err: unknown) {
       const errorMsg = err instanceof Error ? err.message : 'Неизвестная ошибка';
-      sendAssistantMsg(`Произошла ошибка при обработке запроса: ${errorMsg}. Чат остаётся доступен.`, false, 'err');
+      sendAssistantMsg(`Произошла ошибка при обработке запроса: ${errorMsg}. Чат остаётся доступен.`, 'err');
     } finally {
       setIsCompiling(false);
     }
@@ -857,8 +905,46 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({
             </div>
           </div>
 
-          {/* Subheader: Sessions Dropdown & Model Picker */}
-          <div className="flex items-center justify-between px-3 py-1.5 border-t border-[var(--border)]/40 bg-[var(--surface)]/60 text-xs">
+          {/* Mode tabs. Both modes live in this panel; the tab is the only entry. */}
+          <div
+            role="tablist"
+            aria-label="Режим ассистента"
+            className="flex items-center gap-1 px-3 py-1.5 border-t border-[var(--border)]/40 bg-[var(--surface)]/40"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={assistantTab === 'chat'}
+              data-testid="assistant-tab-chat"
+              onClick={() => void selectAssistantTab('chat')}
+              className={`flex-1 py-1 rounded-lg text-[11px] font-semibold tracking-wide transition-all cursor-pointer ${
+                assistantTab === 'chat'
+                  ? 'bg-[var(--accent)]/15 text-[var(--accent)]'
+                  : 'text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--elevated)]'
+              }`}
+            >
+              {t.assistantTabChat}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={assistantTab === 'live'}
+              data-testid="assistant-tab-live"
+              onClick={() => void selectAssistantTab('live')}
+              className={`flex-1 py-1 rounded-lg text-[11px] font-semibold tracking-wide transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
+                assistantTab === 'live'
+                  ? 'bg-[var(--accent)]/15 text-[var(--accent)]'
+                  : 'text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--elevated)]'
+              }`}
+            >
+              <Mic className="w-3 h-3" />
+              {t.assistantTabLive}
+            </button>
+          </div>
+
+          {/* Subheader: sessions and model belong to chat only. In Live the model is
+              the Gemini Live one and sessions are conversations, not sessions. */}
+          <div className={`items-center justify-between px-3 py-1.5 border-t border-[var(--border)]/40 bg-[var(--surface)]/60 text-xs ${assistantTab === 'chat' ? 'flex' : 'hidden'}`}>
             {/* Session switcher */}
             <div className="relative">
               <button
@@ -994,7 +1080,7 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({
       )}
 
       {/* Messages */}
-      <div className="flex-1 overflow-y-auto p-4 space-y-4 text-sm scrollbar-thin select-text">
+      <div className={`flex-1 overflow-y-auto p-4 space-y-4 text-sm scrollbar-thin select-text ${assistantTab === 'chat' ? 'block' : 'hidden'}`}>
         {currentMessages.length === 0 && (
           <div className="h-full flex flex-col items-center justify-center text-center p-6 text-[var(--text-muted)] space-y-2 select-none">
             <div className="w-10 h-10 rounded-2xl bg-[var(--accent)]/15 flex items-center justify-center text-[var(--accent)] text-lg">
@@ -1127,8 +1213,48 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({
         <div ref={messagesEndRef} />
       </div>
 
+      {pendingOsConfirm && (
+        <div className="p-3 border-t border-[var(--border)] bg-[var(--surface)]/30">
+          <ConfirmOsCard
+            request={pendingOsConfirm}
+            onApprove={handleApproveOs}
+            onDecline={handleDeclineOs}
+          />
+        </div>
+      )}
+
+      {voicePendingPlan && (
+        <div className="p-3 border-t border-[var(--border)] bg-[var(--surface)]/30">
+          <LiveConfirmCard
+            actionPlan={voicePendingPlan.plan}
+            onApprove={() => {
+              voicePendingPlan.resolve(true);
+              setVoicePendingPlan(null);
+            }}
+            onDecline={() => {
+              voicePendingPlan.resolve(false);
+              setVoicePendingPlan(null);
+            }}
+          />
+        </div>
+      )}
+
+      {/* Live mode body: fills the panel instead of stacking under the chat, so the
+          visualizer and transcript get the whole height. */}
+      {assistantTab === 'live' && (
+        <div className="flex-1 overflow-y-auto p-3 scrollbar-thin">
+          <LiveVoicePanel
+            onOpenSettings={handleOpenAISettings}
+            onClose={() => setAssistantTab('chat')}
+          />
+        </div>
+      )}
+
       {/* Input bar */}
-      <form onSubmit={handleSend} className="p-3 border-t border-[var(--border)] bg-[var(--elevated)]/30">
+      <form
+        onSubmit={handleSend}
+        className={`p-3 border-t border-[var(--border)] bg-[var(--elevated)]/30 ${assistantTab === 'chat' ? 'block' : 'hidden'}`}
+      >
         <div className="relative flex items-center">
           <input
             type="text"

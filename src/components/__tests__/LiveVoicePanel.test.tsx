@@ -1,0 +1,181 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { render, screen, fireEvent, act } from '@testing-library/react';
+import { LiveVoicePanel } from '../LiveVoicePanel';
+import { LiveVoice, type LiveStatus, type LiveTurn } from '../../services/liveVoice';
+import * as liveTools from '../../services/liveTools';
+
+let emitLiveStatus: (s: LiveStatus) => void = () => {};
+let emitLiveTranscript: (t: LiveTurn) => void = () => {};
+
+vi.mock('../../services/liveTools', () => ({
+  setCurrentScreen: vi.fn(),
+}));
+
+vi.mock('../../services/liveVoice', () => ({
+  LiveVoice: {
+    status: vi.fn(() => ({
+      state: 'idle',
+      model: 'gemini-3.1-flash-live-preview',
+      vision: 'off',
+      osArmed: false,
+      awaitingArm: false,
+      sinceMs: null,
+      error: null,
+    })),
+    stop: vi.fn(async () => ({ state: 'idle' })),
+    setVision: vi.fn(async () => ({ state: 'listening' })),
+    armOs: vi.fn(async (armed: boolean) => ({ state: 'listening', osArmed: armed })),
+    subscribe: vi.fn((cb: (s: LiveStatus) => void) => {
+      emitLiveStatus = cb;
+      return () => {
+        emitLiveStatus = () => {};
+      };
+    }),
+    subscribeTranscript: vi.fn((cb: (t: LiveTurn) => void) => {
+      emitLiveTranscript = cb;
+      return () => {
+        emitLiveTranscript = () => {};
+      };
+    }),
+  },
+}));
+
+describe('LiveVoicePanel', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('no_key / auth / busy render three different error messages', () => {
+    const errorCodes = ['no_key', 'auth', 'busy'] as const;
+    const renderedMessages: string[] = [];
+
+    for (const code of errorCodes) {
+      vi.mocked(LiveVoice.status).mockReturnValueOnce({
+        state: 'error',
+        model: 'gemini-3.1-flash-live-preview',
+        vision: 'off',
+        osArmed: false,
+        awaitingArm: false,
+        sinceMs: null,
+        error: { code, message: 'Google error' },
+      });
+
+      const { unmount } = render(<LiveVoicePanel />);
+      const errorEl = screen.getByTestId('live-error-message');
+      expect(errorEl).toBeTruthy();
+      const text = errorEl.textContent?.trim() || '';
+      expect(text.length).toBeGreaterThan(0);
+      renderedMessages.push(text);
+      unmount();
+    }
+
+    // Verify all 3 messages are mutually distinct
+    const unique = new Set(renderedMessages);
+    expect(unique.size).toBe(3);
+    expect(renderedMessages[0]).not.toBe(renderedMessages[1]);
+    expect(renderedMessages[1]).not.toBe(renderedMessages[2]);
+    expect(renderedMessages[0]).not.toBe(renderedMessages[2]);
+  });
+
+  it('offers settings shortcut when error is no_key', () => {
+    vi.mocked(LiveVoice.status).mockReturnValueOnce({
+      state: 'error',
+      model: 'gemini-3.1-flash-live-preview',
+      vision: 'off',
+      osArmed: false,
+      awaitingArm: false,
+      sinceMs: null,
+      error: { code: 'no_key', message: 'No key' },
+    });
+
+    const onOpenSettings = vi.fn();
+    render(<LiveVoicePanel onOpenSettings={onOpenSettings} />);
+
+    const settingsBtn = screen.getByTestId('live-settings-shortcut-btn');
+    expect(settingsBtn).toBeTruthy();
+    fireEvent.click(settingsBtn);
+    expect(onOpenSettings).toHaveBeenCalledTimes(1);
+  });
+
+  it('awaitingArm shows the arm button and hides it after arming', async () => {
+    vi.mocked(LiveVoice.status).mockReturnValueOnce({
+      state: 'listening',
+      model: 'gemini-3.1-flash-live-preview',
+      vision: 'off',
+      osArmed: false,
+      awaitingArm: true,
+      sinceMs: 100,
+      error: null,
+    });
+
+    render(<LiveVoicePanel />);
+
+    // Prompt and button should be visible
+    const armBtn = screen.getByTestId('live-arm-btn');
+    expect(armBtn).toBeTruthy();
+    expect(screen.getByTestId('live-awaiting-arm-prompt')).toBeTruthy();
+
+    // Click arm
+    fireEvent.click(armBtn);
+    expect(LiveVoice.armOs).toHaveBeenCalledWith(true);
+
+    // Backend emits armed status -> button must disappear
+    act(() => {
+      emitLiveStatus({
+        state: 'listening',
+        model: 'gemini-3.1-flash-live-preview',
+        vision: 'off',
+        osArmed: true,
+        awaitingArm: false,
+        sinceMs: 100,
+        error: null,
+      });
+    });
+
+    expect(screen.queryByTestId('live-arm-btn')).toBeNull();
+    expect(screen.queryByTestId('live-awaiting-arm-prompt')).toBeNull();
+  });
+
+  it('interim transcript is replaced and not duplicated by final transcript', () => {
+    render(<LiveVoicePanel />);
+
+    // 1. Emit interim transcript
+    act(() => {
+      emitLiveTranscript({
+        id: 'turn-1',
+        role: 'user',
+        text: 'Поставь',
+        final: false,
+        at: 100,
+      });
+    });
+
+    const turnsBefore = screen.getAllByTestId('live-turn-text');
+    expect(turnsBefore).toHaveLength(1);
+    expect(turnsBefore[0].textContent).toBe('Поставь');
+
+    // 2. Emit final transcript with the same ID
+    act(() => {
+      emitLiveTranscript({
+        id: 'turn-1',
+        role: 'user',
+        text: 'Поставь будильник на 7',
+        final: true,
+        at: 105,
+      });
+    });
+
+    const turnsAfter = screen.getAllByTestId('live-turn-text');
+    // Must NOT append duplicate: still exactly 1 turn
+    expect(turnsAfter).toHaveLength(1);
+    expect(turnsAfter[0].textContent).toBe('Поставь будильник на 7');
+  });
+
+  it('manages activeScreen and clean unmount', () => {
+    const { unmount } = render(<LiveVoicePanel activeScreen="alarms" />);
+    expect(liveTools.setCurrentScreen).toHaveBeenCalledWith('alarms');
+
+    unmount();
+    expect(liveTools.setCurrentScreen).toHaveBeenCalledWith(null);
+  });
+});

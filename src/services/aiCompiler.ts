@@ -248,7 +248,7 @@ export type AIActionPlan =
   | (BaseActionPlan & { action: 'get_stats_digest'; period?: 'week' | 'month' })
   | (BaseActionPlan & { action: 'get_alarm_history'; alarmId?: string; limit?: number })
   | (BaseActionPlan & { action: 'query_focus'; days?: number })
-  | (BaseActionPlan & { action: 'get_miss_patterns'; days?: 7 | 14 | 30 | number })
+  | (BaseActionPlan & { action: 'get_miss_patterns'; days?: 7 | 14 | 30 | number; now?: Date })
   | (BaseActionPlan & { action: 'get_week_compare'; now?: Date })
 
   // Conversational
@@ -1300,6 +1300,9 @@ export class AICompilerService {
     };
 
     if (ZERO_ARG_ACTIONS[action]) {
+      // SAFETY: `ZERO_ARG_ACTIONS` lists exactly the actions whose plan type
+      // carries no fields beyond the base ones, so a spread of `baseFields` plus
+      // a narrowed `action` is a valid member of the union.
       return {
         ...baseFields,
         action,
@@ -1310,6 +1313,8 @@ export class AICompilerService {
     if (singleIdField) {
       const snakeField = singleIdField.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`);
       const val = asString(parsed[singleIdField], asString(parsed[snakeField], ''));
+      // SAFETY: `SINGLE_ID_ACTIONS` maps only actions whose plan type adds one
+      // string id, and `singleIdField` is the key that type declares.
       return {
         ...baseFields,
         action,

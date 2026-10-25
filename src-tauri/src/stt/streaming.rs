@@ -215,6 +215,28 @@ fn run_stream_worker(
     }
     // Same Handy gate as batch: Translate only when advertised and non-English.
     crate::stt::engine::gate_translate_task(&mut run_options, loaded_model.capabilities().supports_translate);
+
+    // Streaming rejects short codes: `stream begin` answers "unsupported
+    // language (status 10)" for "ru" while accepting "ru-RU". The batch API is
+    // lenient, so this only ever broke live text. Canonicalise against the model's
+    // own list, and drop an unknown hint instead of failing the whole stream.
+    if let Some(lang) = run_options.language.clone() {
+        let caps = loaded_model.capabilities();
+        let canonical = caps
+            .languages
+            .iter()
+            .find(|l| l.eq_ignore_ascii_case(&lang))
+            .or_else(|| {
+                let base = lang.split(['-', '_']).next().unwrap_or(&lang);
+                caps.languages.iter().find(|l| {
+                    l.split(['-', '_'])
+                        .next()
+                        .is_some_and(|b| b.eq_ignore_ascii_case(base))
+                })
+            })
+            .cloned();
+        run_options.language = canonical;
+    }
     let stream_options = transcribe_cpp::StreamOptions::default();
     let mut stream = match session.stream(&run_options, &stream_options) {
         Ok(s) => s,
@@ -243,16 +265,31 @@ fn run_stream_worker(
                 if pcm.is_empty() {
                     continue;
                 }
-                if let Ok(_update) = stream.feed(&pcm) {
+                if let Ok(update) = stream.feed(&pcm) {
                     let text = stream.text();
                     if let Some(a) = &app {
-                        let _ = a.emit(
-                            "stt://stream-text",
-                            StreamTextPayload {
-                                committed: text.committed,
-                                tentative: text.tentative,
-                            },
-                        );
+                        // Families differ: Parakeet publishes a committed prefix plus
+                        // a tentative tail, while Nemotron only fills `full`. Reading
+                        // just committed/tentative showed an empty panel on every
+                        // Nemotron dictation even though the model was transcribing.
+                        // Split `full` when the family gives no prefix of its own.
+                        let (committed, tentative) = if !text.committed.is_empty()
+                            || !text.tentative.is_empty()
+                        {
+                            (text.committed.clone(), text.tentative.clone())
+                        } else {
+                            (String::new(), text.full.clone())
+                        };
+                        if update.committed_changed
+                            || update.tentative_changed
+                            || update.result_changed
+                            || !tentative.is_empty()
+                        {
+                            let _ = a.emit(
+                                "stt://stream-text",
+                                StreamTextPayload { committed, tentative },
+                            );
+                        }
                         emit_phase_event(Some(a), "listening");
                     }
                 }
@@ -354,6 +391,67 @@ mod tests {
 
         // Feed 1 second of synthetic silence in chunks
         let pcm = vec![0.0f32; 16000];
+        for chunk in pcm.chunks(1600) {
+            router.feed(chunk);
+        }
+
+        let finalized = router.finalize();
+        println!("Nemotron synthetic finalize output: {finalized:?}");
+        assert!(!router.is_open());
+    }
+
+    #[tokio::test]
+    async fn test_stream_router_emits_live_text_for_real_speech() {
+        // Silence proves nothing: it produced an empty transcript and the test
+        // still passed, which is how a broken live-text path stayed invisible.
+        // This feeds real speech and asserts that partial text actually appears.
+        let nemotron_path = PathBuf::from(r"D:\TEMPO\.tmp\nemo\nemotron-Q8_0.gguf");
+        let wav_path = PathBuf::from(r"D:\WORK\Tempo\src-tauri\target\debug\data\stt-audio");
+        if !nemotron_path.is_file() {
+            eprintln!("Skipping live streaming text test: model not present");
+            return;
+        }
+        let Some(wav) = std::fs::read_dir(&wav_path).ok().and_then(|d| {
+            d.flatten()
+                .map(|e| e.path())
+                .find(|p| p.extension().is_some_and(|x| x == "wav"))
+        }) else {
+            eprintln!("Skipping live streaming text test: no recorded wav");
+            return;
+        };
+
+        let mut reader = hound::WavReader::open(&wav).expect("open wav");
+        let spec = reader.spec();
+        let raw: Vec<f32> = match spec.sample_format {
+            hound::SampleFormat::Float => reader.samples::<f32>().filter_map(|s| s.ok()).collect(),
+            hound::SampleFormat::Int => {
+                let max = (1i64 << (spec.bits_per_sample - 1)) as f32;
+                reader.samples::<i32>().filter_map(|s| s.ok()).map(|s| s as f32 / max).collect()
+            }
+        };
+        let mono: Vec<f32> = if spec.channels > 1 {
+            raw.chunks_exact(spec.channels as usize)
+                .map(|c| c.iter().sum::<f32>() / c.len() as f32)
+                .collect()
+        } else {
+            raw
+        };
+        let pcm = crate::stt::capture::resample_linear(&mono, spec.sample_rate, 16000);
+        assert!(pcm.len() > 8000, "recording must be longer than half a second");
+
+        let engine = Arc::new(crate::stt::engine::EngineManager::new());
+        let router = StreamRouter::new();
+        let stream_model = LoadedStreamModel {
+            path: nemotron_path,
+            // Canonical tag: streaming rejects the short "ru" (status 10).
+            run_options: transcribe_cpp::RunOptions {
+                language: Some("ru-RU".to_string()),
+                ..Default::default()
+            },
+        };
+        router.begin_session_internal(None, Arc::clone(&engine), stream_model);
+        std::thread::sleep(std::time::Duration::from_millis(300));
+
         for chunk in pcm.chunks(1600) {
             router.feed(chunk);
         }

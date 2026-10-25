@@ -9,6 +9,12 @@ import * as speechSettings from '../../services/speechSettings';
 type EventCallback = (e: { payload: unknown }) => void;
 const listeners = new Map<string, Set<EventCallback>>();
 
+// The overlay asks the backend for its current state on mount (late-mount
+// catch-up). Without this stub that call throws and the component never paints.
+vi.mock('@tauri-apps/api/core', () => ({
+  invoke: vi.fn(() => Promise.resolve(null)),
+}));
+
 vi.mock('@tauri-apps/api/event', () => ({
   listen: vi.fn((event: string, handler: EventCallback) => {
     if (!listeners.has(event)) {
@@ -73,7 +79,7 @@ describe('RecordingOverlay', () => {
     expect(container.firstChild).toBeNull();
   });
 
-  it('renders pill with 9 wave bars and timer on stt://overlay-show (recording state)', async () => {
+  it('renders pill with 12 wave bars and timer on stt://overlay-show (recording state)', async () => {
     render(<RecordingOverlay />);
 
     await act(async () => {
@@ -84,9 +90,9 @@ describe('RecordingOverlay', () => {
     expect(overlay).toBeDefined();
     expect(overlay.getAttribute('data-state')).toBe('recording');
 
-    // 9 wave bars
+    // 12 bars read as a wave in a compact pill.
     const waveBars = screen.getAllByTestId('overlay-wave-bar');
-    expect(waveBars).toHaveLength(9);
+    expect(waveBars).toHaveLength(12);
 
     // Timer is displayed
     expect(screen.getByTestId('overlay-timer')).toBeDefined();
@@ -95,7 +101,7 @@ describe('RecordingOverlay', () => {
     expect(screen.queryByTestId('overlay-live-panel')).toBeNull();
   });
 
-  it('smooths 9 bars exponentially on stt://dictation-level events', async () => {
+  it('animates 12 bars from the reported level', async () => {
     render(<RecordingOverlay />);
 
     await act(async () => {
@@ -103,17 +109,20 @@ describe('RecordingOverlay', () => {
     });
 
     const barsBefore = screen.getAllByTestId('overlay-wave-bar');
-    expect(barsBefore).toHaveLength(9);
+    expect(barsBefore).toHaveLength(12);
 
     await act(async () => {
       emitEvent('stt://dictation-level', { level: 0.8 });
     });
+    // The wave is animated per frame; give it one frame to react.
+    await act(async () => {
+      await new Promise((r) => requestAnimationFrame(() => r(null)));
+    });
 
     const barsAfter = screen.getAllByTestId('overlay-wave-bar');
-    expect(barsAfter).toHaveLength(9);
-    // Center bar should have non-minimal height
-    const centerBar = barsAfter[4];
-    expect(centerBar.style.height).not.toBe('0px');
+    expect(barsAfter).toHaveLength(12);
+    // Every bar renders a real height, never a collapsed row.
+    expect(barsAfter.every((b) => b.style.height !== '' && b.style.height !== '0px')).toBe(true);
   });
 
   it('renders live panel with committed and tentative text only in streaming state', async () => {
@@ -125,7 +134,7 @@ describe('RecordingOverlay', () => {
 
     // In streaming state, live panel is present
     expect(screen.getByTestId('overlay-live-panel')).toBeDefined();
-    expect(screen.getAllByTestId('overlay-wave-bar')).toHaveLength(9);
+    expect(screen.getAllByTestId('overlay-wave-bar')).toHaveLength(12);
 
     // Emit live text
     await act(async () => {
@@ -140,6 +149,24 @@ describe('RecordingOverlay', () => {
 
     expect(committedEl.textContent).toContain('Привет мир');
     expect(tentativeEl.textContent).toBe('продолжение');
+
+    // Handy parity: the card widens while the transcript is open, which is what
+    // gives the text room above the pill.
+    const card = document.querySelector('.overlay-card');
+    expect(card?.getAttribute('data-open')).toBe('true');
+  });
+
+  it('keeps the card collapsed until there is live text', async () => {
+    render(<RecordingOverlay />);
+
+    await act(async () => {
+      emitEvent('stt://overlay-show', { state: 'streaming' });
+    });
+
+    // A streaming session with nothing heard yet must stay a compact pill; the
+    // panel would otherwise open as an empty box over the desktop.
+    const card = document.querySelector('.overlay-card');
+    expect(card?.getAttribute('data-open')).toBe('false');
   });
 
   it('renders spinner and status text in transcribing state without live panel', async () => {
@@ -237,50 +264,36 @@ describe('DictationIndicator overlay suppression (R06)', () => {
     });
   });
 
-  it('suppresses pill variant while overlay is active', async () => {
-    const { container } = render(<DictationIndicator variant="pill" pollIntervalMs={50} />);
+  it('keeps the pill visible while the backend overlay announces itself', async () => {
+    // The regression this locks: the backend announced `overlay-show` before it
+    // knew whether its separate window could render. On Windows that window is
+    // created but its webview never loads, so the announcement hid the only
+    // animation the user had and a hotkey produced no feedback at all.
+    render(<DictationIndicator variant="pill" pollIntervalMs={50} />);
 
-    // Start recording
     await act(async () => {
       eventHandler?.({ type: 'dictation-started', mode: 'insert' });
     });
-
-    // Indicator is rendered
     expect(screen.getByTestId('dictation-indicator')).toBeDefined();
 
-    // Overlay shows -> indicator suppressed (returns null)
     await act(async () => {
       emitEvent('stt://overlay-show', { state: 'recording' });
-    });
-    expect(container.firstChild).toBeNull();
-
-    // Overlay hides -> indicator reappears
-    await act(async () => {
-      emitEvent('stt://overlay-hide');
     });
     expect(screen.getByTestId('dictation-indicator')).toBeDefined();
   });
 
-  it('suppresses overlay variant while external overlay is active', async () => {
-    const { container } = render(<DictationIndicator variant="overlay" pollIntervalMs={50} />);
+  it('renders the recording wave and timer while recording', async () => {
+    render(<DictationIndicator variant="pill" pollIntervalMs={50} />);
 
-    // Start recording
     await act(async () => {
       eventHandler?.({ type: 'dictation-started', mode: 'insert' });
     });
 
-    expect(screen.getByTestId('dictation-indicator')).toBeDefined();
-
-    // Overlay shows -> indicator suppressed
-    await act(async () => {
-      emitEvent('stt://overlay-show', { state: 'streaming' });
-    });
-    expect(container.firstChild).toBeNull();
-
-    // Overlay hides -> indicator restored
-    await act(async () => {
-      emitEvent('stt://overlay-hide');
-    });
-    expect(screen.getByTestId('dictation-indicator')).toBeDefined();
+    expect(screen.getByTestId('dictation-wave')).toBeDefined();
+    expect(screen.getAllByTestId('dictation-wave-bar').length).toBeGreaterThan(0);
+    // A running timer, not an epoch-sized number.
+    // Tenths, matching the reference pill ("00:03.4"); a whole-second counter
+    // was indistinguishable from a frozen one.
+    expect(screen.getByTestId('dictation-timer').textContent).toMatch(/^00:\d\d\.\d$/);
   });
 });

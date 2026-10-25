@@ -1,0 +1,182 @@
+// src/services/liveVoice.ts
+// IPC client for Gemini Live voice session in Rust backend.
+
+import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
+import { isTauri } from './platform';
+
+export type LiveState = 'idle' | 'connecting' | 'listening' | 'thinking' | 'speaking' | 'reconnecting' | 'error';
+export type LiveErrorCode = 'no_key' | 'no_mic' | 'auth' | 'quota' | 'network' | 'protocol' | 'busy' | 'unknown';
+
+export interface LiveTurn {
+  id: string;
+  role: 'user' | 'model';
+  text: string;
+  final: boolean;
+  at: number;
+}
+
+export interface LiveStatus {
+  state: LiveState;
+  model: string;
+  vision: 'off' | 'once' | 'continuous';
+  osArmed: boolean;
+  sinceMs: number | null;
+  error: { code: LiveErrorCode; message: string } | null;
+  /** true, пока модель ждёт ввода, а сессия не вооружена: панель показывает кнопку вооружения. */
+  awaitingArm: boolean;
+}
+
+export interface LiveConfirmRequest {
+  id: string;
+  kind: 'shell' | 'window-close' | 'recycle-file';
+  command: string;
+}
+
+export interface LiveToolCall {
+  id: string;
+  name: string;
+  args: Record<string, unknown>;
+}
+
+const DEV_IDLE_STATUS: LiveStatus = {
+  state: 'idle',
+  model: 'gemini-3.1-flash-live-preview',
+  vision: 'off',
+  osArmed: false,
+  sinceMs: null,
+  error: null,
+  awaitingArm: false,
+};
+
+let cachedStatus: LiveStatus | null = null;
+
+if (isTauri()) {
+  invoke<LiveStatus>('live_status')
+    .then((s) => {
+      cachedStatus = s;
+    })
+    .catch(() => {
+      // Ignore background hydration failures
+    });
+}
+
+function bindListener<T>(eventName: string, cb: (payload: T) => void): () => void {
+  if (!isTauri()) return () => {};
+
+  let active = true;
+  let unlistenFn: (() => void) | null = null;
+
+  void listen<T>(eventName, (event) => {
+    if (active) {
+      cb(event.payload);
+    }
+  }).then((unlisten) => {
+    if (!active) {
+      unlisten();
+    } else {
+      unlistenFn = unlisten;
+    }
+  });
+
+  return () => {
+    active = false;
+    if (unlistenFn) {
+      unlistenFn();
+      unlistenFn = null;
+    }
+  };
+}
+
+export class LiveVoice {
+  static async start(): Promise<LiveStatus> {
+    // SAFETY: In browser dev mode without Tauri IPC, return default idle status
+    if (!isTauri()) return DEV_IDLE_STATUS;
+    const s = await invoke<LiveStatus>('live_start');
+    cachedStatus = s;
+    return s;
+  }
+
+  static async stop(): Promise<LiveStatus> {
+    // SAFETY: In browser dev mode without Tauri IPC, return default idle status
+    if (!isTauri()) return DEV_IDLE_STATUS;
+    const s = await invoke<LiveStatus>('live_stop');
+    cachedStatus = s;
+    return s;
+  }
+
+  static status(): LiveStatus | null {
+    return cachedStatus;
+  }
+
+  /**
+   * Microphone level 0..1 for the visualizer. Returns 0 outside a session and in
+   * the browser build, so a missing IPC never turns the animation into an error.
+   */
+  static async micLevel(): Promise<number> {
+    if (!isTauri()) return 0;
+    try {
+      const level = await invoke<number>('live_mic_level');
+      return typeof level === 'number' && Number.isFinite(level) ? Math.max(0, Math.min(1, level)) : 0;
+    } catch {
+      return 0;
+    }
+  }
+
+  static async sendText(text: string): Promise<void> {
+    if (!isTauri()) return;
+    await invoke('live_send_text', { text });
+  }
+
+  static async setVision(mode: 'off' | 'once' | 'continuous'): Promise<LiveStatus> {
+    // SAFETY: In browser dev mode without Tauri IPC, return default idle status
+    if (!isTauri()) return DEV_IDLE_STATUS;
+    const s = await invoke<LiveStatus>('live_set_vision', { mode });
+    cachedStatus = s;
+    return s;
+  }
+
+  static async armOs(armed: boolean): Promise<LiveStatus> {
+    // SAFETY: In browser dev mode without Tauri IPC, return default idle status
+    if (!isTauri()) return DEV_IDLE_STATUS;
+    const s = await invoke<LiveStatus>('live_arm_os', { armed });
+    cachedStatus = s;
+    return s;
+  }
+
+  /** Ключ Google пишется в OS-хранилище, не в prefs и не в стор. */
+  static async setKey(key: string): Promise<void> {
+    if (!isTauri()) return;
+    await invoke('live_set_key', { key });
+  }
+
+  static async checkKey(): Promise<{ ok: boolean; code: string | null }> {
+    if (!isTauri()) return { ok: false, code: null };
+    return invoke<{ ok: boolean; code: string | null }>('live_check_key');
+  }
+
+  /** Ответ на live://confirm для действий, которые исполняет Rust (shell, закрытие окна, корзина). */
+  static async confirm(id: string, approved: boolean): Promise<void> {
+    if (!isTauri()) return;
+    await invoke('live_confirm', { id, approved });
+  }
+
+  static subscribe(cb: (s: LiveStatus) => void): () => void {
+    return bindListener<LiveStatus>('live://state', (status) => {
+      cachedStatus = status;
+      cb(status);
+    });
+  }
+
+  static subscribeTranscript(cb: (t: LiveTurn) => void): () => void {
+    return bindListener<LiveTurn>('live://transcript', cb);
+  }
+
+  static subscribeTools(cb: (c: LiveToolCall) => void): () => void {
+    return bindListener<LiveToolCall>('live://tool', cb);
+  }
+
+  static subscribeConfirm(cb: (c: LiveConfirmRequest) => void): () => void {
+    return bindListener<LiveConfirmRequest>('live://confirm', cb);
+  }
+}

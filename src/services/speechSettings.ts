@@ -7,6 +7,11 @@ import { applySpeechConfig } from './stt';
 
 export type ShortcutActivation = 'toggle' | 'push_to_talk' | 'hold_or_toggle';
 export type VadBackend = 'energy' | 'earshot' | 'silero';
+/** Handy's overlay styles: transcript panel, pill only, or hidden. */
+export type OverlayStyle = 'none' | 'minimal' | 'live';
+export type OverlayPosition = 'bottom' | 'top';
+/** Only Chinese output is converted; everything else passes through. */
+export type ChineseScript = 'as_transcribed' | 'simplified' | 'traditional';
 export type PasteMethod = 'ctrl_v' | 'shift_insert' | 'direct';
 export type ClipboardBehavior = 'restore' | 'keep';
 export type SoundTheme = 'default' | 'soft' | 'mechanical' | string;
@@ -43,6 +48,13 @@ export interface SpeechConfig {
   postprocessEnabled: boolean;
   postprocessPrompt: string;
   overlayEnabled: boolean;
+  overlayStyle: OverlayStyle;
+  overlayPosition: OverlayPosition;
+  muteWhileRecording: boolean;
+  outputDevice: string | null;
+  customFillerWords: string[];
+  chineseScript: ChineseScript;
+  preferredLanguages: string[];
   onboarded: boolean;
   accelerator: string;
   gpuDevice: string | null;
@@ -63,7 +75,7 @@ export type SpeechSettings = SpeechConfig;
 export const DEFAULT_SPEECH_CONFIG: SpeechConfig = {
   enabled: false,
   activation: 'hold_or_toggle',
-  hotkey: 'Ctrl+S',
+  hotkey: 'Ctrl+Space',
   cancelHotkey: 'Escape',
   holdThresholdMs: 300,
   engine: 'local',
@@ -92,6 +104,13 @@ export const DEFAULT_SPEECH_CONFIG: SpeechConfig = {
   postprocessEnabled: false,
   postprocessPrompt: '',
   overlayEnabled: true,
+  overlayStyle: 'live',
+  overlayPosition: 'bottom',
+  muteWhileRecording: false,
+  outputDevice: null,
+  customFillerWords: [],
+  chineseScript: 'as_transcribed',
+  preferredLanguages: [],
   onboarded: false,
   accelerator: 'auto',
   gpuDevice: null,
@@ -147,6 +166,13 @@ function parseNumber(val: unknown, fallback: number): number {
 function parseNullableNumber(val: unknown, fallback: number | null): number | null {
   if (val === null) return null;
   return parseNumber(val, fallback ?? 0);
+}
+
+/** Narrows an untyped preference to one of the allowed literals. */
+function parseEnum<T extends string>(val: unknown, allowed: readonly T[], fallback: T): T {
+  return typeof val === 'string' && (allowed as readonly string[]).includes(val)
+    ? (val as T)
+    : fallback;
 }
 
 function parseStringArray(val: unknown, fallback: string[]): string[] {
@@ -308,6 +334,37 @@ export function loadSpeechConfig(): SpeechConfig {
     overlayEnabled: parseBoolean(
       getSpeechPref('overlay_enabled', DEFAULT_SPEECH_CONFIG.overlayEnabled),
       DEFAULT_SPEECH_CONFIG.overlayEnabled,
+    ),
+    overlayStyle: parseEnum(
+      getSpeechPref('overlay_style', DEFAULT_SPEECH_CONFIG.overlayStyle),
+      ['none', 'minimal', 'live'] as const,
+      DEFAULT_SPEECH_CONFIG.overlayStyle,
+    ),
+    overlayPosition: parseEnum(
+      getSpeechPref('overlay_position', DEFAULT_SPEECH_CONFIG.overlayPosition),
+      ['bottom', 'top'] as const,
+      DEFAULT_SPEECH_CONFIG.overlayPosition,
+    ),
+    muteWhileRecording: parseBoolean(
+      getSpeechPref('mute_while_recording', DEFAULT_SPEECH_CONFIG.muteWhileRecording),
+      DEFAULT_SPEECH_CONFIG.muteWhileRecording,
+    ),
+    outputDevice: parseNullableString(
+      getSpeechPref('output_device', DEFAULT_SPEECH_CONFIG.outputDevice),
+      DEFAULT_SPEECH_CONFIG.outputDevice,
+    ),
+    customFillerWords: parseStringArray(
+      getSpeechPref('custom_filler_words', DEFAULT_SPEECH_CONFIG.customFillerWords),
+      DEFAULT_SPEECH_CONFIG.customFillerWords,
+    ),
+    chineseScript: parseEnum(
+      getSpeechPref('chinese_script', DEFAULT_SPEECH_CONFIG.chineseScript),
+      ['as_transcribed', 'simplified', 'traditional'] as const,
+      DEFAULT_SPEECH_CONFIG.chineseScript,
+    ),
+    preferredLanguages: parseStringArray(
+      getSpeechPref('preferred_languages', DEFAULT_SPEECH_CONFIG.preferredLanguages),
+      DEFAULT_SPEECH_CONFIG.preferredLanguages,
     ),
     onboarded: parseBoolean(
       getSpeechPref('onboarded', DEFAULT_SPEECH_CONFIG.onboarded),
@@ -480,6 +537,38 @@ export function mergeSpeechConfig(base: SpeechConfig, patch: Partial<SpeechConfi
       patch.dictationWaveBars !== undefined
         ? parseNumber(patch.dictationWaveBars, base.dictationWaveBars)
         : base.dictationWaveBars,
+    overlayStyle:
+      patch.overlayStyle !== undefined
+        ? parseEnum(patch.overlayStyle, ['none', 'minimal', 'live'] as const, base.overlayStyle)
+        : base.overlayStyle,
+    overlayPosition:
+      patch.overlayPosition !== undefined
+        ? parseEnum(patch.overlayPosition, ['bottom', 'top'] as const, base.overlayPosition)
+        : base.overlayPosition,
+    muteWhileRecording:
+      patch.muteWhileRecording !== undefined
+        ? parseBoolean(patch.muteWhileRecording, base.muteWhileRecording)
+        : base.muteWhileRecording,
+    outputDevice:
+      patch.outputDevice !== undefined
+        ? parseNullableString(patch.outputDevice, base.outputDevice)
+        : base.outputDevice,
+    customFillerWords:
+      patch.customFillerWords !== undefined
+        ? parseStringArray(patch.customFillerWords, base.customFillerWords)
+        : base.customFillerWords,
+    chineseScript:
+      patch.chineseScript !== undefined
+        ? parseEnum(
+            patch.chineseScript,
+            ['as_transcribed', 'simplified', 'traditional'] as const,
+            base.chineseScript,
+          )
+        : base.chineseScript,
+    preferredLanguages:
+      patch.preferredLanguages !== undefined
+        ? parseStringArray(patch.preferredLanguages, base.preferredLanguages)
+        : base.preferredLanguages,
   };
 }
 
@@ -515,6 +604,13 @@ const FIELD_TO_PREF: Record<keyof SpeechConfig, string> = {
   postprocessEnabled: 'tempo_speech_postprocess_enabled',
   postprocessPrompt: 'tempo_speech_postprocess_prompt',
   overlayEnabled: 'tempo_speech_overlay_enabled',
+  overlayStyle: 'tempo_speech_overlay_style',
+  overlayPosition: 'tempo_speech_overlay_position',
+  muteWhileRecording: 'tempo_speech_mute_while_recording',
+  outputDevice: 'tempo_speech_output_device',
+  customFillerWords: 'tempo_speech_custom_filler_words',
+  chineseScript: 'tempo_speech_chinese_script',
+  preferredLanguages: 'tempo_speech_preferred_languages',
   onboarded: 'tempo_speech_onboarded',
   accelerator: 'tempo_speech_accelerator',
   gpuDevice: 'tempo_speech_gpu_device',

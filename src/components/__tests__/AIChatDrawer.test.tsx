@@ -406,3 +406,57 @@ describe('AIChatDrawer & formatChatTimestamp', () => {
     });
   });
 });
+
+describe('AIChatDrawer mode tabs (chat / live)', () => {
+  beforeEach(() => {
+    StoreService.resetCache();
+    vi.clearAllMocks();
+  });
+
+  const renderDrawer = () =>
+    render(
+      <AIChatDrawer
+        isOpen={true}
+        onClose={vi.fn()}
+        theme={mockTheme}
+        currentUi={mockUi}
+        aiSettings={mockAiSettings}
+        messages={[]}
+        onSendMessage={vi.fn()}
+      />,
+    );
+
+  it('exposes both modes as tabs and starts on chat', () => {
+    renderDrawer();
+    const chat = screen.getByTestId('assistant-tab-chat');
+    const live = screen.getByTestId('assistant-tab-live');
+    expect(chat.getAttribute('aria-selected')).toBe('true');
+    expect(live.getAttribute('aria-selected')).toBe('false');
+  });
+
+  it('shows the chat composer in chat mode and hides it in live mode', async () => {
+    renderDrawer();
+    expect(screen.getByPlaceholderText(/./i)).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId('assistant-tab-live'));
+
+    // The live body replaces the chat body; the chat input is gone rather than
+    // stacked below it, which is what made the voice UI invisible before.
+    await waitFor(() => {
+      const form = document.querySelector('form');
+      expect(form?.className).toContain('hidden');
+    });
+    expect(screen.getByTestId('live-voice-panel')).toBeTruthy();
+  });
+
+  it('returns to chat when the live panel asks to close', async () => {
+    renderDrawer();
+    fireEvent.click(screen.getByTestId('assistant-tab-live'));
+    await waitFor(() => expect(screen.getByTestId('live-voice-panel')).toBeTruthy());
+
+    fireEvent.click(screen.getByTestId('assistant-tab-chat'));
+    await waitFor(() =>
+      expect(screen.getByTestId('assistant-tab-chat').getAttribute('aria-selected')).toBe('true'),
+    );
+  });
+});

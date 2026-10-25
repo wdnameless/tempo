@@ -1,0 +1,1571 @@
+//! Gemini Live voice control integration for Tempo.
+
+pub mod audio;
+pub mod os;
+pub mod session;
+pub mod vision;
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, RwLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use base64::Engine as _;
+use futures_util::{SinkExt, StreamExt};
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Emitter, Manager, State};
+use tokio::sync::{mpsc, oneshot, Mutex};
+
+use crate::live::audio::{AudioOutboundQueue, LiveWatcher, Playback};
+use crate::live::os::{classify_action, ActionClass, OsAction, WindowAction};
+use crate::live::session::{FunctionCall, ServerEvent, SessionConfig};
+use crate::live::vision::{capture_frame_throttled, MonitorRect, VisionMode};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum LiveState {
+    #[default]
+    Idle,
+    Connecting,
+    Listening,
+    Thinking,
+    Speaking,
+    Reconnecting,
+    Error,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LiveErrorCode {
+    NoKey,
+    NoMic,
+    Auth,
+    Quota,
+    Network,
+    Protocol,
+    Busy,
+    Unknown,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveError {
+    pub code: LiveErrorCode,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveStatus {
+    pub state: LiveState,
+    pub model: String,
+    pub vision: VisionMode,
+    pub os_armed: bool,
+    pub awaiting_arm: bool,
+    pub since_ms: Option<u64>,
+    pub error: Option<LiveError>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeyCheck {
+    pub ok: bool,
+    pub code: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveSettings {
+    pub model: String,
+    pub voice: String,
+    pub language: String,
+    pub hotkey: String,
+    pub vision_default: VisionMode,
+}
+
+impl Default for LiveSettings {
+    fn default() -> Self {
+        Self {
+            model: "gemini-3.1-flash-live-preview".into(),
+            voice: "Puck".into(),
+            language: "ru-RU".into(),
+            hotkey: "Ctrl+Alt+Space".into(),
+            vision_default: VisionMode::Off,
+        }
+    }
+}
+
+pub struct LiveSession {
+    pub playback: Playback,
+    pub resumption_handle: Option<String>,
+    pub started_at: Instant,
+}
+
+pub struct PendingOsAction {
+    pub action: OsAction,
+    pub tool_call_id: String,
+    pub created_at: Instant,
+    pub tx: oneshot::Sender<bool>,
+}
+
+enum OutboundMsg {
+    Audio(String),
+    Video(String),
+    Text(String),
+    ToolResponse {
+        id: String,
+        result: serde_json::Value,
+    },
+}
+
+impl OutboundMsg {
+    /// Wire frame for this message. Returns `None` for variants that produce
+    /// nothing to send. Extracted from the writer task so the reader loop can
+    /// write inline (and therefore swap both socket halves on reconnect).
+    fn to_json(&self) -> Option<serde_json::Value> {
+        match self {
+            OutboundMsg::Audio(b64) => Some(serde_json::json!({
+                "realtimeInput": {
+                    "audio": {
+                        "data": b64,
+                        "mimeType": "audio/pcm;rate=16000"
+                    }
+                }
+            })),
+            OutboundMsg::Video(b64) => Some(serde_json::json!({
+                "realtimeInput": {
+                    "video": {
+                        "data": b64,
+                        "mimeType": "image/jpeg"
+                    }
+                }
+            })),
+            OutboundMsg::Text(t) => Some(serde_json::json!({
+                "clientContent": {
+                    "turns": [
+                        {
+                            "role": "user",
+                            "parts": [{ "text": t }]
+                        }
+                    ]
+                }
+            })),
+            OutboundMsg::ToolResponse { id, result } => Some(serde_json::json!({
+                "toolResponse": {
+                    "functionResponses": [
+                        {
+                            "id": id,
+                            "response": {
+                                "output": result
+                            }
+                        }
+                    ]
+                }
+            })),
+        }
+    }
+}
+
+pub struct LiveManager {
+    app: AppHandle,
+    inner: Arc<Mutex<Option<LiveSession>>>,
+    capture: Arc<crate::stt::capture::AudioCaptureState>,
+    settings: Arc<RwLock<LiveSettings>>,
+    state: Arc<RwLock<LiveState>>,
+    os_armed: Arc<AtomicBool>,
+    awaiting_arm: Arc<AtomicBool>,
+    vision_mode: Arc<RwLock<VisionMode>>,
+    last_error: Arc<RwLock<Option<LiveError>>>,
+    since_ms: Arc<AtomicU64>,
+    last_monitor: Arc<RwLock<Option<MonitorRect>>>,
+    pending_os: Arc<Mutex<HashMap<String, PendingOsAction>>>,
+    pending_tools: Arc<Mutex<HashMap<String, oneshot::Sender<serde_json::Value>>>>,
+    outbound_tx: Arc<Mutex<Option<mpsc::Sender<OutboundMsg>>>>,
+    capture_handle: Arc<std::sync::Mutex<Option<crate::stt::capture::AudioCaptureHandle>>>,
+}
+
+impl LiveManager {
+    pub fn new(app: AppHandle, capture: Arc<crate::stt::capture::AudioCaptureState>) -> Self {
+        Self {
+            app,
+            inner: Arc::new(Mutex::new(None)),
+            capture,
+            settings: Arc::new(RwLock::new(LiveSettings::default())),
+            state: Arc::new(RwLock::new(LiveState::Idle)),
+            os_armed: Arc::new(AtomicBool::new(false)),
+            awaiting_arm: Arc::new(AtomicBool::new(false)),
+            vision_mode: Arc::new(RwLock::new(VisionMode::Off)),
+            last_error: Arc::new(RwLock::new(None)),
+            since_ms: Arc::new(AtomicU64::new(0)),
+            last_monitor: Arc::new(RwLock::new(None)),
+            pending_os: Arc::new(Mutex::new(HashMap::new())),
+            pending_tools: Arc::new(Mutex::new(HashMap::new())),
+            outbound_tx: Arc::new(Mutex::new(None)),
+            capture_handle: Arc::new(std::sync::Mutex::new(None)),
+        }
+    }
+
+    pub fn status(&self) -> LiveStatus {
+        let state = *self.state.read().unwrap();
+        let model = self.settings.read().unwrap().model.clone();
+        let vision = *self.vision_mode.read().unwrap();
+        let os_armed = self.os_armed.load(Ordering::SeqCst);
+        let awaiting_arm = self.awaiting_arm.load(Ordering::SeqCst);
+        let since_raw = self.since_ms.load(Ordering::SeqCst);
+        let since_ms = if since_raw > 0 { Some(since_raw) } else { None };
+        let error = self.last_error.read().unwrap().clone();
+
+        LiveStatus {
+            state,
+            model,
+            vision,
+            os_armed,
+            awaiting_arm,
+            since_ms,
+            error,
+        }
+    }
+
+    fn emit_state(&self) {
+        let st = self.status();
+        let _ = self.app.emit("live://state", st);
+    }
+
+    fn set_state(&self, next: LiveState) {
+        *self.state.write().unwrap() = next;
+        self.emit_state();
+    }
+
+    fn set_error(&self, err: LiveError) {
+        *self.last_error.write().unwrap() = Some(err);
+        *self.state.write().unwrap() = LiveState::Error;
+        self.emit_state();
+    }
+
+    /// True while a session holds the microphone. Deliberately synchronous: the
+    /// dictation driver runs on a bare std thread and cannot `.await`, and both
+    /// features must see the same answer or they race for the input device.
+    pub fn is_active(&self) -> bool {
+        let s = *self.state.read().unwrap();
+        matches!(
+            s,
+            LiveState::Connecting
+                | LiveState::Listening
+                | LiveState::Thinking
+                | LiveState::Speaking
+                | LiveState::Reconnecting
+        )
+    }
+
+    pub async fn start(&self) -> Result<LiveStatus, String> {
+        // 1. Refuse if dictation is recording
+        if let Some(stt) = self.app.try_state::<crate::stt::SttState>() {
+            if stt.capture_state.is_recording() {
+                self.set_error(LiveError {
+                    code: LiveErrorCode::Busy,
+                    message: "Microphone is busy with dictation".into(),
+                });
+                return Err("busy".into());
+            }
+        }
+
+        // 2. Validate API key presence
+        let api_key = match crate::credentials::get_live() {
+            Some(k) if !k.trim().is_empty() => k,
+            _ => {
+                self.set_error(LiveError {
+                    code: LiveErrorCode::NoKey,
+                    message: "No Google Live API key configured".into(),
+                });
+                return Err("no_key".into());
+            }
+        };
+
+        // 3. Check microphone device availability
+        let has_mic = crate::stt::capture::input_devices()
+            .map(|d| !d.is_empty())
+            .unwrap_or(false);
+        if !has_mic {
+            self.set_error(LiveError {
+                code: LiveErrorCode::NoMic,
+                message: "No audio input device available".into(),
+            });
+            return Err("no_mic".into());
+        }
+
+        // Reset session flags
+        self.os_armed.store(false, Ordering::SeqCst);
+        self.awaiting_arm.store(false, Ordering::SeqCst);
+        *self.last_error.write().unwrap() = None;
+
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
+        self.since_ms.store(now_ms, Ordering::SeqCst);
+        self.set_state(LiveState::Connecting);
+
+        let cfg_snap = self.settings.read().unwrap().clone();
+        let session_cfg = SessionConfig {
+            model: cfg_snap.model,
+            voice: cfg_snap.voice,
+            system_instruction: "Ты — Tempo, голосовой персональный ассистент для управления ПК и приложением. Отвечай кратко, чётко и естественно на русском языке.".into(),
+            language_hint: cfg_snap.language,
+        };
+
+        let tools = default_tool_declarations();
+
+        // Connect WSS
+        let (ws_stream, _ack) = match session::connect(&api_key, &session_cfg, tools).await {
+            Ok(res) => res,
+            Err(err) => {
+                self.set_error(err);
+                return Err("connection_failed".into());
+            }
+        };
+
+        // Setup playback
+        let playback = match Playback::new() {
+            Ok(p) => p,
+            Err(err) => {
+                self.set_error(err);
+                return Err("audio_playback_failed".into());
+            }
+        };
+
+        // Setup microphone watcher
+        let audio_queue = Arc::new(AudioOutboundQueue::new());
+        let watcher = Arc::new(LiveWatcher::new(Arc::clone(&audio_queue)));
+        self.capture.set_audio_watchers(vec![watcher]);
+        self.capture.begin_session();
+
+        // Start background capture if not running
+        let cap_opts = crate::stt::capture::CaptureOptions::default();
+        match crate::stt::capture::start_audio_capture(cap_opts, (*self.capture).clone()) {
+            Ok(h) => {
+                *self.capture_handle.lock().unwrap() = Some(h);
+            }
+            Err(e) => {
+                self.set_error(LiveError {
+                    code: LiveErrorCode::NoMic,
+                    message: format!("Failed to start capture: {e}"),
+                });
+                return Err("capture_failed".into());
+            }
+        }
+
+        let (out_tx, out_rx) = mpsc::channel::<OutboundMsg>(64);
+        *self.outbound_tx.lock().await = Some(out_tx.clone());
+
+        let session = LiveSession {
+            playback,
+            resumption_handle: None,
+            started_at: Instant::now(),
+        };
+        *self.inner.lock().await = Some(session);
+
+        self.set_state(LiveState::Listening);
+
+        // Spawn session runner
+        spawn_session_loop(
+            self.app.clone(),
+            api_key,
+            session_cfg,
+            ws_stream,
+            audio_queue,
+            out_rx,
+            Arc::clone(&self.inner),
+            Arc::clone(&self.state),
+            Arc::clone(&self.os_armed),
+            Arc::clone(&self.awaiting_arm),
+            Arc::clone(&self.vision_mode),
+            Arc::clone(&self.last_error),
+            Arc::clone(&self.last_monitor),
+            Arc::clone(&self.pending_os),
+            Arc::clone(&self.pending_tools),
+            out_tx,
+        );
+
+        Ok(self.status())
+    }
+
+    pub async fn stop(&self) -> Result<LiveStatus, String> {
+        // Drop session outbound transmitter to terminate socket worker
+        {
+            let mut tx_guard = self.outbound_tx.lock().await;
+            *tx_guard = None;
+        }
+
+        // Stop audio capture
+        self.capture.clear_audio_watchers();
+        if let Some(h) = self.capture_handle.lock().unwrap().take() {
+            let _ = h.stop();
+        }
+
+        // Clear active session
+        {
+            let mut inner = self.inner.lock().await;
+            if let Some(sess) = inner.take() {
+                sess.playback.flush();
+            }
+        }
+
+        // Clear pending actions
+        {
+            let mut tools = self.pending_tools.lock().await;
+            tools.clear();
+        }
+        {
+            let mut pending_os = self.pending_os.lock().await;
+            pending_os.clear();
+        }
+
+        self.os_armed.store(false, Ordering::SeqCst);
+        self.awaiting_arm.store(false, Ordering::SeqCst);
+        self.since_ms.store(0, Ordering::SeqCst);
+        *self.last_error.write().unwrap() = None;
+        self.set_state(LiveState::Idle);
+
+        Ok(self.status())
+    }
+}
+
+pub fn default_tool_declarations() -> Vec<serde_json::Value> {
+    serde_json::json!([
+        {
+            "name": "tempo_command",
+            "description": "Выполнить действие в приложении Tempo. Внутри — обычная фраза пользователя, как если бы он напечатал её в чат: «поставь будильник на 7:00», «создай задачу купить хлеб», «запусти помодоро на 25 минут», «открой заметки». Список возможностей задаёт приложение, а не ты.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "command": {
+                        "type": "STRING",
+                        "description": "Фраза на языке пользователя, без твоих добавлений"
+                    }
+                },
+                "required": ["command"]
+            }
+        },
+        {
+            "name": "tempo_context",
+            "description": "Что сейчас в Tempo: открытый экран, активный таймер, ближайший будильник. Вызывай перед вопросом «что сейчас / сколько осталось / что дальше».",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {}
+            }
+        },
+        {
+            "name": "os_list_apps",
+            "description": "Разрешённые к запуску приложения. Вызывай перед os_launch_app, если не уверен в имени.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {}
+            }
+        },
+        {
+            "name": "os_launch_app",
+            "description": "Запустить приложение из разрешённого списка.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "name": {
+                        "type": "STRING",
+                        "description": "Имя из os_list_apps"
+                    }
+                },
+                "required": ["name"]
+            }
+        },
+        {
+            "name": "os_list_windows",
+            "description": "Заголовки открытых окон, чтобы не угадывать.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {}
+            }
+        },
+        {
+            "name": "os_focus_window",
+            "description": "Переключиться на окно по подстроке заголовка.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "title": {
+                        "type": "STRING",
+                        "description": "Подстрока заголовка, регистр не важен"
+                    }
+                },
+                "required": ["title"]
+            }
+        },
+        {
+            "name": "os_window_action",
+            "description": "Свернуть, развернуть или закрыть окно. close требует подтверждения пользователя.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "title": { "type": "STRING" },
+                    "action": {
+                        "type": "STRING",
+                        "enum": ["minimize", "maximize", "close"]
+                    }
+                },
+                "required": ["title", "action"]
+            }
+        },
+        {
+            "name": "os_type_text",
+            "description": "Напечатать текст в активное окно. Требует, чтобы пользователь разрешил управление ПК в этой сессии.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "text": { "type": "STRING" }
+                },
+                "required": ["text"]
+            }
+        },
+        {
+            "name": "os_press_keys",
+            "description": "Нажать сочетание клавиш в активном окне, например [\"CTRL\",\"S\"] или [\"ENTER\"].",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "keys": {
+                        "type": "ARRAY",
+                        "items": { "type": "STRING" }
+                    }
+                },
+                "required": ["keys"]
+            }
+        },
+        {
+            "name": "os_click",
+            "description": "Клик в точке кадра, который ты видел через os_look_at_screen. Координаты — доли кадра 0..1, не пиксели.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "x": { "type": "NUMBER" },
+                    "y": { "type": "NUMBER" },
+                    "button": {
+                        "type": "STRING",
+                        "enum": ["left", "right", "middle"]
+                    }
+                },
+                "required": ["x", "y"]
+            }
+        },
+        {
+            "name": "os_move_mouse",
+            "description": "Перевести курсор в точку кадра (доли 0..1).",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "x": { "type": "NUMBER" },
+                    "y": { "type": "NUMBER" }
+                },
+                "required": ["x", "y"]
+            }
+        },
+        {
+            "name": "os_scroll",
+            "description": "Прокрутить активное окно. Отрицательный dy — вверх.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "dx": { "type": "INTEGER" },
+                    "dy": { "type": "INTEGER" }
+                }
+            }
+        },
+        {
+            "name": "os_volume",
+            "description": "Изменить громкость системы шагами по 2 процента.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "delta": {
+                        "type": "INTEGER",
+                        "description": "−100..100"
+                    }
+                },
+                "required": ["delta"]
+            }
+        },
+        {
+            "name": "os_lock_screen",
+            "description": "Заблокировать рабочую станцию.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {}
+            }
+        },
+        {
+            "name": "os_recycle_file",
+            "description": "Переместить файл в корзину. Только абсолютный путь внутри домашнего каталога пользователя; удаления без возможности восстановления у тебя нет.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "path": {
+                        "type": "STRING",
+                        "description": "Абсолютный путь"
+                    }
+                },
+                "required": ["path"]
+            }
+        },
+        {
+            "name": "os_shell",
+            "description": "Выполнить команду оболочки. Всегда показывается пользователю на подтверждение; без него не выполняется.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "command": { "type": "STRING" }
+                },
+                "required": ["command"]
+            }
+        },
+        {
+            "name": "os_look_at_screen",
+            "description": "Посмотреть на экран. once — один кадр сейчас, continuous — обновлять раз в секунду, off — прекратить.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "mode": {
+                        "type": "STRING",
+                        "enum": ["once", "continuous", "off"]
+                    }
+                },
+                "required": ["mode"]
+            }
+        }
+    ])
+    .as_array()
+    .cloned()
+    .unwrap_or_default()
+}
+
+// ---------------------------------------------------------------------------
+// Tauri Commands
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub async fn live_start(
+    _app: AppHandle,
+    manager: State<'_, LiveManager>,
+) -> Result<LiveStatus, String> {
+    manager.start().await
+}
+
+#[tauri::command]
+pub async fn live_stop(manager: State<'_, LiveManager>) -> Result<LiveStatus, String> {
+    manager.stop().await
+}
+
+#[tauri::command]
+pub fn live_status(manager: State<'_, LiveManager>) -> LiveStatus {
+    manager.status()
+}
+
+/// Microphone level of the running session, 0..1, for the audio visualizer.
+///
+/// Reads the same `AudioCaptureState` that feeds the websocket, so the animation
+/// shows what the model actually hears rather than a second, unsynchronised probe
+/// competing for the device.
+#[tauri::command]
+pub fn live_mic_level(manager: State<'_, LiveManager>) -> f32 {
+    if !manager.is_active() {
+        return 0.0;
+    }
+    manager.capture.level().clamp(0.0, 1.0)
+}
+
+#[tauri::command]
+pub async fn live_send_text(
+    text: String,
+    manager: State<'_, LiveManager>,
+) -> Result<(), String> {
+    if !manager.is_active() {
+        return Err("session_not_active".into());
+    }
+    if let Some(tx) = manager.outbound_tx.lock().await.as_ref() {
+        tx.send(OutboundMsg::Text(text))
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    } else {
+        Err("session_not_active".into())
+    }
+}
+
+#[tauri::command]
+pub async fn live_set_vision(
+    mode: String,
+    manager: State<'_, LiveManager>,
+) -> Result<LiveStatus, String> {
+    let parsed_mode = VisionMode::parse(&mode)?;
+
+    *manager.vision_mode.write().unwrap() = parsed_mode;
+
+    if parsed_mode == VisionMode::Once || parsed_mode == VisionMode::Continuous {
+        if let Ok(frame) = capture_frame_throttled(None) {
+            *manager.last_monitor.write().unwrap() = Some(frame.monitor);
+            let b64 = base64::engine::general_purpose::STANDARD.encode(&frame.jpeg);
+            if let Some(tx) = manager.outbound_tx.lock().await.as_ref() {
+                let _ = tx.send(OutboundMsg::Video(b64)).await;
+            }
+        }
+    } else {
+        // Vision off means the model no longer has a picture of this screen, so a
+        // click must not resolve against the geometry of a frame it cannot see.
+        // Clearing the monitor makes `os::execute` answer `vision_required`.
+        *manager.last_monitor.write().unwrap() = None;
+    }
+
+    manager.emit_state();
+    Ok(manager.status())
+}
+
+#[tauri::command]
+pub async fn live_arm_os(
+    armed: bool,
+    manager: State<'_, LiveManager>,
+) -> Result<LiveStatus, String> {
+    manager.os_armed.store(armed, Ordering::SeqCst);
+    if armed {
+        manager.awaiting_arm.store(false, Ordering::SeqCst);
+    }
+    manager.emit_state();
+    Ok(manager.status())
+}
+
+#[tauri::command]
+pub async fn live_tool_result(
+    id: String,
+    result: serde_json::Value,
+    manager: State<'_, LiveManager>,
+) -> Result<(), String> {
+    let mut pending = manager.pending_tools.lock().await;
+    if let Some(sender) = pending.remove(&id) {
+        let _ = sender.send(result);
+        Ok(())
+    } else {
+        Err("unknown_tool_call_id".into())
+    }
+}
+
+#[tauri::command]
+pub async fn live_confirm(
+    id: String,
+    approved: bool,
+    manager: State<'_, LiveManager>,
+) -> Result<(), String> {
+    let mut pending = manager.pending_os.lock().await;
+    if let Some(item) = pending.remove(&id) {
+        let _ = item.tx.send(approved);
+        Ok(())
+    } else {
+        Err("unknown_confirm_id".into())
+    }
+}
+
+#[tauri::command]
+pub fn live_settings_get(manager: State<'_, LiveManager>) -> LiveSettings {
+    manager.settings.read().unwrap().clone()
+}
+
+#[tauri::command]
+pub fn live_settings_set(
+    patch: serde_json::Value,
+    manager: State<'_, LiveManager>,
+) -> Result<LiveSettings, String> {
+    let mut current = manager.settings.write().unwrap();
+    if let Some(m) = patch.get("model").and_then(|v| v.as_str()) {
+        current.model = m.to_string();
+    }
+    if let Some(v) = patch.get("voice").and_then(|v| v.as_str()) {
+        current.voice = v.to_string();
+    }
+    if let Some(l) = patch.get("language").and_then(|v| v.as_str()) {
+        current.language = l.to_string();
+    }
+    if let Some(h) = patch.get("hotkey").and_then(|v| v.as_str()) {
+        current.hotkey = h.to_string();
+    }
+    if let Some(vd) = patch
+        .get("visionDefault")
+        .or_else(|| patch.get("vision_default"))
+        .and_then(|v| v.as_str())
+    {
+        current.vision_default = match vd.to_lowercase().as_str() {
+            "continuous" => VisionMode::Continuous,
+            "once" => VisionMode::Once,
+            _ => VisionMode::Off,
+        };
+    }
+    Ok(current.clone())
+}
+
+#[tauri::command]
+pub async fn live_set_key(key: String) -> Result<(), String> {
+    crate::credentials::set_live(&key)
+}
+
+#[tauri::command]
+pub async fn live_check_key() -> Result<KeyCheck, String> {
+    let key = match crate::credentials::get_live() {
+        Some(k) if !k.trim().is_empty() => k,
+        _ => return Ok(KeyCheck { ok: false, code: Some("no_key".into()) }),
+    };
+
+    let url = format!(
+        "https://generativelanguage.googleapis.com/v1beta/models?key={}",
+        percent_encoding::utf8_percent_encode(&key, percent_encoding::NON_ALPHANUMERIC)
+    );
+
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .map_err(|_| "client_build_failed".to_string())?;
+
+    // A reqwest error's Display embeds the request URL — and the URL carries the
+    // key (`?key=...`). Passing it through put the secret on the IPC wire and into
+    // any log the UI writes. Report a class, never the original string.
+    let resp = match client.get(&url).send().await {
+        Ok(r) => r,
+        Err(e) => {
+            let class = if e.is_timeout() {
+                "network_timeout"
+            } else if e.is_connect() {
+                "network_unreachable"
+            } else {
+                "network_error"
+            };
+            return Ok(KeyCheck { ok: false, code: Some(class.into()) });
+        }
+    };
+
+    let status = resp.status();
+    if status.is_success() {
+        Ok(KeyCheck {
+            ok: true,
+            code: Some("200".into()),
+        })
+    } else if status.as_u16() == 400 {
+        Ok(KeyCheck {
+            ok: false,
+            code: Some("API_KEY_INVALID".into()),
+        })
+    } else {
+        Ok(KeyCheck {
+            ok: false,
+            code: Some(status.as_str().to_string()),
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Session Runner & Event Loop
+// ---------------------------------------------------------------------------
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_session_loop(
+    app: AppHandle,
+    api_key: String,
+    session_cfg: SessionConfig,
+    ws_stream: session::WsStream,
+    audio_queue: Arc<AudioOutboundQueue>,
+    mut out_rx: mpsc::Receiver<OutboundMsg>,
+    inner: Arc<Mutex<Option<LiveSession>>>,
+    state: Arc<RwLock<LiveState>>,
+    os_armed: Arc<AtomicBool>,
+    awaiting_arm: Arc<AtomicBool>,
+    vision_mode: Arc<RwLock<VisionMode>>,
+    last_error: Arc<RwLock<Option<LiveError>>>,
+    last_monitor: Arc<RwLock<Option<MonitorRect>>>,
+    pending_os: Arc<Mutex<HashMap<String, PendingOsAction>>>,
+    pending_tools: Arc<Mutex<HashMap<String, oneshot::Sender<serde_json::Value>>>>,
+    outbound_tx: mpsc::Sender<OutboundMsg>,
+) {
+    tauri::async_runtime::spawn(async move {
+        let (mut ws_sink, mut ws_src) = ws_stream.split();
+
+        // 1. Audio pump: read from mic AudioOutboundQueue and forward to websocket
+        let audio_pump_tx = outbound_tx.clone();
+        let audio_pump = tauri::async_runtime::spawn(async move {
+            loop {
+                let chunk = audio_queue.pop().await;
+                if audio_pump_tx.send(OutboundMsg::Audio(chunk)).await.is_err() {
+                    break;
+                }
+            }
+        });
+
+        // 2. Continuous vision pump (if enabled)
+        let vision_pump_tx = outbound_tx.clone();
+        let vision_mode_clone = Arc::clone(&vision_mode);
+        let last_mon_clone = Arc::clone(&last_monitor);
+        let vision_pump = tauri::async_runtime::spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_millis(1000));
+            loop {
+                interval.tick().await;
+                let mode = *vision_mode_clone.read().unwrap();
+                if mode == VisionMode::Continuous {
+                    if let Ok(frame) = capture_frame_throttled(None) {
+                        *last_mon_clone.write().unwrap() = Some(frame.monitor);
+                        let b64 = base64::engine::general_purpose::STANDARD.encode(&frame.jpeg);
+                        if vision_pump_tx.send(OutboundMsg::Video(b64)).await.is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+
+        // 3. Outbound sender task
+        // Outbound frames are written inline by the reader loop below: it owns both
+        // halves of the socket, so a reconnect can swap them together. A separate
+        // writer task would keep its own copy of `ws_sink` alive across a
+        // reconnect and write into a dead socket.
+
+        // 4. Inbound reader loop
+        let mut last_resumption_handle: Option<String> = None;
+
+        'read: loop {
+            let msg_res = tokio::select! {
+                biased;
+                outbound = out_rx.recv() => {
+                    match outbound {
+                        Some(msg) => {
+                            if let Some(payload) = OutboundMsg::to_json(&msg) {
+                                let text = payload.to_string();
+                                if ws_sink
+                                    .send(tokio_tungstenite::tungstenite::Message::Text(text.into()))
+                                    .await
+                                    .is_err()
+                                {
+                                    break 'read;
+                                }
+                            }
+                            continue 'read;
+                        }
+                        None => break 'read,
+                    }
+                }
+                inbound = ws_src.next() => match inbound {
+                    Some(r) => r,
+                    None => break 'read,
+                },
+            };
+
+            match msg_res {
+                // Binary carries the same JSON as Text on this endpoint (verified
+                // against the live API); ignoring it would drop every server event.
+                Ok(msg) if matches!(
+                    msg,
+                    tokio_tungstenite::tungstenite::Message::Text(_)
+                        | tokio_tungstenite::tungstenite::Message::Binary(_)
+                ) => {
+                    let text = match msg {
+                        tokio_tungstenite::tungstenite::Message::Text(t) => t.as_str().to_string(),
+                        tokio_tungstenite::tungstenite::Message::Binary(b) => {
+                            String::from_utf8_lossy(&b).into_owned()
+                        }
+                        _ => unreachable!(),
+                    };
+                    if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
+                        let events = session::parse_server_message(&v);
+                        for event in events {
+                            match event {
+                                ServerEvent::AudioChunk(pcm24k) => {
+                                    if let Some(sess) = inner.lock().await.as_ref() {
+                                        sess.playback.push(&pcm24k);
+                                    }
+                                    let mut s = state.write().unwrap();
+                                    if *s != LiveState::Speaking {
+                                        *s = LiveState::Speaking;
+                                        drop(s);
+                                        let _ = app.emit(
+                                            "live://state",
+                                            LiveStatus {
+                                                state: LiveState::Speaking,
+                                                model: session_cfg.model.clone(),
+                                                vision: *vision_mode.read().unwrap(),
+                                                os_armed: os_armed.load(Ordering::SeqCst),
+                                                awaiting_arm: awaiting_arm.load(Ordering::SeqCst),
+                                                since_ms: None,
+                                                error: None,
+                                            },
+                                        );
+                                    }
+                                }
+                                ServerEvent::Interrupted => {
+                                    if let Some(sess) = inner.lock().await.as_ref() {
+                                        sess.playback.flush();
+                                    }
+                                    let mut s = state.write().unwrap();
+                                    *s = LiveState::Listening;
+                                    drop(s);
+                                    let _ = app.emit(
+                                        "live://state",
+                                        LiveStatus {
+                                            state: LiveState::Listening,
+                                            model: session_cfg.model.clone(),
+                                            vision: *vision_mode.read().unwrap(),
+                                            os_armed: os_armed.load(Ordering::SeqCst),
+                                            awaiting_arm: awaiting_arm.load(Ordering::SeqCst),
+                                            since_ms: None,
+                                            error: None,
+                                        },
+                                    );
+                                }
+                                ServerEvent::TurnComplete => {
+                                    let mut s = state.write().unwrap();
+                                    *s = LiveState::Listening;
+                                    drop(s);
+                                    let _ = app.emit(
+                                        "live://state",
+                                        LiveStatus {
+                                            state: LiveState::Listening,
+                                            model: session_cfg.model.clone(),
+                                            vision: *vision_mode.read().unwrap(),
+                                            os_armed: os_armed.load(Ordering::SeqCst),
+                                            awaiting_arm: awaiting_arm.load(Ordering::SeqCst),
+                                            since_ms: None,
+                                            error: None,
+                                        },
+                                    );
+                                }
+                                ServerEvent::InputTranscription { text, is_final } => {
+                                    let now_ms = SystemTime::now()
+                                        .duration_since(UNIX_EPOCH)
+                                        .unwrap()
+                                        .as_millis() as u64;
+                                    let _ = app.emit(
+                                        "live://transcript",
+                                        serde_json::json!({
+                                            "id": uuid::Uuid::new_v4().to_string(),
+                                            "role": "user",
+                                            "text": text,
+                                            "final": is_final,
+                                            "at": now_ms
+                                        }),
+                                    );
+                                }
+                                ServerEvent::OutputTranscription { text, is_final } => {
+                                    let now_ms = SystemTime::now()
+                                        .duration_since(UNIX_EPOCH)
+                                        .unwrap()
+                                        .as_millis() as u64;
+                                    let _ = app.emit(
+                                        "live://transcript",
+                                        serde_json::json!({
+                                            "id": uuid::Uuid::new_v4().to_string(),
+                                            "role": "model",
+                                            "text": text,
+                                            "final": is_final,
+                                            "at": now_ms
+                                        }),
+                                    );
+                                }
+                                ServerEvent::SessionResumptionUpdate {
+                                    new_handle: Some(h),
+                                    ..
+                                } => {
+                                    last_resumption_handle = Some(h.clone());
+                                    if let Some(sess) = inner.lock().await.as_mut() {
+                                        sess.resumption_handle = Some(h);
+                                    }
+                                }
+                                ServerEvent::SessionResumptionUpdate { new_handle: None, .. } => {}
+                                ServerEvent::GoAway { time_left } => {
+                                    eprintln!("Gemini Live GoAway received (timeLeft: {time_left:?})");
+                                    // Server will close soon; resumption handle will reconnect
+                                }
+                                ServerEvent::ToolCall { function_calls } => {
+                                    handle_incoming_tool_calls(
+                                        &app,
+                                        function_calls,
+                                        &outbound_tx,
+                                        &pending_tools,
+                                        &pending_os,
+                                        &os_armed,
+                                        &awaiting_arm,
+                                        &vision_mode,
+                                        &last_monitor,
+                                        &session_cfg,
+                                    )
+                                    .await;
+                                }
+                                ServerEvent::ToolCallCancellation { ids } => {
+                                    let mut p_tools = pending_tools.lock().await;
+                                    for id in ids {
+                                        p_tools.remove(&id);
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+                Ok(tokio_tungstenite::tungstenite::Message::Close(cf)) => {
+                    let (code, reason) = cf
+                        .as_ref()
+                        .map(|c| (c.code.into(), c.reason.as_ref()))
+                        .unwrap_or((1006, ""));
+                    let (err_code, err_msg) = session::map_close_error(code, reason);
+                    eprintln!("Live WebSocket closed ({code}): {reason}");
+
+                    // Reconnect: the new socket must REPLACE the old halves. The
+                    // previous version discarded the returned stream and looped
+                    // back onto the closed `ws_src`, so the session hung instead of
+                    // resuming, and `os_armed` survived into a new connection.
+                    if let Some(ref handle) = last_resumption_handle {
+                        *state.write().unwrap() = LiveState::Reconnecting;
+                        let _ = app.emit(
+                            "live://state",
+                            serde_json::json!({ "state": "reconnecting" }),
+                        );
+                        let backoffs = [
+                            Duration::from_millis(500),
+                            Duration::from_millis(1000),
+                            Duration::from_millis(2000),
+                        ];
+                        let mut resumed = None;
+                        for delay in backoffs {
+                            tokio::time::sleep(delay).await;
+                            if let Ok((stream, _)) =
+                                session::reconnect(&api_key, handle, &session_cfg).await
+                            {
+                                resumed = Some(stream);
+                                break;
+                            }
+                        }
+                        if let Some(stream) = resumed {
+                            let (new_sink, new_src) = stream.split();
+                            ws_sink = new_sink;
+                            ws_src = new_src;
+                            // A new connection is a new grant: computer control
+                            // must be re-authorised by the human, never inherited.
+                            os_armed.store(false, Ordering::SeqCst);
+                            *state.write().unwrap() = LiveState::Listening;
+                            continue 'read;
+                        }
+                    }
+
+                    *last_error.write().unwrap() = Some(LiveError {
+                        code: err_code,
+                        message: err_msg,
+                    });
+                    *state.write().unwrap() = LiveState::Error;
+                    break;
+                }
+                Err(_) => {
+                    // The tungstenite error can carry the handshake URI, and the
+                    // URI contains `?key=`. Log a class, never the original.
+                    eprintln!("Live WebSocket error (details withheld: URI contains the key)");
+                    break;
+                }
+                _ => {}
+            }
+        }
+
+        audio_pump.abort();
+        vision_pump.abort();
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn handle_incoming_tool_calls(
+    app: &AppHandle,
+    function_calls: Vec<FunctionCall>,
+    outbound_tx: &mpsc::Sender<OutboundMsg>,
+    pending_tools: &Arc<Mutex<HashMap<String, oneshot::Sender<serde_json::Value>>>>,
+    pending_os: &Arc<Mutex<HashMap<String, PendingOsAction>>>,
+    os_armed: &Arc<AtomicBool>,
+    awaiting_arm: &Arc<AtomicBool>,
+    vision_mode: &Arc<RwLock<VisionMode>>,
+    last_monitor: &Arc<RwLock<Option<MonitorRect>>>,
+    session_cfg: &SessionConfig,
+) {
+    for call in function_calls {
+        let call_id = call.id.clone();
+        let name = call.name.clone();
+        let args = call.args.clone();
+
+        if name == "os_list_windows" {
+            let windows = os::list_open_windows();
+            let res = serde_json::json!({ "ok": true, "windows": windows });
+            let _ = outbound_tx.send(OutboundMsg::ToolResponse { id: call_id.clone(), result: res }).await;
+            let _ = app.emit("live://tool-done", serde_json::json!({ "id": call_id, "ok": true }));
+            continue;
+        }
+        if name == "os_list_apps" {
+            let allowlist = os::load_allowlist(app);
+            let mut allowed: Vec<String> = allowlist.keys().cloned().collect();
+            allowed.sort();
+            let res = serde_json::json!({ "ok": true, "apps": allowed });
+            let _ = outbound_tx.send(OutboundMsg::ToolResponse { id: call_id.clone(), result: res }).await;
+            let _ = app.emit("live://tool-done", serde_json::json!({ "id": call_id, "ok": true }));
+            continue;
+        }
+        if name == "tempo_command" || name == "tempo_context" {
+            // Forward to webview via live://tool and wait for live_tool_result
+            let (tx, rx) = oneshot::channel();
+            pending_tools.lock().await.insert(call_id.clone(), tx);
+
+            let _ = app.emit(
+                "live://tool",
+                serde_json::json!({
+                    "id": call_id,
+                    "name": name,
+                    "args": args
+                }),
+            );
+
+            let out_tx = outbound_tx.clone();
+            let app_h = app.clone();
+            let c_id = call_id.clone();
+            tauri::async_runtime::spawn(async move {
+                if let Ok(res) = rx.await {
+                    let ok = res.get("ok").and_then(|v| v.as_bool()).unwrap_or(true);
+                    let _ = out_tx
+                        .send(OutboundMsg::ToolResponse {
+                            id: c_id.clone(),
+                            result: res,
+                        })
+                        .await;
+                    let _ = app_h.emit(
+                        "live://tool-done",
+                        serde_json::json!({ "id": c_id, "ok": ok }),
+                    );
+                }
+            });
+        } else if name.starts_with("os_") {
+            // OS tool call executed in Rust
+            let action_res = parse_os_action(&name, &args, vision_mode);
+            let action = match action_res {
+                Ok(a) => a,
+                Err(e) => {
+                    let res = serde_json::json!({ "ok": false, "error": e });
+                    let _ = outbound_tx
+                        .send(OutboundMsg::ToolResponse {
+                            id: call_id.clone(),
+                            result: res,
+                        })
+                        .await;
+                    let _ = app.emit(
+                        "live://tool-done",
+                        serde_json::json!({ "id": call_id, "ok": false }),
+                    );
+                    continue;
+                }
+            };
+
+            let fg = os::get_foreground_window_info();
+            let class = classify_action(&action, fg.as_ref());
+
+            match class {
+                ActionClass::Safe => {
+                    let mon = *last_monitor.read().unwrap();
+                    let exec_res = os::execute(action, app, mon.as_ref())
+                        .unwrap_or_else(|e| serde_json::json!({ "ok": false, "error": e.message }));
+                    let ok = exec_res.get("ok").and_then(|v| v.as_bool()).unwrap_or(true);
+                    let _ = outbound_tx
+                        .send(OutboundMsg::ToolResponse {
+                            id: call_id.clone(),
+                            result: exec_res,
+                        })
+                        .await;
+                    let _ = app.emit(
+                        "live://tool-done",
+                        serde_json::json!({ "id": call_id, "ok": ok }),
+                    );
+                }
+                ActionClass::Armed => {
+                    if !os_armed.load(Ordering::SeqCst) {
+                        awaiting_arm.store(true, Ordering::SeqCst);
+                        let _ = app.emit(
+                            "live://state",
+                            serde_json::json!({
+                                "state": "listening",
+                                "model": session_cfg.model,
+                                "vision": *vision_mode.read().unwrap(),
+                                "osArmed": false,
+                                "awaitingArm": true
+                            }),
+                        );
+                        let res = serde_json::json!({ "ok": false, "error": "os_not_armed" });
+                        let _ = outbound_tx
+                            .send(OutboundMsg::ToolResponse {
+                                id: call_id.clone(),
+                                result: res,
+                            })
+                            .await;
+                        let _ = app.emit(
+                            "live://tool-done",
+                            serde_json::json!({ "id": call_id, "ok": false }),
+                        );
+                    } else {
+                        let mon = *last_monitor.read().unwrap();
+                        let exec_res = os::execute(action, app, mon.as_ref()).unwrap_or_else(
+                            |e| serde_json::json!({ "ok": false, "error": e.message }),
+                        );
+                        let ok = exec_res.get("ok").and_then(|v| v.as_bool()).unwrap_or(true);
+                        let _ = outbound_tx
+                            .send(OutboundMsg::ToolResponse {
+                                id: call_id.clone(),
+                                result: exec_res,
+                            })
+                            .await;
+                        let _ = app.emit(
+                            "live://tool-done",
+                            serde_json::json!({ "id": call_id, "ok": ok }),
+                        );
+                    }
+                }
+                ActionClass::Confirm => {
+                    // Hold in pending_os until confirmed or 120s timeout
+                    let (tx, rx) = oneshot::channel();
+                    let kind_str = match &action {
+                        OsAction::Shell { .. } => "shell",
+                        OsAction::WindowAction {
+                            action: WindowAction::Close,
+                            ..
+                        } => "window-close",
+                        OsAction::RecycleFile { .. } => "recycle-file",
+                        _ => "shell",
+                    };
+                    let cmd_str = match &action {
+                        OsAction::Shell { command } => command.clone(),
+                        OsAction::WindowAction { title, .. } => title.clone(),
+                        OsAction::RecycleFile { path } => path.clone(),
+                        OsAction::TypeText { text } => text.clone(),
+                        OsAction::PressKeys { keys } => keys.join("+"),
+                        _ => String::new(),
+                    };
+
+                    pending_os.lock().await.insert(
+                        call_id.clone(),
+                        PendingOsAction {
+                            action: action.clone(),
+                            tool_call_id: call_id.clone(),
+                            created_at: Instant::now(),
+                            tx,
+                        },
+                    );
+
+                    let _ = app.emit(
+                        "live://confirm",
+                        serde_json::json!({
+                            "id": call_id,
+                            "kind": kind_str,
+                            "command": cmd_str
+                        }),
+                    );
+
+                    let out_tx = outbound_tx.clone();
+                    let app_h = app.clone();
+                    let c_id = call_id.clone();
+                    let mon = *last_monitor.read().unwrap();
+                    tauri::async_runtime::spawn(async move {
+                        let timeout = tokio::time::timeout(Duration::from_secs(120), rx).await;
+                        let approved = match timeout {
+                            Ok(Ok(appr)) => appr,
+                            _ => false, // 120 s elapsed or channel dropped -> decline
+                        };
+
+                        let res = if approved {
+                            os::execute(action, &app_h, mon.as_ref()).unwrap_or_else(|e| {
+                                serde_json::json!({ "ok": false, "error": e.message })
+                            })
+                        } else {
+                            serde_json::json!({ "ok": false, "error": "declined" })
+                        };
+
+                        let ok = res.get("ok").and_then(|v| v.as_bool()).unwrap_or(true);
+                        let _ = out_tx
+                            .send(OutboundMsg::ToolResponse {
+                                id: c_id.clone(),
+                                result: res,
+                            })
+                            .await;
+                        let _ = app_h.emit(
+                            "live://tool-done",
+                            serde_json::json!({ "id": c_id, "ok": ok }),
+                        );
+                    });
+                }
+            }
+        }
+    }
+}
+
+fn parse_os_action(
+    name: &str,
+    args: &serde_json::Value,
+    vision_mode: &Arc<RwLock<VisionMode>>,
+) -> Result<OsAction, String> {
+    match name {
+        "os_list_apps" => Err("handled_directly".into()),
+        "os_launch_app" => {
+            let app_name = args
+                .get("name")
+                .and_then(|v| v.as_str())
+                .ok_or("missing name")?;
+            Ok(OsAction::LaunchApp {
+                name: app_name.to_string(),
+            })
+        }
+        "os_list_windows" => Err("handled_directly".into()),
+        "os_focus_window" => {
+            let title = args
+                .get("title")
+                .and_then(|v| v.as_str())
+                .ok_or("missing title")?;
+            Ok(OsAction::FocusWindow {
+                title: title.to_string(),
+            })
+        }
+        "os_window_action" => {
+            let title = args
+                .get("title")
+                .and_then(|v| v.as_str())
+                .ok_or("missing title")?;
+            let act_str = args
+                .get("action")
+                .and_then(|v| v.as_str())
+                .ok_or("missing action")?;
+            let action = match act_str.to_lowercase().as_str() {
+                "minimize" => WindowAction::Minimize,
+                "maximize" => WindowAction::Maximize,
+                "close" => WindowAction::Close,
+                _ => return Err("invalid window action".into()),
+            };
+            Ok(OsAction::WindowAction {
+                title: title.to_string(),
+                action,
+            })
+        }
+        "os_type_text" => {
+            let text = args
+                .get("text")
+                .and_then(|v| v.as_str())
+                .ok_or("missing text")?;
+            Ok(OsAction::TypeText {
+                text: text.to_string(),
+            })
+        }
+        "os_press_keys" => {
+            let keys_arr = args
+                .get("keys")
+                .and_then(|v| v.as_array())
+                .ok_or("missing keys")?;
+            let keys: Vec<String> = keys_arr
+                .iter()
+                .filter_map(|k| k.as_str().map(|s| s.to_string()))
+                .collect();
+            Ok(OsAction::PressKeys { keys })
+        }
+        "os_click" => {
+            let x = args.get("x").and_then(|v| v.as_f64()).ok_or("missing x")?;
+            let y = args.get("y").and_then(|v| v.as_f64()).ok_or("missing y")?;
+            let btn_str = args
+                .get("button")
+                .and_then(|v| v.as_str())
+                .unwrap_or("left");
+            let button = match btn_str {
+                "right" => os::Button::Right,
+                "middle" => os::Button::Middle,
+                _ => os::Button::Left,
+            };
+            Ok(OsAction::Click { x, y, button })
+        }
+        "os_move_mouse" => {
+            let x = args.get("x").and_then(|v| v.as_f64()).ok_or("missing x")?;
+            let y = args.get("y").and_then(|v| v.as_f64()).ok_or("missing y")?;
+            Ok(OsAction::MoveMouse { x, y })
+        }
+        "os_scroll" => {
+            let dx = args.get("dx").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+            let dy = args.get("dy").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+            Ok(OsAction::Scroll { dx, dy })
+        }
+        "os_volume" => {
+            let delta = args
+                .get("delta")
+                .and_then(|v| v.as_i64())
+                .ok_or("missing delta")? as i32;
+            Ok(OsAction::Volume { delta })
+        }
+        "os_lock_screen" => Ok(OsAction::LockScreen),
+        "os_recycle_file" => {
+            let path = args
+                .get("path")
+                .and_then(|v| v.as_str())
+                .ok_or("missing path")?;
+            Ok(OsAction::RecycleFile {
+                path: path.to_string(),
+            })
+        }
+        "os_shell" => {
+            let command = args
+                .get("command")
+                .and_then(|v| v.as_str())
+                .ok_or("missing command")?;
+            Ok(OsAction::Shell {
+                command: command.to_string(),
+            })
+        }
+        "os_look_at_screen" => {
+            let mode_str = args
+                .get("mode")
+                .and_then(|v| v.as_str())
+                .unwrap_or("once");
+            let mode = VisionMode::parse(mode_str)?;
+            *vision_mode.write().unwrap() = mode;
+            Ok(OsAction::LookAtScreen { mode })
+        }
+        _ => Err("unknown_tool".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_live_status_camel_case_serialization() {
+        let status = LiveStatus {
+            state: LiveState::Listening,
+            model: "gemini-3.1-flash-live-preview".into(),
+            vision: VisionMode::Continuous,
+            os_armed: true,
+            awaiting_arm: false,
+            since_ms: Some(12345678),
+            error: Some(LiveError {
+                code: LiveErrorCode::Quota,
+                message: "Too Many Requests".into(),
+            }),
+        };
+
+        let val = serde_json::to_value(&status).unwrap();
+        let obj = val.as_object().unwrap();
+
+        // Must contain camelCase keys
+        assert!(obj.contains_key("osArmed"));
+        assert!(obj.contains_key("awaitingArm"));
+        assert!(obj.contains_key("sinceMs"));
+
+        // Must NOT contain snake_case keys
+        assert!(!obj.contains_key("os_armed"));
+        assert!(!obj.contains_key("awaiting_arm"));
+        assert!(!obj.contains_key("since_ms"));
+
+        assert_eq!(obj.get("state").unwrap(), "listening");
+        assert_eq!(obj.get("vision").unwrap(), "continuous");
+        assert_eq!(
+            obj.get("error").unwrap().get("code").unwrap(),
+            "quota"
+        );
+    }
+}

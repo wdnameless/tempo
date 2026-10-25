@@ -5,6 +5,7 @@ import { MiniOverlay, useOverlayDismiss } from "./components/MiniOverlay";
 import { QuickPopup } from "./components/translate/QuickPopup";
 import { OcrOverlay } from "./components/translate/OcrOverlay";
 import { CaptureOverlay } from "./components/screenshot/CaptureOverlay";
+import { RecordingOverlay } from "./overlay/RecordingOverlay";
 import { dbReady } from "./services/db";
 import { isTauri } from "./services/platform";
 import { installSearchRegistry } from "./services/searchRegistry";
@@ -23,6 +24,16 @@ function Root() {
   const isScreenshot = window.location.search.includes('window=screenshot');
   if (isScreenshot) {
     return <CaptureOverlay />;
+  }
+  // The dictation overlay is a second window, but it must load the SAME document
+  // as every other window. A dedicated page (`src/overlay/index.html`) built and
+  // created fine, yet its WebView2 controller never initialised on Windows: the
+  // window existed, could not be queried, and never rendered — so the Handy-style
+  // animation never appeared on any screen. Routing through `index.html` puts it
+  // on the path every working window in this app already uses.
+  const isRecordingOverlay = window.location.search.includes('window=stt-overlay');
+  if (isRecordingOverlay) {
+    return <RecordingOverlay />;
   }
   const isOverlay = window.location.search.includes('window=mini-overlay');
   return isOverlay ? <MiniOverlayWindow /> : <App />;

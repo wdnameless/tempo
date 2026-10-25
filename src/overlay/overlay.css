@@ -15,6 +15,12 @@ body,
   font-family: var(--font-sans, system-ui, sans-serif);
 }
 
+/* The window is fullscreen (the only mode whose webview comes up on Windows),
+   and fullscreen ignores per-pixel alpha, so the page supplies its own scrim:
+   the desktop stays readable underneath while the pill is clearly in front. */
+/* No scrim and no blur: the desktop must stay exactly as it was. The window is
+   fullscreen only because that is the one mode whose webview initialises on this
+   platform; visually it is just a place for the pill to sit at the bottom. */
 .overlay-stage {
   position: fixed;
   inset: 0;
@@ -22,9 +28,10 @@ body,
   flex-direction: column;
   justify-content: flex-end;
   align-items: center;
-  padding: 16px;
+  padding: 12px;
   pointer-events: none;
   box-sizing: border-box;
+  background: transparent;
 }
 
 .overlay-card {
@@ -39,20 +46,32 @@ body,
 }
 
 /* Live transcript panel: shown only in streaming state */
+/* Live transcript panel — modelled on Handy's `.stext` region: it sits ABOVE
+   the pill inside one card, grows with the text, and caps its height so a long
+   dictation scrolls instead of covering the screen. Older lines dissolve under
+   a mask once it overflows. */
 .overlay-live-panel {
   width: 100%;
-  min-width: 320px;
+  min-width: 300px;
   max-width: 460px;
-  max-height: 140px;
-  padding: 10px 14px;
-  border-radius: 12px;
+  /* 64px of text region + the 40px control row, like the reference. */
+  max-height: min(96px, 34vh);
+  padding: 10px 14px 4px;
+  border-radius: 16px;
   border: 1px solid var(--border);
   background: var(--surface);
-  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.45);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
   overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
   box-sizing: border-box;
+  /* Older lines fade out instead of being cut mid-glyph. */
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 18px);
+  mask-image: linear-gradient(to bottom, transparent 0, #000 18px);
+}
+
+.overlay-live-panel::-webkit-scrollbar {
+  display: none;
 }
 
 .overlay-live-text {
@@ -96,7 +115,7 @@ body,
   display: inline-flex;
   align-items: center;
   gap: 10px;
-  padding: 8px 14px;
+  padding: 7px 13px;
   border-radius: 9999px;
   border: 1px solid var(--border);
   background: var(--surface);
@@ -111,8 +130,8 @@ body,
 .overlay-dot-wrap {
   position: relative;
   display: flex;
-  width: 10px;
-  height: 10px;
+  width: 8px;
+  height: 8px;
   align-items: center;
   justify-content: center;
 }
@@ -147,27 +166,42 @@ body,
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 2.5px;
+  gap: 3px;
   height: 22px;
-  min-width: 44px;
+  min-width: 74px;
+}
+
+/* Idle bars never collapse to nothing: a flat row reads as "dead", which is the
+   one thing a recording indicator must never look like. */
+.overlay-bar[data-idle="true"] {
+  animation: overlay-idle 1.4s ease-in-out infinite;
+}
+
+@keyframes overlay-idle {
+  0%, 100% { height: 6px; }
+  50% { height: 10px; }
 }
 
 .overlay-bar {
-  width: 2.5px;
+  width: 3px;
   min-height: 3px;
   border-radius: 9999px;
-  background-color: var(--accent);
-  transition: height 75ms ease-out;
+  background-color: var(--text);
+  opacity: 0.9;
+  /* Short and linear: height follows the meter, it does not ease behind it. */
+  transition: height 55ms linear;
 }
 
 /* Timer */
 .overlay-timer {
   font-family: var(--font-mono, monospace);
-  font-size: 11px;
+  font-size: 12px;
+  line-height: 1;
   font-variant-numeric: tabular-nums;
   font-weight: 600;
+  letter-spacing: 0.01em;
   color: var(--text);
-  min-width: 38px;
+  min-width: 52px;
   text-align: right;
 }
 
@@ -235,4 +269,108 @@ body,
   .overlay-spinner {
     animation-duration: 4s !important;
   }
+}
+
+/* Transcript typography: italic, airy, bottom-anchored so a short line sits just
+   above the pill and growth pushes upward. */
+.overlay-live-text {
+  font-size: 14px;
+  font-style: italic;
+  line-height: 1.35;
+  letter-spacing: -0.003em;
+  color: var(--text);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.overlay-live-text > * {
+  margin: auto 0 0;
+}
+
+.overlay-live-text .committed {
+  color: var(--text);
+}
+
+/* Not yet final: dimmer, so the user can tell settled words from in-flight ones. */
+.overlay-live-text .tentative {
+  color: var(--text-muted);
+}
+
+.overlay-live-text .placeholder {
+  color: var(--text-muted);
+}
+
+/* Caret: proves the stream is live even when the model is still thinking. */
+.overlay-caret {
+  display: inline-block;
+  width: 2px;
+  height: 1.02em;
+  margin-left: 1px;
+  border-radius: 2px;
+  background: var(--accent);
+  animation: overlay-caret-blink 1.05s steps(1) infinite;
+}
+
+@keyframes overlay-caret-blink {
+  50% {
+    opacity: 0;
+  }
+}
+
+/* Handy parity: the card widens when the transcript opens, and the text region
+   grows by animating its grid row from 0fr to 1fr. Widths come from the
+   reference (pill 184 → open 392). */
+.overlay-card {
+  width: 232px;
+  transition:
+    width 460ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-radius 460ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.overlay-card[data-open='true'] {
+  width: min(460px, calc(100vw - 32px));
+}
+
+.overlay-live-panel {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  padding-top: 0;
+  padding-bottom: 0;
+  border-width: 0;
+  transition:
+    grid-template-rows 440ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 260ms ease;
+}
+
+.overlay-card[data-open='true'] .overlay-live-panel {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  padding-top: 10px;
+  padding-bottom: 4px;
+  border-width: 1px;
+}
+
+.overlay-live-panel > .overlay-live-text {
+  overflow: hidden;
+  min-height: 0;
+}
+
+/* Top placement mirrors the bottom one: the card hangs from the top edge and the
+   transcript grows downward, older lines fading under the pill. */
+.overlay-stage-top {
+  justify-content: flex-start;
+  padding-top: 12px;
+}
+
+.overlay-stage-top .overlay-card {
+  flex-direction: column-reverse;
+}
+
+.overlay-stage-top .overlay-live-panel {
+  padding-top: 4px;
+  padding-bottom: 10px;
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 18px), transparent 100%);
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 18px), transparent 100%);
 }

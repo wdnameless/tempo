@@ -433,15 +433,22 @@ describe('T5 VerifyMock (R03, R07)', () => {
   // Proof (6): Action execution outcomes for get_miss_patterns and get_week_compare
   it('(6) action outcomes cite worst day/hour and week deltas deterministically', async () => {
     const now = new Date();
+    // Both events must land in the past: `alarmStats` drops anything after
+    // "now", so a fixed 09:00 made this test fail whenever it ran before 09:30.
     const morning1 = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 9, 0, 0);
     const morning2 = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 9, 30, 0);
     await recordAlarmEvent('p1', 'Пробежка', 'missed', morning1);
     await recordAlarmEvent('p2', 'Медитация', 'missed', morning2);
 
+    // Anchor the query after both events so the hour they landed in is inside
+    // the window regardless of when this test runs.
+    const afterBoth = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 9, 30, 1);
+
     const outcomePatterns = await AICompilerService.executeAction({
       action: 'get_miss_patterns',
       explanation: 'Разбор пропусков',
       days: 7,
+      now: afterBoth,
     });
 
     expect(outcomePatterns.action).toBe('get_miss_patterns');

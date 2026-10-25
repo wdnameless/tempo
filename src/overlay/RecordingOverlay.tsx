@@ -3,6 +3,7 @@
 
 import React, { useEffect, useRef, useState } from 'react';
 import { listen, type Event } from '@tauri-apps/api/event';
+import { invoke } from '@tauri-apps/api/core';
 import { cancelDictation, stopDictation } from '../services/stt';
 import './overlay.css';
 
@@ -20,6 +21,9 @@ export interface StreamPhasePayload {
 
 export interface OverlayShowPayload {
   state?: OverlayState;
+  /** `live` shows the transcript, `minimal` the pill only. */
+  style?: 'none' | 'minimal' | 'live';
+  position?: 'bottom' | 'top';
 }
 
 export interface RecordingOverlayProps {
@@ -28,7 +32,7 @@ export interface RecordingOverlayProps {
   initialStreamText?: StreamTextPayload;
 }
 
-const WAVE_BARS = 9;
+const WAVE_BARS = 12;
 
 export const RecordingOverlay: React.FC<RecordingOverlayProps> = ({
   initialVisible = false,
@@ -37,6 +41,10 @@ export const RecordingOverlay: React.FC<RecordingOverlayProps> = ({
 }) => {
   const [isVisible, setIsVisible] = useState(initialVisible);
   const [state, setState] = useState<OverlayState>(initialState);
+  // Style decides whether the transcript panel is allowed to open at all;
+  // position moves the card to the top or bottom edge.
+  const [style, setStyle] = useState<'none' | 'minimal' | 'live'>('live');
+  const [position, setPosition] = useState<'bottom' | 'top'>('bottom');
   const [phase, setPhase] = useState<string>('listening');
   const [streamText, setStreamText] = useState<StreamTextPayload>(initialStreamText);
   const [elapsed, setElapsed] = useState(0);
@@ -45,6 +53,8 @@ export const RecordingOverlay: React.FC<RecordingOverlayProps> = ({
   // chunk) flips it live. A stuck arming pill means no mic samples, not VAD.
   const [captureReady, setCaptureReady] = useState(true);
   const smoothedLevelsRef = useRef<number[]>(Array(WAVE_BARS).fill(0));
+  /** Latest microphone amplitude, 0..1. Drives the travelling wave. */
+  const amplitudeRef = useRef(0);
   const textEndRef = useRef<HTMLDivElement | null>(null);
 
   // Auto-scroll live panel to newest text
@@ -54,14 +64,62 @@ export const RecordingOverlay: React.FC<RecordingOverlayProps> = ({
     }
   }, [state, streamText]);
 
-  // Elapsed timer while recording or streaming
+  // Elapsed timer while recording or streaming. Counted from a start stamp and
+  // repainted at 10 Hz, so it neither drifts nor freezes between whole seconds:
+  // a per-second counter looks broken during a short dictation.
   useEffect(() => {
     if (!isVisible || (state !== 'recording' && state !== 'streaming') || phase === 'finalizing') {
       return;
     }
-    const interval = window.setInterval(() => setElapsed((prev) => prev + 1), 1000);
+    const startedAt = Date.now() - elapsed * 100;
+    const interval = window.setInterval(() => {
+      setElapsed(Math.floor((Date.now() - startedAt) / 100));
+    }, 100);
     return () => window.clearInterval(interval);
+    // `elapsed` is read once as the starting offset; depending on it would
+    // restart the interval ten times a second.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isVisible, state, phase]);
+
+  // Travelling wave. A single RMS value can only make all bars identical, which
+  // is exactly the "clunky" look this replaces: the amplitude sets how tall the
+  // wave is, the phase makes it move, and the envelope keeps the ends short so it
+  // reads as a voice wave rather than a bar chart.
+  useEffect(() => {
+    if (!isVisible) return;
+    let frame = 0;
+    let phase = 0;
+    let smoothed = 0;
+
+    const tick = () => {
+      // Ease toward the meter so a jumpy RMS does not teleport the wave.
+      smoothed += (amplitudeRef.current - smoothed) * 0.25;
+      phase += 0.28;
+
+      const mid = (WAVE_BARS - 1) / 2;
+      const next = Array.from({ length: WAVE_BARS }, (_, i) => {
+        // The *shape* is the wave and is always visible; the microphone only
+        // scales it. Deriving the shape from the level alone produced a row of
+        // identical sticks at low input, which is exactly the "clunky" look this
+        // replaces. Quiet speech keeps a readable wave, loud speech makes it tall.
+        const edge = 1 - Math.pow(Math.abs(i - mid) / mid, 1.8) * 0.65;
+        const shape =
+          0.55 +
+          0.3 * Math.sin(phase + i * 0.9) +
+          0.15 * Math.sin(phase * 0.47 + i * 2.1);
+        const energy = 0.22 + Math.min(1, smoothed * 6) * 0.78;
+        const value = Math.max(0.06, Math.min(1, Math.abs(shape) * edge * energy));
+        return value;
+      });
+
+      smoothedLevelsRef.current = next;
+      setLevels(next);
+      frame = requestAnimationFrame(tick);
+    };
+
+    frame = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(frame);
+  }, [isVisible]);
 
   // Event subscriptions
   useEffect(() => {
@@ -75,6 +133,8 @@ export const RecordingOverlay: React.FC<RecordingOverlayProps> = ({
         if (payload?.state) {
           setState(payload.state);
         }
+        if (payload?.style) setStyle(payload.style);
+        if (payload?.position) setPosition(payload.position);
         setElapsed(0);
         setPhase('listening');
         setCaptureReady(false);
@@ -125,17 +185,10 @@ export const RecordingOverlay: React.FC<RecordingOverlayProps> = ({
         }
         normalized = Math.max(0, Math.min(1, normalized));
 
-        const mid = (WAVE_BARS - 1) / 2;
-        const nextSmoothed = smoothedLevelsRef.current.map((prev, i) => {
-          const distFromCenter = Math.abs(i - mid) / mid;
-          const envelope = Math.max(0.2, Math.cos(distFromCenter * (Math.PI / 2.2)));
-          const harmonic = 1 + 0.15 * Math.sin(i * 1.8);
-          const target = Math.max(0.06, normalized * envelope * harmonic);
-          return prev * 0.65 + target * 0.35;
-        });
-
-        smoothedLevelsRef.current = nextSmoothed;
-        setLevels(nextSmoothed);
+        // The backend sends one RMS number per tick. Holding it here and shaping
+        // the bars per animation frame is what turns a row of identical sticks
+        // into a moving waveform.
+        amplitudeRef.current = normalized;
       };
 
       const bindings: [string, (e: Event<unknown>) => void][] = [
@@ -172,6 +225,17 @@ export const RecordingOverlay: React.FC<RecordingOverlayProps> = ({
           // Outside Tauri or listen mock
         }
       }
+
+      // Catch-up runs AFTER the listeners are attached, so an event that fires
+      // while the IPC round-trip is in flight cannot be lost.
+      try {
+        const current = await invoke<string | null>('stt_overlay_state');
+        if (isMounted && current) {
+          showHandler({ state: current as OverlayState });
+        }
+      } catch {
+        // Outside Tauri, or the command is unavailable in an older build.
+      }
     };
 
     void setup();
@@ -186,9 +250,11 @@ export const RecordingOverlay: React.FC<RecordingOverlayProps> = ({
     return null;
   }
 
-  const mins = Math.floor(elapsed / 60);
-  const secs = elapsed % 60;
-  const formattedTimer = `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  const mins = Math.floor(elapsed / 600);
+  const secs = Math.floor((elapsed % 600) / 10);
+  const tenths = elapsed % 10;
+  // "01:16.2" — the reference format, and the one that visibly proves liveness.
+  const formattedTimer = `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}.${tenths}`;
 
   const handleCancel = async (e: React.MouseEvent) => {
     e.preventDefault();
@@ -212,17 +278,26 @@ export const RecordingOverlay: React.FC<RecordingOverlayProps> = ({
   };
 
   const isWorking = state === 'transcribing' || phase === 'finalizing';
+  // The card widens while the transcript is open. Keeping this next to the other
+  // derived values keeps the JSX free of the condition.
+  const hasLiveText =
+    streamText.committed.trim().length > 0 || streamText.tentative.trim().length > 0;
+  const panelOpen = state === 'streaming' && (hasLiveText || phase === 'finalizing');
 
   return (
     <div
-      className="overlay-stage"
+      className={`overlay-stage ${position === 'top' ? 'overlay-stage-top' : ''}`}
       data-testid="recording-overlay"
       data-state={state}
+      data-style={style}
+      data-position={position}
       role="status"
     >
-      <div className="overlay-card">
-        {/* Live Panel: visible ONLY in streaming state */}
-        {state === 'streaming' && (
+      <div className="overlay-card" data-open={panelOpen ? 'true' : 'false'}>
+        {/* Live Panel: the transcript sits ABOVE the pill, exactly like Handy's
+            `.stext` region — it is what proves the model is hearing you before
+            the final text arrives. */}
+        {state === 'streaming' && style === 'live' && (
           <div className="overlay-live-panel" data-testid="overlay-live-panel">
             <div className="overlay-live-text" data-testid="overlay-live-text">
               {streamText.committed || streamText.tentative ? (
@@ -280,9 +355,12 @@ export const RecordingOverlay: React.FC<RecordingOverlayProps> = ({
                     key={i}
                     data-testid="overlay-wave-bar"
                     data-index={i}
+                    data-idle={v < 0.02 ? 'true' : 'false'}
                     className="overlay-bar"
                     style={{
-                      height: `${Math.max(3, Math.min(20, Math.round(3 + Math.pow(v, 0.75) * 17)))}px`,
+                      // 3..22px inside a 22px track: subtle, like the reference.
+                      height: `${Math.max(3, Math.min(22, Math.round(3 + Math.pow(v, 0.7) * 19)))}px`,
+                      opacity: 0.45 + 0.55 * v,
                     }}
                   />
                 ))}

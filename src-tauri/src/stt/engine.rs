@@ -38,7 +38,10 @@ pub fn build_run_options(opts: &TranscribeOptions) -> RunOptions {
         if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("auto") {
             None
         } else {
-            Some(trimmed.to_lowercase())
+            // Keep the caller's casing. Lower-casing "ru-RU" to "ru-ru" made the
+            // streaming API reject the session ("unsupported language"), so live
+            // text never appeared while batch transcription worked.
+            Some(trimmed.to_string())
         }
     });
 
