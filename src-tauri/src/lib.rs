@@ -424,20 +424,16 @@ fn open_translate_popup(
 
     Ok(())
 }
-/// Builds the dictation overlay through the same helper the screenshot and OCR
-/// overlays use. Those two produce real, visible windows on this machine; every
-/// hand-rolled builder for the STT overlay produced a window whose WebView2
-/// controller answered `FailedToReceiveMessage`.
+/// Builds the dictation overlay window: fullscreen (load-bearing on Windows —
+/// a small transparent window's webview answered FailedToReceiveMessage),
+/// hidden at build so first paint replaces the bare titled window instead of
+/// flashing the white "Tempo STT" strip, and NEVER focused (focusing steals
+/// the caret and the paste lands in the overlay instead of the text field).
 pub fn open_stt_overlay(app: &tauri::AppHandle) -> Result<(), String> {
-    // Fullscreen is load-bearing: on this platform a small transparent window
-    // never came up (the webview answered FailedToReceiveMessage), while a
-    // fullscreen one does. Measured, not assumed — do not "simplify" it back to
-    // an inner_size window.
-    //
-    // The cost is that per-pixel transparency is ignored in fullscreen, so the
-    // page paints an opaque dark backdrop and the pill sits on it. That reads as
-    // a dimmed desktop strip, which is the usual dictation-overlay look anyway.
-    open_fullscreen_overlay(
+    if app.get_webview_window(stt::OVERLAY_LABEL).is_some() {
+        return Ok(());
+    }
+    build_fullscreen_overlay(
         app,
         stt::OVERLAY_LABEL,
         "index.html?window=stt-overlay",
@@ -445,6 +441,17 @@ pub fn open_stt_overlay(app: &tauri::AppHandle) -> Result<(), String> {
     )?;
     make_overlay_non_activating(app);
     Ok(())
+}
+
+/// Re-asserts the frameless state on every wake.
+///
+/// The overlay is a spinner host, not a document window: if the OS ever shows a
+/// caption/titlebar ("Tempo STT" white strip), the recording pill renders below
+/// it and the transcribing animation doubles. Belt and suspenders over `decorations(false)`.
+pub fn force_overlay_frameless(window: &tauri::WebviewWindow) {
+    let _ = window.set_decorations(false);
+    let _ = window.set_shadow(false);
+    let _ = window.set_always_on_top(true);
 }
 
 /// Marks the overlay as a tool window that never takes activation.
@@ -492,6 +499,22 @@ fn open_fullscreen_overlay(
         return Ok(());
     }
 
+    let window = build_fullscreen_overlay(app, label, url, title)?;
+    // Revealed right after build: screenshot/OCR are interactive and need focus,
+    // unlike the STT overlay which stays hidden until `show_overlay` wakes it.
+    let _ = window.show();
+    let _ = window.set_focus();
+
+    Ok(())
+}
+
+/// Builds a hidden fullscreen overlay window; the caller decides when to show it.
+fn build_fullscreen_overlay(
+    app: &tauri::AppHandle,
+    label: &str,
+    url: &str,
+    title: &str,
+) -> Result<tauri::WebviewWindow, String> {
     apply_cdp_args(tauri::WebviewWindowBuilder::new(app, label, tauri::WebviewUrl::App(url.into())))
         .title(title)
         .fullscreen(true)
@@ -501,10 +524,10 @@ fn open_fullscreen_overlay(
         .always_on_top(true)
         .skip_taskbar(true)
         .shadow(false)
+        .visible(false)
+        .focused(false)
         .build()
-        .map_err(|e| format!("Failed to create {label} overlay: {e}"))?;
-
-    Ok(())
+        .map_err(|e| format!("Failed to create {label} overlay: {e}"))
 }
 fn open_ocr_overlay(app: &tauri::AppHandle) -> Result<(), String> {
     open_fullscreen_overlay(app, "translate-ocr", "index.html?window=translate-ocr", "Tempo — OCR")
@@ -1612,6 +1635,7 @@ pub fn run() {
             recording::recording_set_channels,
             stt::stt_prepare_overlay,
             stt::stt_overlay_state,
+            stt::stt_overlay_ready,
             stt::stt_catalog,
             stt::stt_download,
             stt::stt_download_cancel,
@@ -1641,6 +1665,7 @@ pub fn run() {
             stt::stt_output_devices,
             stt::stt_play_test_sound,
             stt::stt_mic_level,
+            stt::stt_copy_last_text,
             stt::stt_history_list,
             stt::stt_history_delete,
             stt::stt_history_set_saved,
@@ -1716,8 +1741,9 @@ pub fn run() {
             let show_i = MenuItem::with_id(app, "show", "Показать Tempo", true, None::<&str>)?;
             let hide_i = MenuItem::with_id(app, "hide", "Скрыть в трей", true, None::<&str>)?;
             let shot_i = MenuItem::with_id(app, "screenshot", "Снимок экрана", true, None::<&str>)?;
+            let copy_i = MenuItem::with_id(app, "copy_last", "Скопировать последний текст", true, None::<&str>)?;
             let quit_i = MenuItem::with_id(app, "quit", "Выход", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&show_i, &hide_i, &shot_i, &quit_i])?;
+            let menu = Menu::with_items(app, &[&show_i, &hide_i, &shot_i, &copy_i, &quit_i])?;
 
             let default_icon = app.default_window_icon().cloned();
 
@@ -1751,6 +1777,12 @@ pub fn run() {
                     }
                     "screenshot" => {
                         let _ = open_screenshot_overlay(app);
+                    }
+                    "copy_last" => {
+                        let app_handle = app.clone();
+                        tauri::async_runtime::spawn(async move {
+                            let _ = stt::stt_copy_last_text(app_handle).await;
+                        });
                     }
                     "quit" => {
                         app.exit(0);

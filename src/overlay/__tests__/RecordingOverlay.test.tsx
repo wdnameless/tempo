@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, act, fireEvent } from '@testing-library/react';
+import { invoke } from '@tauri-apps/api/core';
 import { RecordingOverlay } from '../RecordingOverlay';
 import { DictationIndicator } from '../../components/DictationIndicator';
 import * as stt from '../../services/stt';
@@ -239,6 +240,20 @@ describe('RecordingOverlay', () => {
 
     expect(stt.cancelDictation).toHaveBeenCalled();
     expect(container.firstChild).toBeNull();
+  });
+
+  it('signals stt_overlay_ready after first paint so the backend can reveal the window', async () => {
+    render(<RecordingOverlay />);
+
+    await act(async () => {
+      emitEvent('stt://overlay-show', { state: 'recording' });
+    });
+    expect(screen.getByTestId('recording-overlay')).toBeDefined();
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(vi.mocked(invoke)).toHaveBeenCalledWith('stt_overlay_ready');
   });
 });
 

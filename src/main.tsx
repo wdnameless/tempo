@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import ReactDOM from "react-dom/client";
+import { invoke } from "@tauri-apps/api/core";
 import App from "./App";
 import { MiniOverlay, useOverlayDismiss } from "./components/MiniOverlay";
 import { QuickPopup } from "./components/translate/QuickPopup";
@@ -88,6 +89,10 @@ export function Main() {
     installSearchRegistry();
 
     if (!isTauri()) return;
+    // Prebuild the hidden STT overlay window while the user settles in: building
+    // it lazily on the first hotkey press races first paint and flashes the bare
+    // titled window (white "Tempo STT" strip) before React paints the pill.
+    void invoke('stt_prepare_overlay').catch(() => {});
     dbReady()
       .then(() => setReady(true))
       .catch((err) => {

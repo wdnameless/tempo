@@ -179,9 +179,22 @@ export class LiveVoice {
   }
 
   static subscribe(cb: (s: LiveStatus) => void): () => void {
-    return bindListener<LiveStatus>('live://state', (status) => {
-      cachedStatus = status;
-      cb(status);
+    return bindListener<Partial<LiveStatus>>('live://state', (status) => {
+      const prev = cachedStatus ?? DEV_IDLE_STATUS;
+      const patch = status ?? {};
+      const next: LiveStatus = {
+        ...prev,
+        ...patch,
+        state: patch.state ?? prev.state,
+        model: patch.model ?? prev.model,
+        vision: patch.vision ?? prev.vision,
+        osArmed: patch.osArmed ?? prev.osArmed,
+        sinceMs: patch.sinceMs !== undefined ? patch.sinceMs : prev.sinceMs,
+        error: patch.error !== undefined ? patch.error : prev.error,
+        awaitingArm: patch.awaitingArm ?? prev.awaitingArm,
+      };
+      cachedStatus = next;
+      cb(next);
     });
   }
 

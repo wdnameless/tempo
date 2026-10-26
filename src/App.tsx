@@ -775,8 +775,8 @@ function MainShell() {
               </div>
             </button>
           )}
-          {/* Dictation pill indicator: visible only while recording */}
-          <DictationIndicator />
+          {/* Dictation pill indicator: visible only while recording and drawer is closed */}
+          {!isAiOpen && <DictationIndicator />}
         </div>
       </div>
     </ErrorBoundary>

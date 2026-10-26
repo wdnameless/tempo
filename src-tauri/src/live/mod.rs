@@ -971,6 +971,12 @@ fn spawn_session_loop(
 
         // 4. Inbound reader loop
         let mut last_resumption_handle: Option<String> = None;
+        // Model transcript chunks arrive as deltas with is_final hardcoded
+        // false; the buffer joins them and TurnComplete seals the turn with a
+        // stable `<turn-uuid>:final` id (interims: `<turn-uuid>:<seq>`).
+        let mut model_turn_id = uuid::Uuid::new_v4().to_string();
+        let mut model_turn_text = String::new();
+        let mut model_turn_seq: u64 = 0;
 
         'read: loop {
             let msg_res = tokio::select! {
@@ -1064,6 +1070,29 @@ fn spawn_session_loop(
                                     let mut s = state.write().unwrap();
                                     *s = LiveState::Listening;
                                     drop(s);
+                                    // Seal the buffered model turn: without this the
+                                    // frontend never sees final=true for model roles
+                                    // and the whole answer is dropped from history.
+                                    if !model_turn_text.trim().is_empty() {
+                                        let now_ms = SystemTime::now()
+                                            .duration_since(UNIX_EPOCH)
+                                            .unwrap()
+                                            .as_millis()
+                                            as u64;
+                                        let _ = app.emit(
+                                            "live://transcript",
+                                            serde_json::json!({
+                                                "id": format!("{model_turn_id}:final"),
+                                                "role": "model",
+                                                "text": model_turn_text.clone(),
+                                                "final": true,
+                                                "at": now_ms
+                                            }),
+                                        );
+                                    }
+                                    model_turn_id = uuid::Uuid::new_v4().to_string();
+                                    model_turn_text.clear();
+                                    model_turn_seq = 0;
                                     let _ = app.emit(
                                         "live://state",
                                         LiveStatus {
@@ -1098,12 +1127,35 @@ fn spawn_session_loop(
                                         .duration_since(UNIX_EPOCH)
                                         .unwrap()
                                         .as_millis() as u64;
+                                    // Chunks with a fresh uuid per message overwrite
+                                    // each other in the panel; stable turn-prefixed
+                                    // ids let the frontend append deltas instead.
+                                    // The server also sends cumulative text on some
+                                    // turns (each chunk repeats the prefix), so only
+                                    // the unseen suffix extends the buffer.
+                                    let id = if is_final {
+                                        model_turn_text.clear();
+                                        model_turn_text.push_str(&text);
+                                        let id = format!("{model_turn_id}:final");
+                                        model_turn_id = uuid::Uuid::new_v4().to_string();
+                                        model_turn_seq = 0;
+                                        id
+                                    } else {
+                                        if let Some(suffix) = text.strip_prefix(&model_turn_text) {
+                                            model_turn_text.push_str(suffix);
+                                        } else if !text.is_empty() {
+                                            model_turn_text.push_str(&text);
+                                        }
+                                        let id = format!("{model_turn_id}:{model_turn_seq}");
+                                        model_turn_seq += 1;
+                                        id
+                                    };
                                     let _ = app.emit(
                                         "live://transcript",
                                         serde_json::json!({
-                                            "id": uuid::Uuid::new_v4().to_string(),
+                                            "id": id,
                                             "role": "model",
-                                            "text": text,
+                                            "text": model_turn_text.clone(),
                                             "final": is_final,
                                             "at": now_ms
                                         }),
@@ -1165,7 +1217,15 @@ fn spawn_session_loop(
                         *state.write().unwrap() = LiveState::Reconnecting;
                         let _ = app.emit(
                             "live://state",
-                            serde_json::json!({ "state": "reconnecting" }),
+                            LiveStatus {
+                                state: LiveState::Reconnecting,
+                                model: session_cfg.model.clone(),
+                                vision: *vision_mode.read().unwrap(),
+                                os_armed: os_armed.load(Ordering::SeqCst),
+                                awaiting_arm: awaiting_arm.load(Ordering::SeqCst),
+                                since_ms: None,
+                                error: None,
+                            },
                         );
                         let backoffs = [
                             Duration::from_millis(500),
@@ -1328,13 +1388,15 @@ async fn handle_incoming_tool_calls(
                         awaiting_arm.store(true, Ordering::SeqCst);
                         let _ = app.emit(
                             "live://state",
-                            serde_json::json!({
-                                "state": "listening",
-                                "model": session_cfg.model,
-                                "vision": *vision_mode.read().unwrap(),
-                                "osArmed": false,
-                                "awaitingArm": true
-                            }),
+                            LiveStatus {
+                                state: LiveState::Listening,
+                                model: session_cfg.model.clone(),
+                                vision: *vision_mode.read().unwrap(),
+                                os_armed: os_armed.load(Ordering::SeqCst),
+                                awaiting_arm: awaiting_arm.load(Ordering::SeqCst),
+                                since_ms: None,
+                                error: None,
+                            },
                         );
                         let res = serde_json::json!({ "ok": false, "error": "os_not_armed" });
                         let _ = outbound_tx
@@ -1609,5 +1671,51 @@ mod tests {
             obj.get("error").unwrap().get("code").unwrap(),
             "quota"
         );
+    }
+
+    #[test]
+    fn test_reconnect_payload_deserializes_to_full_live_status() {
+        let status = LiveStatus {
+            state: LiveState::Reconnecting,
+            model: "gemini-3.1-flash-live-preview".into(),
+            vision: VisionMode::Off,
+            os_armed: false,
+            awaiting_arm: false,
+            since_ms: None,
+            error: None,
+        };
+        let val = serde_json::to_value(&status).unwrap();
+        let deserialized: LiveStatus = serde_json::from_value(val).unwrap();
+        assert_eq!(deserialized.state, LiveState::Reconnecting);
+        assert_eq!(deserialized.model, "gemini-3.1-flash-live-preview");
+        assert!(!deserialized.model.is_empty());
+        assert_eq!(deserialized.vision, VisionMode::Off);
+        assert!(!deserialized.os_armed);
+        assert!(!deserialized.awaiting_arm);
+        assert!(deserialized.since_ms.is_none());
+        assert!(deserialized.error.is_none());
+    }
+
+    #[test]
+    fn test_await_arm_payload_deserializes_to_full_live_status() {
+        let status = LiveStatus {
+            state: LiveState::Listening,
+            model: "gemini-3.1-flash-live-preview".into(),
+            vision: VisionMode::Continuous,
+            os_armed: false,
+            awaiting_arm: true,
+            since_ms: None,
+            error: None,
+        };
+        let val = serde_json::to_value(&status).unwrap();
+        let deserialized: LiveStatus = serde_json::from_value(val).unwrap();
+        assert_eq!(deserialized.state, LiveState::Listening);
+        assert_eq!(deserialized.model, "gemini-3.1-flash-live-preview");
+        assert!(!deserialized.model.is_empty());
+        assert_eq!(deserialized.vision, VisionMode::Continuous);
+        assert!(!deserialized.os_armed);
+        assert!(deserialized.awaiting_arm);
+        assert!(deserialized.since_ms.is_none());
+        assert!(deserialized.error.is_none());
     }
 }

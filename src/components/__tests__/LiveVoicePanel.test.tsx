@@ -187,6 +187,27 @@ describe('LiveVoicePanel', () => {
     expect(turnsAfter).toHaveLength(1);
     expect(turnsAfter[0].textContent).toBe('Поставь будильник на 7');
   });
+  it('renders single config line in header with model and voice', () => {
+    render(<LiveVoicePanel />);
+    const configLine = screen.getByTestId('live-config-line');
+    expect(configLine).toBeTruthy();
+    expect(configLine.textContent).toBe('gemini-3.1-flash-live-preview · Puck');
+    expect(screen.getByTestId('live-model-label').textContent).toBe('gemini-3.1-flash-live-preview');
+    expect(screen.getByTestId('live-voice-label').textContent).toBe('Puck');
+  });
+
+  it('orb block absorbs state label into hearing row with visualizer', () => {
+    render(<LiveVoicePanel />);
+    const orbBlock = screen.getByTestId('live-orb-block');
+    expect(orbBlock).toBeTruthy();
+    const hearingRow = screen.getByTestId('live-hearing-row');
+    expect(hearingRow).toBeTruthy();
+    expect(orbBlock.contains(hearingRow)).toBe(true);
+
+    const stateLabel = screen.getByTestId('live-state-label');
+    expect(hearingRow.contains(stateLabel)).toBe(true);
+    expect(stateLabel.textContent?.trim().length).toBeGreaterThan(0);
+  });
 
   it('manages activeScreen and clean unmount', () => {
     const { unmount } = render(<LiveVoicePanel activeScreen="alarms" />);
@@ -194,5 +215,29 @@ describe('LiveVoicePanel', () => {
 
     unmount();
     expect(liveTools.setCurrentScreen).toHaveBeenCalledWith(null);
+  });
+
+  it('renders without throw when status.model is undefined in partial reconnecting payload', () => {
+    vi.mocked(LiveVoice.status).mockReturnValueOnce({
+      state: 'reconnecting',
+      model: undefined as unknown as string,
+      vision: 'off',
+      osArmed: false,
+      awaitingArm: false,
+      sinceMs: null,
+      error: null,
+    });
+
+    render(<LiveVoicePanel />);
+    const modelLabel = screen.getByTestId('live-model-label');
+    expect(modelLabel.textContent).toBe('');
+
+    act(() => {
+      emitLiveStatus({
+        state: 'reconnecting',
+      } as unknown as LiveStatus);
+    });
+
+    expect(modelLabel.textContent).toBe('');
   });
 });

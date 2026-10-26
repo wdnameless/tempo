@@ -246,6 +246,15 @@ export const RecordingOverlay: React.FC<RecordingOverlayProps> = ({
     };
   }, []);
 
+  // Signals first paint to the backend: the window stays hidden until this
+  // fires, so the bare titled window ("Tempo STT" white strip) never flashes.
+  // Fires on commit, not in rAF: effects run after DOM paint, which is the
+  // guarantee the backend waits for, and rAF never fires in a hidden window.
+  useEffect(() => {
+    if (!isVisible) return;
+    void invoke('stt_overlay_ready').catch(() => {});
+  }, [isVisible, state]);
+
   if (!isVisible) {
     return null;
   }

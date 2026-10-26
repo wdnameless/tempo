@@ -73,6 +73,20 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
           return next;
         }
 
+        // Model chunks share a `<turn-uuid>:<seq>` id; the backend already sends
+        // cumulative text, so the in-progress turn is replaced by prefix — but a
+        // new turn prefix appends instead of overwriting the previous answer.
+        if (turn.role === 'model' && !turn.final && turn.id.includes(':')) {
+          const prefix = turn.id.split(':')[0];
+          const liveIdx = prev.findIndex((item) => !item.final && item.id.startsWith(prefix + ':'));
+          if (liveIdx >= 0) {
+            const next = [...prev];
+            next[liveIdx] = turn;
+            return next;
+          }
+          return [...prev, turn];
+        }
+
         const interimIdx = prev.findIndex((item) => item.role === turn.role && !item.final);
         if (interimIdx >= 0) {
           const next = [...prev];
@@ -237,10 +251,8 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
       data-testid="live-voice-panel"
       className="rounded-2xl border border-[var(--border)] bg-[var(--surface-glass)] backdrop-blur-xl p-3.5 space-y-3 shadow-xl flex flex-col"
     >
-      {/* State line & actions toolbar. The three controls on the right eat ~150px,
-          which used to squeeze the model id into "gemini-3.1-flash-live-pr…" — the
-          user could not read which Live model was actually running. */}
-      <div className="flex items-start justify-between gap-2 border-b border-[var(--border)]/60 pb-2.5">
+      {/* State line & actions toolbar: dot + single config line ({model-short} · {voice}) */}
+      <div className="flex items-center justify-between gap-2 border-b border-[var(--border)]/60 pb-2.5">
         <div className="flex items-center gap-2 min-w-0 flex-1">
           <span
             data-testid="live-state-dot"
@@ -258,18 +270,14 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
                         : 'bg-[var(--text-muted)]'
             }`}
           />
-          <div className="flex flex-col min-w-0 flex-1">
+          <div className="flex items-center min-w-0 flex-1">
             <span
-              data-testid="live-state-label"
-              className="text-xs font-semibold text-[var(--text)] truncate"
+              data-testid="live-config-line"
+              className="text-xs font-mono text-[var(--text)] truncate"
             >
-              {getStateLabel()}
-            </span>
-            <span
-              data-testid="live-model-label"
-              className="text-[10px] font-mono text-[var(--text-muted)] leading-tight break-all"
-            >
-              {status.model.replace('models/', '')}
+              <span data-testid="live-model-label">{(status.model ?? '').replace('models/', '')}</span>
+              {' · '}
+              <span data-testid="live-voice-label">{liveCfg.voice}</span>
             </span>
           </div>
         </div>
@@ -406,45 +414,53 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
         </div>
       )}
 
-      {/* Agent presence: the strict mark that breathes with Gemini's voice, with
-          its volume slider beside it. The mic bars below answer "is it hearing
-          me"; this block answers "is it speaking". */}
-      <div className="flex items-center justify-center gap-3 rounded-xl border border-[var(--border)] bg-[var(--surface)]/40 py-2 px-3">
+      {/* Agent presence orb with volume slider and hearing row (state label + mic visualizer). */}
+      <div
+        data-testid="live-orb-block"
+        className="flex items-center justify-center gap-3 rounded-xl border border-[var(--border)] bg-[var(--surface)]/40 py-2.5 px-3"
+      >
         <AgentPresence level={agentLevel} state={status.state} size={56} />
-        <div className="flex flex-col gap-1 min-w-0 flex-1">
-          <label
-            htmlFor="live-agent-volume"
-            className="text-[10px] uppercase tracking-wider text-[var(--text-muted)] flex items-center justify-between"
-          >
-            <span>{t.liveAgentVolume}</span>
-            <span data-testid="live-agent-volume-value">{Math.round(agentVolume * 100)}%</span>
-          </label>
-          <input
-            id="live-agent-volume"
-            data-testid="live-agent-volume"
-            type="range"
-            min={0}
-            max={1.5}
-            step={0.05}
-            value={agentVolume}
-            onChange={(e) => {
-              const v = Number(e.target.value);
-              setAgentVolume(v);
-              void LiveVoice.setVolume(v);
-              void saveLiveSettings({ agentVolume: v });
-            }}
-            className="w-full accent-[var(--accent)] cursor-pointer"
-          />
-        </div>
-      </div>
+        <div className="flex flex-col gap-2 min-w-0 flex-1">
+          <div className="flex flex-col gap-1">
+            <label
+              htmlFor="live-agent-volume"
+              className="text-[10px] uppercase tracking-wider text-[var(--text-muted)] flex items-center justify-between"
+            >
+              <span>{t.liveAgentVolume}</span>
+              <span data-testid="live-agent-volume-value">{Math.round(agentVolume * 100)}%</span>
+            </label>
+            <input
+              id="live-agent-volume"
+              data-testid="live-agent-volume"
+              type="range"
+              min={0}
+              max={1.5}
+              step={0.05}
+              value={agentVolume}
+              onChange={(e) => {
+                const v = Number(e.target.value);
+                setAgentVolume(v);
+                void LiveVoice.setVolume(v);
+                void saveLiveSettings({ agentVolume: v });
+              }}
+              className="w-full accent-[var(--accent)] cursor-pointer"
+            />
+          </div>
 
-      {/* Audio visualizer: the panel's only "is it hearing me" signal, so it sits
-          above the transcript where the eye lands first. */}
-      <div className="flex items-center justify-center gap-3 rounded-xl border border-[var(--border)] bg-[var(--surface)]/40 py-2">
-        <LiveAudioVisualizer level={micLevel} state={status.state} barCount={9} height={28} />
-        <span className="text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
-          {getStateLabel()}
-        </span>
+          {/* Hearing row: state label + mic level visualizer */}
+          <div
+            data-testid="live-hearing-row"
+            className="flex items-center justify-between gap-2 pt-0.5 border-t border-[var(--border)]/40"
+          >
+            <span
+              data-testid="live-state-label"
+              className="text-[10px] uppercase tracking-wider text-[var(--text-muted)] font-medium truncate"
+            >
+              {getStateLabel()}
+            </span>
+            <LiveAudioVisualizer level={micLevel} state={status.state} barCount={7} height={16} />
+          </div>
+        </div>
       </div>
 
       {/* Spoken history: past sessions seed the list, final turns append live. */}

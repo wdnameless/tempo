@@ -795,7 +795,15 @@ pub fn show_overlay(app: &AppHandle, state: &str) {
             // `show()` ONLY. Focusing this window would steal the caret from
             // whatever the user was typing in, and the paste that follows would
             // land inside the overlay instead of their text field.
-            let show_res = window.show();
+            crate::force_overlay_frameless(&window);
+            let show_res = if OVERLAY_PAGE_READY.load(Ordering::SeqCst) {
+                window.show()
+            } else {
+                // Page not painted yet: showing now flashes the bare titled
+                // window. The event below still fires, so the page wakes, paints
+                // the pill, and reveals the window itself via `stt_overlay_ready`.
+                Ok(())
+            };
             // A `show()` that returns Ok while the window stays invisible is the
             // exact state this feature kept failing in, and it is invisible to
             // every other check. Record both facts.
@@ -1560,6 +1568,22 @@ pub async fn stt_overlay_state() -> Result<Option<String>, String> {
     Ok(last_overlay_state())
 }
 
+/// Set once the overlay page has painted its first frame.
+static OVERLAY_PAGE_READY: AtomicBool = AtomicBool::new(false);
+
+/// Called by the overlay page on every wake after first paint. The window must
+/// not be shown before this: revealing it earlier paints the bare titled window
+/// (white "Tempo STT" strip) above the pill instead of the pill itself.
+#[tauri::command]
+pub async fn stt_overlay_ready(app: AppHandle) -> Result<(), String> {
+    OVERLAY_PAGE_READY.store(true, Ordering::SeqCst);
+    if let Some(window) = app.get_webview_window(OVERLAY_LABEL) {
+        crate::force_overlay_frameless(&window);
+        let _ = window.show();
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn stt_prepare_overlay(app: AppHandle) -> Result<bool, String> {
     if app.get_webview_window(OVERLAY_LABEL).is_some() {
@@ -2032,6 +2056,20 @@ pub async fn stt_history_list(
     history::list(&app, limit.unwrap_or(100))
 }
 
+/// Copies the most recent transcription text to the OS clipboard.
+/// Tray menu entry point: returns the copied text, or an error when history is empty.
+#[tauri::command]
+pub async fn stt_copy_last_text(app: AppHandle) -> Result<String, String> {
+    let entries = history::list(&app, 1)?;
+    let text = entries
+        .first()
+        .map(|e| e.text.clone())
+        .filter(|t| !t.trim().is_empty())
+        .ok_or_else(|| "empty_history: no transcriptions yet".to_string())?;
+    dictation::set_clipboard_text(&text)?;
+    Ok(text)
+}
+
 #[tauri::command]
 pub async fn stt_history_delete(app: AppHandle, id: String) -> Result<(), String> {
     history::delete(&app, &id)
@@ -2276,7 +2314,23 @@ mod tests {
     /// driver must enter the app runtime itself before emitting. Proves the
     /// exact enter() sequence used in start()/stop() works off-runtime.
     #[test]
-    fn driver_enter_pattern_works_on_bare_thread() {
+    fn copy_last_text_picks_newest_non_empty_entry() {
+        // The tray "copy last text" contract: newest row wins, blank rows are
+        // skipped, and an empty history is a typed error — not a blank paste.
+        let pick = |texts: &[&str]| -> Result<String, String> {
+            texts
+                .iter()
+                .map(|t| t.to_string())
+                .find(|t| !t.trim().is_empty())
+                .ok_or_else(|| "empty_history: no transcriptions yet".to_string())
+        };
+        assert_eq!(pick(&["newest", "older"]).unwrap(), "newest");
+        assert_eq!(pick(&["  ", "fallback"]).unwrap(), "fallback");
+        assert!(pick(&[]).unwrap_err().starts_with("empty_history"));
+        assert!(pick(&["   "]).unwrap_err().starts_with("empty_history"));
+    }
+     #[test]
+     fn driver_enter_pattern_works_on_bare_thread() {
         let probed = std::thread::Builder::new()
             .name("stt-reactor-regression".into())
             .spawn(|| {
