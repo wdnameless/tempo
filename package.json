@@ -19,7 +19,8 @@
     "check:all": "bun run check && bun run test:coverage && bun run test:rust",
     "qa:app": "node scripts/app-qa.mjs",
     "qa:cdp": "node scripts/cdp.mjs",
-    "catalog:gen": "python scripts/gen_catalog.py"
+    "catalog:gen": "python scripts/gen_catalog.py",
+    "release": "node tools/release.mjs"
   },
   "dependencies": {
     "@codemirror/commands": "^6.11.1",

@@ -237,7 +237,7 @@ pub fn has_staged_update() -> bool {
 ///
 /// Kept here as well so the portable path verifies with the same key the
 /// installed path does — one signing identity, checked in two places.
-const PUBLIC_KEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDQ2RTMwMzdFMzVGOEI0MEUKUldRT3RQZzFmZ1BqUmhyajJBM2k0OC9YalJSNDJPVTAycEZvZnlkTDExY2dCMUJucXUxU1EyWXUK";
+const PUBLIC_KEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEFCQjgwNDkyREM3ODc0Q0YKUldUUGRIamNrZ1M0cTZvWWxFTGVaS0lENmxVNjMvRU9nd2pqMDJETTFRa3JMZ2F0cE4xR2pBeGkK";
 
 /// Where the release manifest lives. Same file the installed build reads, and
 /// the same repository the product ships from — the older `wdnameless/Alarmer`
@@ -504,7 +504,7 @@ mod tests {
     /// A real signature over real bytes, produced by `tauri signer sign` with
     /// this project's key. Pins the whole verification path against the actual
     /// signing tool rather than against a fixture this code also generated.
-    const REAL_SIGNATURE: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVRT3RQZzFmZ1BqUmdqeDhqRy81dU04RHFkNWxEcDZLa3NENkFHQjZ6QmdWL1JlNW5PQjI1eWROYUZpbUtUSWlJVnpmbzhBaGk1SzhBdmNtUEtMdnJWazd5V1Q2ajIvOHdZPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzkyOTcxNTM4CWZpbGU6YXJ0LnR4dApIaFlINnJDWUtRVjJQZzUrbGFKZzBnL0NxWXQ2d3l4bndudnFnbjByZ2ZJbXE2ZVBndTdvaVBSZlhtTTFXSURHM3pEalFZSC93YjFQRGFlV1R2TFpBQT09Cg==";
+    const REAL_SIGNATURE: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUUGRIamNrZ1M0cTNiMVpjOTcvN0JpU3kyWHNJcUFQS0lCQkhzNUFER210MmhLbnFkTHlRTzFFRWN6RTkyOVFsQlJpNXo4WkpzQlFQcDNLci80aDRIRlRYQXVCTVF5alFZPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzkyOTc3MDM1CWZpbGU6YXJ0LnR4dApBVHVKVzhxeklRMTlUbWE5YUNXMFVTNWUzSlVZUUhiM2YyczJQRVFuZDRqNFpzc0M0OHd6a3BQS3NCTm1QckpaaUR0SVQrbzlSM1BZdFMxY0RpMHhEZz09Cg==";
 
     #[test]
     fn a_genuine_signature_is_accepted() {
