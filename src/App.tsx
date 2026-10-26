@@ -119,11 +119,11 @@ function welcomeMessage(): ChatMessage {
 
 class ErrorBoundary extends React.Component<
   { children: React.ReactNode },
-  { hasError: boolean; error: Error | null }
+  { hasError: boolean; error: Error | null; componentStack: string | null }
 > {
   constructor(props: { children: React.ReactNode }) {
     super(props);
-    this.state = { hasError: false, error: null };
+    this.state = { hasError: false, error: null, componentStack: null };
   }
 
   static getDerivedStateFromError(error: Error) {
@@ -132,11 +132,14 @@ class ErrorBoundary extends React.Component<
 
   componentDidCatch(error: Error, errorInfo: React.ErrorInfo) {
     console.error('App Uncaught Crash:', error, errorInfo);
+    // Minified JS stacks name nothing; the component stack names the tree.
+    this.setState({ componentStack: errorInfo.componentStack ?? null });
   }
 
   render() {
     if (this.state.hasError) {
       const stack = this.state.error?.stack ?? '';
+      const tree = this.state.componentStack ?? '';
       return (
         <div className="w-full h-full p-6 flex flex-col items-center justify-center bg-[var(--bg)] text-[var(--text)] select-none">
           <div className="w-12 h-12 rounded-2xl bg-red-500/10 border border-red-500/20 flex items-center justify-center text-red-400 mb-4 font-bold text-xl">
@@ -148,11 +151,19 @@ class ErrorBoundary extends React.Component<
           <p className="text-xs text-[var(--text-muted)] max-w-[280px] text-center mb-5 leading-relaxed">
             Интерфейс столкнулся с непредвиденной ошибкой при рендере.
           </p>
-          {stack && (
+          {(stack || tree) && (
             <details className="max-w-[520px] w-full mb-5 rounded-xl border border-[var(--border)] bg-[var(--surface)]/60 p-3 text-left">
               <summary className="text-xs text-[var(--text-muted)] cursor-pointer select-text">
                 Технические детали (для разработчика)
               </summary>
+              {tree && (
+                <pre
+                  data-testid="app-crash-tree"
+                  className="mt-2 text-[10px] font-mono text-[var(--accent)] whitespace-pre-wrap break-all max-h-32 overflow-y-auto select-text"
+                >
+                  {tree.split('\n').slice(0, 10).join('\n')}
+                </pre>
+              )}
               <pre
                 data-testid="app-crash-stack"
                 className="mt-2 text-[10px] font-mono text-[var(--text-muted)] whitespace-pre-wrap break-all max-h-48 overflow-y-auto select-text"
@@ -163,8 +174,7 @@ class ErrorBoundary extends React.Component<
           )}
           <div className="flex gap-2">
             <button
-              onClick={() => this.setState({ hasError: false, error: null })}
-              className="px-4 py-2 bg-[var(--elevated)] hover:bg-[var(--surface)] text-[var(--text)] border border-[var(--border)] rounded-xl text-xs font-medium transition-colors"
+              onClick={() => this.setState({ hasError: false, error: null, componentStack: null })}
             >
               Попробовать снова
             </button>
