@@ -47,13 +47,18 @@ function run(cmd, args, { cwd = ROOT, env, input } = {}) {
 }
 
 /** `KEY=VAL --flag VAL --bool` parsing. Unknown flags fail loudly. */
-function flags(argv, known) {
+function flags(argv, known, bools = []) {
   const out = {};
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (!a.startsWith('--')) fail(`unexpected argument: ${a}`);
     const [k, v] = a.slice(2).split('=', 2);
     if (!known.includes(k)) fail(`unknown flag --${k}`);
+    if (bools.includes(k)) {
+      if (v !== undefined) fail(`--${k} takes no value`);
+      out[k] = true;
+      continue;
+    }
     out[k] = v ?? argv[++i] ?? fail(`--${k} needs a value`);
   }
   return out;
@@ -219,7 +224,7 @@ function publish(version, target, notesFile) {
   if (!notes) {
     const prev = run('git', ['tag', '--list', 'v*', '--sort=-v:refname']).trim().split('\n').find((t) => t !== tag);
     const log = prev ? run('git', ['log', `${prev}..HEAD`, '--format=- %s']).trim() : '(first tagged release)';
-    notes = join(stage, 'NOTES.md');
+    notes = join(dirname(stage), `NOTES-${tag}.md`);
     writeFileSync(notes, `## Tempo ${version}\n\n${log || '(no code changes since tag)'}\n\nSigned locally with key ${keyid(embeddedPubkey())}.\n`);
   }
   const files = names.map((n) => join(stage, n));
@@ -241,6 +246,7 @@ function publish(version, target, notesFile) {
 function deploy(version, o) {
   const tag = `v${version}`;
   const { dir: stage, files: names } = staged(tag);
+  const host = o['vps-host'] || process.env.VPS_HOST || fail('need --vps-host or VPS_HOST');
   const user = o['vps-user'] || process.env.VPS_USER || fail('need --vps-user or VPS_USER');
   const dl = o['dl-path'] || process.env.DL_PATH || fail('need --dl-path or DL_PATH');
   const setupName = names.find((n) => n.endsWith('-setup.exe'));
@@ -250,6 +256,12 @@ function deploy(version, o) {
     [join(stage, zipName), ''],
     [join(stage, 'latest.json'), '/latest.json'],
   ];
+  // A dry run names destinations only; demanding a key for a no-op would make
+  // the safety check harder to reach than the dangerous command.
+  if (o['dry-run']) {
+    for (const [local, remote] of uploads) console.log(`scp ${basename(local)} → ${user}@${host}:${dl}${remote || '/'}`);
+    return;
+  }
 
   let keyFile = o['vps-key'] || process.env.VPS_KEY_FILE;
   let tempKey = null;
@@ -262,12 +274,7 @@ function deploy(version, o) {
   }
   const opts = ['-i', keyFile, '-o', 'StrictHostKeyChecking=accept-new', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=30'];
   try {
-    for (const [local, remote] of uploads) {
-      const dest = `${user}@${host}:${dl}${remote || '/'}`;
-      if (o['dry-run'] !== undefined) { console.log(`scp ${basename(local)} → ${dest}`); continue; }
-      run('scp', [...opts, local, dest]);
-    }
-    if (o['dry-run'] !== undefined) return;
+    for (const [local, remote] of uploads) run('scp', [...opts, local, `${user}@${host}:${dl}${remote || '/'}`]);
     const served = JSON.parse(run('curl', ['-s', '-m', '20', `${ORIGIN}/latest.json`]));
     if (served.version !== version) fail(`server still serves ${served.version}`);
     const servedKey = keyid(served.platforms['windows-x86_64'].signature);
@@ -293,7 +300,7 @@ if (stage === 'local') {
   const o = flags(rest, ['version', 'target', 'notes']);
   publish(o.version || fail('need --version X.Y.Z'), o.target, o.notes);
 } else if (stage === 'deploy') {
-  const o = flags(rest, ['version', 'vps-host', 'vps-user', 'vps-key', 'dl-path', 'dry-run']);
+  const o = flags(rest, ['version', 'vps-host', 'vps-user', 'vps-key', 'dl-path', 'dry-run'], ['dry-run']);
   deploy(o.version || fail('need --version X.Y.Z'), o);
 } else {
   usage();
