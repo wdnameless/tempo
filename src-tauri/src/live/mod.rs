@@ -1,6 +1,7 @@
 //! Gemini Live voice control integration for Tempo.
 
 pub mod audio;
+pub mod hermes;
 pub mod os;
 pub mod session;
 pub mod vision;
@@ -189,6 +190,7 @@ pub struct LiveManager {
     last_monitor: Arc<RwLock<Option<MonitorRect>>>,
     pending_os: Arc<Mutex<HashMap<String, PendingOsAction>>>,
     pending_tools: Arc<Mutex<HashMap<String, oneshot::Sender<serde_json::Value>>>>,
+    open_hermes_runs: Arc<Mutex<HashMap<String, hermes::OpenRun>>>,
     outbound_tx: Arc<Mutex<Option<mpsc::Sender<OutboundMsg>>>>,
     capture_handle: Arc<std::sync::Mutex<Option<crate::stt::capture::AudioCaptureHandle>>>,
 }
@@ -209,6 +211,7 @@ impl LiveManager {
             last_monitor: Arc::new(RwLock::new(None)),
             pending_os: Arc::new(Mutex::new(HashMap::new())),
             pending_tools: Arc::new(Mutex::new(HashMap::new())),
+            open_hermes_runs: Arc::new(Mutex::new(HashMap::new())),
             outbound_tx: Arc::new(Mutex::new(None)),
             capture_handle: Arc::new(std::sync::Mutex::new(None)),
         }
@@ -393,6 +396,7 @@ impl LiveManager {
             Arc::clone(&self.last_monitor),
             Arc::clone(&self.pending_os),
             Arc::clone(&self.pending_tools),
+            Arc::clone(&self.open_hermes_runs),
             out_tx,
         );
 
@@ -429,6 +433,10 @@ impl LiveManager {
             let mut pending_os = self.pending_os.lock().await;
             pending_os.clear();
         }
+        {
+            let mut runs = self.open_hermes_runs.lock().await;
+            runs.clear();
+        }
 
         self.os_armed.store(false, Ordering::SeqCst);
         self.awaiting_arm.store(false, Ordering::SeqCst);
@@ -442,6 +450,38 @@ impl LiveManager {
 
 pub fn default_tool_declarations() -> Vec<serde_json::Value> {
     serde_json::json!([
+        {
+            "name": "hermes_dispatch",
+            "description": "Передать задачу автономному агенту Hermes на этой рабочей станции. Подходит для сложных многошаговых действий, поиска, разработки и управления системой.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "input": {
+                        "type": "STRING",
+                        "description": "Текст задания или команды для агента Hermes"
+                    },
+                    "session_id": {
+                        "type": "STRING",
+                        "description": "Необязательный идентификатор сессии для продолжения диалога"
+                    }
+                },
+                "required": ["input"]
+            }
+        },
+        {
+            "name": "hermes_status",
+            "description": "Проверить текущее состояние выполнения задачи Hermes по её идентификатору run_id.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "run_id": {
+                        "type": "STRING",
+                        "description": "Идентификатор задачи run_id, полученный при вызове hermes_dispatch"
+                    }
+                },
+                "required": ["run_id"]
+            }
+        },
         {
             "name": "tempo_command",
             "description": "Выполнить действие в приложении Tempo. Внутри — обычная фраза пользователя, как если бы он напечатал её в чат: «поставь будильник на 7:00», «создай задачу купить хлеб», «запусти помодоро на 25 минут», «открой заметки». Список возможностей задаёт приложение, а не ты.",
@@ -926,6 +966,7 @@ fn spawn_session_loop(
     last_monitor: Arc<RwLock<Option<MonitorRect>>>,
     pending_os: Arc<Mutex<HashMap<String, PendingOsAction>>>,
     pending_tools: Arc<Mutex<HashMap<String, oneshot::Sender<serde_json::Value>>>>,
+    open_hermes_runs: Arc<Mutex<HashMap<String, hermes::OpenRun>>>,
     outbound_tx: mpsc::Sender<OutboundMsg>,
 ) {
     tauri::async_runtime::spawn(async move {
@@ -962,6 +1003,64 @@ fn spawn_session_loop(
                 }
             }
         });
+        // 3. Hermes open runs completion poller
+        let hermes_poller_tx = outbound_tx.clone();
+        let app_hermes = app.clone();
+        let open_runs_hermes = Arc::clone(&open_hermes_runs);
+        let hermes_pump = tauri::async_runtime::spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_millis(1500));
+            loop {
+                interval.tick().await;
+                let runs: Vec<hermes::OpenRun> = {
+                    let guard = open_runs_hermes.lock().await;
+                    guard.values().cloned().collect()
+                };
+                if runs.is_empty() {
+                    continue;
+                }
+                let key = match hermes::resolve_key() {
+                    Ok(k) => k,
+                    Err(e) => {
+                        eprintln!("Hermes poller cannot resolve key: {e}");
+                        continue;
+                    }
+                };
+                for run in runs {
+                    match hermes::status(&key, hermes::DEFAULT_BASE_URL, &run.run_id).await {
+                        Ok(st) if st.is_terminal() => {
+                            open_runs_hermes.lock().await.remove(&run.run_id);
+                            let text = if st.status == "completed" {
+                                st.output.clone().unwrap_or_else(|| "Задача выполнена.".into())
+                            } else {
+                                st.error.clone().unwrap_or_else(|| format!("Задача завершена со статусом {}", st.status))
+                            };
+                            let announcement = format!("Hermes: {text}");
+                            let now_ms = SystemTime::now()
+                                .duration_since(UNIX_EPOCH)
+                                .unwrap()
+                                .as_millis() as u64;
+                            let _ = app_hermes.emit(
+                                "live://transcript",
+                                serde_json::json!({
+                                    "id": format!("{}:final", uuid::Uuid::new_v4()),
+                                    "role": "model",
+                                    "text": announcement.clone(),
+                                    "final": true,
+                                    "at": now_ms
+                                }),
+                            );
+                            let _ = hermes_poller_tx.send(OutboundMsg::Text(announcement)).await;
+                            eprintln!("Hermes run {} completed (status: {}): {}", run.run_id, st.status, text);
+                        }
+                        Ok(_) => {}
+                        Err(e) => {
+                            eprintln!("Hermes poller status check error for {}: {e}", run.run_id);
+                        }
+                    }
+                }
+            }
+        });
+
 
         // 3. Outbound sender task
         // Outbound frames are written inline by the reader loop below: it owns both
@@ -1182,6 +1281,7 @@ fn spawn_session_loop(
                                         &outbound_tx,
                                         &pending_tools,
                                         &pending_os,
+                                        &open_hermes_runs,
                                         &os_armed,
                                         &awaiting_arm,
                                         &vision_mode,
@@ -1273,6 +1373,7 @@ fn spawn_session_loop(
 
         audio_pump.abort();
         vision_pump.abort();
+        hermes_pump.abort();
     });
 }
 
@@ -1283,6 +1384,7 @@ async fn handle_incoming_tool_calls(
     outbound_tx: &mpsc::Sender<OutboundMsg>,
     pending_tools: &Arc<Mutex<HashMap<String, oneshot::Sender<serde_json::Value>>>>,
     pending_os: &Arc<Mutex<HashMap<String, PendingOsAction>>>,
+    open_hermes_runs: &Arc<Mutex<HashMap<String, hermes::OpenRun>>>,
     os_armed: &Arc<AtomicBool>,
     awaiting_arm: &Arc<AtomicBool>,
     vision_mode: &Arc<RwLock<VisionMode>>,
@@ -1293,6 +1395,121 @@ async fn handle_incoming_tool_calls(
         let call_id = call.id.clone();
         let name = call.name.clone();
         let args = call.args.clone();
+        if name == "hermes_status" {
+            let run_id = match args.get("run_id").and_then(|v| v.as_str()) {
+                Some(s) => s.to_string(),
+                None => {
+                    let res = serde_json::json!({ "ok": false, "error": "missing run_id" });
+                    let _ = outbound_tx.send(OutboundMsg::ToolResponse { id: call_id.clone(), result: res }).await;
+                    let _ = app.emit("live://tool-done", serde_json::json!({ "id": call_id, "ok": false }));
+                    continue;
+                }
+            };
+
+            let res = match hermes::resolve_key() {
+                Ok(key) => {
+                    match hermes::status(&key, hermes::DEFAULT_BASE_URL, &run_id).await {
+                        Ok(st) => serde_json::json!({
+                            "ok": true,
+                            "status": st.status,
+                            "output": st.output,
+                            "error": st.error
+                        }),
+                        Err(e) => serde_json::json!({ "ok": false, "error": e.to_string() }),
+                    }
+                }
+                Err(e) => serde_json::json!({ "ok": false, "error": e.to_string() }),
+            };
+
+            let ok = res.get("ok").and_then(|v| v.as_bool()).unwrap_or(true);
+            let _ = outbound_tx.send(OutboundMsg::ToolResponse { id: call_id.clone(), result: res }).await;
+            let _ = app.emit("live://tool-done", serde_json::json!({ "id": call_id, "ok": ok }));
+            continue;
+        }
+
+        if name == "hermes_dispatch" {
+            let input = match args.get("input").and_then(|v| v.as_str()) {
+                Some(s) => s.to_string(),
+                None => {
+                    let res = serde_json::json!({ "ok": false, "error": "missing input" });
+                    let _ = outbound_tx.send(OutboundMsg::ToolResponse { id: call_id.clone(), result: res }).await;
+                    let _ = app.emit("live://tool-done", serde_json::json!({ "id": call_id, "ok": false }));
+                    continue;
+                }
+            };
+            let session_id = args.get("session_id").and_then(|v| v.as_str()).map(|s| s.to_string());
+
+            let (tx, rx) = oneshot::channel();
+            pending_os.lock().await.insert(
+                call_id.clone(),
+                PendingOsAction {
+                    action: OsAction::Shell { command: input.clone() },
+                    tool_call_id: call_id.clone(),
+                    created_at: Instant::now(),
+                    tx,
+                },
+            );
+
+            let _ = app.emit(
+                "live://confirm",
+                serde_json::json!({
+                    "id": call_id,
+                    "kind": "shell",
+                    "command": format!("hermes: {input}")
+                }),
+            );
+
+            let out_tx = outbound_tx.clone();
+            let app_h = app.clone();
+            let c_id = call_id.clone();
+            let open_runs = Arc::clone(open_hermes_runs);
+            tauri::async_runtime::spawn(async move {
+                let timeout = tokio::time::timeout(Duration::from_secs(120), rx).await;
+                let approved = match timeout {
+                    Ok(Ok(appr)) => appr,
+                    _ => false,
+                };
+
+                let res = if approved {
+                    match hermes::resolve_key() {
+                        Ok(key) => {
+                            match hermes::dispatch(&key, hermes::DEFAULT_BASE_URL, &input, session_id.as_deref()).await {
+                                Ok(run) => {
+                                    let run_id = run.run_id.clone();
+                                    open_runs.lock().await.insert(
+                                        run_id.clone(),
+                                        hermes::OpenRun {
+                                            run_id: run_id.clone(),
+                                            prompt: input.clone(),
+                                        },
+                                    );
+                                    serde_json::json!({ "ok": true, "run_id": run_id })
+                                }
+                                Err(e) => serde_json::json!({ "ok": false, "error": e.to_string() }),
+                            }
+                        }
+                        Err(e) => serde_json::json!({ "ok": false, "error": e.to_string() }),
+                    }
+                } else {
+                    serde_json::json!({ "ok": false, "error": "declined" })
+                };
+
+                eprintln!("Hermes dispatch: prompt={input:?} result={res:?}");
+
+                let ok = res.get("ok").and_then(|v| v.as_bool()).unwrap_or(true);
+                let _ = out_tx
+                    .send(OutboundMsg::ToolResponse {
+                        id: c_id.clone(),
+                        result: res,
+                    })
+                    .await;
+                let _ = app_h.emit(
+                    "live://tool-done",
+                    serde_json::json!({ "id": c_id, "ok": ok }),
+                );
+            });
+            continue;
+        }
 
         if name == "os_list_windows" {
             let windows = os::list_open_windows();
