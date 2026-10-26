@@ -3,23 +3,21 @@
  * Local release pipeline. Mirrors `.github/workflows/release.yml` step for
  * step — CI while Actions is available, this file while it is not.
  *
- *   node tools/release.mjs local   --version 0.27.2
- *   node tools/release.mjs publish --version 0.27.2 [--target <sha>] [--notes <file>]
- *   node tools/release.mjs deploy  --version 0.27.2 --vps-host H --vps-user U --dl-path P --vps-key KEYFILE [--dry-run]
+ *   node tools/release.mjs local   --version 0.27.3
+ *   node tools/release.mjs publish --version 0.27.3 [--target <sha>] [--notes <file>]
  *
  * `local` bumps the three version files, builds, signs every artifact with the
  * same key, assembles `latest.json` and stages nine files under `.tmp/rel-vX/`.
- * `publish` creates the GitHub release and proves the upload is byte-identical.
- * `deploy` copies the payload to get-tempo.space/dl and proves the served
- * manifest carries our version and key id.
+ * Manifest URLs point at the public `wdnameless/tempo-dist` release, which is
+ * where `publish` uploads the payload the updater actually reads. There is no
+ * VPS in this path: GitHub's CDN serves the manifest and the binaries.
  *
  * Secrets: the signing key is read from `~/.tempo-keys/tempo.key` (or
- * `TAURI_SIGNING_PRIVATE_KEY[_PATH]`). Deploy uses `--vps-key` or `VPS_KEY_B64`.
- * Key material is never printed, in any stage, including `--dry-run`.
+ * `TAURI_SIGNING_PRIVATE_KEY[_PATH]`). Key material is never printed.
  */
 import { execFileSync } from 'node:child_process';
 import {
-  chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync,
+  copyFileSync, existsSync, mkdirSync, mkdtempSync,
   readdirSync, readFileSync, rmSync, writeFileSync,
 } from 'node:fs';
 import { createHash } from 'node:crypto';
@@ -28,7 +26,9 @@ import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
-const ORIGIN = 'https://get-tempo.space/dl'; // keep in sync with UPDATE_ENDPOINT
+const DIST_REPO = 'wdnameless/tempo-dist'; // public payload repo the updater reads
+// Keep in sync with UPDATE_ENDPOINT / MANIFEST_URL (same file, this origin):
+const origin = (tag) => `https://github.com/${DIST_REPO}/releases/download/${tag}`;
 const BIG = 64 * 1024 * 1024;
 
 const fail = (m) => { console.error(`release: ${m}`); process.exit(1); };
@@ -188,13 +188,13 @@ function local(version) {
     platforms: {
       'windows-x86_64': {
         signature: readFileSync(`${setup}.sig`, 'utf8').trim(),
-        url: `${ORIGIN}/${basename(setup)}`,
+        url: `${origin(tag)}/${basename(setup)}`,
       },
     },
     portable: {
       'windows-x86_64': {
         signature: readFileSync(`${zip}.sig`, 'utf8').trim(),
-        url: `${ORIGIN}/${zipName}`,
+        url: `${origin(tag)}/${zipName}`,
       },
     },
   };
@@ -228,68 +228,42 @@ function publish(version, target, notesFile) {
     writeFileSync(notes, `## Tempo ${version}\n\n${log || '(no code changes since tag)'}\n\nSigned locally with key ${keyid(embeddedPubkey())}.\n`);
   }
   const files = names.map((n) => join(stage, n));
-  const url = run('gh', ['release', 'create', tag, '--target', sha, '--title', `Tempo ${version}`, '--notes-file', notes, ...files]).trim();
-  console.log(url);
+  console.log(run('gh', ['release', 'create', tag, '--target', sha, '--title', `Tempo ${version}`, '--notes-file', notes, ...files]).trim());
 
-  // Prove the published bytes are our bytes, not a corrupt upload.
-  const got = run('gh', ['release', 'view', tag, '--json', 'assets', '-q', '.assets[].name']).trim().split('\n');
-  if (got.length !== names.length) fail(`published ${got.length}/${names.length} assets`);
-  const setupName = names.find((n) => n.endsWith('-setup.exe'));
-  const dl = mkdtempSync(join(tmpdir(), 'rel-'));
-  run('gh', ['release', 'download', tag, '--pattern', `${setupName}*`, '--dir', dl]);
-  const same = sha256(join(dl, setupName)) === sha256(join(stage, setupName));
-  rmSync(dl, { recursive: true, force: true });
-  if (!same) fail(`published ${setupName} differs from staged bytes`);
-  console.log(`published ${tag}: ${got.length} assets, setup sha256 matches`);
-}
-
-function deploy(version, o) {
-  const tag = `v${version}`;
-  const { dir: stage, files: names } = staged(tag);
-  const host = o['vps-host'] || process.env.VPS_HOST || fail('need --vps-host or VPS_HOST');
-  const user = o['vps-user'] || process.env.VPS_USER || fail('need --vps-user or VPS_USER');
-  const dl = o['dl-path'] || process.env.DL_PATH || fail('need --dl-path or DL_PATH');
+  // The updater reads the public dist repo, never this private one, so the
+  // payload goes there verbatim: same tag, same bytes, no extra manifest.
   const setupName = names.find((n) => n.endsWith('-setup.exe'));
   const zipName = names.find((n) => n.endsWith('-portable-windows.zip'));
-  const uploads = [
-    [join(stage, setupName), ''],
-    [join(stage, zipName), ''],
-    [join(stage, 'latest.json'), '/latest.json'],
-  ];
-  // A dry run names destinations only; demanding a key for a no-op would make
-  // the safety check harder to reach than the dangerous command.
-  if (o['dry-run']) {
-    for (const [local, remote] of uploads) console.log(`scp ${basename(local)} → ${user}@${host}:${dl}${remote || '/'}`);
-    return;
-  }
+  const distFiles = ['latest.json', setupName, zipName].map((n) => join(stage, n));
+  console.log(run('gh', ['release', 'create', tag, '--repo', DIST_REPO, '--target', 'main',
+    '--title', `Tempo ${version}`, '--notes', `Payload for the updater (key ${keyid(embeddedPubkey())}).`, ...distFiles]).trim());
 
-  let keyFile = o['vps-key'] || process.env.VPS_KEY_FILE;
-  let tempKey = null;
-  if (!keyFile) {
-    const b64 = process.env.VPS_KEY_B64 || fail('need --vps-key or VPS_KEY_FILE or VPS_KEY_B64');
-    tempKey = join(mkdtempSync(join(tmpdir(), 'vps-')), 'key');
-    writeFileSync(tempKey, Buffer.from(b64, 'base64'), { mode: 0o600 });
-    chmodSync(tempKey, 0o600);
-    keyFile = tempKey;
-  }
-  const opts = ['-i', keyFile, '-o', 'StrictHostKeyChecking=accept-new', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=30'];
+  // Prove the published bytes are our bytes, not a corrupt upload — on both
+  // remotes, with the dist check going over anonymous HTTPS, exactly like the
+  // updater does (its repo is public, so no token may be required).
+  const got = run('gh', ['release', 'view', tag, '--json', 'assets', '-q', '.assets[].name']).trim().split('\n');
+  if (got.length !== names.length) fail(`published ${got.length}/${names.length} assets`);
+  const dl = mkdtempSync(join(tmpdir(), 'rel-'));
+  run('curl', ['-sL', '-m', '300', '-o', join(dl, setupName), `${origin(tag)}/${setupName}`]);
+  const same = sha256(join(dl, setupName)) === sha256(join(stage, setupName));
+  const served = run('curl', ['-sL', '-m', '30', `https://github.com/${DIST_REPO}/releases/latest/download/latest.json`]);
+  rmSync(dl, { recursive: true, force: true });
+  if (!same) fail(`dist ${setupName} differs from staged bytes`);
+  let manifest;
   try {
-    for (const [local, remote] of uploads) run('scp', [...opts, local, `${user}@${host}:${dl}${remote || '/'}`]);
-    const served = JSON.parse(run('curl', ['-s', '-m', '20', `${ORIGIN}/latest.json`]));
-    if (served.version !== version) fail(`server still serves ${served.version}`);
-    const servedKey = keyid(served.platforms['windows-x86_64'].signature);
-    if (servedKey !== keyid(embeddedPubkey())) fail(`server signature key ${servedKey} is foreign`);
-    console.log(`deployed: ${ORIGIN}/latest.json → ${version} (key ${servedKey})`);
-  } finally {
-    if (tempKey) rmSync(dirname(tempKey), { recursive: true, force: true });
+    manifest = JSON.parse(served);
+  } catch {
+    fail('dist latest.json is not JSON');
   }
+  if (manifest.version !== version) fail(`dist serves ${manifest.version}, want ${version}`);
+  if (keyid(manifest.platforms['windows-x86_64'].signature) !== keyid(embeddedPubkey())) fail('dist manifest signed by foreign key');
+  console.log(`published ${tag}: ${got.length} assets here, dist serves ${manifest.version} (key OK)`);
 }
 
 function usage() {
   console.log(`usage:
   node tools/release.mjs local   --version X.Y.Z
-  node tools/release.mjs publish --version X.Y.Z [--target SHA] [--notes FILE]
-  node tools/release.mjs deploy  --version X.Y.Z --vps-host H --vps-user U --dl-path P [--vps-key FILE] [--dry-run]`);
+  node tools/release.mjs publish --version X.Y.Z [--target SHA] [--notes FILE]`);
 }
 
 const [stage, ...rest] = process.argv.slice(2);
@@ -299,9 +273,6 @@ if (stage === 'local') {
 } else if (stage === 'publish') {
   const o = flags(rest, ['version', 'target', 'notes']);
   publish(o.version || fail('need --version X.Y.Z'), o.target, o.notes);
-} else if (stage === 'deploy') {
-  const o = flags(rest, ['version', 'vps-host', 'vps-user', 'vps-key', 'dl-path', 'dry-run'], ['dry-run']);
-  deploy(o.version || fail('need --version X.Y.Z'), o);
 } else {
   usage();
   process.exit(stage === '--help' || stage === '-h' ? 0 : 1);

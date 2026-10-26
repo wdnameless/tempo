@@ -14,16 +14,16 @@ import { StoreService } from './store';
  *   a portable copy exists to avoid. Those builds fetch the new portable archive
  *   themselves and replace the binary in place.
  *
- * Both check the same source of truth: the `latest.json` served from our own
- * site origin (get-tempo.space/dl).
+ * Both check the same source of truth: the `latest.json` published to the
+ * public `wdnameless/tempo-dist` repository's releases (GitHub CDN, no VPS).
  */
 
 /**
- * Where the app looks for updates. Fixed to the manifest served from our own
- * site origin at get-tempo.space/dl/latest.json.
+ * Where the app looks for updates. Fixed to the manifest on the latest
+ * `wdnameless/tempo-dist` release — public, so the updater needs no token.
  */
 export const UPDATE_ENDPOINT =
-  'https://get-tempo.space/dl/latest.json';
+  'https://github.com/wdnameless/tempo-dist/releases/latest/download/latest.json';
 
 /** What an update looks like to the UI. */
 export interface UpdateInfo {

@@ -239,12 +239,11 @@ pub fn has_staged_update() -> bool {
 /// installed path does — one signing identity, checked in two places.
 const PUBLIC_KEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEFCQjgwNDkyREM3ODc0Q0YKUldUUGRIamNrZ1M0cTZvWWxFTGVaS0lENmxVNjMvRU9nd2pqMDJETTFRa3JMZ2F0cE4xR2pBeGkK";
 
-/// Where the release manifest lives. Same file the installed build reads, and
-/// the same repository the product ships from — the older `wdnameless/Alarmer`
-/// repository no longer exists, so a portable build pointed at it would never
-/// see an update again.
+/// Where the release manifest lives. Same file the installed build reads, from
+/// the public distribution repository — GitHub Releases, not our VPS, so a
+/// release is publishable from anywhere with nothing to host or maintain.
 const MANIFEST_URL: &str =
-    "https://get-tempo.space/dl/latest.json";
+    "https://github.com/wdnameless/tempo-dist/releases/latest/download/latest.json";
 /// Decodes the public key Tauri ships (base64 of a minisign `key` file).
 fn decode_public_key() -> Result<minisign_verify::PublicKey, String> {
     let raw = base64::engine::general_purpose::STANDARD
