@@ -13,6 +13,8 @@ export interface LiveSettings {
   visionDefault: 'off' | 'once' | 'continuous';
   /** Agent playback gain, 0 = mute, 1 = unity, max 1.5. */
   agentVolume: number;
+  /** What the agent may touch: ask (confirm Hermes), apps (allow-list only), full. */
+  accessLevel: 'ask' | 'apps' | 'full';
 }
 
 export const DEFAULT_LIVE_SETTINGS: LiveSettings = {
@@ -22,6 +24,7 @@ export const DEFAULT_LIVE_SETTINGS: LiveSettings = {
   hotkey: 'Ctrl+Alt+Space',
   visionDefault: 'off',
   agentVolume: 1,
+  accessLevel: 'ask',
 };
 
 const FIELD_TO_PREF: Record<keyof LiveSettings, string> = {
@@ -31,6 +34,7 @@ const FIELD_TO_PREF: Record<keyof LiveSettings, string> = {
   hotkey: 'tempo_live_hotkey',
   visionDefault: 'tempo_live_vision_default',
   agentVolume: 'tempo_live_agent_volume',
+  accessLevel: 'tempo_live_access_level',
 };
 
 /** Live models offered in Settings and in the Live panel. Single source. */
@@ -58,6 +62,13 @@ function parseVisionDefault(val: unknown, fallback: LiveSettings['visionDefault'
   return fallback;
 }
 
+function parseAccessLevel(val: unknown, fallback: LiveSettings['accessLevel']): LiveSettings['accessLevel'] {
+  if (val === 'ask' || val === 'apps' || val === 'full') {
+    return val;
+  }
+  return fallback;
+}
+
 export function loadLiveSettings(): LiveSettings {
   return {
     model: parseString(getPref(FIELD_TO_PREF.model, DEFAULT_LIVE_SETTINGS.model), DEFAULT_LIVE_SETTINGS.model),
@@ -75,6 +86,10 @@ export function loadLiveSettings(): LiveSettings {
       getPref(FIELD_TO_PREF.agentVolume, DEFAULT_LIVE_SETTINGS.agentVolume),
       DEFAULT_LIVE_SETTINGS.agentVolume,
     ),
+    accessLevel: parseAccessLevel(
+      getPref(FIELD_TO_PREF.accessLevel, DEFAULT_LIVE_SETTINGS.accessLevel),
+      DEFAULT_LIVE_SETTINGS.accessLevel,
+    ),
   };
 }
 
@@ -91,6 +106,8 @@ export async function saveLiveSettings(patch: Partial<LiveSettings>): Promise<Li
         : current.visionDefault,
     agentVolume:
       patch.agentVolume !== undefined ? parseVolume(patch.agentVolume, current.agentVolume) : current.agentVolume,
+    accessLevel:
+      patch.accessLevel !== undefined ? parseAccessLevel(patch.accessLevel, current.accessLevel) : current.accessLevel,
   };
 
   let result = merged;
@@ -109,6 +126,7 @@ export async function saveLiveSettings(patch: Partial<LiveSettings>): Promise<Li
     setPref(FIELD_TO_PREF.hotkey, result.hotkey),
     setPref(FIELD_TO_PREF.visionDefault, result.visionDefault),
     setPref(FIELD_TO_PREF.agentVolume, result.agentVolume),
+    setPref(FIELD_TO_PREF.accessLevel, result.accessLevel),
   ]);
 
 

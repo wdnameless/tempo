@@ -1170,6 +1170,10 @@ export interface Translations {
   settingsVoiceTab: string;
   settingsVoiceModel: string;
   settingsVoiceVoice: string;
+  settingsVoiceAccess: string;
+  settingsVoiceAccessAsk: string;
+  settingsVoiceAccessApps: string;
+  settingsVoiceAccessFull: string;
   settingsVoiceLanguage: string;
   settingsVoiceHotkey: string;
   settingsVoiceVisionDefault: string;
@@ -2388,6 +2392,10 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     settingsVoiceTab: 'Голос',
     settingsVoiceModel: 'Модель',
     settingsVoiceVoice: 'Голос',
+    settingsVoiceAccess: 'Доступ к компьютеру',
+    settingsVoiceAccessAsk: 'Спрашивать (Hermes — по подтверждению)',
+    settingsVoiceAccessApps: 'Только приложения из списка',
+    settingsVoiceAccessFull: 'Полный (Hermes + система без подтверждений)',
     settingsVoiceLanguage: 'Язык',
     settingsVoiceHotkey: 'Горячая клавиша',
     settingsVoiceVisionDefault: 'Режим зрения по умолчанию',
@@ -3599,6 +3607,10 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     settingsVoiceTab: 'Voice',
     settingsVoiceModel: 'Model',
     settingsVoiceVoice: 'Voice',
+    settingsVoiceAccess: 'Computer access',
+    settingsVoiceAccessAsk: 'Ask (Hermes needs confirmation)',
+    settingsVoiceAccessApps: 'Allow-listed apps only',
+    settingsVoiceAccessFull: 'Full (Hermes + system, no confirmations)',
     settingsVoiceLanguage: 'Language',
     settingsVoiceHotkey: 'Hotkey',
     settingsVoiceVisionDefault: 'Default vision mode',

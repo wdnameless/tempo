@@ -74,6 +74,48 @@ pub struct KeyCheck {
     pub code: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum AccessLevel {
+    /// Hermes dispatch needs a confirm card; OS tools keep their own gates.
+    #[default]
+    Ask,
+    /// Allow-listed apps only; hermes_dispatch is denied with a typed error.
+    Apps,
+    /// Hermes + OS tools without per-call confirm (shell/close keep theirs).
+    Full,
+}
+
+impl AccessLevel {
+    /// Parses the wire spelling. Unknown values are an error, never a silent
+    /// downgrade: a typo must not widen or narrow access without telling.
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        match raw.to_lowercase().as_str() {
+            "ask" => Ok(AccessLevel::Ask),
+            "apps" => Ok(AccessLevel::Apps),
+            "full" => Ok(AccessLevel::Full),
+            other => Err(format!("unknown_access_level: {other}")),
+        }
+    }
+
+    /// Hermes dispatch gate: denied at `apps`, confirm at `ask`, free at `full`.
+    pub fn hermes_dispatch_gate(self) -> Gate {
+        match self {
+            AccessLevel::Apps => Gate::Denied,
+            AccessLevel::Ask => Gate::Confirm,
+            AccessLevel::Full => Gate::Allowed,
+        }
+    }
+}
+
+/// One gate verdict for a tool call at a given access level.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Gate {
+    Allowed,
+    Confirm,
+    Denied,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LiveSettings {
@@ -86,6 +128,9 @@ pub struct LiveSettings {
     /// written before the slider existed still parse.
     #[serde(default = "default_volume")]
     pub volume: f32,
+    /// What the agent may touch without asking. Serde-defaulted to `ask`.
+    #[serde(default)]
+    pub access_level: AccessLevel,
 }
 
 fn default_volume() -> f32 {
@@ -101,6 +146,7 @@ impl Default for LiveSettings {
             hotkey: "Ctrl+Alt+Space".into(),
             vision_default: VisionMode::Off,
             volume: 1.0,
+            access_level: AccessLevel::Ask,
         }
     }
 }
@@ -398,6 +444,7 @@ impl LiveManager {
             Arc::clone(&self.pending_tools),
             Arc::clone(&self.open_hermes_runs),
             out_tx,
+            Arc::clone(&self.settings),
         );
 
         Ok(self.status())
@@ -884,6 +931,13 @@ pub fn live_settings_set(
             _ => VisionMode::Off,
         };
     }
+    if let Some(al) = patch
+        .get("accessLevel")
+        .or_else(|| patch.get("access_level"))
+        .and_then(|v| v.as_str())
+    {
+        current.access_level = AccessLevel::parse(al)?;
+    }
     Ok(current.clone())
 }
 
@@ -968,6 +1022,7 @@ fn spawn_session_loop(
     pending_tools: Arc<Mutex<HashMap<String, oneshot::Sender<serde_json::Value>>>>,
     open_hermes_runs: Arc<Mutex<HashMap<String, hermes::OpenRun>>>,
     outbound_tx: mpsc::Sender<OutboundMsg>,
+    settings: Arc<RwLock<LiveSettings>>,
 ) {
     tauri::async_runtime::spawn(async move {
         let (mut ws_sink, mut ws_src) = ws_stream.split();
@@ -1287,6 +1342,7 @@ fn spawn_session_loop(
                                         &vision_mode,
                                         &last_monitor,
                                         &session_cfg,
+                                        &settings,
                                     )
                                     .await;
                                 }
@@ -1390,6 +1446,7 @@ async fn handle_incoming_tool_calls(
     vision_mode: &Arc<RwLock<VisionMode>>,
     last_monitor: &Arc<RwLock<Option<MonitorRect>>>,
     session_cfg: &SessionConfig,
+    settings: &Arc<RwLock<LiveSettings>>,
 ) {
     for call in function_calls {
         let call_id = call.id.clone();
@@ -1438,27 +1495,42 @@ async fn handle_incoming_tool_calls(
                 }
             };
             let session_id = args.get("session_id").and_then(|v| v.as_str()).map(|s| s.to_string());
+            let level = settings.read().unwrap().access_level;
+
+            // Access gate: `apps` denies Hermes outright, `ask` keeps the
+            // confirm card below, `full` dispatches without asking.
+            if level.hermes_dispatch_gate() == Gate::Denied {
+                let res = serde_json::json!({ "ok": false, "error": "access_denied_apps_only" });
+                let _ = outbound_tx.send(OutboundMsg::ToolResponse { id: call_id.clone(), result: res }).await;
+                let _ = app.emit("live://tool-done", serde_json::json!({ "id": call_id, "ok": false }));
+                continue;
+            }
+            let skip_confirm = level.hermes_dispatch_gate() == Gate::Allowed;
 
             let (tx, rx) = oneshot::channel();
-            pending_os.lock().await.insert(
-                call_id.clone(),
-                PendingOsAction {
-                    action: OsAction::Shell { command: input.clone() },
-                    tool_call_id: call_id.clone(),
-                    created_at: Instant::now(),
-                    tx,
-                },
-            );
-
-            let _ = app.emit(
-                "live://confirm",
-                serde_json::json!({
-                    "id": call_id,
-                    "kind": "shell",
-                    "command": format!("hermes: {input}")
-                }),
-            );
-
+            // At `full` the run is pre-approved: no row, no card, straight to
+            // dispatch. Anything else goes through the confirm flow below.
+            if skip_confirm {
+                let _ = tx.send(true);
+            } else {
+                pending_os.lock().await.insert(
+                    call_id.clone(),
+                    PendingOsAction {
+                        action: OsAction::Shell { command: input.clone() },
+                        tool_call_id: call_id.clone(),
+                        created_at: Instant::now(),
+                        tx,
+                    },
+                );
+                let _ = app.emit(
+                    "live://confirm",
+                    serde_json::json!({
+                        "id": call_id,
+                        "kind": "shell",
+                        "command": format!("hermes: {input}")
+                    }),
+                );
+            }
             let out_tx = outbound_tx.clone();
             let app_h = app.clone();
             let c_id = call_id.clone();
@@ -1934,5 +2006,23 @@ mod tests {
         assert!(deserialized.awaiting_arm);
         assert!(deserialized.since_ms.is_none());
         assert!(deserialized.error.is_none());
+    }
+
+    #[test]
+    fn test_access_level_gate_matrix() {
+        // Hermes dispatch: denied at apps, confirm at ask, free at full.
+        assert_eq!(AccessLevel::Apps.hermes_dispatch_gate(), Gate::Denied);
+        assert_eq!(AccessLevel::Ask.hermes_dispatch_gate(), Gate::Confirm);
+        assert_eq!(AccessLevel::Full.hermes_dispatch_gate(), Gate::Allowed);
+        // Parsing is strict: typos error, never silently widen or narrow.
+        assert_eq!(AccessLevel::parse("FULL").unwrap(), AccessLevel::Full);
+        assert!(AccessLevel::parse("everything").is_err());
+        // Old configs without the field default to the safest level.
+        let legacy: LiveSettings = serde_json::from_value(serde_json::json!({
+            "model": "m", "voice": "v", "language": "ru-RU",
+            "hotkey": "h", "visionDefault": "off", "volume": 1.0
+        }))
+        .unwrap();
+        assert_eq!(legacy.access_level, AccessLevel::Ask);
     }
 }

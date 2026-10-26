@@ -270,6 +270,11 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
     setLiveSettings(updated);
   };
 
+  const handleLiveAccessChange = async (accessLevel: LiveSettings['accessLevel']) => {
+    const updated = await saveLiveSettings({ accessLevel });
+    setLiveSettings(updated);
+  };
+
   const handleLiveLanguageChange = async (language: string) => {
     const updated = await saveLiveSettings({ language });
     setLiveSettings(updated);
@@ -1364,6 +1369,28 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
                       {v}
                     </option>
                   ))}
+                </select>
+              </div>
+
+              {/* Access level select */}
+              <div className="space-y-2 pt-2 border-t border-[var(--border)]">
+                <label className="block text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
+                  {t.settingsVoiceAccess}
+                </label>
+                <select
+                  data-testid="voice-access-select"
+                  value={liveSettings.accessLevel}
+                  onChange={(e) => handleLiveAccessChange(e.target.value as LiveSettings['accessLevel'])}
+                  className="w-full px-3 py-2 rounded-md border text-sm cursor-pointer"
+                  style={{
+                    backgroundColor: 'var(--elevated)',
+                    borderColor: 'var(--border)',
+                    color: 'var(--text)',
+                  }}
+                >
+                  <option value="ask">{t.settingsVoiceAccessAsk}</option>
+                  <option value="apps">{t.settingsVoiceAccessApps}</option>
+                  <option value="full">{t.settingsVoiceAccessFull}</option>
                 </select>
               </div>
 
