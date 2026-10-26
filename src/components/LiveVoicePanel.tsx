@@ -40,6 +40,10 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
       return 1;
     }
   });
+  // The backend defaults to unity gain on a cold start while the panel shows
+  // the persisted value — pushing it once per live entry closes the desync the
+  // oracle caught (gap 1), without spamming IPC on every render.
+  const pushedVolumeRef = useRef<number | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -85,7 +89,12 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
     if (!live) {
       setMicLevel(0);
       setAgentLevel(0);
+      pushedVolumeRef.current = null;
       return;
+    }
+    if (pushedVolumeRef.current !== agentVolume) {
+      pushedVolumeRef.current = agentVolume;
+      void LiveVoice.setVolume(agentVolume);
     }
     let cancelled = false;
     const id = window.setInterval(() => {
@@ -100,7 +109,7 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
       cancelled = true;
       window.clearInterval(id);
     };
-  }, [status.state]);
+  }, [status.state, agentVolume]);
 
   useEffect(() => {
     if (scrollRef.current) {

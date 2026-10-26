@@ -114,6 +114,29 @@ describe('LiveVoicePanel presence + volume', () => {
     expect(LiveVoice.agentLevel).not.toHaveBeenCalled();
   });
 
+  it('pushes persisted volume once when entering live', async () => {
+    vi.mocked(LiveVoice.status).mockReturnValueOnce({
+      state: 'idle',
+      model: 'gemini-3.1-flash-live-preview',
+      vision: 'off',
+      osArmed: false,
+      awaitingArm: false,
+      sinceMs: null,
+      error: null,
+    });
+    render(<LiveVoicePanel />);
+    expect(LiveVoice.setVolume).not.toHaveBeenCalled();
+    act(() => {
+      emitLiveStatus(liveStatus('listening'));
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(300);
+    });
+    // Persisted 1.0 from the mocked settings reaches the backend without a drag.
+    expect(LiveVoice.setVolume).toHaveBeenCalledWith(1);
+    expect(vi.mocked(LiveVoice.setVolume).mock.calls.length).toBe(1);
+  });
+
   it('slider drives setVolume and persists', () => {
     render(<LiveVoicePanel />);
     const slider = screen.getByTestId('live-agent-volume') as HTMLInputElement;
