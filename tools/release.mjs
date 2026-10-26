@@ -93,10 +93,16 @@ function staged(tag) {
 
 /** Private key for signing: literal env wins, else ~/.tempo-keys/tempo.key. */
 function signingKey() {
-  if (process.env.TAURI_SIGNING_PRIVATE_KEY) return process.env.TAURI_SIGNING_PRIVATE_KEY;
-  const p = process.env.TAURI_SIGNING_PRIVATE_KEY_PATH || join(homedir(), '.tempo-keys/tempo.key');
-  if (!existsSync(p)) fail(`no signing key: set TAURI_SIGNING_PRIVATE_KEY or create ${p}`);
-  return readFileSync(p, 'utf8').trim();
+  const file = process.env.TAURI_SIGNING_PRIVATE_KEY_PATH || join(homedir(), '.tempo-keys/tempo.key');
+  const lit = process.env.TAURI_SIGNING_PRIVATE_KEY;
+  if (lit && existsSync(file) && readFileSync(file, 'utf8').trim() !== lit.trim()) {
+    // A stale export silently signing with the wrong key is how a release
+    // ships unverifiable: refuse and name both sources.
+    fail(`TAURI_SIGNING_PRIVATE_KEY does not match ${file} — unset one of them`);
+  }
+  if (lit) return lit;
+  if (!existsSync(file)) fail(`no signing key: set TAURI_SIGNING_PRIVATE_KEY or create ${file}`);
+  return readFileSync(file, 'utf8').trim();
 }
 
 function sign(file, env) {
@@ -147,8 +153,10 @@ function local(version) {
   console.log('building (takes minutes)…');
   run('bun', ['run', 'tauri', 'build'], { env });
   const bundle = join(ROOT, 'src-tauri/target/release/bundle');
-  const setup = singleFile(join(bundle, 'nsis'), (f) => f.endsWith('-setup.exe') && !f.endsWith('.sig'), 'setup exe');
-  const msi = singleFile(join(bundle, 'msi'), (f) => f.endsWith('.msi') && !f.endsWith('.sig'), 'msi');
+  // Old bundles stay in the directory; match this run's version so a stale
+  // file can never silently become the release.
+  const setup = singleFile(join(bundle, 'nsis'), (f) => f === `Tempo_${version}_x64-setup.exe`, `Tempo_${version}_x64-setup.exe`);
+  const msi = singleFile(join(bundle, 'msi'), (f) => f === `Tempo_${version}_x64_en-US.msi`, `Tempo_${version}_x64_en-US.msi`);
 
   // Portable bundle: binary plus an empty `portable` marker, as in CI.
   const tag = `v${version}`;
