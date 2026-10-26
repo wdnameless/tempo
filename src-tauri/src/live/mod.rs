@@ -81,6 +81,14 @@ pub struct LiveSettings {
     pub language: String,
     pub hotkey: String,
     pub vision_default: VisionMode,
+    /// Agent playback gain, 0 = mute, 1 = unity. Serde-defaulted so configs
+    /// written before the slider existed still parse.
+    #[serde(default = "default_volume")]
+    pub volume: f32,
+}
+
+fn default_volume() -> f32 {
+    1.0
 }
 
 impl Default for LiveSettings {
@@ -91,6 +99,7 @@ impl Default for LiveSettings {
             language: "ru-RU".into(),
             hotkey: "Ctrl+Alt+Space".into(),
             vision_default: VisionMode::Off,
+            volume: 1.0,
         }
     }
 }
@@ -332,6 +341,7 @@ impl LiveManager {
                 return Err("audio_playback_failed".into());
             }
         };
+        playback.set_volume(self.settings.read().unwrap().volume);
 
         // Setup microphone watcher
         let audio_queue = Arc::new(AudioOutboundQueue::new());
@@ -677,6 +687,38 @@ pub fn live_mic_level(manager: State<'_, LiveManager>) -> f32 {
         return 0.0;
     }
     manager.capture.level().clamp(0.0, 1.0)
+}
+
+/// Agent output level 0..1, for the presence mark. Same contract as the mic
+/// level: 0 while idle, smoothed RMS while the session runs.
+#[tauri::command]
+pub async fn live_agent_level(manager: State<'_, LiveManager>) -> Result<f32, String> {
+    if !manager.is_active() {
+        return Ok(0.0);
+    }
+    Ok(manager
+        .inner
+        .lock()
+        .await
+        .as_ref()
+        .map(|s| s.playback.take_level())
+        .unwrap_or(0.0))
+}
+
+/// Sets agent playback gain (0 = mute, 1 = unity, max 1.5). Persists into the
+/// in-memory settings and applies to the live sink at once.
+#[tauri::command]
+pub async fn live_set_volume(
+    volume: f32,
+    manager: State<'_, LiveManager>,
+) -> Result<LiveSettings, String> {
+    let v = volume.clamp(0.0, 1.5);
+    manager.settings.write().unwrap().volume = v;
+    if let Some(s) = manager.inner.lock().await.as_ref() {
+        s.playback.set_volume(v);
+    }
+    manager.emit_state();
+    Ok(manager.settings.read().unwrap().clone())
 }
 
 #[tauri::command]

@@ -110,17 +110,27 @@ export class LiveVoice {
   }
 
   /**
-   * Microphone level 0..1 for the visualizer. Returns 0 outside a session and in
-   * the browser build, so a missing IPC never turns the animation into an error.
+   * Never-throw level reader: 0 outside a session, in the browser build, or on
+   * a dead IPC — a missing reading is silence, never an error.
    */
-  static async micLevel(): Promise<number> {
+  private static async readLevel(cmd: 'live_mic_level' | 'live_agent_level'): Promise<number> {
     if (!isTauri()) return 0;
     try {
-      const level = await invoke<number>('live_mic_level');
+      const level = await invoke<number>(cmd);
       return typeof level === 'number' && Number.isFinite(level) ? Math.max(0, Math.min(1, level)) : 0;
     } catch {
       return 0;
     }
+  }
+
+  /** Microphone level 0..1 for the visualizer. */
+  static async micLevel(): Promise<number> {
+    return LiveVoice.readLevel('live_mic_level');
+  }
+
+  /** Agent output level 0..1 for the presence mark. */
+  static async agentLevel(): Promise<number> {
+    return LiveVoice.readLevel('live_agent_level');
   }
 
   static async sendText(text: string): Promise<void> {
@@ -142,6 +152,13 @@ export class LiveVoice {
     const s = await invoke<LiveStatus>('live_arm_os', { armed });
     cachedStatus = s;
     return s;
+  }
+
+  /** Agent playback gain, clamped 0..1.5. No-op in the browser build. */
+  static async setVolume(volume: number): Promise<void> {
+    if (!isTauri()) return;
+    const v = typeof volume === 'number' && Number.isFinite(volume) ? Math.max(0, Math.min(1.5, volume)) : 1;
+    await invoke('live_set_volume', { volume: v });
   }
 
   /** Ключ Google пишется в OS-хранилище, не в prefs и не в стор. */

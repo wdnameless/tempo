@@ -90,9 +90,19 @@ impl AudioWatcher for LiveWatcher {
 }
 
 /// Continuous rodio-based 24 kHz mono playback for model response audio.
+///
+/// Also the agent's loudness meter: every pushed chunk folds its RMS into a
+/// smoothed level the panel polls, so the presence mark breathes with what the
+/// user actually hears rather than with a second probe.
 pub struct Playback {
     handle: OutputStreamHandle,
     sink: Mutex<Sink>,
+    /// Smoothed output level 0..1. OpenHuman's asymmetric weights: fast attack
+    /// (0.55) so onsets snap, slow release (0.18) so offsets melt.
+    level: Mutex<f32>,
+    /// Persisted gain, re-applied whenever the sink is (re)created: a barge-in
+    /// flush installs a fresh sink, which would otherwise reset to unity.
+    volume: Mutex<f32>,
     _stop_tx: std::sync::mpsc::Sender<()>,
 }
 
@@ -133,6 +143,8 @@ impl Playback {
         Ok(Self {
             handle,
             sink: Mutex::new(sink),
+            level: Mutex::new(0.0),
+            volume: Mutex::new(1.0),
             _stop_tx: stop_tx,
         })
     }
@@ -151,11 +163,49 @@ impl Playback {
             return;
         }
 
+        Self::fold_level(&self.level, &samples);
         // Rodio mixer automatically resamples mono 24 kHz to system output rate
         let buffer = SamplesBuffer::new(1, 24000, samples);
         if let Ok(sink) = self.sink.lock() {
             sink.append(buffer);
         }
+    }
+
+    /// Folds one chunk's RMS into the smoothed level. Pure function of the
+    /// previous value, so the dynamics are unit-testable without audio hardware.
+    fn fold_level(slot: &Mutex<f32>, samples: &[i16]) {
+        let sum: f64 = samples.iter().map(|s| f64::from(*s) * f64::from(*s)).sum();
+        let rms = ((sum / samples.len() as f64).sqrt() / f64::from(i16::MAX)) as f32;
+        if let Ok(mut level) = slot.lock() {
+            let w = if rms > *level { 0.55 } else { 0.18 };
+            *level = *level + w * (rms - *level);
+        }
+    }
+
+    /// Swaps the smoothed output level with 0.0. The panel polls this; between
+    /// polls silence must decay rather than stick at the last peak.
+    pub fn take_level(&self) -> f32 {
+        self.level
+            .lock()
+            .map(|mut l| std::mem::replace(&mut *l, 0.0))
+            .unwrap_or(0.0)
+            .clamp(0.0, 1.0)
+    }
+
+    /// Sets playback gain (0 = mute, 1 = unity, up to 1.5 for quiet voices).
+    pub fn set_volume(&self, volume: f32) {
+        let v = volume.clamp(0.0, 1.5);
+        if let Ok(mut stored) = self.volume.lock() {
+            *stored = v;
+        }
+        if let Ok(sink) = self.sink.lock() {
+            sink.set_volume(v);
+        }
+    }
+
+    /// Stored gain, for tests and for re-applying after a sink swap.
+    pub fn volume(&self) -> f32 {
+        self.volume.lock().map(|v| *v).unwrap_or(1.0)
     }
 
     /// Barge-in: stops current playback and immediately installs a fresh sink
@@ -164,6 +214,7 @@ impl Playback {
         if let Ok(mut sink_guard) = self.sink.lock() {
             sink_guard.stop();
             if let Ok(new_sink) = Sink::try_new(&self.handle) {
+                new_sink.set_volume(self.volume());
                 *sink_guard = new_sink;
             }
         }
@@ -172,5 +223,40 @@ impl Playback {
     /// Checks whether audio is currently playing or queued.
     pub fn is_active(&self) -> bool {
         self.sink.lock().map(|s| !s.empty()).unwrap_or(false)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Playback;
+    use std::sync::Mutex;
+
+    #[test]
+    fn silence_folds_to_zero() {
+        let slot = Mutex::new(0.9);
+        for _ in 0..200 {
+            Playback::fold_level(&slot, &[0; 64]);
+        }
+        assert!(*slot.lock().unwrap() < 0.001);
+    }
+
+    #[test]
+    fn full_scale_folds_toward_one() {
+        let slot = Mutex::new(0.0);
+        for _ in 0..200 {
+            Playback::fold_level(&slot, &[i16::MAX; 64]);
+        }
+        assert!(*slot.lock().unwrap() > 0.999);
+    }
+
+    #[test]
+    fn attack_is_faster_than_release() {
+        let up = Mutex::new(0.0);
+        Playback::fold_level(&up, &[i16::MAX; 64]);
+        let attack_step = *up.lock().unwrap();
+        let down = Mutex::new(1.0);
+        Playback::fold_level(&down, &[0; 64]);
+        let release_step = 1.0 - *down.lock().unwrap();
+        assert!(attack_step > release_step * 2.0);
     }
 }

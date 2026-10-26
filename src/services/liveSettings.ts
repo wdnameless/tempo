@@ -11,6 +11,8 @@ export interface LiveSettings {
   language: string; // 'ru-RU'
   hotkey: string; // accelerator, default 'Ctrl+Alt+Space'
   visionDefault: 'off' | 'once' | 'continuous';
+  /** Agent playback gain, 0 = mute, 1 = unity, max 1.5. */
+  agentVolume: number;
 }
 
 export const DEFAULT_LIVE_SETTINGS: LiveSettings = {
@@ -19,6 +21,7 @@ export const DEFAULT_LIVE_SETTINGS: LiveSettings = {
   language: 'ru-RU',
   hotkey: 'Ctrl+Alt+Space',
   visionDefault: 'off',
+  agentVolume: 1,
 };
 
 const FIELD_TO_PREF: Record<keyof LiveSettings, string> = {
@@ -27,7 +30,13 @@ const FIELD_TO_PREF: Record<keyof LiveSettings, string> = {
   language: 'tempo_live_language',
   hotkey: 'tempo_live_hotkey',
   visionDefault: 'tempo_live_vision_default',
+  agentVolume: 'tempo_live_agent_volume',
 };
+
+function parseVolume(val: unknown, fallback: number): number {
+  const n = typeof val === 'number' ? val : typeof val === 'string' ? Number(val) : NaN;
+  return Number.isFinite(n) ? Math.max(0, Math.min(1.5, n)) : fallback;
+}
 
 function parseString(val: unknown, fallback: string): string {
   if (typeof val === 'string' && val.trim().length > 0) {
@@ -56,6 +65,10 @@ export function loadLiveSettings(): LiveSettings {
       getPref(FIELD_TO_PREF.visionDefault, DEFAULT_LIVE_SETTINGS.visionDefault),
       DEFAULT_LIVE_SETTINGS.visionDefault,
     ),
+    agentVolume: parseVolume(
+      getPref(FIELD_TO_PREF.agentVolume, DEFAULT_LIVE_SETTINGS.agentVolume),
+      DEFAULT_LIVE_SETTINGS.agentVolume,
+    ),
   };
 }
 
@@ -70,6 +83,8 @@ export async function saveLiveSettings(patch: Partial<LiveSettings>): Promise<Li
       patch.visionDefault !== undefined
         ? parseVisionDefault(patch.visionDefault, current.visionDefault)
         : current.visionDefault,
+    agentVolume:
+      patch.agentVolume !== undefined ? parseVolume(patch.agentVolume, current.agentVolume) : current.agentVolume,
   };
 
   let result = merged;
@@ -87,7 +102,9 @@ export async function saveLiveSettings(patch: Partial<LiveSettings>): Promise<Li
     setPref(FIELD_TO_PREF.language, result.language),
     setPref(FIELD_TO_PREF.hotkey, result.hotkey),
     setPref(FIELD_TO_PREF.visionDefault, result.visionDefault),
+    setPref(FIELD_TO_PREF.agentVolume, result.agentVolume),
   ]);
+
 
   return result;
 }

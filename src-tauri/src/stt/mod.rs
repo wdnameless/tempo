@@ -758,10 +758,18 @@ pub fn ensure_overlay_window(app: &AppHandle) -> bool {
 /// resizing it to the card the state draws.
 /// Shows the STT overlay with the specified state ("recording" | "streaming" | "transcribing").
 pub fn show_overlay(app: &AppHandle, state: &str) {
+    // A live voice session owns both the microphone and the screen: its own
+    // panel animates, and the dictation overlay must not compete with it. Same
+    // predicate and same try_state pattern as the mic guard below.
+    if let Some(live) = app.try_state::<crate::live::LiveManager>() {
+        if live.is_active() {
+            let _ = app.emit("stt://overlay-hide", serde_json::json!({}));
+            return;
+        }
+    }
     if let Ok(mut guard) = OVERLAY_LAST_STATE.lock() {
         *guard = Some(state.to_string());
     }
-    // Style `none` means the user asked for no overlay at all; the in-app pill is
     // still the fallback animation, so nothing else has to change.
     let cfg = load_speech_config(app);
     if cfg.overlay_style.eq_ignore_ascii_case("none") || !cfg.overlay_enabled {

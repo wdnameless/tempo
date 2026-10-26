@@ -18,6 +18,7 @@ export interface DictationState {
   since: number | null;
 }
 import { onSttEvent } from '../services/sttEvents';
+import { LiveVoice } from '../services/liveVoice';
 import { loadSpeechConfig, subscribeSpeechConfig } from '../services/speechSettings';
 import { I18nService } from '../services/i18n';
 
@@ -91,6 +92,17 @@ export const DictationIndicator: React.FC<DictationIndicatorProps> = ({
 
   // Fade out state: keep rendering while exiting
   const [isExiting, setIsExiting] = useState(false);
+  // A live voice session owns the screen: its panel animates, and this pill
+  // must not compete with it. Same predicate family as the backend guard in
+  // `show_overlay` (`connecting` counts: the panel is already up by then).
+  const [liveActive, setLiveActive] = useState<boolean>(() => {
+    try {
+      const s = LiveVoice.status()?.state;
+      return s !== undefined && s !== 'idle' && s !== 'error';
+    } catch {
+      return false;
+    }
+  });
   const prefersReducedMotion = usePrefersReducedMotion();
   const levelNormalized = Math.max(0, Math.min(1, state.level));
   const levelPercent = Math.round(levelNormalized * 100);
@@ -131,6 +143,17 @@ export const DictationIndicator: React.FC<DictationIndicatorProps> = ({
         if (typeof cfg.dictationWaveBars === 'number') {
           setWaveBarsCount(cfg.dictationWaveBars);
         }
+      });
+    } catch {
+      return undefined;
+    }
+  }, []);
+
+  // Track live voice sessions: the pill yields the screen while one is active.
+  useEffect(() => {
+    try {
+      return LiveVoice.subscribe((s) => {
+        setLiveActive(s.state !== 'idle' && s.state !== 'error');
       });
     } catch {
       return undefined;
@@ -287,6 +310,12 @@ export const DictationIndicator: React.FC<DictationIndicatorProps> = ({
 
   // Gate indicator when disabled by user preference (governs both pill and overlay variants)
   if (!overlayEnabled) {
+    return null;
+  }
+
+  // A live voice session owns the screen: its panel animates, so the pill
+  // stays out of the way until the session ends.
+  if (liveActive) {
     return null;
   }
 

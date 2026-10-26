@@ -1206,6 +1206,8 @@ export interface Translations {
   livePcControlOff: string;
   /** Empty-state hint inside the voice panel (not the chat drawer's prompt). */
   liveEmptyHint: string;
+  /** Agent playback volume slider label. */
+  liveAgentVolume: string;
   /** Mode tabs inside the assistant panel. */
   assistantTabChat: string;
   assistantTabLive: string;
@@ -2416,6 +2418,7 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     livePcControlOn: 'ПК: вкл',
     livePcControlOff: 'ПК: выкл',
     liveEmptyHint: 'Нажмите «Live» и говорите',
+    liveAgentVolume: 'Громкость агента',
     assistantTabChat: 'Чат',
     assistantTabLive: 'Live',
     liveAllowPcControl: 'Разрешить управление ПК',
@@ -3624,6 +3627,7 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     livePcControlOn: 'PC: on',
     livePcControlOff: 'PC: off',
     liveEmptyHint: 'Switch to Live and speak',
+    liveAgentVolume: 'Agent volume',
     assistantTabChat: 'Chat',
     assistantTabLive: 'Live',
     liveAllowPcControl: 'Allow PC control',

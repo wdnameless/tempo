@@ -2,7 +2,9 @@ import React, { useEffect, useState, useRef } from 'react';
 import { Square, Eye, Monitor, Settings, ShieldCheck, ShieldAlert, AlertCircle } from 'lucide-react';
 import { LiveVoice, type LiveStatus, type LiveTurn, type LiveErrorCode } from '../services/liveVoice';
 import { setCurrentScreen } from '../services/liveTools';
+import { loadLiveSettings, saveLiveSettings } from '../services/liveSettings';
 import { LiveAudioVisualizer } from './LiveAudioVisualizer';
+import { AgentPresence } from './AgentPresence';
 import { I18nService } from '../services/i18n';
 
 export interface LiveVoicePanelProps {
@@ -30,6 +32,14 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
   const [status, setStatus] = useState<LiveStatus>(() => LiveVoice.status() ?? DEFAULT_STATUS);
   const [transcripts, setTranscripts] = useState<LiveTurn[]>([]);
   const [micLevel, setMicLevel] = useState(0);
+  const [agentLevel, setAgentLevel] = useState(0);
+  const [agentVolume, setAgentVolume] = useState<number>(() => {
+    try {
+      return loadLiveSettings().agentVolume ?? 1;
+    } catch {
+      return 1;
+    }
+  });
   const scrollRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -66,19 +76,24 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
     };
   }, [activeScreen]);
 
-  // Sample the microphone while the session owns it. 8 fps is enough for bars at
-  // 100 ms transitions and costs one cheap IPC read per tick; polling stops the
-  // moment the session leaves a live state, so the panel is quiet at rest.
+  // Sample the microphone and the agent output while the session owns them. 8 fps
+  // is enough for bars at 100 ms transitions and costs two cheap IPC reads per
+  // tick; polling stops the moment the session leaves a live state, so the
+  // panel is quiet at rest.
   useEffect(() => {
     const live = status.state === 'listening' || status.state === 'speaking';
     if (!live) {
       setMicLevel(0);
+      setAgentLevel(0);
       return;
     }
     let cancelled = false;
     const id = window.setInterval(() => {
       void LiveVoice.micLevel().then((level) => {
         if (!cancelled) setMicLevel(level);
+      });
+      void LiveVoice.agentLevel().then((level) => {
+        if (!cancelled) setAgentLevel(level);
       });
     }, 125);
     return () => {
@@ -317,6 +332,38 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
           )}
         </div>
       )}
+
+      {/* Agent presence: the strict mark that breathes with Gemini's voice, with
+          its volume slider beside it. The mic bars below answer "is it hearing
+          me"; this block answers "is it speaking". */}
+      <div className="flex items-center justify-center gap-3 rounded-xl border border-[var(--border)] bg-[var(--surface)]/40 py-2 px-3">
+        <AgentPresence level={agentLevel} state={status.state} size={56} />
+        <div className="flex flex-col gap-1 min-w-0 flex-1">
+          <label
+            htmlFor="live-agent-volume"
+            className="text-[10px] uppercase tracking-wider text-[var(--text-muted)] flex items-center justify-between"
+          >
+            <span>{t.liveAgentVolume}</span>
+            <span data-testid="live-agent-volume-value">{Math.round(agentVolume * 100)}%</span>
+          </label>
+          <input
+            id="live-agent-volume"
+            data-testid="live-agent-volume"
+            type="range"
+            min={0}
+            max={1.5}
+            step={0.05}
+            value={agentVolume}
+            onChange={(e) => {
+              const v = Number(e.target.value);
+              setAgentVolume(v);
+              void LiveVoice.setVolume(v);
+              void saveLiveSettings({ agentVolume: v });
+            }}
+            className="w-full accent-[var(--accent)] cursor-pointer"
+          />
+        </div>
+      </div>
 
       {/* Audio visualizer: the panel's only "is it hearing me" signal, so it sits
           above the transcript where the eye lands first. */}

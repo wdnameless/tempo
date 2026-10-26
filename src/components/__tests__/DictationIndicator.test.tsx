@@ -16,6 +16,20 @@ vi.mock('../../services/sttEvents', () => ({
   onSttEvent: vi.fn(() => () => {}),
 }));
 
+let emitLiveStatus: (s: { state: string }) => void = () => {};
+
+vi.mock('../../services/liveVoice', () => ({
+  LiveVoice: {
+    status: vi.fn(() => null),
+    subscribe: vi.fn((cb: (s: { state: string }) => void) => {
+      emitLiveStatus = cb;
+      return () => {
+        emitLiveStatus = () => {};
+      };
+    }),
+  },
+}));
+
 vi.mock('../../services/speechSettings', async (importOriginal) => {
   const actual = await importOriginal<typeof speechSettings>();
   return {
@@ -495,5 +509,25 @@ describe('DictationIndicator', () => {
     expect(screen.getByTestId('dictation-indicator')).toBeDefined();
     const expectedProcessingText = I18nService.t().dictationIndicatorTranscribing || 'Распознаём…';
     expect(screen.getByText(expectedProcessingText)).toBeDefined();
+  });
+
+  it('stays hidden while a live voice session is active', async () => {
+    vi.mocked(stt.dictationState).mockResolvedValue({ recording: true, level: 0.5, since: Date.now() });
+    const { container } = render(<DictationIndicator pollIntervalMs={50} />);
+    await waitFor(() => {
+      expect(screen.getByTestId('dictation-indicator')).toBeDefined();
+    });
+    act(() => {
+      emitLiveStatus({ state: 'speaking' });
+    });
+    await waitFor(() => {
+      expect(container.firstChild).toBeNull();
+    });
+    act(() => {
+      emitLiveStatus({ state: 'idle' });
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('dictation-indicator')).toBeDefined();
+    });
   });
 });
