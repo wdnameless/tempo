@@ -22,9 +22,11 @@ vi.mock('../../services/liveVoice', () => ({
       sinceMs: null,
       error: null,
     })),
+    start: vi.fn(async () => ({ state: 'listening' })),
     stop: vi.fn(async () => ({ state: 'idle' })),
     setVision: vi.fn(async () => ({ state: 'listening' })),
     armOs: vi.fn(async (armed: boolean) => ({ state: 'listening', osArmed: armed })),
+    setVolume: vi.fn(async () => {}),
     subscribe: vi.fn((cb: (s: LiveStatus) => void) => {
       emitLiveStatus = cb;
       return () => {
@@ -43,6 +45,21 @@ vi.mock('../../services/liveVoice', () => ({
 describe('LiveVoicePanel', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    HTMLCanvasElement.prototype.getContext = vi.fn(() => ({
+      scale: vi.fn(),
+      clearRect: vi.fn(),
+      createRadialGradient: vi.fn(() => ({ addColorStop: vi.fn() })),
+      beginPath: vi.fn(),
+      arc: vi.fn(),
+      fill: vi.fn(),
+      moveTo: vi.fn(),
+      lineTo: vi.fn(),
+      stroke: vi.fn(),
+      set fillStyle(_v: string) {},
+      set strokeStyle(_v: string) {},
+      set lineWidth(_v: number) {},
+      set lineCap(_v: string) {},
+    })) as unknown as typeof HTMLCanvasElement.prototype.getContext;
   });
 
   it('no_key / auth / busy render three different error messages', () => {

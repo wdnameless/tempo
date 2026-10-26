@@ -77,6 +77,8 @@ import {
   loadLiveSettings,
   saveLiveSettings,
   subscribeLiveSettings,
+  LIVE_MODELS,
+  LIVE_VOICES,
   type LiveSettings,
 } from '../services/liveSettings';
 import { LiveVoice } from '../services/liveVoice';
@@ -1333,8 +1335,11 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
                     color: 'var(--text)',
                   }}
                 >
-                  <option value="gemini-3.1-flash-live-preview">gemini-3.1-flash-live-preview</option>
-                  <option value="gemini-3.8-live">gemini-3.8-live</option>
+                  {LIVE_MODELS.map((m) => (
+                    <option key={m} value={m}>
+                      {m}
+                    </option>
+                  ))}
                 </select>
               </div>
 
@@ -1354,11 +1359,11 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
                     color: 'var(--text)',
                   }}
                 >
-                  <option value="Puck">Puck</option>
-                  <option value="Charon">Charon</option>
-                  <option value="Kore">Kore</option>
-                  <option value="Fenrir">Fenrir</option>
-                  <option value="Aoede">Aoede</option>
+                  {LIVE_VOICES.map((v) => (
+                    <option key={v} value={v}>
+                      {v}
+                    </option>
+                  ))}
                 </select>
               </div>
 

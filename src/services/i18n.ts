@@ -1208,6 +1208,10 @@ export interface Translations {
   liveEmptyHint: string;
   /** Agent playback volume slider label. */
   liveAgentVolume: string;
+  /** Spoken-history section title in the Live panel. */
+  liveHistoryTitle: string;
+  /** Clear spoken history button. */
+  liveHistoryClear: string;
   /** Mode tabs inside the assistant panel. */
   assistantTabChat: string;
   assistantTabLive: string;
@@ -2419,6 +2423,8 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     livePcControlOff: 'ПК: выкл',
     liveEmptyHint: 'Нажмите «Live» и говорите',
     liveAgentVolume: 'Громкость агента',
+    liveHistoryTitle: 'История разговора',
+    liveHistoryClear: 'Очистить',
     assistantTabChat: 'Чат',
     assistantTabLive: 'Live',
     liveAllowPcControl: 'Разрешить управление ПК',
@@ -3628,6 +3634,8 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     livePcControlOff: 'PC: off',
     liveEmptyHint: 'Switch to Live and speak',
     liveAgentVolume: 'Agent volume',
+    liveHistoryTitle: 'Conversation history',
+    liveHistoryClear: 'Clear',
     assistantTabChat: 'Chat',
     assistantTabLive: 'Live',
     liveAllowPcControl: 'Allow PC control',

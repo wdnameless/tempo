@@ -2,7 +2,8 @@ import React, { useEffect, useState, useRef } from 'react';
 import { Square, Eye, Monitor, Settings, ShieldCheck, ShieldAlert, AlertCircle } from 'lucide-react';
 import { LiveVoice, type LiveStatus, type LiveTurn, type LiveErrorCode } from '../services/liveVoice';
 import { setCurrentScreen } from '../services/liveTools';
-import { loadLiveSettings, saveLiveSettings } from '../services/liveSettings';
+import { loadLiveSettings, saveLiveSettings, subscribeLiveSettings, LIVE_MODELS, LIVE_VOICES } from '../services/liveSettings';
+import { loadLiveHistory, appendLiveHistory, clearLiveHistory } from '../services/liveHistory';
 import { LiveAudioVisualizer } from './LiveAudioVisualizer';
 import { AgentPresence } from './AgentPresence';
 import { I18nService } from '../services/i18n';
@@ -30,7 +31,12 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
 }) => {
   const t = I18nService.t();
   const [status, setStatus] = useState<LiveStatus>(() => LiveVoice.status() ?? DEFAULT_STATUS);
-  const [transcripts, setTranscripts] = useState<LiveTurn[]>([]);
+  // Past sessions seed the list; the live subscription appends below. Interim
+  // turns stay ephemeral — only final turns reach the store.
+  const [transcripts, setTranscripts] = useState<LiveTurn[]>(() =>
+    loadLiveHistory().map((e) => ({ id: e.id, role: e.role, text: e.text, final: true, at: e.at })),
+  );
+  const sessionRef = useRef<number>(Date.now());
   const [micLevel, setMicLevel] = useState(0);
   const [agentLevel, setAgentLevel] = useState(0);
   const [agentVolume, setAgentVolume] = useState<number>(() => {
@@ -39,6 +45,10 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
     } catch {
       return 1;
     }
+  });
+  const [liveCfg, setLiveCfg] = useState(() => {
+    const s = loadLiveSettings();
+    return { model: s.model, voice: s.voice };
   });
   // The backend defaults to unity gain on a cold start while the panel shows
   // the persisted value — pushing it once per live entry closes the desync the
@@ -54,6 +64,7 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
     });
 
     const unsubTranscript = LiveVoice.subscribeTranscript((turn) => {
+      if (turn.final) appendLiveHistory(turn, sessionRef.current);
       setTranscripts((prev) => {
         const idIdx = prev.findIndex((item) => item.id === turn.id);
         if (idIdx >= 0) {
@@ -79,6 +90,16 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
       setCurrentScreen(null);
     };
   }, [activeScreen]);
+
+  // Settings screen and panel share one source: a change in either place is
+  // reflected here without a remount.
+  useEffect(() => {
+    try {
+      return subscribeLiveSettings((s) => setLiveCfg({ model: s.model, voice: s.voice }));
+    } catch {
+      return undefined;
+    }
+  }, []);
 
   // Sample the microphone and the agent output while the session owns them. 8 fps
   // is enough for bars at 100 ms transitions and costs two cheap IPC reads per
@@ -138,6 +159,22 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
 
   const handleArmOs = async () => {
     await LiveVoice.armOs(true);
+  };
+
+  // Model/voice apply at connect: the backend snapshots settings in `start`,
+  // so switching mid-call restarts the session to pick up the new config.
+  const switchConfig = async (patch: { model?: string; voice?: string }) => {
+    const live = status.state !== 'idle' && status.state !== 'error';
+    const next = await saveLiveSettings(patch);
+    setLiveCfg({ model: next.model, voice: next.voice });
+    if (!live) return;
+    await LiveVoice.stop();
+    await LiveVoice.start();
+  };
+
+  const handleClearHistory = () => {
+    clearLiveHistory();
+    setTranscripts([]);
   };
 
   const getStateLabel = (): string => {
@@ -228,8 +265,6 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
             >
               {getStateLabel()}
             </span>
-            {/* `break-all` keeps the whole id visible on narrow drawers instead of
-                truncating it to an indistinguishable prefix. */}
             <span
               data-testid="live-model-label"
               className="text-[10px] font-mono text-[var(--text-muted)] leading-tight break-all"
@@ -293,7 +328,36 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
         </div>
       </div>
 
-      {/* Inline arming prompt: ONLY shown when awaitingArm is true and session is not yet armed */}
+      {/* In-panel switcher: same source as Settings; switching mid-call restarts
+          the session so the backend snapshot picks up the new config. */}
+      <div className="flex items-center gap-2">
+        <select
+          data-testid="live-model-select"
+          aria-label={t.settingsVoiceModel}
+          value={liveCfg.model}
+          onChange={(e) => void switchConfig({ model: e.target.value })}
+          className="flex-1 min-w-0 text-[11px] font-mono bg-[var(--surface)] text-[var(--text)] border border-[var(--border)] rounded-lg px-2 py-1.5 cursor-pointer truncate"
+        >
+          {LIVE_MODELS.map((m) => (
+            <option key={m} value={m}>
+              {m.replace('models/', '')}
+            </option>
+          ))}
+        </select>
+        <select
+          data-testid="live-voice-select"
+          aria-label={t.settingsVoiceVoice}
+          value={liveCfg.voice}
+          onChange={(e) => void switchConfig({ voice: e.target.value })}
+          className="w-28 shrink-0 text-[11px] bg-[var(--surface)] text-[var(--text)] border border-[var(--border)] rounded-lg px-2 py-1.5 cursor-pointer truncate"
+        >
+          {LIVE_VOICES.map((v) => (
+            <option key={v} value={v}>
+              {v}
+            </option>
+          ))}
+        </select>
+      </div>
       {status.awaitingArm && !status.osArmed && (
         <div
           data-testid="live-awaiting-arm-prompt"
@@ -383,7 +447,22 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
         </span>
       </div>
 
-      {/* Live transcript list */}
+      {/* Spoken history: past sessions seed the list, final turns append live. */}
+      <div className="flex items-center justify-between">
+        <span className="text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
+          {t.liveHistoryTitle}
+        </span>
+        {transcripts.length > 0 && (
+          <button
+            type="button"
+            data-testid="live-history-clear"
+            onClick={handleClearHistory}
+            className="text-[10px] text-[var(--text-muted)] hover:text-[var(--danger)] transition-colors cursor-pointer"
+          >
+            {t.liveHistoryClear}
+          </button>
+        )}
+      </div>
       <div
         ref={scrollRef}
         data-testid="live-transcript-list"

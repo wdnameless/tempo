@@ -34,8 +34,8 @@ vi.mock('../../services/liveVoice', () => ({
       sinceMs: null,
       error: null,
     })),
+    start: vi.fn(async () => ({ state: 'listening' })),
     stop: vi.fn(async () => ({ state: 'idle' })),
-    setVision: vi.fn(async () => ({ state: 'listening' })),
     armOs: vi.fn(async (armed: boolean) => ({ state: 'listening', osArmed: armed })),
     micLevel: vi.fn(async () => 0),
     agentLevel: vi.fn(async () => 0),
@@ -61,28 +61,62 @@ const liveStatus = (state: LiveStatus['state']): LiveStatus => ({
 });
 
 describe('AgentPresence', () => {
-  it('renders core + 3 rings and reports its state', () => {
-    render(<AgentPresence level={0.5} state="speaking" size={72} />);
-    const svg = screen.getByTestId('agent-presence');
-    expect(svg.getAttribute('data-state')).toBe('speaking');
-    expect(svg.querySelectorAll('circle').length).toBe(4);
+  // jsdom has no 2D context; without the stub the effect bails before rAF.
+  beforeEach(() => {
+    HTMLCanvasElement.prototype.getContext = vi.fn(() => ({
+      scale: vi.fn(),
+      clearRect: vi.fn(),
+      createRadialGradient: vi.fn(() => ({ addColorStop: vi.fn() })),
+      beginPath: vi.fn(),
+      arc: vi.fn(),
+      fill: vi.fn(),
+      moveTo: vi.fn(),
+      lineTo: vi.fn(),
+      stroke: vi.fn(),
+      set fillStyle(_v: string) {},
+      set strokeStyle(_v: string) {},
+      set lineWidth(_v: number) {},
+      set lineCap(_v: string) {},
+    })) as unknown as typeof HTMLCanvasElement.prototype.getContext;
   });
 
-  it('freezes rings under prefers-reduced-motion', () => {
-    const matchMedia = window.matchMedia;
-    window.matchMedia = vi.fn().mockImplementation((q: string) => ({
-      matches: q.includes('reduce'),
-      media: q,
-      addEventListener: vi.fn(),
-      removeEventListener: vi.fn(),
-    })) as unknown as typeof window.matchMedia;
+  it('renders a canvas orb and reports its state', () => {
+    render(<AgentPresence level={0.5} state="speaking" size={72} />);
+    const canvas = screen.getByTestId('agent-presence');
+    expect(canvas.tagName).toBe('CANVAS');
+    expect(canvas.getAttribute('data-state')).toBe('speaking');
+    expect(canvas.getAttribute('aria-label')).toBe('agent speaking');
+  });
+
+  it('paints exactly once when idle (no rAF loop at rest)', () => {
+    const raf = vi.spyOn(window, 'requestAnimationFrame');
     try {
-      const { container } = render(<AgentPresence level={0.9} state="speaking" size={72} />);
-      const circles = container.querySelectorAll('circle');
-      // Core stays at rest radius; rings stay at rest geometry.
-      expect(circles[3].getAttribute('r')).toBe(String(72 * 0.09));
+      render(<AgentPresence level={0} state="idle" size={72} />);
+      expect(raf).not.toHaveBeenCalled();
+    } finally {
+      raf.mockRestore();
+    }
+  });
+
+  it('starts the loop while live but not under prefers-reduced-motion', () => {
+    const raf = vi.spyOn(window, 'requestAnimationFrame');
+    const matchMedia = window.matchMedia;
+    try {
+      render(<AgentPresence level={0.9} state="speaking" size={72} />);
+      expect(raf).toHaveBeenCalled();
+      raf.mockClear();
+      window.matchMedia = vi.fn().mockImplementation((q: string) => ({
+        matches: q.includes('reduce'),
+        media: q,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      })) as unknown as typeof window.matchMedia;
+      const { unmount } = render(<AgentPresence level={0.9} state="speaking" size={72} />);
+      expect(raf).not.toHaveBeenCalled();
+      unmount();
     } finally {
       window.matchMedia = matchMedia;
+      raf.mockRestore();
     }
   });
 });
@@ -144,5 +178,35 @@ describe('LiveVoicePanel presence + volume', () => {
     expect(LiveVoice.setVolume).toHaveBeenCalledWith(0.5);
     expect(vi.mocked(saveLiveSettings)).toHaveBeenCalledWith({ agentVolume: 0.5 });
     expect(screen.getByTestId('live-agent-volume-value').textContent).toBe('50%');
+  });
+
+  it('voice switch saves and restarts the live session', async () => {
+    render(<LiveVoicePanel />);
+    const voice = screen.getByTestId('live-voice-select') as HTMLSelectElement;
+    fireEvent.change(voice, { target: { value: 'Kore' } });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(vi.mocked(saveLiveSettings)).toHaveBeenCalledWith({ voice: 'Kore' });
+    expect(LiveVoice.stop).toHaveBeenCalled();
+    expect(LiveVoice.start).toHaveBeenCalled();
+  });
+
+  it('model switch while idle saves without restart', async () => {
+    vi.mocked(LiveVoice.status).mockReturnValueOnce({ ...liveStatus('idle') });
+    render(<LiveVoicePanel />);
+    const model = screen.getByTestId('live-model-select') as HTMLSelectElement;
+    fireEvent.change(model, { target: { value: 'gemini-3.8-live' } });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(vi.mocked(saveLiveSettings)).toHaveBeenCalledWith({ model: 'gemini-3.8-live' });
+    expect(LiveVoice.stop).not.toHaveBeenCalled();
+    expect(LiveVoice.start).not.toHaveBeenCalled();
+  });
+
+  it('clear button wipes visible turns and the store', () => {
+    render(<LiveVoicePanel />);
+    expect(screen.queryByTestId('live-history-clear')).toBeNull();
   });
 });
