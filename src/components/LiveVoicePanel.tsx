@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useRef } from 'react';
-import { Square, Eye, Monitor, Settings, ShieldCheck, ShieldAlert, AlertCircle } from 'lucide-react';
+import { Square, Eye, Monitor, Settings, ShieldCheck, ShieldAlert, AlertCircle, Mic, MicOff, MousePointerClick } from 'lucide-react';
 import { LiveVoice, type LiveStatus, type LiveTurn, type LiveErrorCode } from '../services/liveVoice';
 import { setCurrentScreen } from '../services/liveTools';
 import { loadLiveSettings, saveLiveSettings, subscribeLiveSettings, LIVE_MODELS, LIVE_VOICES } from '../services/liveSettings';
@@ -39,6 +39,8 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
   const sessionRef = useRef<number>(Date.now());
   const [micLevel, setMicLevel] = useState(0);
   const [agentLevel, setAgentLevel] = useState(0);
+  const [micMuted, setMicMuted] = useState(false);
+  const [cursorFlash, setCursorFlash] = useState<{ x: number; y: number; action: string } | null>(null);
   const [agentVolume, setAgentVolume] = useState<number>(() => {
     try {
       return loadLiveSettings().agentVolume ?? 1;
@@ -98,9 +100,17 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
       });
     });
 
+    // Slice D: flash the last GUI fallback target so the user sees what the
+    // model clicked. Auto-clears after 1.5 s; no overlay redesign.
+    const unsubCursor = LiveVoice.subscribeCursor((pos) => {
+      setCursorFlash(pos);
+      window.setTimeout(() => setCursorFlash(null), 1500);
+    });
+
     return () => {
       unsubStatus();
       unsubTranscript();
+      unsubCursor();
       setCurrentScreen(null);
     };
   }, [activeScreen]);
@@ -175,6 +185,10 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
     await LiveVoice.armOs(true);
   };
 
+  const handleToggleMute = async () => {
+    const next = await LiveVoice.setMicMuted(!micMuted);
+    setMicMuted(next);
+  };
   // Model/voice apply at connect: the backend snapshots settings in `start`,
   // so switching mid-call restarts the session to pick up the new config.
   const switchConfig = async (patch: { model?: string; voice?: string }) => {
@@ -322,6 +336,38 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
               {status.osArmed ? t.livePcControlOn : t.livePcControlOff}
             </span>
           </button>
+
+          {/* Mic mute toggle (Slice D) */}
+          <button
+            type="button"
+            data-testid="live-mute-btn"
+            onClick={handleToggleMute}
+            title={micMuted ? t.liveMicMutedLabel : t.liveMicLiveLabel}
+            className={`p-1.5 rounded-lg border text-xs transition-all cursor-pointer flex items-center gap-1 ${
+              micMuted
+                ? 'border-[var(--danger-border)] text-[var(--danger)] bg-[var(--danger-soft)]'
+                : 'border-[var(--border)] text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--elevated)]'
+            }`}
+          >
+            {micMuted ? <MicOff className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
+            <span className="text-[10px] font-medium hidden sm:inline">
+              {micMuted ? t.liveMicMutedLabel : t.liveMicLiveLabel}
+            </span>
+          </button>
+
+          {/* GUI fallback cursor flash (Slice D): shows last click/move target */}
+          {cursorFlash && (
+            <span
+              data-testid="live-cursor-flash"
+              className="p-1.5 rounded-lg border border-[var(--accent)] text-[var(--accent)] bg-[var(--accent-soft)] text-xs flex items-center gap-1 animate-pulse"
+              title={`${cursorFlash.action} @ ${cursorFlash.x}, ${cursorFlash.y}`}
+            >
+              <MousePointerClick className="w-3.5 h-3.5" />
+              <span className="text-[10px] font-mono hidden sm:inline">
+                {cursorFlash.x},{cursorFlash.y}
+              </span>
+            </span>
+          )}
 
           {/* Stop button */}
           <button

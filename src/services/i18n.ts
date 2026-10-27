@@ -1213,6 +1213,9 @@ export interface Translations {
   /** Compact toggle label: "ПК: вкл" / "PC: on". */
   livePcControlOn: string;
   livePcControlOff: string;
+  /** Mic mute toggle labels in the Live panel toolbar. */
+  liveMicMutedLabel: string;
+  liveMicLiveLabel: string;
   /** Empty-state hint inside the voice panel (not the chat drawer's prompt). */
   liveEmptyHint: string;
   /** Agent playback volume slider label. */
@@ -2439,6 +2442,8 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     livePcControlDisabled: 'Управление ПК запрещено',
     livePcControlOn: 'ПК: вкл',
     livePcControlOff: 'ПК: выкл',
+    liveMicMutedLabel: 'Мут',
+    liveMicLiveLabel: 'Мик',
     liveEmptyHint: 'Нажмите «Live» и говорите',
     liveAgentVolume: 'Громкость агента',
     liveHistoryTitle: 'История разговора',
@@ -3659,6 +3664,8 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     livePcControlDisabled: 'PC control forbidden',
     livePcControlOn: 'PC: on',
     livePcControlOff: 'PC: off',
+    liveMicMutedLabel: 'Muted',
+    liveMicLiveLabel: 'Mic',
     liveEmptyHint: 'Switch to Live and speak',
     liveAgentVolume: 'Agent volume',
     liveHistoryTitle: 'Conversation history',

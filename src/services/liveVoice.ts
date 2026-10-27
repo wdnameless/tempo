@@ -39,6 +39,12 @@ export interface LiveToolCall {
   args: Record<string, unknown>;
 }
 
+export interface LiveCursor {
+  x: number;
+  y: number;
+  action: 'click' | 'move';
+}
+
 const DEV_IDLE_STATUS: LiveStatus = {
   state: 'idle',
   model: 'gemini-3.1-flash-live-preview',
@@ -178,6 +184,35 @@ export class LiveVoice {
     await invoke('live_confirm', { id, approved });
   }
 
+  /** Slice D: register webview-hosted tool declarations mid-call. Returns accepted names. */
+  static async toolsRegister(declarations: Array<Record<string, unknown>>): Promise<string[]> {
+    if (!isTauri()) return [];
+    return invoke<string[]>('live_tools_register', { declarations });
+  }
+
+  /** Slice D: unregister webview-hosted tools by name (idempotent). */
+  static async toolsUnregister(names: string[]): Promise<string[]> {
+    if (!isTauri()) return [];
+    return invoke<string[]>('live_tools_unregister', { names });
+  }
+
+  /** Slice D: inject background context as a completed turn the model must not answer. */
+  static async injectContext(text: string): Promise<void> {
+    if (!isTauri()) return;
+    await invoke('live_inject_context', { text });
+  }
+
+  /** Slice D: mute/unmute the mic gate. Muted chunks drop before the queue. */
+  static async setMicMuted(muted: boolean): Promise<boolean> {
+    if (!isTauri()) return false;
+    return invoke<boolean>('live_set_mic_muted', { muted });
+  }
+
+  /** Slice D: switch the vision target monitor; null restores cursor-following. */
+  static async setVisionTarget(monitorId: number | null): Promise<void> {
+    if (!isTauri()) return;
+    await invoke('live_set_vision_target', { monitorId });
+  }
   static subscribe(cb: (s: LiveStatus) => void): () => void {
     return bindListener<Partial<LiveStatus>>('live://state', (status) => {
       const prev = cachedStatus ?? DEV_IDLE_STATUS;
@@ -208,5 +243,9 @@ export class LiveVoice {
 
   static subscribeConfirm(cb: (c: LiveConfirmRequest) => void): () => void {
     return bindListener<LiveConfirmRequest>('live://confirm', cb);
+  }
+
+  static subscribeCursor(cb: (c: LiveCursor) => void): () => void {
+    return bindListener<LiveCursor>('live://cursor', cb);
   }
 }

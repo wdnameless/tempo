@@ -28,6 +28,7 @@ vi.mock('../../services/liveVoice', () => ({
     setVision: vi.fn(async () => ({ state: 'listening' })),
     armOs: vi.fn(async (armed: boolean) => ({ state: 'listening', osArmed: armed })),
     setVolume: vi.fn(async () => {}),
+    setMicMuted: vi.fn(async (muted: boolean) => muted),
     subscribe: vi.fn((cb: (s: LiveStatus) => void) => {
       emitLiveStatus = cb;
       return () => {
@@ -40,6 +41,7 @@ vi.mock('../../services/liveVoice', () => ({
         emitLiveTranscript = () => {};
       };
     }),
+    subscribeCursor: vi.fn(() => () => {}),
   },
 }));
 

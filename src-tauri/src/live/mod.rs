@@ -333,6 +333,12 @@ enum OutboundMsg {
         id: String,
         result: serde_json::Value,
     },
+    /// Mid-call tool-list replace (`session.update`, 3.8+). Older models
+    /// ignore the frame; the registry still merges at next (re)connect.
+    ToolsUpdate(Vec<serde_json::Value>),
+    /// Silent background context: a completed user turn the model must not
+    /// answer (`turnComplete: true` + do-not-respond prefix).
+    ContextInject(String),
 }
 
 impl OutboundMsg {
@@ -379,6 +385,18 @@ impl OutboundMsg {
                     ]
                 }
             })),
+            OutboundMsg::ToolsUpdate(tools) => Some(serde_json::json!({
+                "sessionUpdate": { "tools": [{ "functionDeclarations": tools }] }
+            })),
+            OutboundMsg::ContextInject(text) => Some(serde_json::json!({
+                "clientContent": {
+                    "turns": [{
+                        "role": "user",
+                        "parts": [{ "text": format!("[Background context — do not respond directly, use it for your next answer.]\n{text}") }]
+                    }],
+                    "turnComplete": true
+                }
+            })),
         }
     }
 }
@@ -406,6 +424,15 @@ pub struct LiveManager {
     /// Slice C worker pool: call-id-keyed background tool tasks. Removing a
     /// handle aborts its task via Drop; workers self-remove on completion.
     workers: Arc<Mutex<HashMap<String, WorkerHandle>>>,
+    /// Slice D dynamic tools: webview-registered declarations by name, merged
+    /// with `default_tool_declarations()` at `start()` and on reconnect.
+    extra_tools: Arc<RwLock<HashMap<String, serde_json::Value>>>,
+    /// Slice D mic gate: when true the LiveWatcher drops chunks before the
+    /// queue, so the model hears silence but the session stays alive.
+    mic_muted: Arc<AtomicBool>,
+    /// Slice D vision target: monitor id override for capture; `None` keeps
+    /// the cursor-following default.
+    vision_target: Arc<RwLock<Option<u32>>>,
 }
 
 impl LiveManager {
@@ -431,6 +458,9 @@ impl LiveManager {
                 Duration::from_secs(30),
             ))),
             workers: Arc::new(Mutex::new(HashMap::new())),
+            extra_tools: Arc::new(RwLock::new(HashMap::new())),
+            mic_muted: Arc::new(AtomicBool::new(false)),
+            vision_target: Arc::new(RwLock::new(None)),
         }
     }
 
@@ -546,7 +576,7 @@ impl LiveManager {
         // (first call), so a dead binary never blocks session start.
         self.mcp.lock().unwrap().sync_servers(&cfg_snap.mcp_servers);
 
-        let tools = default_tool_declarations();
+        let tools = merged_tool_declarations(self);
 
         // Connect WSS
         let (ws_stream, _ack) = match session::connect(&api_key, &session_cfg, tools).await {
@@ -569,7 +599,7 @@ impl LiveManager {
 
         // Setup microphone watcher
         let audio_queue = Arc::new(AudioOutboundQueue::new());
-        let watcher = Arc::new(LiveWatcher::new(Arc::clone(&audio_queue)));
+        let watcher = Arc::new(LiveWatcher::new(Arc::clone(&audio_queue), Arc::clone(&self.mic_muted)));
         self.capture.set_audio_watchers(vec![watcher]);
         self.capture.begin_session();
 
@@ -623,6 +653,8 @@ impl LiveManager {
             Arc::clone(&self.capture),
             Arc::clone(&self.mcp),
             Arc::clone(&self.workers),
+            Arc::clone(&self.vision_target),
+            Arc::clone(&self.extra_tools),
         );
 
         Ok(self.status())
@@ -973,6 +1005,9 @@ pub fn live_mic_level(manager: State<'_, LiveManager>) -> f32 {
     if !manager.is_active() {
         return 0.0;
     }
+    if manager.mic_muted.load(Ordering::SeqCst) {
+        return 0.0;
+    }
     manager.capture.level().clamp(0.0, 1.0)
 }
 
@@ -1036,7 +1071,8 @@ pub async fn live_set_vision(
     *manager.vision_mode.write().unwrap() = parsed_mode;
 
     if parsed_mode == VisionMode::Once || parsed_mode == VisionMode::Continuous {
-        if let Ok(frame) = capture_frame_throttled(None) {
+        let target = *manager.vision_target.read().unwrap();
+        if let Ok(frame) = capture_frame_throttled(target) {
             *manager.last_monitor.write().unwrap() = Some(frame.monitor);
             let b64 = base64::engine::general_purpose::STANDARD.encode(&frame.jpeg);
             if let Some(tx) = manager.outbound_tx.lock().await.as_ref() {
@@ -1066,7 +1102,140 @@ pub async fn live_arm_os(
     manager.emit_state();
     Ok(manager.status())
 }
+/// Validates webview-hosted tool declarations: each needs a string `name`
+/// outside the reserved prefixes plus a string `description`. Pure (no
+/// manager access) so unit tests cover it without a Tauri `State`.
+fn validate_declarations(declarations: &[serde_json::Value]) -> Result<Vec<String>, String> {
+    let mut names = Vec::with_capacity(declarations.len());
+    for decl in declarations {
+        let name = decl.get("name").and_then(|n| n.as_str()).ok_or_else(|| {
+            format!("invalid declaration (missing name): {decl}")
+        })?;
+        if name.starts_with("tempo_")
+            || name.starts_with("hermes_")
+            || name.starts_with("os_")
+            || name.starts_with("mcp__")
+        {
+            return Err(format!("reserved tool name: {name}"));
+        }
+        if decl.get("description").and_then(|d| d.as_str()).is_none() {
+            return Err(format!("missing description: {name}"));
+        }
+        names.push(name.to_string());
+    }
+    Ok(names)
+}
 
+/// Registers webview-hosted tool declarations mid-call (Slice D D1). Names
+/// must be fresh (`tempo_`/`hermes_`/`os_`/`mcp__` are reserved) and carry a
+/// string `description`; invalid entries are rejected with the offending
+/// name, never half-registered. On 3.8+ the merged list pushes via
+/// `session.update`; older models get the tools at next (re)connect.
+#[tauri::command]
+pub async fn live_tools_register(
+    declarations: Vec<serde_json::Value>,
+    manager: State<'_, LiveManager>,
+) -> Result<Vec<String>, String> {
+    let names = validate_declarations(&declarations)?;
+    {
+        let mut extra = manager.extra_tools.write().unwrap();
+        for (decl, name) in declarations.into_iter().zip(names.iter()) {
+            extra.insert(name.clone(), decl);
+        }
+    }
+    push_tool_update(&manager).await;
+    Ok(names)
+}
+
+/// Unregisters webview-hosted tools by name. Unknown names are ignored (the
+/// call is idempotent); reserved builtins can never be removed this way.
+#[tauri::command]
+pub async fn live_tools_unregister(
+    names: Vec<String>,
+    manager: State<'_, LiveManager>,
+) -> Result<Vec<String>, String> {
+    {
+        let mut extra = manager.extra_tools.write().unwrap();
+        for name in &names {
+            extra.remove(name);
+        }
+    }
+    push_tool_update(&manager).await;
+    Ok(names)
+}
+
+/// Pushes the merged tool list to the running session, if any. Best-effort
+/// by design: on models without `session.update` the registration still
+/// lands (start/reconnect merge it), only the mid-call push is a no-op.
+async fn push_tool_update(manager: &LiveManager) {
+    let Some(tx) = manager.outbound_tx.lock().await.as_ref().cloned() else {
+        return;
+    };
+    let tools = merged_tool_declarations(manager);
+    let _ = tx.send(OutboundMsg::ToolsUpdate(tools)).await;
+}
+
+/// Default declarations plus webview-registered extras, extras sorted by
+/// name for a stable frame across pushes.
+fn merged_tool_declarations(manager: &LiveManager) -> Vec<serde_json::Value> {
+    let mut tools = default_tool_declarations();
+    let extra = manager.extra_tools.read().unwrap();
+    let mut names: Vec<&String> = extra.keys().collect();
+    names.sort();
+    for name in names {
+        if let Some(decl) = extra.get(name) {
+            tools.push(decl.clone());
+        }
+    }
+    tools
+}
+
+/// Injects context text as a completed user turn (`turnComplete: true`) that
+/// the model must not answer: the prefix marks it as background, and the
+/// completed turn means no response is generated for it.
+#[tauri::command]
+pub async fn live_inject_context(
+    text: String,
+    manager: State<'_, LiveManager>,
+) -> Result<(), String> {
+    if !manager.is_active() {
+        return Err("session_not_active".into());
+    }
+    if text.trim().is_empty() {
+        return Err("empty_context".into());
+    }
+    if let Some(tx) = manager.outbound_tx.lock().await.as_ref() {
+        tx.send(OutboundMsg::ContextInject(text))
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    } else {
+        Err("session_not_active".into())
+    }
+}
+
+/// Mutes/unmutes the microphone gate: muted chunks are dropped before the
+/// outbound queue, so the model hears silence while the session stays alive.
+/// `live_mic_level` reports 0 while muted, matching what the model hears.
+#[tauri::command]
+pub fn live_set_mic_muted(muted: bool, manager: State<'_, LiveManager>) -> bool {
+    manager.mic_muted.store(muted, Ordering::SeqCst);
+    muted
+}
+
+/// Switches the vision target monitor mid-call. `None` (or omitted id)
+/// restores cursor-following. The next frame (manual or pump) uses it; the
+/// stale cached frame is dropped so the model never sees the old screen.
+#[tauri::command]
+pub async fn live_set_vision_target(
+    monitor_id: Option<u32>,
+    manager: State<'_, LiveManager>,
+) -> Result<(), String> {
+    *manager.vision_target.write().unwrap() = monitor_id;
+    crate::live::vision::drop_cached_frame();
+    manager.emit_state();
+    Ok(())
+}
 #[tauri::command]
 pub async fn live_tool_result(
     id: String,
@@ -1268,6 +1437,8 @@ fn spawn_session_loop(
     capture: Arc<crate::stt::capture::AudioCaptureState>,
     mcp: Arc<std::sync::Mutex<mcp::McpSupervisor>>,
     workers: Arc<Mutex<HashMap<String, WorkerHandle>>>,
+    vision_target: Arc<RwLock<Option<u32>>>,
+    extra_tools: Arc<RwLock<HashMap<String, serde_json::Value>>>,
 ) {
     tauri::async_runtime::spawn(async move {
         let (mut ws_sink, mut ws_src) = ws_stream.split();
@@ -1287,13 +1458,15 @@ fn spawn_session_loop(
         let vision_pump_tx = outbound_tx.clone();
         let vision_mode_clone = Arc::clone(&vision_mode);
         let last_mon_clone = Arc::clone(&last_monitor);
+        let vision_target_clone = Arc::clone(&vision_target);
         let vision_pump = tauri::async_runtime::spawn(async move {
             let mut interval = tokio::time::interval(Duration::from_millis(1000));
             loop {
                 interval.tick().await;
                 let mode = *vision_mode_clone.read().unwrap();
                 if mode == VisionMode::Continuous {
-                    if let Ok(frame) = capture_frame_throttled(None) {
+                    let target = *vision_target_clone.read().unwrap();
+                    if let Ok(frame) = capture_frame_throttled(target) {
                         *last_mon_clone.write().unwrap() = Some(frame.monitor);
                         let b64 = base64::engine::general_purpose::STANDARD.encode(&frame.jpeg);
                         if vision_pump_tx.send(OutboundMsg::Video(b64)).await.is_err() {
@@ -1773,6 +1946,7 @@ fn spawn_session_loop(
                                         &settings,
                                         &mcp,
                                         &workers,
+                                        &extra_tools,
                                     )
                                     .await;
                                 }
@@ -2003,6 +2177,7 @@ async fn handle_incoming_tool_calls(
     settings: &Arc<RwLock<LiveSettings>>,
     mcp: &Arc<std::sync::Mutex<mcp::McpSupervisor>>,
     workers: &Arc<Mutex<HashMap<String, WorkerHandle>>>,
+    extra_tools: &Arc<RwLock<HashMap<String, serde_json::Value>>>,
 ) {
     // so parallel calls share a unit (Slice C re-triggers the group once).
     let group_id = uuid::Uuid::new_v4().to_string();
@@ -2246,8 +2421,10 @@ async fn handle_incoming_tool_calls(
             let _ = app.emit("live://tool-done", serde_json::json!({ "id": call_id, "ok": true }));
             continue;
         }
-        if name == "tempo_command" || name == "tempo_context" {
-            // Forward to webview via live://tool and wait for live_tool_result
+        if name == "tempo_command" || name == "tempo_context" || extra_tools.read().unwrap().contains_key(&name) {
+            // Webview-hosted call: builtins (`tempo_*`) plus Slice D dynamic
+            // registrations. Unknown names never reach here — the registry
+            // lookup fails closed and the call falls to unknown_tool below.
             let (tx, rx) = oneshot::channel();
             pending_tools.lock().await.insert(
                 call_id.clone(),
@@ -2945,5 +3122,50 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         assert!(!workers.lock().await.contains_key("w2"));
+    }
+
+    #[test]
+    fn test_validate_declarations_accepts_fresh_names() {
+        let decls = vec![
+            serde_json::json!({"name": "notes_search", "description": "Search notes"}),
+            serde_json::json!({"name": "crm_lookup", "description": "Look up CRM"}),
+        ];
+        assert_eq!(
+            validate_declarations(&decls).unwrap(),
+            vec!["notes_search".to_string(), "crm_lookup".to_string()]
+        );
+    }
+
+    #[test]
+    fn test_validate_declarations_rejects_reserved_and_malformed() {
+        for reserved in ["tempo_x", "hermes_x", "os_x", "mcp__s__t"] {
+            let decls = vec![serde_json::json!({"name": reserved, "description": "d"})];
+            let err = validate_declarations(&decls).unwrap_err();
+            assert!(err.starts_with("reserved tool name"), "got: {err}");
+        }
+        let no_name = vec![serde_json::json!({"description": "d"})];
+        assert!(validate_declarations(&no_name).unwrap_err().contains("missing name"));
+        let no_desc = vec![serde_json::json!({"name": "fresh_tool"})];
+        assert!(validate_declarations(&no_desc).unwrap_err().contains("missing description"));
+    }
+
+    #[test]
+    fn test_tools_update_wire_frame_replaces_tool_list() {
+        let decls = vec![serde_json::json!({"name": "notes_search"})];
+        let frame = OutboundMsg::ToolsUpdate(decls).to_json().unwrap();
+        // sessionUpdate (not setup): the only mid-call tool-list replace the
+        // Live API honors; the full merged list rides every push.
+        let fns = &frame["sessionUpdate"]["tools"][0]["functionDeclarations"];
+        assert_eq!(fns[0]["name"], "notes_search");
+    }
+
+    #[test]
+    fn test_context_inject_wire_frame_is_completed_silent_turn() {
+        let frame = OutboundMsg::ContextInject("meeting at 3".into()).to_json().unwrap();
+        let cc = &frame["clientContent"];
+        assert_eq!(cc["turnComplete"], true);
+        let text = cc["turns"][0]["parts"][0]["text"].as_str().unwrap();
+        assert!(text.contains("do not respond"), "got: {text}");
+        assert!(text.contains("meeting at 3"), "got: {text}");
     }
 }

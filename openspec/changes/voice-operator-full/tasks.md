@@ -26,9 +26,9 @@ isolated worktree; integration oracle at the end.
       blocked-by: C1
 
 ## Slice D — Host binding (T2)
-- [ ] D1 — Dynamic tool register/unregister + silent context inject
+- [x] D1 — Dynamic tool register/unregister + silent context inject
       commands. blocked-by: C1
-- [ ] D2 — Mic mute toggle + monitor/window switch + cursor-feedback
+- [x] D2 — Mic mute toggle + monitor/window switch + cursor-feedback
       event. blocked-by: D1
 
 ## Integration (parent)

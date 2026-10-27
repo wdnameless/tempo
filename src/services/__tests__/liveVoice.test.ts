@@ -1,6 +1,7 @@
 // src/services/__tests__/liveVoice.test.ts
 
 import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
+import * as coreApi from '@tauri-apps/api/core';
 import * as eventApi from '@tauri-apps/api/event';
 import { LiveVoice, type LiveStatus } from '../liveVoice';
 
@@ -109,5 +110,58 @@ describe('LiveVoice.subscribe', () => {
     expect(last.vision).toBe('continuous');
     expect(last.error).toBeNull();
     expect(last.awaitingArm).toBe(true);
+  });
+});
+
+describe('LiveVoice slice D host binding', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('toolsRegister/unregister invoke the right commands with payloads', async () => {
+    const invoke = vi.mocked(coreApi.invoke);
+    invoke.mockResolvedValueOnce(['notes_search']);
+    const names = await LiveVoice.toolsRegister([
+      { name: 'notes_search', description: 'Search notes' },
+    ]);
+    expect(names).toEqual(['notes_search']);
+    expect(invoke).toHaveBeenCalledWith('live_tools_register', {
+      declarations: [{ name: 'notes_search', description: 'Search notes' }],
+    });
+    invoke.mockResolvedValueOnce(['notes_search']);
+    await LiveVoice.toolsUnregister(['notes_search']);
+    expect(invoke).toHaveBeenCalledWith('live_tools_unregister', { names: ['notes_search'] });
+  });
+
+  it('injectContext/setMicMuted/setVisionTarget map to IPC args', async () => {
+    const invoke = vi.mocked(coreApi.invoke);
+    await LiveVoice.injectContext('meeting at 3');
+    expect(invoke).toHaveBeenCalledWith('live_inject_context', { text: 'meeting at 3' });
+    invoke.mockResolvedValueOnce(true);
+    expect(await LiveVoice.setMicMuted(true)).toBe(true);
+    expect(invoke).toHaveBeenCalledWith('live_set_mic_muted', { muted: true });
+    await LiveVoice.setVisionTarget(2);
+    expect(invoke).toHaveBeenCalledWith('live_set_vision_target', { monitorId: 2 });
+    await LiveVoice.setVisionTarget(null);
+    expect(invoke).toHaveBeenCalledWith('live_set_vision_target', { monitorId: null });
+  });
+
+  it('subscribeCursor binds live://cursor and forwards payloads', async () => {
+    let cursorListener: ((event: { payload: unknown }) => void) | null = null;
+    const unlistenFn = vi.fn();
+    vi.mocked(eventApi.listen).mockImplementationOnce(async (_eventName, handler) => {
+      cursorListener = handler as (event: { payload: unknown }) => void;
+      return unlistenFn;
+    });
+    const received: Array<{ x: number; y: number; action: string }> = [];
+    const unsub = LiveVoice.subscribeCursor((c) => {
+      received.push(c);
+    });
+    await Promise.resolve();
+    expect(eventApi.listen).toHaveBeenCalledWith('live://cursor', expect.any(Function));
+    cursorListener!({ payload: { x: 500, y: 250, action: 'click' } });
+    expect(received).toEqual([{ x: 500, y: 250, action: 'click' }]);
+    unsub();
+    expect(unlistenFn).toHaveBeenCalled();
   });
 });

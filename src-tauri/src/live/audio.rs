@@ -1,6 +1,7 @@
 //! Audio streaming and playback for Gemini Live.
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use base64::Engine as _;
 use rodio::{buffer::SamplesBuffer, OutputStream, OutputStreamHandle, Sink};
@@ -60,17 +61,23 @@ impl Default for AudioOutboundQueue {
 /// encodes as base64, and pushes to the bounded outbound queue.
 pub struct LiveWatcher {
     outbound: Arc<AudioOutboundQueue>,
+    /// Shared with `LiveManager.mic_muted`: while set, chunks drop before
+    /// the queue so the model hears silence but the session stays alive.
+    muted: Arc<AtomicBool>,
 }
 
 impl LiveWatcher {
-    pub fn new(outbound: Arc<AudioOutboundQueue>) -> Self {
-        Self { outbound }
+    pub fn new(outbound: Arc<AudioOutboundQueue>, muted: Arc<AtomicBool>) -> Self {
+        Self { outbound, muted }
     }
 }
 
 impl AudioWatcher for LiveWatcher {
     fn on_chunk(&self, pcm16k_mono: &[f32]) {
         if pcm16k_mono.is_empty() {
+            return;
+        }
+        if self.muted.load(Ordering::SeqCst) {
             return;
         }
         let mut pcm_bytes = Vec::with_capacity(pcm16k_mono.len() * 2);

@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::live::vision::{grid_to_physical, MonitorRect, VisionMode};
 use crate::live::{LiveError, LiveErrorCode};
 use crate::stt::dictation::{build_direct_sequence, send_key_actions, KeyAction};
+use tauri::Emitter;
 
 const VK_RETURN: u16 = 13;
 const VK_VOLUME_MUTE: u16 = 0xAD;
@@ -577,11 +578,17 @@ pub fn execute(
                     return Ok(serde_json::json!({ "ok": false, "error": "vision_required" }));
                 }
             };
-
             let (vx, vy, vw, vh) = get_virtual_desktop_bounds();
             let (norm_x, norm_y) = grid_to_physical(x, y, rect, (vx, vy, vw, vh));
 
             send_mouse_click(norm_x, norm_y, button)?;
+            // Cursor feedback for the panel overlay: grid coords in, physical
+            // out. Emitted after the click lands so the UI never shows a
+            // target the machine did not actually hit.
+            let _ = app.emit(
+                "live://cursor",
+                serde_json::json!({ "x": x, "y": y, "action": "click" }),
+            );
             Ok(serde_json::json!({ "ok": true }))
         }
 
@@ -597,6 +604,10 @@ pub fn execute(
             let (norm_x, norm_y) = grid_to_physical(x, y, rect, (vx, vy, vw, vh));
 
             send_mouse_move(norm_x, norm_y)?;
+            let _ = app.emit(
+                "live://cursor",
+                serde_json::json!({ "x": x, "y": y, "action": "move" }),
+            );
             Ok(serde_json::json!({ "ok": true }))
         }
 

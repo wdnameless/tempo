@@ -242,6 +242,13 @@ pub fn capture_frame_throttled(monitor_id: Option<u32>) -> Result<Frame, LiveErr
     Ok(frame)
 }
 
+/// Drops the throttled-cache frame. Called on vision-target switch so the
+/// next capture re-reads the newly selected monitor instead of serving the
+/// stale screen for up to a second.
+pub fn drop_cached_frame() {
+    *LAST_FRAME.lock().unwrap() = None;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

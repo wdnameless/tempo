@@ -1717,6 +1717,11 @@ pub fn run() {
             live::live_settings_set,
             live::live_set_key,
             live::live_check_key,
+            live::live_tools_register,
+            live::live_tools_unregister,
+            live::live_inject_context,
+            live::live_set_mic_muted,
+            live::live_set_vision_target,
         ])
         .setup(|app| {
 
