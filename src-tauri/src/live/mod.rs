@@ -1130,22 +1130,7 @@ fn spawn_session_loop(
                                             format!("Hermes: {}", p.text)
                                         }
                                     };
-                                    let now_ms = SystemTime::now()
-                                        .duration_since(UNIX_EPOCH)
-                                        .unwrap()
-                                        .as_millis()
-                                        as u64;
-                                    let _ = app_n.emit(
-                                        "live://transcript",
-                                        serde_json::json!({
-                                            "id": format!("{}:progress", uuid::Uuid::new_v4()),
-                                            "role": "model",
-                                            "text": say.clone(),
-                                            "final": true,
-                                            "at": now_ms
-                                        }),
-                                    );
-                                    let _ = tx.send(OutboundMsg::Text(say)).await;
+                                    speak_model_line(&app_n, &tx, say, "progress").await;
                                 }
                             });
                         }
@@ -1171,21 +1156,7 @@ fn spawn_session_loop(
                                 st.error.clone().unwrap_or_else(|| format!("Задача завершена со статусом {}", st.status))
                             };
                             let announcement = format!("Hermes: {text}");
-                            let now_ms = SystemTime::now()
-                                .duration_since(UNIX_EPOCH)
-                                .unwrap()
-                                .as_millis() as u64;
-                            let _ = app_hermes.emit(
-                                "live://transcript",
-                                serde_json::json!({
-                                    "id": format!("{}:final", uuid::Uuid::new_v4()),
-                                    "role": "model",
-                                    "text": announcement.clone(),
-                                    "final": true,
-                                    "at": now_ms
-                                }),
-                            );
-                            let _ = hermes_poller_tx.send(OutboundMsg::Text(announcement)).await;
+                            speak_model_line(&app_hermes, &hermes_poller_tx, announcement, "final").await;
                             eprintln!("Hermes run {} completed (status: {}): {}", run.run_id, st.status, text);
                         }
                         Ok(_) => {}
@@ -1197,6 +1168,30 @@ fn spawn_session_loop(
             }
         });
 
+        /// Speaks one model line through both channels: the transcript panel
+        /// and Gemini TTS. `tag` distinguishes progress lines from finals.
+        async fn speak_model_line(
+            app: &AppHandle,
+            tx: &tokio::sync::mpsc::Sender<OutboundMsg>,
+            text: String,
+            tag: &str,
+        ) {
+            let now_ms = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_millis() as u64;
+            let _ = app.emit(
+                "live://transcript",
+                serde_json::json!({
+                    "id": format!("{}:{tag}", uuid::Uuid::new_v4()),
+                    "role": "model",
+                    "text": text.clone(),
+                    "final": true,
+                    "at": now_ms
+                }),
+            );
+            let _ = tx.send(OutboundMsg::Text(text)).await;
+        }
 
         // 3. Outbound sender task
         // Outbound frames are written inline by the reader loop below: it owns both
