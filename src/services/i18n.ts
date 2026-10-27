@@ -1174,6 +1174,11 @@ export interface Translations {
   settingsVoiceAccessAsk: string;
   settingsVoiceAccessApps: string;
   settingsVoiceAccessFull: string;
+  settingsVoiceEndpointing: string;
+  settingsVoiceEndpointingOff: string;
+  settingsVoiceInterruption: string;
+  settingsVoiceInterruptionServer: string;
+  settingsVoiceInterruptionLocal: string;
   settingsVoiceLanguage: string;
   settingsVoiceHotkey: string;
   settingsVoiceVisionDefault: string;
@@ -2396,6 +2401,11 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     settingsVoiceAccessAsk: 'Спрашивать (Hermes — по подтверждению)',
     settingsVoiceAccessApps: 'Только приложения из списка',
     settingsVoiceAccessFull: 'Полный (Hermes + система без подтверждений)',
+    settingsVoiceEndpointing: 'Пауза перед финализацией ответа',
+    settingsVoiceEndpointingOff: 'Сразу (без паузы)',
+    settingsVoiceInterruption: 'Источник прерывания',
+    settingsVoiceInterruptionServer: 'Сервер (сигнал API)',
+    settingsVoiceInterruptionLocal: 'Локально (микрофон + сервер)',
     settingsVoiceLanguage: 'Язык',
     settingsVoiceHotkey: 'Горячая клавиша',
     settingsVoiceVisionDefault: 'Режим зрения по умолчанию',
@@ -3611,6 +3621,11 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     settingsVoiceAccessAsk: 'Ask (Hermes needs confirmation)',
     settingsVoiceAccessApps: 'Allow-listed apps only',
     settingsVoiceAccessFull: 'Full (Hermes + system, no confirmations)',
+    settingsVoiceEndpointing: 'Pause before sealing the answer',
+    settingsVoiceEndpointingOff: 'Immediately (no pause)',
+    settingsVoiceInterruption: 'Interruption source',
+    settingsVoiceInterruptionServer: 'Server (API signal)',
+    settingsVoiceInterruptionLocal: 'Local (mic + server)',
     settingsVoiceLanguage: 'Language',
     settingsVoiceHotkey: 'Hotkey',
     settingsVoiceVisionDefault: 'Default vision mode',

@@ -275,6 +275,16 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
     setLiveSettings(updated);
   };
 
+  const handleLiveEndpointingChange = async (endpointingMs: number) => {
+    const updated = await saveLiveSettings({ endpointingMs });
+    setLiveSettings(updated);
+  };
+
+  const handleLiveInterruptionChange = async (interruptionMode: LiveSettings['interruptionMode']) => {
+    const updated = await saveLiveSettings({ interruptionMode });
+    setLiveSettings(updated);
+  };
+
   const handleLiveLanguageChange = async (language: string) => {
     const updated = await saveLiveSettings({ language });
     setLiveSettings(updated);
@@ -1391,6 +1401,50 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
                   <option value="ask">{t.settingsVoiceAccessAsk}</option>
                   <option value="apps">{t.settingsVoiceAccessApps}</option>
                   <option value="full">{t.settingsVoiceAccessFull}</option>
+                </select>
+              </div>
+
+              {/* Endpointing delay */}
+              <div className="space-y-2 pt-2 border-t border-[var(--border)]">
+                <label className="block text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
+                  {t.settingsVoiceEndpointing}
+                </label>
+                <select
+                  data-testid="voice-endpointing-select"
+                  value={liveSettings.endpointingMs}
+                  onChange={(e) => handleLiveEndpointingChange(Number(e.target.value))}
+                  className="w-full px-3 py-2 rounded-md border text-sm cursor-pointer"
+                  style={{
+                    backgroundColor: 'var(--elevated)',
+                    borderColor: 'var(--border)',
+                    color: 'var(--text)',
+                  }}
+                >
+                  <option value={0}>{t.settingsVoiceEndpointingOff}</option>
+                  <option value={400}>400 ms</option>
+                  <option value={800}>800 ms</option>
+                  <option value={1500}>1500 ms</option>
+                </select>
+              </div>
+
+              {/* Interruption mode */}
+              <div className="space-y-2 pt-2 border-t border-[var(--border)]">
+                <label className="block text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
+                  {t.settingsVoiceInterruption}
+                </label>
+                <select
+                  data-testid="voice-interruption-select"
+                  value={liveSettings.interruptionMode}
+                  onChange={(e) => handleLiveInterruptionChange(e.target.value as LiveSettings['interruptionMode'])}
+                  className="w-full px-3 py-2 rounded-md border text-sm cursor-pointer"
+                  style={{
+                    backgroundColor: 'var(--elevated)',
+                    borderColor: 'var(--border)',
+                    color: 'var(--text)',
+                  }}
+                >
+                  <option value="server">{t.settingsVoiceInterruptionServer}</option>
+                  <option value="local">{t.settingsVoiceInterruptionLocal}</option>
                 </select>
               </div>
 

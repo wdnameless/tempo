@@ -15,6 +15,10 @@ export interface LiveSettings {
   agentVolume: number;
   /** What the agent may touch: ask (confirm Hermes), apps (allow-list only), full. */
   accessLevel: 'ask' | 'apps' | 'full';
+  /** Silence (ms) after TurnComplete before the model turn seals. */
+  endpointingMs: number;
+  /** Barge-in source: server signal only, or also local mic onset. */
+  interruptionMode: 'server' | 'local';
 }
 
 export const DEFAULT_LIVE_SETTINGS: LiveSettings = {
@@ -25,6 +29,8 @@ export const DEFAULT_LIVE_SETTINGS: LiveSettings = {
   visionDefault: 'off',
   agentVolume: 1,
   accessLevel: 'ask',
+  endpointingMs: 800,
+  interruptionMode: 'server',
 };
 
 const FIELD_TO_PREF: Record<keyof LiveSettings, string> = {
@@ -35,6 +41,8 @@ const FIELD_TO_PREF: Record<keyof LiveSettings, string> = {
   visionDefault: 'tempo_live_vision_default',
   agentVolume: 'tempo_live_agent_volume',
   accessLevel: 'tempo_live_access_level',
+  endpointingMs: 'tempo_live_endpointing_ms',
+  interruptionMode: 'tempo_live_interruption_mode',
 };
 
 /** Live models offered in Settings and in the Live panel. Single source. */
@@ -69,6 +77,21 @@ function parseAccessLevel(val: unknown, fallback: LiveSettings['accessLevel']): 
   return fallback;
 }
 
+function parseEndpointingMs(val: unknown, fallback: number): number {
+  const n = typeof val === 'number' ? val : typeof val === 'string' ? Number(val) : NaN;
+  return Number.isFinite(n) ? Math.max(0, Math.min(5000, Math.round(n))) : fallback;
+}
+
+function parseInterruptionMode(
+  val: unknown,
+  fallback: LiveSettings['interruptionMode'],
+): LiveSettings['interruptionMode'] {
+  if (val === 'server' || val === 'local') {
+    return val;
+  }
+  return fallback;
+}
+
 export function loadLiveSettings(): LiveSettings {
   return {
     model: parseString(getPref(FIELD_TO_PREF.model, DEFAULT_LIVE_SETTINGS.model), DEFAULT_LIVE_SETTINGS.model),
@@ -90,6 +113,14 @@ export function loadLiveSettings(): LiveSettings {
       getPref(FIELD_TO_PREF.accessLevel, DEFAULT_LIVE_SETTINGS.accessLevel),
       DEFAULT_LIVE_SETTINGS.accessLevel,
     ),
+    endpointingMs: parseEndpointingMs(
+      getPref(FIELD_TO_PREF.endpointingMs, DEFAULT_LIVE_SETTINGS.endpointingMs),
+      DEFAULT_LIVE_SETTINGS.endpointingMs,
+    ),
+    interruptionMode: parseInterruptionMode(
+      getPref(FIELD_TO_PREF.interruptionMode, DEFAULT_LIVE_SETTINGS.interruptionMode),
+      DEFAULT_LIVE_SETTINGS.interruptionMode,
+    ),
   };
 }
 
@@ -108,6 +139,14 @@ export async function saveLiveSettings(patch: Partial<LiveSettings>): Promise<Li
       patch.agentVolume !== undefined ? parseVolume(patch.agentVolume, current.agentVolume) : current.agentVolume,
     accessLevel:
       patch.accessLevel !== undefined ? parseAccessLevel(patch.accessLevel, current.accessLevel) : current.accessLevel,
+    endpointingMs:
+      patch.endpointingMs !== undefined
+        ? parseEndpointingMs(patch.endpointingMs, current.endpointingMs)
+        : current.endpointingMs,
+    interruptionMode:
+      patch.interruptionMode !== undefined
+        ? parseInterruptionMode(patch.interruptionMode, current.interruptionMode)
+        : current.interruptionMode,
   };
 
   let result = merged;

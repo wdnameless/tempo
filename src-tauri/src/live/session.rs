@@ -38,6 +38,10 @@ pub enum ServerEvent {
     },
     Interrupted,
     TurnComplete,
+    /// Internal only: server interaction went idle (reasoning finished).
+    /// Never emitted to the frontend; the loop uses it to unblock a deferred
+    /// seal immediately instead of waiting out the watchdog.
+    InteractionIdle(bool),
     ToolCall {
         function_calls: Vec<FunctionCall>,
     },
@@ -60,6 +64,50 @@ pub struct FunctionCall {
     pub args: serde_json::Value,
 }
 
+/// Rewrites tool turns to plain text before seeding a resumed session.
+/// Reseeding raw tool calls/FunctionResponses trips a server 1007 close
+/// (LiveKit adapter parity); the text form preserves the facts.
+/// Each item: `{"role": "user"|"model"|"tool", ...}` with tool payloads in
+/// `tool_calls` / `tool_call_id`+`content` (OpenAI shape) — the shapes our
+/// transcript history stores. Unknown shapes pass through untouched.
+pub fn normalize_history_for_resumption(turns: &[serde_json::Value]) -> Vec<serde_json::Value> {
+    let mut names: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    let mut out = Vec::with_capacity(turns.len());
+    for t in turns {
+        if let Some(calls) = t.get("tool_calls").and_then(|c| c.as_array()) {
+            let mut parts = Vec::new();
+            for c in calls {
+                let name = c
+                    .get("function")
+                    .and_then(|f| f.get("name"))
+                    .and_then(|n| n.as_str())
+                    .unwrap_or("tool");
+                let args = c
+                    .get("function")
+                    .and_then(|f| f.get("arguments"))
+                    .map(|a| a.to_string())
+                    .unwrap_or_default();
+                if let Some(id) = c.get("id").and_then(|i| i.as_str()) {
+                    names.insert(id.to_string(), name.to_string());
+                }
+                parts.push(format!("[Called function {name} with args {args}]"));
+            }
+            out.push(serde_json::json!({"role": "assistant", "content": parts.join(" ")}));
+        } else if t.get("role").and_then(|r| r.as_str()) == Some("tool") {
+            let name = t
+                .get("tool_call_id")
+                .and_then(|i| i.as_str())
+                .and_then(|i| names.get(i))
+                .cloned()
+                .unwrap_or_else(|| "tool_call_result".to_string());
+            let content = t.get("content").map(|c| c.to_string()).unwrap_or_default();
+            out.push(serde_json::json!({"role": "user", "content": format!("[Function {name} returned {content}]")}));
+        } else {
+            out.push(t.clone());
+        }
+    }
+    out
+}
 /// Builds the setup JSON frame for BidiGenerateContent.
 pub fn build_setup_payload(
     cfg: &SessionConfig,
@@ -253,6 +301,13 @@ pub fn parse_server_message(val: &serde_json::Value) -> Vec<ServerEvent> {
 
         if sc.get("turnComplete").and_then(|v| v.as_bool()) == Some(true) {
             events.push(ServerEvent::TurnComplete);
+        }
+
+        // Generation finished while the turn stays open (Gemini 3.x reasons
+        // past turn_complete): unblocks a deferred seal immediately instead
+        // of waiting out the watchdog. Internal signal, never user-visible.
+        if sc.get("generationComplete").and_then(|v| v.as_bool()) == Some(true) {
+            events.push(ServerEvent::InteractionIdle(true));
         }
     }
 
@@ -465,6 +520,41 @@ async fn connect_internal(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_bundled_fields_in_one_message() {
+        // Gemini 3.x bundles multiple serverContent fields per message; every
+        // field must produce its event (no early returns in the parser).
+        let v: serde_json::Value = serde_json::json!({
+            "serverContent": {
+                "modelTurn": {"parts": [{"inlineData": {"data": "QUJD"}}]},
+                "outputTranscription": {"text": "hi"},
+                "turnComplete": true,
+                "generationComplete": true
+            }
+        });
+        let events = parse_server_message(&v);
+        assert!(events.iter().any(|e| matches!(e, ServerEvent::AudioChunk(_))));
+        assert!(events.iter().any(|e| matches!(e, ServerEvent::OutputTranscription { .. })));
+        assert!(events.iter().any(|e| matches!(e, ServerEvent::TurnComplete)));
+        assert!(events.iter().any(|e| matches!(e, ServerEvent::InteractionIdle(true))));
+    }
+
+    #[test]
+    fn normalizes_tool_turns_to_text_for_resumption() {
+        let turns = vec![
+            serde_json::json!({"role": "user", "content": "open it"}),
+            serde_json::json!({"tool_calls": [{"id": "c1", "function": {"name": "os_shell", "arguments": "{}"}}]}),
+            serde_json::json!({"role": "tool", "tool_call_id": "c1", "content": "ok"}),
+        ];
+        let out = normalize_history_for_resumption(&turns);
+        assert_eq!(out.len(), 3);
+        assert_eq!(out[0].get("role").unwrap(), "user");
+        assert!(out[1].get("content").unwrap().as_str().unwrap().contains("os_shell"));
+        assert!(out[1].get("tool_calls").is_none());
+        assert_eq!(out[2].get("role").unwrap(), "user");
+        assert!(out[2].get("content").unwrap().as_str().unwrap().contains("os_shell"));
+    }
 
     #[test]
     fn test_map_close_error_auth() {

@@ -114,10 +114,40 @@ pub struct LiveSettings {
     /// What the agent may touch without asking. Serde-defaulted to `ask`.
     #[serde(default)]
     pub access_level: AccessLevel,
+    /// Silence (ms) after TurnComplete before the model turn seals. Covers
+    /// Gemini 3.x reasoning past turn_complete (LiveKit deferral parity).
+    #[serde(default = "default_endpointing_ms")]
+    pub endpointing_ms: u64,
+    /// Barge-in source: `server` trusts the `interrupted` signal only,
+    /// `local` also treats mic onset while speaking as interruption.
+    #[serde(default)]
+    pub interruption_mode: InterruptionMode,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum InterruptionMode {
+    #[default]
+    Server,
+    Local,
+}
+
+impl InterruptionMode {
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        match raw.to_lowercase().as_str() {
+            "server" => Ok(InterruptionMode::Server),
+            "local" => Ok(InterruptionMode::Local),
+            other => Err(format!("unknown_interruption_mode: {other}")),
+        }
+    }
 }
 
 fn default_volume() -> f32 {
     1.0
+}
+
+fn default_endpointing_ms() -> u64 {
+    800
 }
 
 impl Default for LiveSettings {
@@ -130,6 +160,8 @@ impl Default for LiveSettings {
             vision_default: VisionMode::Off,
             volume: 1.0,
             access_level: AccessLevel::Ask,
+            endpointing_ms: default_endpointing_ms(),
+            interruption_mode: InterruptionMode::Server,
         }
     }
 }
@@ -428,6 +460,7 @@ impl LiveManager {
             Arc::clone(&self.open_hermes_runs),
             out_tx,
             Arc::clone(&self.settings),
+            Arc::clone(&self.capture),
         );
 
         Ok(self.status())
@@ -939,6 +972,20 @@ pub fn live_settings_set(
     {
         current.access_level = AccessLevel::parse(al)?;
     }
+    if let Some(ms) = patch
+        .get("endpointingMs")
+        .or_else(|| patch.get("endpointing_ms"))
+        .and_then(|v| v.as_u64())
+    {
+        current.endpointing_ms = ms.min(5000);
+    }
+    if let Some(im) = patch
+        .get("interruptionMode")
+        .or_else(|| patch.get("interruption_mode"))
+        .and_then(|v| v.as_str())
+    {
+        current.interruption_mode = InterruptionMode::parse(im)?;
+    }
     Ok(current.clone())
 }
 
@@ -1004,6 +1051,13 @@ pub async fn live_check_key() -> Result<KeyCheck, String> {
 // Session Runner & Event Loop
 // ---------------------------------------------------------------------------
 
+/// Pure seal decision for the TurnComplete watchdog: seal unless this
+/// generation already sealed (stale timer) or the buffer holds nothing.
+/// Split out so the generation-guard logic is unit-testable without a socket.
+fn should_seal_turn(seal_generation: u64, sealed_generation: u64, model_turn_text: &str) -> bool {
+    seal_generation != sealed_generation && !model_turn_text.trim().is_empty()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn spawn_session_loop(
     app: AppHandle,
@@ -1024,6 +1078,7 @@ fn spawn_session_loop(
     open_hermes_runs: Arc<Mutex<HashMap<String, hermes::OpenRun>>>,
     outbound_tx: mpsc::Sender<OutboundMsg>,
     settings: Arc<RwLock<LiveSettings>>,
+    capture: Arc<crate::stt::capture::AudioCaptureState>,
 ) {
     tauri::async_runtime::spawn(async move {
         let (mut ws_sink, mut ws_src) = ws_stream.split();
@@ -1207,6 +1262,77 @@ fn spawn_session_loop(
         let mut model_turn_id = uuid::Uuid::new_v4().to_string();
         let mut model_turn_text = String::new();
         let mut model_turn_seq: u64 = 0;
+        // TurnComplete only *schedules* the seal after endpointing_ms of
+        // silence: Gemini 3.x keeps reasoning past turn_complete. Any new
+        // model content bumps the generation and the stale timer no-ops.
+        let mut seal_generation: u64 = 0;
+        let mut sealed_generation: u64 = 0;
+        let mut seal_at: Option<std::time::Instant> = None;
+
+        // Sleeps until the scheduled seal instant. A plain async fn (not a
+        // stored future) so every select! round re-arms from `seal_at`.
+        async fn seal_due(at: &Option<std::time::Instant>) {
+            if let Some(instant) = at {
+                let now = std::time::Instant::now();
+                if *instant > now {
+                    tokio::time::sleep(*instant - now).await;
+                }
+            } else {
+                std::future::pending::<()>().await;
+            }
+        }
+
+        fn local_barge_in(settings: &Arc<RwLock<LiveSettings>>) -> bool {
+            settings.read().unwrap().interruption_mode == InterruptionMode::Local
+        }
+
+        /// Waits for mic onset (level above threshold) while the agent speaks.
+        /// Polls at 20 Hz; the select! guard keeps it parked in server mode.
+        async fn mic_onset(
+            capture: &Arc<crate::stt::capture::AudioCaptureState>,
+            state: &Arc<RwLock<LiveState>>,
+        ) {
+            loop {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                if *state.read().unwrap() == LiveState::Speaking && capture.level() > 0.25 {
+                    return;
+                }
+            }
+        }
+
+        /// Emits the final buffered model turn unless this generation already
+        /// sealed (stale timer) or another turn started (bumped generation).
+        #[allow(clippy::too_many_arguments)]
+        fn seal_model_turn(
+            app: &AppHandle,
+            model_turn_id: &mut String,
+            model_turn_text: &mut String,
+            model_turn_seq: &mut u64,
+            seal_generation: u64,
+            sealed_generation: &mut u64,
+        ) {
+            if !should_seal_turn(seal_generation, *sealed_generation, model_turn_text) {
+                return;
+            }
+            *sealed_generation = seal_generation;
+            let now_ms = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_millis() as u64;
+            let _ = app.emit(
+                "live://transcript",
+                serde_json::json!({
+                    "id": format!("{model_turn_id}:final"),
+                    "role": "model",
+                    "text": model_turn_text.clone(),
+                    "final": true,
+                    "at": now_ms
+                }),
+            );
+            *model_turn_id = uuid::Uuid::new_v4().to_string();
+            model_turn_text.clear();
+            *model_turn_seq = 0;
+        }
 
         'read: loop {
             let msg_res = tokio::select! {
@@ -1233,6 +1359,28 @@ fn spawn_session_loop(
                     Some(r) => r,
                     None => break 'read,
                 },
+                () = seal_due(&seal_at), if seal_at.is_some() => {
+                    seal_at = None;
+                    seal_model_turn(
+                        &app,
+                        &mut model_turn_id,
+                        &mut model_turn_text,
+                        &mut model_turn_seq,
+                        seal_generation,
+                        &mut sealed_generation,
+                    );
+                    continue 'read;
+                }
+                () = mic_onset(&capture, &state), if local_barge_in(&settings) => {
+                    // Local mode: mic onset while speaking interrupts without
+                    // waiting for the server signal. Same handling as the
+                    // server Interrupted event below.
+                    if let Some(sess) = inner.lock().await.as_ref() {
+                        sess.playback.flush();
+                    }
+                    *state.write().unwrap() = LiveState::Listening;
+                    continue 'read;
+                }
             };
 
             match msg_res {
@@ -1300,29 +1448,14 @@ fn spawn_session_loop(
                                     let mut s = state.write().unwrap();
                                     *s = LiveState::Listening;
                                     drop(s);
-                                    // Seal the buffered model turn: without this the
-                                    // frontend never sees final=true for model roles
-                                    // and the whole answer is dropped from history.
-                                    if !model_turn_text.trim().is_empty() {
-                                        let now_ms = SystemTime::now()
-                                            .duration_since(UNIX_EPOCH)
-                                            .unwrap()
-                                            .as_millis()
-                                            as u64;
-                                        let _ = app.emit(
-                                            "live://transcript",
-                                            serde_json::json!({
-                                                "id": format!("{model_turn_id}:final"),
-                                                "role": "model",
-                                                "text": model_turn_text.clone(),
-                                                "final": true,
-                                                "at": now_ms
-                                            }),
-                                        );
-                                    }
-                                    model_turn_id = uuid::Uuid::new_v4().to_string();
-                                    model_turn_text.clear();
-                                    model_turn_seq = 0;
+                                    // Schedule, don't seal: Gemini 3.x keeps reasoning
+                                    // past turn_complete, and sealing now would split
+                                    // the answer. The watchdog seals after
+                                    // endpointing_ms of silence; new model content
+                                    // bumps the generation and voids this timer.
+                                    seal_generation += 1;
+                                    let delay = settings.read().unwrap().endpointing_ms;
+                                    seal_at = Some(std::time::Instant::now() + Duration::from_millis(delay));
                                     let _ = app.emit(
                                         "live://state",
                                         LiveStatus {
@@ -1336,6 +1469,22 @@ fn spawn_session_loop(
                                         },
                                     );
                                 }
+                                ServerEvent::InteractionIdle(true) => {
+                                    // Reasoning finished while a seal is pending:
+                                    // seal now instead of waiting out the watchdog.
+                                    if seal_at.is_some() {
+                                        seal_at = None;
+                                        seal_model_turn(
+                                            &app,
+                                            &mut model_turn_id,
+                                            &mut model_turn_text,
+                                            &mut model_turn_seq,
+                                            seal_generation,
+                                            &mut sealed_generation,
+                                        );
+                                    }
+                                }
+                                ServerEvent::InteractionIdle(false) => {}
                                 ServerEvent::InputTranscription { text, is_final } => {
                                     let now_ms = SystemTime::now()
                                         .duration_since(UNIX_EPOCH)
@@ -1364,6 +1513,11 @@ fn spawn_session_loop(
                                     // turns (each chunk repeats the prefix), so only
                                     // the unseen suffix extends the buffer.
                                     let id = if is_final {
+                                        // A server-final chunk seals immediately and
+                                        // voids any pending watchdog: bump past it.
+                                        seal_generation += 1;
+                                        sealed_generation = seal_generation;
+                                        seal_at = None;
                                         model_turn_text.clear();
                                         model_turn_text.push_str(&text);
                                         let id = format!("{model_turn_id}:final");
@@ -1371,6 +1525,10 @@ fn spawn_session_loop(
                                         model_turn_seq = 0;
                                         id
                                     } else {
+                                        // New model content after TurnComplete voids
+                                        // the pending seal: the turn continues.
+                                        seal_generation += 1;
+                                        seal_at = None;
                                         if let Some(suffix) = text.strip_prefix(&model_turn_text) {
                                             model_turn_text.push_str(suffix);
                                         } else if !text.is_empty() {
@@ -2146,5 +2304,37 @@ mod tests {
             .and_then(|p| p.as_object())
             .expect("properties");
         assert!(props.contains_key("task"));
+    }
+
+    #[test]
+    fn test_seal_decision_stale_and_empty() {
+        // Same generation already sealed → stale timer no-ops.
+        assert!(!should_seal_turn(3, 3, "hello"));
+        // New generation with content → seal.
+        assert!(should_seal_turn(4, 3, "hello"));
+        // New generation but empty buffer → nothing to emit.
+        assert!(!should_seal_turn(4, 3, "   "));
+    }
+
+    #[test]
+    fn test_turn_taking_settings_defaults_and_parse() {
+        assert_eq!(LiveSettings::default().endpointing_ms, 800);
+        assert_eq!(
+            LiveSettings::default().interruption_mode,
+            InterruptionMode::Server
+        );
+        assert_eq!(
+            InterruptionMode::parse("LOCAL").unwrap(),
+            InterruptionMode::Local
+        );
+        assert!(InterruptionMode::parse("yolo").is_err());
+        // Old configs without the fields still parse with safe defaults.
+        let legacy: LiveSettings = serde_json::from_value(serde_json::json!({
+            "model": "m", "voice": "v", "language": "ru-RU",
+            "hotkey": "h", "visionDefault": "off", "volume": 1.0
+        }))
+        .unwrap();
+        assert_eq!(legacy.endpointing_ms, 800);
+        assert_eq!(legacy.interruption_mode, InterruptionMode::Server);
     }
 }
