@@ -51,6 +51,54 @@ pub struct Frame {
 
 static LAST_FRAME: Mutex<Option<(Instant, Frame)>> = Mutex::new(None);
 
+/// Projects a logical-desktop point into absolute SendInput coordinates
+/// (0..65535). Shared tail of both click mappers; each caller converts its
+/// own wire format to the logical point first.
+fn project_to_desktop(
+    px: f64,
+    py: f64,
+    virtual_desktop: (i32, i32, u32, u32),
+) -> (i32, i32) {
+    let (vx, vy, vw, vh) = virtual_desktop;
+    if vw == 0 || vh == 0 {
+        return (0, 0);
+    }
+    let rel_x = px - vx as f64;
+    let rel_y = py - vy as f64;
+    let norm_x = (rel_x * 65535.0 / vw as f64).round() as i32;
+    let norm_y = (rel_y * 65535.0 / vh as f64).round() as i32;
+    (norm_x.clamp(0, 65535), norm_y.clamp(0, 65535))
+}
+
+/// Maps a `[0, 1000]` grid point (Tier 2 GUI fallback wire format) to
+/// absolute SendInput coordinates (0..65535) across the virtual desktop.
+///
+/// The grid is monitor-relative: (0,0) is the monitor's top-left, (1000,1000)
+/// its bottom-right. Integers keep the model honest — fractional 0..1 coords
+/// drifted by a pixel per rounding, which at 200% DPI is a missed button.
+///
+/// DPI: `rect` comes from xcap (`DEVMODE.dmPels*`, physical pixels), while
+/// `virtual_desktop` comes from `GetSystemMetrics` (logical pixels under
+/// per-monitor-V2 awareness). Mixing them shifts the click by the scale
+/// factor, so the monitor rect is first converted to logical units:
+/// `logical = physical / scale`. A zero/negative scale means "unprobed" —
+/// treat as 1.0 rather than dividing by garbage.
+pub fn grid_to_physical(
+    x01k: i32,
+    y01k: i32,
+    rect: &MonitorRect,
+    virtual_desktop: (i32, i32, u32, u32),
+) -> (i32, i32) {
+    let scale = if rect.scale > 0.0 { rect.scale as f64 } else { 1.0 };
+    let fx = (x01k.clamp(0, 1000) as f64) / 1000.0;
+    let fy = (y01k.clamp(0, 1000) as f64) / 1000.0;
+    // Monitor origin is virtual-desktop-relative already (same space as
+    // `vx`/`vy`); only the *extent* needs the physical→logical shrink.
+    let px = rect.x as f64 + fx * (rect.w as f64 / scale);
+    let py = rect.y as f64 + fy * (rect.h as f64 / scale);
+    project_to_desktop(px, py, virtual_desktop)
+}
+
 /// Normalizes fractional coordinates (0.0..1.0) on a monitor into absolute
 /// coordinates (0..65535) across the entire virtual desktop bounding box.
 pub fn normalize_click(
@@ -59,24 +107,11 @@ pub fn normalize_click(
     fx: f64,
     fy: f64,
 ) -> (i32, i32) {
-    let (vx, vy, vw, vh) = virtual_desktop;
-    if vw == 0 || vh == 0 {
-        return (0, 0);
-    }
-
     let clamped_fx = fx.clamp(0.0, 1.0);
     let clamped_fy = fy.clamp(0.0, 1.0);
-
     let px = rect.x as f64 + clamped_fx * rect.w as f64;
     let py = rect.y as f64 + clamped_fy * rect.h as f64;
-
-    let rel_x = px - vx as f64;
-    let rel_y = py - vy as f64;
-
-    let norm_x = (rel_x * 65535.0 / vw as f64).round() as i32;
-    let norm_y = (rel_y * 65535.0 / vh as f64).round() as i32;
-
-    (norm_x.clamp(0, 65535), norm_y.clamp(0, 65535))
+    project_to_desktop(px, py, virtual_desktop)
 }
 
 /// Captures a screen frame from the monitor containing the cursor (or specific monitor_id),
@@ -339,8 +374,53 @@ mod tests {
         let frame = res.unwrap();
         assert_eq!(frame.jpeg, vec![1, 2, 3]);
     }
-}
 
+    #[test]
+    fn test_grid_center_matches_normalize_at_scale_1() {
+        // At 100% DPI the grid path must agree with the fractional path.
+        let rect = MonitorRect { x: 0, y: 0, w: 1920, h: 1080, scale: 1.0 };
+        let vd = (0, 0, 1920, 1080);
+        assert_eq!(grid_to_physical(500, 500, &rect, vd), (32768, 32768));
+        assert_eq!(grid_to_physical(0, 0, &rect, vd), (0, 0));
+        assert_eq!(grid_to_physical(1000, 1000, &rect, vd), (65535, 65535));
+    }
+
+    #[test]
+    fn test_grid_applies_per_monitor_dpi() {
+        // 4K panel at 200%: xcap reports physical 3840x2160, the virtual
+        // desktop is logical 1920x1080. Grid (1000,1000) = monitor
+        // bottom-right = logical (1920,1080) = absolute max.
+        let rect = MonitorRect { x: 0, y: 0, w: 3840, h: 2160, scale: 2.0 };
+        let vd = (0, 0, 1920, 1080);
+        assert_eq!(grid_to_physical(1000, 1000, &rect, vd), (65535, 65535));
+        assert_eq!(grid_to_physical(500, 500, &rect, vd), (32768, 32768));
+        // Without the /scale shrink, (1000,1000) would project to 3840
+        // logical px — clamped to 65535 only by luck; the center proves it:
+        // 1920 logical px wide → 32768, not 65535.
+    }
+
+    #[test]
+    fn test_grid_clamps_and_survives_zero_scale() {
+        let rect = MonitorRect { x: 0, y: 0, w: 1920, h: 1080, scale: 0.0 };
+        let vd = (0, 0, 1920, 1080);
+        // Out-of-range grid clamps to the monitor edges, never wraps.
+        assert_eq!(grid_to_physical(-50, 2000, &rect, vd), (0, 65535));
+        // Zero scale = unprobed: treated as 1.0, no div-by-zero.
+        assert_eq!(grid_to_physical(500, 500, &rect, vd), (32768, 32768));
+        let empty_vd = (0, 0, 0, 0);
+        assert_eq!(grid_to_physical(500, 500, &rect, empty_vd), (0, 0));
+    }
+
+    #[test]
+    fn test_grid_secondary_monitor_offset() {
+        // Right-hand monitor at logical x=1920. Its grid (0,0) is the
+        // seam: absolute 32768 on a 3840-wide virtual desktop.
+        let rect = MonitorRect { x: 1920, y: 0, w: 1920, h: 1080, scale: 1.0 };
+        let vd = (0, 0, 3840, 1080);
+        assert_eq!(grid_to_physical(0, 0, &rect, vd), (32768, 0));
+        assert_eq!(grid_to_physical(500, 500, &rect, vd), (49151, 32768));
+    }
+}
 #[cfg(test)]
 mod vision_mode_tests {
     use super::VisionMode;

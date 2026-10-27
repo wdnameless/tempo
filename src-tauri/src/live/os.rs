@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use serde::{Deserialize, Serialize};
 
-use crate::live::vision::{normalize_click, MonitorRect, VisionMode};
+use crate::live::vision::{grid_to_physical, MonitorRect, VisionMode};
 use crate::live::{LiveError, LiveErrorCode};
 use crate::stt::dictation::{build_direct_sequence, send_key_actions, KeyAction};
 
@@ -38,8 +38,8 @@ pub enum OsAction {
     WindowAction { title: String, action: WindowAction },
     TypeText { text: String },
     PressKeys { keys: Vec<String> },
-    Click { x: f64, y: f64, button: Button },
-    MoveMouse { x: f64, y: f64 },
+    Click { x: i32, y: i32, button: Button },
+    MoveMouse { x: i32, y: i32 },
     Scroll { dx: i32, dy: i32 },
     Volume { delta: i32 },
     LockScreen,
@@ -579,7 +579,7 @@ pub fn execute(
             };
 
             let (vx, vy, vw, vh) = get_virtual_desktop_bounds();
-            let (norm_x, norm_y) = normalize_click(rect, (vx, vy, vw, vh), x, y);
+            let (norm_x, norm_y) = grid_to_physical(x, y, rect, (vx, vy, vw, vh));
 
             send_mouse_click(norm_x, norm_y, button)?;
             Ok(serde_json::json!({ "ok": true }))
@@ -594,7 +594,7 @@ pub fn execute(
             };
 
             let (vx, vy, vw, vh) = get_virtual_desktop_bounds();
-            let (norm_x, norm_y) = normalize_click(rect, (vx, vy, vw, vh), x, y);
+            let (norm_x, norm_y) = grid_to_physical(x, y, rect, (vx, vy, vw, vh));
 
             send_mouse_move(norm_x, norm_y)?;
             Ok(serde_json::json!({ "ok": true }))

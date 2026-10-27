@@ -2,6 +2,7 @@
 
 pub mod audio;
 pub mod hermes;
+pub mod mcp;
 pub mod os;
 pub mod session;
 pub mod vision;
@@ -122,6 +123,11 @@ pub struct LiveSettings {
     /// `local` also treats mic onset while speaking as interruption.
     #[serde(default)]
     pub interruption_mode: InterruptionMode,
+    /// Tier 1 MCP sidecar fleet. Empty by default: no servers configured
+    /// means every `mcp__*` call fails closed with `mcp_not_configured`,
+    /// never a surprise spawn.
+    #[serde(default)]
+    pub mcp_servers: Vec<mcp::McpServerSpec>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -162,7 +168,56 @@ impl Default for LiveSettings {
             access_level: AccessLevel::Ask,
             endpointing_ms: default_endpointing_ms(),
             interruption_mode: InterruptionMode::Server,
+            mcp_servers: Vec::new(),
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// 3-tier execution path: fastest deterministic route wins.
+/// Tier 0 = Tempo's own modules (Hermes gateway, OS primitives, webview
+/// host). Tier 1 = MCP sidecar processes over stdio (only `mcp__`-prefixed
+/// names reach it; everything unknown stays an error, never a spawn).
+/// Tier 2 = GUI fallback: raw mouse/keyboard primitives for whatever has no
+/// dedicated tool.
+pub enum Tier {
+    Internal,
+    Mcp,
+    GuiFallback,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What an interruption (barge-in, stop, cancel) does to an in-flight call.
+/// Hermes runs outlive it — the agent keeps working in the background and a
+/// progress card appears. Local work (OS actions, webview host calls, MCP
+/// calls) is abandoned: the turn is over and re-triggering clears them.
+pub enum CancelScope {
+    Survive,
+    Abandon,
+}
+
+/// Routes a tool name to its execution tier. Pure table, no I/O: the call
+/// site looks up the arm, the group loop stamps `group_id`.
+///
+/// `os_click`/`os_move_mouse`/`os_press_keys` are Tier 2 (GUI fallback) —
+/// raw primitives the model aims at vision frames. The rest of `os_*` is
+/// Tier 0 (dedicated modules: window mgmt, launch, volume). Dynamic tools
+/// registered by Slice D land in Tier 0 too, via the webview host.
+pub fn route_tool_call(name: &str) -> (Tier, CancelScope) {
+    if name == "hermes_dispatch" || name == "hermes_task" || name == "hermes_status" {
+        return (Tier::Internal, CancelScope::Survive);
+    }
+    if let Some(rest) = name.strip_prefix("mcp__") {
+        // `mcp__server__tool` (server + tool). A bare `mcp__x` is malformed,
+        // not Tier 0: routing it there would mislabel the failure later.
+        if rest.contains("__") {
+            return (Tier::Mcp, CancelScope::Abandon);
+        }
+        return (Tier::Internal, CancelScope::Abandon);
+    }
+    match name {
+        "os_click" | "os_move_mouse" | "os_press_keys" => (Tier::GuiFallback, CancelScope::Abandon),
+        _ => (Tier::Internal, CancelScope::Abandon),
     }
 }
 
@@ -176,9 +231,20 @@ pub struct PendingOsAction {
     pub action: OsAction,
     pub tool_call_id: String,
     pub created_at: Instant,
+    pub group_id: String,
+    pub cancel: CancelScope,
     pub tx: oneshot::Sender<bool>,
 }
 
+/// Webview-hosted call awaiting `live_tool_result`. Carries the same group
+/// and cancel scope as [`PendingOsAction`] so the ToolCallCancellation sweep
+/// abandons exactly the calls the turn owned. Hermes-backed calls never land
+/// here (they resolve via the poller), so `cancel` here is always Abandon.
+pub struct PendingTool {
+    pub group_id: String,
+    pub cancel: CancelScope,
+    pub tx: oneshot::Sender<serde_json::Value>,
+}
 enum OutboundMsg {
     Audio(String),
     Video(String),
@@ -250,10 +316,13 @@ pub struct LiveManager {
     since_ms: Arc<AtomicU64>,
     last_monitor: Arc<RwLock<Option<MonitorRect>>>,
     pending_os: Arc<Mutex<HashMap<String, PendingOsAction>>>,
-    pending_tools: Arc<Mutex<HashMap<String, oneshot::Sender<serde_json::Value>>>>,
+    pending_tools: Arc<Mutex<HashMap<String, PendingTool>>>,
     open_hermes_runs: Arc<Mutex<HashMap<String, hermes::OpenRun>>>,
     outbound_tx: Arc<Mutex<Option<mpsc::Sender<OutboundMsg>>>>,
     capture_handle: Arc<std::sync::Mutex<Option<crate::stt::capture::AudioCaptureHandle>>>,
+    /// Tier 1 MCP sidecar fleet. std Mutex: held only for checkout/retire
+    /// (no .await under it), so a blocking lock can never stall the loop.
+    mcp: Arc<std::sync::Mutex<mcp::McpSupervisor>>,
 }
 
 impl LiveManager {
@@ -275,6 +344,9 @@ impl LiveManager {
             open_hermes_runs: Arc::new(Mutex::new(HashMap::new())),
             outbound_tx: Arc::new(Mutex::new(None)),
             capture_handle: Arc::new(std::sync::Mutex::new(None)),
+            mcp: Arc::new(std::sync::Mutex::new(mcp::McpSupervisor::new(
+                Duration::from_secs(30),
+            ))),
         }
     }
 
@@ -385,6 +457,10 @@ impl LiveManager {
             system_instruction: "Ты — Tempo, голосовой персональный ассистент для управления ПК и приложением. Отвечай кратко, чётко и естественно на русском языке.".into(),
             language_hint: cfg_snap.language,
         };
+        // Tier 1 fleet follows settings: register the configured sidecars now
+        // so the dispatcher can check out clients mid-turn. Spawns stay lazy
+        // (first call), so a dead binary never blocks session start.
+        self.mcp.lock().unwrap().sync_servers(&cfg_snap.mcp_servers);
 
         let tools = default_tool_declarations();
 
@@ -461,6 +537,7 @@ impl LiveManager {
             out_tx,
             Arc::clone(&self.settings),
             Arc::clone(&self.capture),
+            Arc::clone(&self.mcp),
         );
 
         Ok(self.status())
@@ -671,12 +748,12 @@ pub fn default_tool_declarations() -> Vec<serde_json::Value> {
         },
         {
             "name": "os_click",
-            "description": "Клик в точке кадра, который ты видел через os_look_at_screen. Координаты — доли кадра 0..1, не пиксели.",
+            "description": "Клик в точке кадра, который ты видел через os_look_at_screen. Координаты — целые числа сетки 0..1000 от левого верхнего угла кадра, не пиксели и не доли.",
             "parameters": {
                 "type": "OBJECT",
                 "properties": {
-                    "x": { "type": "NUMBER" },
-                    "y": { "type": "NUMBER" },
+                    "x": { "type": "INTEGER" },
+                    "y": { "type": "INTEGER" },
                     "button": {
                         "type": "STRING",
                         "enum": ["left", "right", "middle"]
@@ -687,12 +764,12 @@ pub fn default_tool_declarations() -> Vec<serde_json::Value> {
         },
         {
             "name": "os_move_mouse",
-            "description": "Перевести курсор в точку кадра (доли 0..1).",
+            "description": "Перевести курсор в точку кадра (сетка 0..1000).",
             "parameters": {
                 "type": "OBJECT",
                 "properties": {
-                    "x": { "type": "NUMBER" },
-                    "y": { "type": "NUMBER" }
+                    "x": { "type": "INTEGER" },
+                    "y": { "type": "INTEGER" }
                 },
                 "required": ["x", "y"]
             }
@@ -908,8 +985,8 @@ pub async fn live_tool_result(
     manager: State<'_, LiveManager>,
 ) -> Result<(), String> {
     let mut pending = manager.pending_tools.lock().await;
-    if let Some(sender) = pending.remove(&id) {
-        let _ = sender.send(result);
+    if let Some(entry) = pending.remove(&id) {
+        let _ = entry.tx.send(result);
         Ok(())
     } else {
         Err("unknown_tool_call_id".into())
@@ -985,6 +1062,20 @@ pub fn live_settings_set(
         .and_then(|v| v.as_str())
     {
         current.interruption_mode = InterruptionMode::parse(im)?;
+    }
+    if let Some(servers) = patch
+        .get("mcpServers")
+        .or_else(|| patch.get("mcp_servers"))
+    {
+        // Whole-fleet replace: partial merges would strand renamed servers.
+        // Rejected mid-session: a running turn may hold a checked-out client
+        // whose spec just vanished. Stop the session, edit, start again.
+        if manager.is_active() {
+            return Err("mcp_fleet_locked_while_active".into());
+        }
+        current.mcp_servers = serde_json::from_value(servers.clone())
+            .map_err(|e| format!("invalid mcp_servers: {e}"))?;
+        manager.mcp.lock().unwrap().sync_servers(&current.mcp_servers);
     }
     Ok(current.clone())
 }
@@ -1074,11 +1165,12 @@ fn spawn_session_loop(
     last_error: Arc<RwLock<Option<LiveError>>>,
     last_monitor: Arc<RwLock<Option<MonitorRect>>>,
     pending_os: Arc<Mutex<HashMap<String, PendingOsAction>>>,
-    pending_tools: Arc<Mutex<HashMap<String, oneshot::Sender<serde_json::Value>>>>,
+    pending_tools: Arc<Mutex<HashMap<String, PendingTool>>>,
     open_hermes_runs: Arc<Mutex<HashMap<String, hermes::OpenRun>>>,
     outbound_tx: mpsc::Sender<OutboundMsg>,
     settings: Arc<RwLock<LiveSettings>>,
     capture: Arc<crate::stt::capture::AudioCaptureState>,
+    mcp: Arc<std::sync::Mutex<mcp::McpSupervisor>>,
 ) {
     tauri::async_runtime::spawn(async move {
         let (mut ws_sink, mut ws_src) = ws_stream.split();
@@ -1428,6 +1520,11 @@ fn spawn_session_loop(
                                     if let Some(sess) = inner.lock().await.as_ref() {
                                         sess.playback.flush();
                                     }
+                                    // Barge-in abandons local in-flight work: pending
+                                    // confirms get declined, webview calls dropped. Hermes
+                                    // runs survive (CancelScope::Survive) — the Hermes
+                                    // poller keeps narrating them to completion.
+                                    sweep_abandoned(&pending_os, &pending_tools).await;
                                     let mut s = state.write().unwrap();
                                     *s = LiveState::Listening;
                                     drop(s);
@@ -1577,14 +1674,12 @@ fn spawn_session_loop(
                                         &last_monitor,
                                         &session_cfg,
                                         &settings,
+                                        &mcp,
                                     )
                                     .await;
                                 }
                                 ServerEvent::ToolCallCancellation { ids } => {
-                                    let mut p_tools = pending_tools.lock().await;
-                                    for id in ids {
-                                        p_tools.remove(&id);
-                                    }
+                                    sweep_cancelled(&pending_os, &pending_tools, &ids).await;
                                 }
                                 _ => {}
                             }
@@ -1667,8 +1762,60 @@ fn spawn_session_loop(
     });
 }
 
+/// Abandons every `CancelScope::Abandon` pending entry: confirm cards
+/// resolve `false` (their waiters answer `declined`), webview calls drop
+/// (their waiters see a closed channel and stay silent — the turn is over,
+/// there is nothing to re-inject into). Survive entries are untouched.
+async fn sweep_abandoned(
+    pending_os: &Arc<Mutex<HashMap<String, PendingOsAction>>>,
+    pending_tools: &Arc<Mutex<HashMap<String, PendingTool>>>,
+) {
+    let mut os = pending_os.lock().await;
+    let doomed: Vec<String> = os
+        .iter()
+        .filter(|(_, e)| e.cancel == CancelScope::Abandon)
+        .map(|(id, _)| id.clone())
+        .collect();
+    for id in doomed {
+        if let Some(entry) = os.remove(&id) {
+            let _ = entry.tx.send(false);
+        }
+    }
+    drop(os);
+    // Webview entries are always Abandon (Hermes never lands here), but
+    // check the flag anyway: cheaper than a second bug when that changes.
+    let mut tools = pending_tools.lock().await;
+    tools.retain(|_, entry| entry.cancel != CancelScope::Abandon);
+}
+
+/// Cancels exactly the named calls, honouring scope: Abandon entries drop
+/// (confirm cards decline), Survive entries stay — the server cannot kill a
+/// Hermes run it only observed.
+async fn sweep_cancelled(
+    pending_os: &Arc<Mutex<HashMap<String, PendingOsAction>>>,
+    pending_tools: &Arc<Mutex<HashMap<String, PendingTool>>>,
+    ids: &[String],
+) {
+    let mut os = pending_os.lock().await;
+    for id in ids {
+        let abandon = os.get(id).is_some_and(|e| e.cancel == CancelScope::Abandon);
+        if abandon {
+            if let Some(entry) = os.remove(id) {
+                let _ = entry.tx.send(false);
+            }
+        }
+    }
+    drop(os);
+    let mut tools = pending_tools.lock().await;
+    for id in ids {
+        let abandon = tools.get(id).is_some_and(|e| e.cancel == CancelScope::Abandon);
+        if abandon {
+            tools.remove(id);
+        }
+    }
+}
+
 /// Answers one tool call on both channels: the model gets its ToolResponse,
-/// the UI gets its tool-done tick. Every dispatcher arm pairs these two.
 async fn respond_tool(
     outbound_tx: &mpsc::Sender<OutboundMsg>,
     app: &AppHandle,
@@ -1682,12 +1829,45 @@ async fn respond_tool(
     let _ = app.emit("live://tool-done", serde_json::json!({ "id": call_id, "ok": ok }));
 }
 
+/// Stages a confirm card: records the pending action (group + cancel scope
+/// included) and emits `live://confirm`. Returns the receiver the spawned
+/// waiter resolves on user decision or its 120 s timeout.
+#[allow(clippy::too_many_arguments)]
+async fn stage_confirm(
+    app: &AppHandle,
+    pending_os: &Arc<Mutex<HashMap<String, PendingOsAction>>>,
+    action: OsAction,
+    call_id: &str,
+    group_id: &str,
+    cancel: CancelScope,
+    kind: &str,
+    command: String,
+) -> oneshot::Receiver<bool> {
+    let (tx, rx) = oneshot::channel();
+    pending_os.lock().await.insert(
+        call_id.to_string(),
+        PendingOsAction {
+            action,
+            tool_call_id: call_id.to_string(),
+            created_at: Instant::now(),
+            group_id: group_id.to_string(),
+            cancel,
+            tx,
+        },
+    );
+    let _ = app.emit(
+        "live://confirm",
+        serde_json::json!({ "id": call_id, "kind": kind, "command": command }),
+    );
+    rx
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn handle_incoming_tool_calls(
     app: &AppHandle,
     function_calls: Vec<FunctionCall>,
     outbound_tx: &mpsc::Sender<OutboundMsg>,
-    pending_tools: &Arc<Mutex<HashMap<String, oneshot::Sender<serde_json::Value>>>>,
+    pending_tools: &Arc<Mutex<HashMap<String, PendingTool>>>,
     pending_os: &Arc<Mutex<HashMap<String, PendingOsAction>>>,
     open_hermes_runs: &Arc<Mutex<HashMap<String, hermes::OpenRun>>>,
     os_armed: &Arc<AtomicBool>,
@@ -1696,11 +1876,15 @@ async fn handle_incoming_tool_calls(
     last_monitor: &Arc<RwLock<Option<MonitorRect>>>,
     session_cfg: &SessionConfig,
     settings: &Arc<RwLock<LiveSettings>>,
+    mcp: &Arc<std::sync::Mutex<mcp::McpSupervisor>>,
 ) {
+    // so parallel calls share a unit (Slice C re-triggers the group once).
+    let group_id = uuid::Uuid::new_v4().to_string();
     for call in function_calls {
         let call_id = call.id.clone();
         let name = call.name.clone();
         let args = call.args.clone();
+        let (_tier, cancel) = route_tool_call(&name);
         if name == "hermes_status" {
             let run_id = match args.get("run_id").and_then(|v| v.as_str()) {
                 Some(s) => s.to_string(),
@@ -1770,30 +1954,25 @@ async fn handle_incoming_tool_calls(
             }
             let skip_confirm = level == AccessLevel::Full;
 
-            let (tx, rx) = oneshot::channel();
-            // At `full` the run is pre-approved: no row, no card, straight to
-            // dispatch. Anything else goes through the confirm flow below.
-            if skip_confirm {
+            let rx = if skip_confirm {
+                // At `full` the run is pre-approved: no row, no card, straight
+                // to dispatch. Otherwise `stage_confirm` holds the card below.
+                let (tx, rx) = oneshot::channel();
                 let _ = tx.send(true);
+                rx
             } else {
-                pending_os.lock().await.insert(
-                    call_id.clone(),
-                    PendingOsAction {
-                        action: OsAction::Shell { command: input.clone() },
-                        tool_call_id: call_id.clone(),
-                        created_at: Instant::now(),
-                        tx,
-                    },
-                );
-                let _ = app.emit(
-                    "live://confirm",
-                    serde_json::json!({
-                        "id": call_id,
-                        "kind": "shell",
-                        "command": format!("hermes: {input}")
-                    }),
-                );
-            }
+                stage_confirm(
+                    app,
+                    pending_os,
+                    OsAction::Shell { command: input.clone() },
+                    &call_id,
+                    &group_id,
+                    cancel,
+                    "shell",
+                    format!("hermes: {input}"),
+                )
+                .await
+            };
             let out_tx = outbound_tx.clone();
             let app_h = app.clone();
             let c_id = call_id.clone();
@@ -1853,6 +2032,60 @@ async fn handle_incoming_tool_calls(
             let _ = app.emit("live://tool-done", serde_json::json!({ "id": call_id, "ok": true }));
             continue;
         }
+        if name.starts_with("mcp__") {
+            // Tier 1: `mcp__server__tool`. The client is blocking stdio, so
+            // it runs on spawn_blocking; checkout/retire keeps the process
+            // alive across calls while never parking the voice loop.
+            let parts: Vec<&str> = name.splitn(3, "__").collect();
+            let (server, tool) = match parts.as_slice() {
+                [_, s, t] => (*s, *t),
+                _ => {
+                    respond_tool(outbound_tx, app, &call_id, serde_json::json!({ "ok": false, "error": "malformed_mcp_name" })).await;
+                    continue;
+                }
+            };
+            let checkout = mcp.lock().unwrap().checkout(server);
+            let mut client = match checkout {
+                Ok(c) => c,
+                Err(mcp::McpError::Protocol(e)) if e.starts_with("unknown server") => {
+                    respond_tool(outbound_tx, app, &call_id, serde_json::json!({ "ok": false, "error": "mcp_not_configured", "server": server })).await;
+                    continue;
+                }
+                Err(e) => {
+                    respond_tool(outbound_tx, app, &call_id, serde_json::json!({ "ok": false, "error": format!("mcp_unavailable: {e}") })).await;
+                    continue;
+                }
+            };
+            let timeout = mcp.lock().unwrap().call_timeout();
+            let args_clone = args.clone();
+            let tool_name = tool.to_string();
+            let call_res = tokio::task::spawn_blocking(move || {
+                let res = client.call_tool(&tool_name, args_clone);
+                (res, client)
+            });
+            let mcp_back = Arc::clone(mcp);
+            let server_name = server.to_string();
+            let out_tx = outbound_tx.clone();
+            let app_h = app.clone();
+            let c_id = call_id.clone();
+            tauri::async_runtime::spawn(async move {
+                let res = match tokio::time::timeout(timeout, call_res).await {
+                    Ok(Ok((Ok(content), client))) => {
+                        mcp_back.lock().unwrap().retire(&server_name, client);
+                        serde_json::json!({ "ok": true, "content": content })
+                    }
+                    Ok(Ok((Err(e), _client))) => {
+                        // Failed client is dropped, not retired: a dead or
+                        // desynced child must respawn on next use; the
+                        // supervisor re-creates it lazily via ensure_client.
+                        serde_json::json!({ "ok": false, "error": format!("mcp_error: {e}") })
+                    }
+                    _ => serde_json::json!({ "ok": false, "error": "mcp_timeout" }),
+                };
+                respond_tool(&out_tx, &app_h, &c_id, res).await;
+            });
+            continue;
+        }
         if name == "os_list_apps" {
             let allowlist = os::load_allowlist(app);
             let mut allowed: Vec<String> = allowlist.keys().cloned().collect();
@@ -1865,8 +2098,10 @@ async fn handle_incoming_tool_calls(
         if name == "tempo_command" || name == "tempo_context" {
             // Forward to webview via live://tool and wait for live_tool_result
             let (tx, rx) = oneshot::channel();
-            pending_tools.lock().await.insert(call_id.clone(), tx);
-
+            pending_tools.lock().await.insert(
+                call_id.clone(),
+                PendingTool { group_id: group_id.clone(), cancel, tx },
+            );
             let _ = app.emit(
                 "live://tool",
                 serde_json::json!({
@@ -1881,17 +2116,7 @@ async fn handle_incoming_tool_calls(
             let c_id = call_id.clone();
             tauri::async_runtime::spawn(async move {
                 if let Ok(res) = rx.await {
-                    let ok = res.get("ok").and_then(|v| v.as_bool()).unwrap_or(true);
-                    let _ = out_tx
-                        .send(OutboundMsg::ToolResponse {
-                            id: c_id.clone(),
-                            result: res,
-                        })
-                        .await;
-                    let _ = app_h.emit(
-                        "live://tool-done",
-                        serde_json::json!({ "id": c_id, "ok": ok }),
-                    );
+                    respond_tool(&out_tx, &app_h, &c_id, res).await;
                 }
             });
         } else if name.starts_with("os_") {
@@ -2006,6 +2231,8 @@ async fn handle_incoming_tool_calls(
                             action: action.clone(),
                             tool_call_id: call_id.clone(),
                             created_at: Instant::now(),
+                            group_id: group_id.clone(),
+                            cancel,
                             tx,
                         },
                     );
@@ -2054,6 +2281,22 @@ async fn handle_incoming_tool_calls(
             }
         }
     }
+}
+
+/// Reads one `[0, 1000]` grid coordinate. Accepts integers (the declared
+/// wire type) and whole-valued floats the model sometimes emits (`500.0`);
+/// anything else is `None`, never a silent zero.
+fn parse_grid_coord(v: Option<&serde_json::Value>) -> Option<i32> {
+    let v = v?;
+    if let Some(n) = v.as_i64() {
+        return Some(n.clamp(0, 1000) as i32);
+    }
+    if let Some(f) = v.as_f64() {
+        if f.is_finite() {
+            return Some((f.round() as i64).clamp(0, 1000) as i32);
+        }
+    }
+    None
 }
 
 fn parse_os_action(
@@ -2123,8 +2366,8 @@ fn parse_os_action(
             Ok(OsAction::PressKeys { keys })
         }
         "os_click" => {
-            let x = args.get("x").and_then(|v| v.as_f64()).ok_or("missing x")?;
-            let y = args.get("y").and_then(|v| v.as_f64()).ok_or("missing y")?;
+            let x = parse_grid_coord(args.get("x")).ok_or("missing x")?;
+            let y = parse_grid_coord(args.get("y")).ok_or("missing y")?;
             let btn_str = args
                 .get("button")
                 .and_then(|v| v.as_str())
@@ -2137,8 +2380,8 @@ fn parse_os_action(
             Ok(OsAction::Click { x, y, button })
         }
         "os_move_mouse" => {
-            let x = args.get("x").and_then(|v| v.as_f64()).ok_or("missing x")?;
-            let y = args.get("y").and_then(|v| v.as_f64()).ok_or("missing y")?;
+            let x = parse_grid_coord(args.get("x")).ok_or("missing x")?;
+            let y = parse_grid_coord(args.get("y")).ok_or("missing y")?;
             Ok(OsAction::MoveMouse { x, y })
         }
         "os_scroll" => {
@@ -2336,5 +2579,127 @@ mod tests {
         .unwrap();
         assert_eq!(legacy.endpointing_ms, 800);
         assert_eq!(legacy.interruption_mode, InterruptionMode::Server);
+    }
+
+    #[test]
+    fn test_route_tool_call_tiers() {
+        // Tier 0 internal, Hermes survives interruption.
+        assert_eq!(route_tool_call("hermes_task"), (Tier::Internal, CancelScope::Survive));
+        assert_eq!(route_tool_call("hermes_dispatch"), (Tier::Internal, CancelScope::Survive));
+        assert_eq!(route_tool_call("hermes_status"), (Tier::Internal, CancelScope::Survive));
+        assert_eq!(route_tool_call("tempo_command"), (Tier::Internal, CancelScope::Abandon));
+        assert_eq!(route_tool_call("os_shell"), (Tier::Internal, CancelScope::Abandon));
+        assert_eq!(route_tool_call("os_list_windows"), (Tier::Internal, CancelScope::Abandon));
+        // Tier 1 MCP sidecars.
+        assert_eq!(route_tool_call("mcp__fs__read"), (Tier::Mcp, CancelScope::Abandon));
+        // Malformed MCP name: Internal so the dispatcher mislabels nothing,
+        // but the arm itself answers malformed_mcp_name.
+        assert_eq!(route_tool_call("mcp__bare"), (Tier::Internal, CancelScope::Abandon));
+        // Tier 2 GUI fallback primitives.
+        assert_eq!(route_tool_call("os_click"), (Tier::GuiFallback, CancelScope::Abandon));
+        assert_eq!(route_tool_call("os_move_mouse"), (Tier::GuiFallback, CancelScope::Abandon));
+        assert_eq!(route_tool_call("os_press_keys"), (Tier::GuiFallback, CancelScope::Abandon));
+        // Unknown names fail closed at parse, never at route.
+        assert_eq!(route_tool_call("nope"), (Tier::Internal, CancelScope::Abandon));
+    }
+
+    #[test]
+    fn test_parse_grid_coord_accepts_int_and_whole_float() {
+        assert_eq!(parse_grid_coord(Some(&serde_json::json!(500))), Some(500));
+        assert_eq!(parse_grid_coord(Some(&serde_json::json!(500.0))), Some(500));
+        assert_eq!(parse_grid_coord(Some(&serde_json::json!(499.6))), Some(500));
+        // Clamps, never wraps or errors on range.
+        assert_eq!(parse_grid_coord(Some(&serde_json::json!(-5))), Some(0));
+        assert_eq!(parse_grid_coord(Some(&serde_json::json!(1200))), Some(1000));
+        // Garbage is None, never a silent zero.
+        assert_eq!(parse_grid_coord(Some(&serde_json::json!("500"))), None);
+        assert_eq!(parse_grid_coord(Some(&serde_json::json!(null))), None);
+        assert_eq!(parse_grid_coord(None), None);
+        assert_eq!(parse_grid_coord(Some(&serde_json::json!(f64::NAN))), None);
+    }
+
+    #[test]
+    fn test_parse_os_click_uses_grid() {
+        let mode = Arc::new(RwLock::new(VisionMode::Off));
+        let action = parse_os_action(
+            "os_click",
+            &serde_json::json!({"x": 250, "y": 750, "button": "right"}),
+            &mode,
+        )
+        .unwrap();
+        assert!(matches!(
+            action,
+            OsAction::Click { x: 250, y: 750, button: os::Button::Right }
+        ));
+        let action = parse_os_action("os_move_mouse", &serde_json::json!({"x": 1, "y": 2}), &mode).unwrap();
+        assert!(matches!(action, OsAction::MoveMouse { x: 1, y: 2 }));
+        assert!(parse_os_action("os_click", &serde_json::json!({"x": 1}), &mode).is_err());
+    }
+
+    /// Two pending OS entries sharing one group: `"h"` survives interruption
+    /// (Hermes-backed), `"o"` is abandoned. Returns the maps plus both
+    /// receivers so tests can observe the decline.
+    async fn sweep_fixture() -> (
+        Arc<Mutex<HashMap<String, PendingOsAction>>>,
+        Arc<Mutex<HashMap<String, PendingTool>>>,
+        oneshot::Receiver<bool>,
+        oneshot::Receiver<bool>,
+    ) {
+        let pending_os: Arc<Mutex<HashMap<String, PendingOsAction>>> =
+            Arc::new(Mutex::new(HashMap::new()));
+        let pending_tools: Arc<Mutex<HashMap<String, PendingTool>>> =
+            Arc::new(Mutex::new(HashMap::new()));
+        let (tx_h, rx_h) = oneshot::channel();
+        pending_os.lock().await.insert(
+            "h".into(),
+            PendingOsAction {
+                action: OsAction::Shell { command: "hermes: x".into() },
+                tool_call_id: "h".into(),
+                created_at: Instant::now(),
+                group_id: "g".into(),
+                cancel: CancelScope::Survive,
+                tx: tx_h,
+            },
+        );
+        let (tx_o, rx_o) = oneshot::channel();
+        pending_os.lock().await.insert(
+            "o".into(),
+            PendingOsAction {
+                action: OsAction::Shell { command: "rm x".into() },
+                tool_call_id: "o".into(),
+                created_at: Instant::now(),
+                group_id: "g".into(),
+                cancel: CancelScope::Abandon,
+                tx: tx_o,
+            },
+        );
+        (pending_os, pending_tools, rx_h, rx_o)
+    }
+
+    #[tokio::test]
+    async fn test_sweep_abandoned_keeps_survivors() {
+        let (pending_os, pending_tools, rx_h, rx_o) = sweep_fixture().await;
+        let (tx_t, _rx_t) = oneshot::channel();
+        pending_tools.lock().await.insert(
+            "t".into(),
+            PendingTool { group_id: "g".into(), cancel: CancelScope::Abandon, tx: tx_t },
+        );
+        sweep_abandoned(&pending_os, &pending_tools).await;
+        // Survivor stays pending; abandoned entries resolve `false`.
+        assert!(pending_os.lock().await.contains_key("h"));
+        assert!(!pending_os.lock().await.contains_key("o"));
+        assert!(pending_tools.lock().await.is_empty());
+        assert!(!rx_o.await.unwrap());
+        drop(rx_h);
+    }
+
+    #[tokio::test]
+    async fn test_sweep_cancelled_honours_scope() {
+        let (pending_os, pending_tools, _rx_h, rx_o) = sweep_fixture().await;
+        sweep_cancelled(&pending_os, &pending_tools, &["h".to_string(), "o".to_string()]).await;
+        // The server cannot kill a Hermes run it only observed.
+        assert!(pending_os.lock().await.contains_key("h"));
+        assert!(!pending_os.lock().await.contains_key("o"));
+        assert!(!rx_o.await.unwrap());
     }
 }

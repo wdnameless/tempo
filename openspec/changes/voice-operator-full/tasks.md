@@ -11,13 +11,13 @@ isolated worktree; integration oracle at the end.
 - [ ] A3 — Resumption history normalization (tool→text rewrite). blocked-by: A2
 
 ## Slice B — 3-tier router (T2)
-- [ ] B1 — MCP stdio client (`live/mcp.rs`: spawn, JSON-RPC, tools/list,
+- [x] B1 — MCP stdio client (`live/mcp.rs`: spawn, JSON-RPC, tools/list,
       tools/call) + unit tests over stub server. blocked-by: —
-- [ ] B2 — Server supervisor (config, spawn, health, restart) + Tier 1
+- [x] B2 — Server supervisor (config, spawn, health, restart) + Tier 1
       routing in dispatcher. blocked-by: B1
-- [ ] B3 — Grouped parallel calls (shared group id, single re-trigger) +
+- [x] B3 — Grouped parallel calls (shared group id, single re-trigger) +
       per-call cancel on interruption. blocked-by: B2
-- [ ] B4 — GUI fallback coord audit ([0,1000]→DPI per monitor). blocked-by: —
+- [x] B4 — GUI fallback coord audit ([0,1000]→DPI per monitor). blocked-by: —
 
 ## Slice C — Async dispatcher (T2)
 - [ ] C1 — Call-id-keyed worker pool, FunctionResponse re-injection.
