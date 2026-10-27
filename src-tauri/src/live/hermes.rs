@@ -236,6 +236,105 @@ pub async fn status_with_timeout(
     Ok(st)
 }
 
+/// Operator profile shipped to Hermes with every dispatch (see the .md).
+pub const OPERATOR_PROFILE: &str = include_str!("hermes_operator_profile.md");
+
+/// Prefixes the operator profile to the task text. Both dispatch arms go
+/// through here so Hermes always gets the same operating rules.
+pub fn compose_input(task: &str) -> String {
+    format!("{OPERATOR_PROFILE}\n---\nTask from Tempo voice:\n{task}")
+}
+
+/// One narratable progress event from the run SSE stream.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HermesProgress {
+    pub kind: HermesProgressKind,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HermesProgressKind {
+    ToolStarted,
+    ToolCompleted,
+    Reasoning,
+}
+
+/// Parses one SSE `data:` payload into a progress event. Returns None for
+/// heartbeats and unknown event shapes — the stream must never break the pump.
+pub fn parse_progress_event(event_type: &str, data: &str) -> Option<HermesProgress> {
+    let kind = match event_type {
+        "tool.started" => HermesProgressKind::ToolStarted,
+        "tool.completed" => HermesProgressKind::ToolCompleted,
+        "reasoning.available" => HermesProgressKind::Reasoning,
+        _ => return None,
+    };
+    let text = serde_json::from_str::<serde_json::Value>(data)
+        .ok()
+        .and_then(|v| {
+            v.get("text")
+                .or_else(|| v.get("summary"))
+                .or_else(|| v.get("name"))
+                .and_then(|t| t.as_str())
+                .map(|s| s.to_string())
+        })
+        .filter(|s| !s.trim().is_empty())?;
+    Some(HermesProgress { kind, text })
+}
+
+/// Subscribes to a run's SSE event stream, forwarding narratable progress to
+/// the returned channel. Ends when the run terminates or the stream breaks —
+/// the status poller remains the completion fallback either way.
+pub async fn subscribe_progress(
+    key: &str,
+    base: &str,
+    run_id: &str,
+) -> Result<tokio::sync::mpsc::Receiver<HermesProgress>, HermesError> {
+    let url = format!("{}/v1/runs/{}/events", base.trim_end_matches('/'), run_id);
+    let client = http_client(Duration::from_secs(300))?;
+    let resp = send_request(client.get(&url).header("Accept", "text/event-stream"), key).await?;
+    let resp = check_success(resp).await?;
+    let (tx, rx) = tokio::sync::mpsc::channel(32);
+    tauri::async_runtime::spawn(async move {
+        use futures_util::StreamExt;
+        let mut stream = resp.bytes_stream();
+        let mut buf = String::new();
+        let mut event_type = String::new();
+        let mut data = String::new();
+        // Chunks split anywhere, so lines are reassembled in `buf` and each
+        // blank line flushes one event. A dead receiver ends the task.
+        'read: while let Some(chunk) = stream.next().await {
+            let Ok(bytes) = chunk else { continue };
+            let Ok(text) = std::str::from_utf8(&bytes) else { continue };
+            buf.push_str(text);
+            while let Some(pos) = buf.find('\n') {
+                let line: String = buf.drain(..=pos).collect();
+                let line = line.trim_end();
+                if line.is_empty() {
+                    if !event_type.is_empty() && !data.is_empty() {
+                        if let Some(p) = parse_progress_event(&event_type, &data) {
+                            if tx.send(p).await.is_err() {
+                                break 'read;
+                            }
+                        }
+                    }
+                    event_type.clear();
+                    data.clear();
+                    continue;
+                }
+                if let Some(rest) = line.strip_prefix("event:") {
+                    event_type = rest.trim().to_string();
+                } else if let Some(rest) = line.strip_prefix("data:") {
+                    if !data.is_empty() {
+                        data.push('\n');
+                    }
+                    data.push_str(rest.trim_start());
+                }
+            }
+        }
+    });
+    Ok(rx)
+}
+
 pub async fn stop(
     key: &str,
     base: &str,
@@ -454,6 +553,58 @@ ANOTHER_VAR="hello"
         stop("secret_key", &base, "run_abc123")
             .await
             .expect("stop should succeed");
+        let _ = server.join();
+    }
+
+    #[test]
+    fn test_compose_input_prefixes_profile() {
+        assert!(!OPERATOR_PROFILE.trim().is_empty());
+        let composed = compose_input("do the thing");
+        assert!(composed.starts_with(OPERATOR_PROFILE));
+        assert!(composed.ends_with("do the thing"));
+    }
+
+    #[test]
+    fn test_parse_progress_event_shapes() {
+        let p = parse_progress_event("tool.started", r#"{"name":"read_file"}"#).unwrap();
+        assert_eq!(p.kind, HermesProgressKind::ToolStarted);
+        assert_eq!(p.text, "read_file");
+        let p = parse_progress_event("tool.completed", r#"{"summary":"wrote 3 files"}"#).unwrap();
+        assert_eq!(p.kind, HermesProgressKind::ToolCompleted);
+        assert_eq!(p.text, "wrote 3 files");
+        let p = parse_progress_event("reasoning.available", r#"{"text":"checking…"}"#).unwrap();
+        assert_eq!(p.kind, HermesProgressKind::Reasoning);
+        // Unknown events and empty payloads never break the pump.
+        assert!(parse_progress_event("ping", "{}").is_none());
+        assert!(parse_progress_event("tool.started", "{}").is_none());
+        assert!(parse_progress_event("tool.started", "not json").is_none());
+    }
+
+    #[tokio::test]
+    async fn test_subscribe_progress_streams_events() {
+        let body = "event: tool.started\ndata: {\"name\":\"read_file\"}\n\nevent: reasoning.available\ndata: {\"text\":\"checking\"}\n\n";
+        let (base, server) = spawn_mock_server(move |mut stream| {
+            let mut buf = [0u8; 1024];
+            let _ = stream.read(&mut buf);
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = stream.write_all(resp.as_bytes());
+            let _ = stream.flush();
+        });
+
+        let mut rx = subscribe_progress("secret_key", &base, "run_x")
+            .await
+            .expect("subscribe");
+        let first = rx.recv().await.expect("first event");
+        assert_eq!(first.kind, HermesProgressKind::ToolStarted);
+        assert_eq!(first.text, "read_file");
+        let second = rx.recv().await.expect("second event");
+        assert_eq!(second.kind, HermesProgressKind::Reasoning);
+        // Stream end closes the channel.
+        assert!(rx.recv().await.is_none());
         let _ = server.join();
     }
 }

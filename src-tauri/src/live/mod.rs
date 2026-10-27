@@ -499,6 +499,24 @@ pub fn default_tool_declarations() -> Vec<serde_json::Value> {
             }
         },
         {
+            "name": "hermes_task",
+            "description": "Поручить открытую задачу автономному агенту Hermes: разработка, исследование, многошаговая работа с файлами и приложениями. Делегируй сюда всё, что не решается одним локальным действием. НЕ используй для: болтовни, действий внутри Tempo (будильники, задачи, заметки — это tempo_command), быстрых переключений ОС (громкость, окна). Hermes работает минуты в фоне; его прогресс озвучивается автоматически.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "task": {
+                        "type": "STRING",
+                        "description": "Формулировка задачи своими словами: цель, контекст, ожидаемый результат"
+                    },
+                    "context": {
+                        "type": "STRING",
+                        "description": "Необязательный контекст: пути, имена, ограничения"
+                    }
+                },
+                "required": ["task"]
+            }
+        },
+        {
             "name": "hermes_status",
             "description": "Проверить текущее состояние выполнения задачи Hermes по её идентификатору run_id.",
             "parameters": {
@@ -1041,10 +1059,15 @@ fn spawn_session_loop(
                 }
             }
         });
-        // 3. Hermes open runs completion poller
+        // 3. Hermes open runs completion poller (+ SSE progress narration).
+        // Each open run gets at most one progress stream; the stream only
+        // narrates, the status poll below stays the completion authority, so a
+        // dead stream degrades to today's behavior instead of losing the run.
         let hermes_poller_tx = outbound_tx.clone();
         let app_hermes = app.clone();
         let open_runs_hermes = Arc::clone(&open_hermes_runs);
+        let state_hermes = Arc::clone(&state);
+        let mut streaming_runs: std::collections::HashSet<String> = std::collections::HashSet::new();
         let hermes_pump = tauri::async_runtime::spawn(async move {
             let mut interval = tokio::time::interval(Duration::from_millis(1500));
             loop {
@@ -1053,8 +1076,83 @@ fn spawn_session_loop(
                     let guard = open_runs_hermes.lock().await;
                     guard.values().cloned().collect()
                 };
+                // Drop finished runs from the stream set so a re-dispatched
+                // run id can attach a fresh stream.
+                streaming_runs.retain(|id| runs.iter().any(|r| &r.run_id == id));
                 if runs.is_empty() {
                     continue;
+                }
+                // Start one SSE progress stream per open run. Streams only
+                // narrate; completion stays with the status poll below.
+                let fresh: Vec<String> = runs
+                    .iter()
+                    .filter(|r| !streaming_runs.contains(&r.run_id))
+                    .map(|r| r.run_id.clone())
+                    .collect();
+                for run_id in fresh {
+                    match hermes::subscribe_progress(
+                        &hermes::resolve_key().unwrap_or_default(),
+                        hermes::DEFAULT_BASE_URL,
+                        &run_id,
+                    )
+                    .await
+                    {
+                        Ok(mut rx) => {
+                            streaming_runs.insert(run_id.clone());
+                            let tx = hermes_poller_tx.clone();
+                            let app_n = app_hermes.clone();
+                            let state_n = Arc::clone(&state_hermes);
+                            tauri::async_runtime::spawn(async move {
+                                let mut last_spoken: Option<std::time::Instant> = None;
+                                while let Some(p) = rx.recv().await {
+                                    // Throttle: ≥8s between spoken updates, never
+                                    // while the user speaks (barge-in wins).
+                                    let now = std::time::Instant::now();
+                                    if let Some(last) = last_spoken {
+                                        if now.duration_since(last) < Duration::from_secs(8) {
+                                            continue;
+                                        }
+                                    }
+                                    if *state_n.read().unwrap() == LiveState::Listening {
+                                        // Listening means the mic is hot for the
+                                        // user; skip narration, keep the stream.
+                                        continue;
+                                    }
+                                    last_spoken = Some(now);
+                                    let say = match p.kind {
+                                        hermes::HermesProgressKind::ToolStarted => {
+                                            format!("Hermes: начинаю — {}", p.text)
+                                        }
+                                        hermes::HermesProgressKind::ToolCompleted => {
+                                            format!("Hermes: готово — {}", p.text)
+                                        }
+                                        hermes::HermesProgressKind::Reasoning => {
+                                            format!("Hermes: {}", p.text)
+                                        }
+                                    };
+                                    let now_ms = SystemTime::now()
+                                        .duration_since(UNIX_EPOCH)
+                                        .unwrap()
+                                        .as_millis()
+                                        as u64;
+                                    let _ = app_n.emit(
+                                        "live://transcript",
+                                        serde_json::json!({
+                                            "id": format!("{}:progress", uuid::Uuid::new_v4()),
+                                            "role": "model",
+                                            "text": say.clone(),
+                                            "final": true,
+                                            "at": now_ms
+                                        }),
+                                    );
+                                    let _ = tx.send(OutboundMsg::Text(say)).await;
+                                }
+                            });
+                        }
+                        Err(_) => {
+                            // No SSE endpoint: the status poll below covers it.
+                        }
+                    }
                 }
                 let key = match hermes::resolve_key() {
                     Ok(k) => k,
@@ -1478,14 +1576,36 @@ async fn handle_incoming_tool_calls(
             continue;
         }
 
-        if name == "hermes_dispatch" {
-            let input = match args.get("input").and_then(|v| v.as_str()) {
-                Some(s) => s.to_string(),
-                None => {
-                    respond_tool(outbound_tx, app, &call_id, serde_json::json!({ "ok": false, "error": "missing input" })).await;
-                    continue;
+        if name == "hermes_dispatch" || name == "hermes_task" {
+            // hermes_task carries {task, context?}; hermes_dispatch carries
+            // {input, session_id?}. Both land in one composed Hermes input.
+            let input = if name == "hermes_task" {
+                match args.get("task").and_then(|v| v.as_str()) {
+                    Some(t) => {
+                        let ctx = args.get("context").and_then(|v| v.as_str()).unwrap_or("");
+                        if ctx.trim().is_empty() {
+                            t.to_string()
+                        } else {
+                            format!("{t}\n\nContext: {ctx}")
+                        }
+                    }
+                    None => {
+                        respond_tool(outbound_tx, app, &call_id, serde_json::json!({ "ok": false, "error": "missing task" })).await;
+                        continue;
+                    }
+                }
+            } else {
+                match args.get("input").and_then(|v| v.as_str()) {
+                    Some(s) => s.to_string(),
+                    None => {
+                        respond_tool(outbound_tx, app, &call_id, serde_json::json!({ "ok": false, "error": "missing input" })).await;
+                        continue;
+                    }
                 }
             };
+            // Operator profile rides every dispatch so Hermes always works
+            // under the same rules (cli-anything preference, RU status lines).
+            let input = hermes::compose_input(&input);
             let session_id = args.get("session_id").and_then(|v| v.as_str()).map(|s| s.to_string());
             let level = settings.read().unwrap().access_level;
 
@@ -2012,5 +2132,24 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(legacy.access_level, AccessLevel::Ask);
+    }
+
+    #[test]
+    fn test_hermes_task_declaration_present_with_guidance() {
+        let tools = default_tool_declarations();
+        let task = tools
+            .iter()
+            .find(|t| t.get("name").and_then(|n| n.as_str()) == Some("hermes_task"))
+            .expect("hermes_task declaration");
+        let desc = task.get("description").and_then(|d| d.as_str()).unwrap_or("");
+        // Guidance must teach delegate-vs-local, or the model spams Hermes.
+        assert!(desc.contains("tempo_command"), "must name the local alternative");
+        assert!(desc.contains("фоне"), "must set the background expectation");
+        let props = task
+            .get("parameters")
+            .and_then(|p| p.get("properties"))
+            .and_then(|p| p.as_object())
+            .expect("properties");
+        assert!(props.contains_key("task"));
     }
 }
