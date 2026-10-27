@@ -9,6 +9,15 @@
 - **Export**: Copy-to-clipboard or save-to-file of the flattened (screenshot + scene) PNG. NOT autosave or history.
 - **NOT history/gallery**: This slice has no screenshot library; deferred explicitly.
 
+### Live voice operator (`src-tauri/src/live/`, `LiveVoicePanel`)
+- **Tier**: Execution path — Tier 0 internal modules, Tier 1 MCP stdio sidecars, Tier 2 GUI fallback primitives. NOT a priority level.
+- **Guard verdict**: `Allow | Confirm | Deny` from `guard(level, auto_approve, class)`; OsConfirm always confirms. NOT the arm toggle.
+- **Worker**: Call-id-keyed background tool task (`WorkerHandle`); self-removes on completion. NOT the audio/vision pumps.
+- **Group**: One model turn's parallel calls sharing a `group_id`. NOT a chat thread.
+- **Cancel scope**: `Survive` (Hermes runs) vs `Abandon` (local work) on interruption. NOT the confirm decline.
+- **Grid**: `[0,1000]` integer click coordinates, monitor-relative. NOT fractions or pixels.
+- **Cursor flash**: `live://cursor { x, y, action }` panel indicator of the last GUI target. NOT the OS cursor.
+- **Vision target**: Explicit monitor id for capture; `None` = cursor-following. NOT the vision mode.
 ## Domain Invariants
 - Every export flattens the current screenshot + annotation scene to PNG; the scene is never exported separately.
 - Capture always precedes annotation; the editor never opens without a backing screenshot.
