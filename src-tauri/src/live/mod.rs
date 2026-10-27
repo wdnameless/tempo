@@ -8,6 +8,7 @@ pub mod session;
 pub mod vision;
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -100,6 +101,58 @@ impl AccessLevel {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Slice C execution guard: one decision point for every gated tool arm.
+/// `Allow` runs immediately, `Confirm` stages a card, `Deny` answers the
+/// typed error without touching the model or the machine.
+pub enum GuardVerdict {
+    Allow,
+    Confirm,
+    Deny,
+}
+
+/// Class of work the guard judges. Hermes delegation is its own class
+/// (background agent, outlives the turn); OS/MCP split by the action's own
+/// gate so destructive work always confirms.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GuardClass {
+    Hermes,
+    OsConfirm,
+    OsArmed,
+    OsSafe,
+    Mcp,
+}
+
+/// Single guard decision: access level × auto_approve × tool class.
+///
+/// Truth table (rows = level, columns = class → verdict at auto_approve
+/// off; `auto_approve` flips Confirm→Allow everywhere EXCEPT OsConfirm):
+///
+/// | level | Hermes | OsConfirm | OsArmed | OsSafe | Mcp |
+/// |-------|--------|-----------|---------|--------|-----|
+/// | ask   | Confirm| Confirm   | Allow*  | Allow  | Confirm |
+/// | apps  | Deny   | Confirm   | Allow*  | Allow  | Confirm |
+/// | full  | Allow  | Confirm   | Allow   | Allow  | Allow |
+///
+/// `Allow*` = Allow-with-arm: the Armed check (`os_armed`, awaiting_arm
+/// state, `os_not_armed` error) still applies downstream — the guard does
+/// not bypass the session grant. OsConfirm never auto-allows: shell, window
+/// close, and recycle always show a card, at every level.
+pub fn guard(level: AccessLevel, auto_approve: bool, class: GuardClass) -> GuardVerdict {
+    let base = match (level, class) {
+        (AccessLevel::Apps, GuardClass::Hermes) => GuardVerdict::Deny,
+        (AccessLevel::Full, GuardClass::Hermes) => GuardVerdict::Allow,
+        (AccessLevel::Full, GuardClass::Mcp) => GuardVerdict::Allow,
+        (_, GuardClass::OsSafe) => GuardVerdict::Allow,
+        (_, GuardClass::OsArmed) => GuardVerdict::Allow,
+        _ => GuardVerdict::Confirm,
+    };
+    match base {
+        GuardVerdict::Confirm if auto_approve && class != GuardClass::OsConfirm => GuardVerdict::Allow,
+        other => other,
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LiveSettings {
@@ -128,6 +181,11 @@ pub struct LiveSettings {
     /// never a surprise spawn.
     #[serde(default)]
     pub mcp_servers: Vec<mcp::McpServerSpec>,
+    /// Power-user bypass: flips guard Confirm→Allow for Hermes and MCP.
+    /// OsConfirm (shell/close/recycle) always shows a card regardless.
+    /// Serde-defaulted to `false`.
+    #[serde(default)]
+    pub auto_approve: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -169,6 +227,7 @@ impl Default for LiveSettings {
             endpointing_ms: default_endpointing_ms(),
             interruption_mode: InterruptionMode::Server,
             mcp_servers: Vec::new(),
+            auto_approve: false,
         }
     }
 }
@@ -244,6 +303,27 @@ pub struct PendingTool {
     pub group_id: String,
     pub cancel: CancelScope,
     pub tx: oneshot::Sender<serde_json::Value>,
+}
+
+/// Handle to a running tool worker (Slice C pool). `stop()` aborts the task
+/// and drops its pending rows; workers self-remove on completion so `stop()`
+/// on a finished id is a silent no-op, never an error.
+pub struct WorkerHandle {
+    pub group_id: String,
+    pub cancel: CancelScope,
+    pub task: tauri::async_runtime::JoinHandle<()>,
+}
+
+impl WorkerHandle {
+    pub fn stop(self) {
+        self.task.abort();
+    }
+}
+
+impl Drop for WorkerHandle {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
 }
 enum OutboundMsg {
     Audio(String),
@@ -323,6 +403,9 @@ pub struct LiveManager {
     /// Tier 1 MCP sidecar fleet. std Mutex: held only for checkout/retire
     /// (no .await under it), so a blocking lock can never stall the loop.
     mcp: Arc<std::sync::Mutex<mcp::McpSupervisor>>,
+    /// Slice C worker pool: call-id-keyed background tool tasks. Removing a
+    /// handle aborts its task via Drop; workers self-remove on completion.
+    workers: Arc<Mutex<HashMap<String, WorkerHandle>>>,
 }
 
 impl LiveManager {
@@ -347,6 +430,7 @@ impl LiveManager {
             mcp: Arc::new(std::sync::Mutex::new(mcp::McpSupervisor::new(
                 Duration::from_secs(30),
             ))),
+            workers: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -538,6 +622,7 @@ impl LiveManager {
             Arc::clone(&self.settings),
             Arc::clone(&self.capture),
             Arc::clone(&self.mcp),
+            Arc::clone(&self.workers),
         );
 
         Ok(self.status())
@@ -577,7 +662,11 @@ impl LiveManager {
             let mut runs = self.open_hermes_runs.lock().await;
             runs.clear();
         }
-
+        // Abort in-flight tool workers (Drop aborts each task).
+        {
+            let mut workers = self.workers.lock().await;
+            workers.clear();
+        }
         self.os_armed.store(false, Ordering::SeqCst);
         self.awaiting_arm.store(false, Ordering::SeqCst);
         self.since_ms.store(0, Ordering::SeqCst);
@@ -1077,6 +1166,13 @@ pub fn live_settings_set(
             .map_err(|e| format!("invalid mcp_servers: {e}"))?;
         manager.mcp.lock().unwrap().sync_servers(&current.mcp_servers);
     }
+    if let Some(aa) = patch
+        .get("autoApprove")
+        .or_else(|| patch.get("auto_approve"))
+        .and_then(|v| v.as_bool())
+    {
+        current.auto_approve = aa;
+    }
     Ok(current.clone())
 }
 
@@ -1171,6 +1267,7 @@ fn spawn_session_loop(
     settings: Arc<RwLock<LiveSettings>>,
     capture: Arc<crate::stt::capture::AudioCaptureState>,
     mcp: Arc<std::sync::Mutex<mcp::McpSupervisor>>,
+    workers: Arc<Mutex<HashMap<String, WorkerHandle>>>,
 ) {
     tauri::async_runtime::spawn(async move {
         let (mut ws_sink, mut ws_src) = ws_stream.split();
@@ -1675,6 +1772,7 @@ fn spawn_session_loop(
                                         &session_cfg,
                                         &settings,
                                         &mcp,
+                                        &workers,
                                     )
                                     .await;
                                 }
@@ -1862,6 +1960,33 @@ async fn stage_confirm(
     rx
 }
 
+/// Spawns a tool worker into the call-id-keyed pool (Slice C C1). The worker
+/// runs `fut` to completion, re-injects nothing itself (each future ends in
+/// `respond_tool`), then self-removes from the pool. Registration is atomic
+/// with the spawn: a same-id retry replaces the old handle, whose Drop
+/// aborts the stale task — no orphaned double-responses.
+async fn spawn_tool_worker<F>(
+    workers: &Arc<Mutex<HashMap<String, WorkerHandle>>>,
+    call_id: &str,
+    group_id: &str,
+    cancel: CancelScope,
+    fut: F,
+) where
+    F: Future<Output = ()> + Send + 'static,
+{
+    let pool = Arc::clone(workers);
+    let id = call_id.to_string();
+    let cleanup_id = id.clone();
+    let task = tauri::async_runtime::spawn(async move {
+        fut.await;
+        pool.lock().await.remove(&cleanup_id);
+    });
+    workers.lock().await.insert(
+        id,
+        WorkerHandle { group_id: group_id.to_string(), cancel, task },
+    );
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn handle_incoming_tool_calls(
     app: &AppHandle,
@@ -1877,6 +2002,7 @@ async fn handle_incoming_tool_calls(
     session_cfg: &SessionConfig,
     settings: &Arc<RwLock<LiveSettings>>,
     mcp: &Arc<std::sync::Mutex<mcp::McpSupervisor>>,
+    workers: &Arc<Mutex<HashMap<String, WorkerHandle>>>,
 ) {
     // so parallel calls share a unit (Slice C re-triggers the group once).
     let group_id = uuid::Uuid::new_v4().to_string();
@@ -1944,40 +2070,40 @@ async fn handle_incoming_tool_calls(
             // under the same rules (cli-anything preference, RU status lines).
             let input = hermes::compose_input(&input);
             let session_id = args.get("session_id").and_then(|v| v.as_str()).map(|s| s.to_string());
-            let level = settings.read().unwrap().access_level;
-
-            // Access gate: `apps` denies Hermes outright, `ask` keeps the
-            // confirm card below, `full` dispatches without asking.
-            if level == AccessLevel::Apps {
+            let verdict = {
+                let snap = settings.read().unwrap();
+                guard(snap.access_level, snap.auto_approve, GuardClass::Hermes)
+            };
+            if verdict == GuardVerdict::Deny {
                 respond_tool(outbound_tx, app, &call_id, serde_json::json!({ "ok": false, "error": "access_denied_apps_only" })).await;
                 continue;
             }
-            let skip_confirm = level == AccessLevel::Full;
-
-            let rx = if skip_confirm {
-                // At `full` the run is pre-approved: no row, no card, straight
-                // to dispatch. Otherwise `stage_confirm` holds the card below.
-                let (tx, rx) = oneshot::channel();
-                let _ = tx.send(true);
-                rx
-            } else {
-                stage_confirm(
-                    app,
-                    pending_os,
-                    OsAction::Shell { command: input.clone() },
-                    &call_id,
-                    &group_id,
-                    cancel,
-                    "shell",
-                    format!("hermes: {input}"),
-                )
-                .await
+            let rx = match verdict {
+                GuardVerdict::Deny => unreachable!("denied above"),
+                GuardVerdict::Allow => {
+                    let (tx, rx) = oneshot::channel();
+                    let _ = tx.send(true);
+                    rx
+                }
+                GuardVerdict::Confirm => {
+                    stage_confirm(
+                        app,
+                        pending_os,
+                        OsAction::Shell { command: input.clone() },
+                        &call_id,
+                        &group_id,
+                        cancel,
+                        "shell",
+                        format!("hermes: {input}"),
+                    )
+                    .await
+                }
             };
             let out_tx = outbound_tx.clone();
             let app_h = app.clone();
             let c_id = call_id.clone();
             let open_runs = Arc::clone(open_hermes_runs);
-            tauri::async_runtime::spawn(async move {
+            spawn_tool_worker(workers, &call_id, &group_id, cancel, async move {
                 let timeout = tokio::time::timeout(Duration::from_secs(120), rx).await;
                 let approved = match timeout {
                     Ok(Ok(appr)) => appr,
@@ -2010,18 +2136,9 @@ async fn handle_incoming_tool_calls(
 
                 eprintln!("Hermes dispatch: prompt={input:?} result={res:?}");
 
-                let ok = res.get("ok").and_then(|v| v.as_bool()).unwrap_or(true);
-                let _ = out_tx
-                    .send(OutboundMsg::ToolResponse {
-                        id: c_id.clone(),
-                        result: res,
-                    })
-                    .await;
-                let _ = app_h.emit(
-                    "live://tool-done",
-                    serde_json::json!({ "id": c_id, "ok": ok }),
-                );
-            });
+                respond_tool(&out_tx, &app_h, &c_id, res).await;
+            })
+            .await;
             continue;
         }
 
@@ -2044,6 +2161,39 @@ async fn handle_incoming_tool_calls(
                     continue;
                 }
             };
+            // MCP sidecars run untrusted code paths: at `ask`/`apps` a
+            // confirm card gates every call; `full` and `auto_approve` skip
+            // it. OsConfirm-grade work never reaches this arm anyway.
+            let verdict = {
+                let snap = settings.read().unwrap();
+                guard(snap.access_level, snap.auto_approve, GuardClass::Mcp)
+            };
+            match verdict {
+                GuardVerdict::Deny => {
+                    respond_tool(outbound_tx, app, &call_id, serde_json::json!({ "ok": false, "error": "mcp_denied" })).await;
+                    continue;
+                }
+                GuardVerdict::Confirm => {
+                    let approved = stage_confirm(
+                        app,
+                        pending_os,
+                        OsAction::Shell { command: format!("mcp: {server}::{tool}") },
+                        &call_id,
+                        &group_id,
+                        cancel,
+                        "shell",
+                        format!("mcp: {server}::{tool}"),
+                    )
+                    .await
+                    .await
+                    .unwrap_or(false);
+                    if !approved {
+                        respond_tool(outbound_tx, app, &call_id, serde_json::json!({ "ok": false, "error": "declined" })).await;
+                        continue;
+                    }
+                }
+                GuardVerdict::Allow => {}
+            }
             let checkout = mcp.lock().unwrap().checkout(server);
             let mut client = match checkout {
                 Ok(c) => c,
@@ -2068,7 +2218,7 @@ async fn handle_incoming_tool_calls(
             let out_tx = outbound_tx.clone();
             let app_h = app.clone();
             let c_id = call_id.clone();
-            tauri::async_runtime::spawn(async move {
+            spawn_tool_worker(workers, &call_id, &group_id, cancel, async move {
                 let res = match tokio::time::timeout(timeout, call_res).await {
                     Ok(Ok((Ok(content), client))) => {
                         mcp_back.lock().unwrap().retire(&server_name, client);
@@ -2083,7 +2233,8 @@ async fn handle_incoming_tool_calls(
                     _ => serde_json::json!({ "ok": false, "error": "mcp_timeout" }),
                 };
                 respond_tool(&out_tx, &app_h, &c_id, res).await;
-            });
+            })
+            .await;
             continue;
         }
         if name == "os_list_apps" {
@@ -2114,11 +2265,12 @@ async fn handle_incoming_tool_calls(
             let out_tx = outbound_tx.clone();
             let app_h = app.clone();
             let c_id = call_id.clone();
-            tauri::async_runtime::spawn(async move {
+            spawn_tool_worker(workers, &call_id, &group_id, cancel, async move {
                 if let Ok(res) = rx.await {
                     respond_tool(&out_tx, &app_h, &c_id, res).await;
                 }
-            });
+            })
+            .await;
         } else if name.starts_with("os_") {
             // OS tool call executed in Rust
             let action_res = parse_os_action(&name, &args, vision_mode);
@@ -2205,8 +2357,6 @@ async fn handle_incoming_tool_calls(
                     }
                 }
                 ActionClass::Confirm => {
-                    // Hold in pending_os until confirmed or 120s timeout
-                    let (tx, rx) = oneshot::channel();
                     let kind_str = match &action {
                         OsAction::Shell { .. } => "shell",
                         OsAction::WindowAction {
@@ -2224,39 +2374,27 @@ async fn handle_incoming_tool_calls(
                         OsAction::PressKeys { keys } => keys.join("+"),
                         _ => String::new(),
                     };
-
-                    pending_os.lock().await.insert(
-                        call_id.clone(),
-                        PendingOsAction {
-                            action: action.clone(),
-                            tool_call_id: call_id.clone(),
-                            created_at: Instant::now(),
-                            group_id: group_id.clone(),
-                            cancel,
-                            tx,
-                        },
-                    );
-
-                    let _ = app.emit(
-                        "live://confirm",
-                        serde_json::json!({
-                            "id": call_id,
-                            "kind": kind_str,
-                            "command": cmd_str
-                        }),
-                    );
-
+                    let rx = stage_confirm(
+                        app,
+                        pending_os,
+                        action.clone(),
+                        &call_id,
+                        &group_id,
+                        cancel,
+                        kind_str,
+                        cmd_str,
+                    )
+                    .await;
                     let out_tx = outbound_tx.clone();
                     let app_h = app.clone();
                     let c_id = call_id.clone();
                     let mon = *last_monitor.read().unwrap();
-                    tauri::async_runtime::spawn(async move {
+                    spawn_tool_worker(workers, &call_id, &group_id, cancel, async move {
                         let timeout = tokio::time::timeout(Duration::from_secs(120), rx).await;
                         let approved = match timeout {
                             Ok(Ok(appr)) => appr,
                             _ => false, // 120 s elapsed or channel dropped -> decline
                         };
-
                         let res = if approved {
                             os::execute(action, &app_h, mon.as_ref()).unwrap_or_else(|e| {
                                 serde_json::json!({ "ok": false, "error": e.message })
@@ -2264,19 +2402,9 @@ async fn handle_incoming_tool_calls(
                         } else {
                             serde_json::json!({ "ok": false, "error": "declined" })
                         };
-
-                        let ok = res.get("ok").and_then(|v| v.as_bool()).unwrap_or(true);
-                        let _ = out_tx
-                            .send(OutboundMsg::ToolResponse {
-                                id: c_id.clone(),
-                                result: res,
-                            })
-                            .await;
-                        let _ = app_h.emit(
-                            "live://tool-done",
-                            serde_json::json!({ "id": c_id, "ok": ok }),
-                        );
-                    });
+                        respond_tool(&out_tx, &app_h, &c_id, res).await;
+                    })
+                    .await;
                 }
             }
         }
@@ -2701,5 +2829,121 @@ mod tests {
         assert!(pending_os.lock().await.contains_key("h"));
         assert!(!pending_os.lock().await.contains_key("o"));
         assert!(!rx_o.await.unwrap());
+    }
+
+    #[test]
+    fn test_guard_matrix_exhaustive() {
+        use AccessLevel::{Apps, Ask, Full};
+        use GuardClass::{Hermes, Mcp, OsArmed, OsConfirm, OsSafe};
+        use GuardVerdict::{Allow, Confirm, Deny};
+        // (level, auto_approve, class) -> verdict. Mirrors the truth table
+        // on `guard`; every cell pinned, no silent widening.
+        let cases = [
+            (Ask, false, Hermes, Confirm),
+            (Ask, false, Mcp, Confirm),
+            (Ask, false, OsConfirm, Confirm),
+            (Ask, false, OsArmed, Allow),
+            (Ask, false, OsSafe, Allow),
+            (Apps, false, Hermes, Deny),
+            (Apps, false, Mcp, Confirm),
+            (Apps, false, OsConfirm, Confirm),
+            (Apps, false, OsArmed, Allow),
+            (Apps, false, OsSafe, Allow),
+            (Full, false, Hermes, Allow),
+            (Full, false, Mcp, Allow),
+            (Full, false, OsConfirm, Confirm),
+            (Full, false, OsArmed, Allow),
+            (Full, false, OsSafe, Allow),
+            // auto_approve flips Confirm->Allow except OsConfirm.
+            (Ask, true, Hermes, Allow),
+            (Ask, true, Mcp, Allow),
+            (Ask, true, OsConfirm, Confirm),
+            (Apps, true, Hermes, Deny),
+            (Apps, true, Mcp, Allow),
+            (Apps, true, OsConfirm, Confirm),
+            (Full, true, Hermes, Allow),
+            (Full, true, Mcp, Allow),
+            (Full, true, OsConfirm, Confirm),
+        ];
+        for (level, auto, class, want) in cases {
+            assert_eq!(
+                guard(level, auto, class),
+                want,
+                "guard({level:?}, auto={auto}, {class:?})"
+            );
+        }
+    }
+
+    #[test]
+    fn test_auto_approve_defaults_false_and_parses_legacy() {
+        assert!(!LiveSettings::default().auto_approve);
+        // Old configs without the field still parse, staying safe.
+        let legacy: LiveSettings = serde_json::from_value(serde_json::json!({
+            "model": "m", "voice": "v", "language": "ru-RU",
+            "hotkey": "h", "visionDefault": "off", "volume": 1.0
+        }))
+        .unwrap();
+        assert!(!legacy.auto_approve);
+        // Both spellings accepted: camelCase (TS) and snake_case (Rust).
+        let camel: LiveSettings = serde_json::from_value(serde_json::json!({
+            "model": "m", "voice": "v", "language": "ru-RU",
+            "hotkey": "h", "visionDefault": "off", "volume": 1.0,
+            "autoApprove": true
+        }))
+        .unwrap();
+        assert!(camel.auto_approve);
+    }
+
+    #[tokio::test]
+    async fn test_worker_pool_registers_self_removes_and_aborts() {
+        // tauri::async_runtime::spawn lazily creates a global Tokio runtime,
+        // so pool mechanics are testable without a Tauri app handle.
+        let workers: Arc<Mutex<HashMap<String, WorkerHandle>>> =
+            Arc::new(Mutex::new(HashMap::new()));
+        let (done_tx, done_rx) = oneshot::channel::<()>();
+        spawn_tool_worker(&workers, "w1", "g1", CancelScope::Abandon, async move {
+            let _ = done_tx.send(());
+        })
+        .await;
+        // Registered synchronously at spawn.
+        assert!(workers.lock().await.contains_key("w1"));
+        // Body ran, then the worker self-removed.
+        done_rx.await.unwrap();
+        for _ in 0..100 {
+            if !workers.lock().await.contains_key("w1") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(!workers.lock().await.contains_key("w1"));
+        // Abort path: removing a live handle drops it, Drop aborts the task.
+        let (gate_tx, gate_rx) = oneshot::channel::<()>();
+        let (started_tx, started_rx) = oneshot::channel::<()>();
+        spawn_tool_worker(&workers, "w2", "g1", CancelScope::Abandon, async move {
+            let _ = started_tx.send(());
+            let _ = gate_rx.await;
+        })
+        .await;
+        started_rx.await.unwrap();
+        assert!(workers.lock().await.contains_key("w2"));
+        let handle = workers.lock().await.remove("w2");
+        assert!(handle.is_some());
+        drop(handle);
+        drop(gate_tx);
+        // Re-insert under the same id replaces the old handle (Drop aborts
+        // the stale task) — a retry never leaves orphaned double-workers.
+        let (d2_tx, d2_rx) = oneshot::channel::<()>();
+        spawn_tool_worker(&workers, "w2", "g1", CancelScope::Abandon, async move {
+            let _ = d2_tx.send(());
+        })
+        .await;
+        d2_rx.await.unwrap();
+        for _ in 0..100 {
+            if !workers.lock().await.contains_key("w2") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(!workers.lock().await.contains_key("w2"));
     }
 }

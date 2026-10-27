@@ -20,9 +20,9 @@ isolated worktree; integration oracle at the end.
 - [x] B4 — GUI fallback coord audit ([0,1000]→DPI per monitor). blocked-by: —
 
 ## Slice C — Async dispatcher (T2)
-- [ ] C1 — Call-id-keyed worker pool, FunctionResponse re-injection.
+- [x] C1 — Call-id-keyed worker pool, FunctionResponse re-injection.
       blocked-by: B3
-- [ ] C2 — Guard matrix (access level × auto_approve × tool class).
+- [x] C2 — Guard matrix (access level × auto_approve × tool class).
       blocked-by: C1
 
 ## Slice D — Host binding (T2)
