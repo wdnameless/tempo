@@ -3078,12 +3078,17 @@ mod tests {
         let workers: Arc<Mutex<HashMap<String, WorkerHandle>>> =
             Arc::new(Mutex::new(HashMap::new()));
         let (done_tx, done_rx) = oneshot::channel::<()>();
+        let (gate_tx, gate_rx) = oneshot::channel::<()>();
         spawn_tool_worker(&workers, "w1", "g1", CancelScope::Abandon, async move {
+            // Gate first: without it the body completes instantly and the
+            // worker self-removes before the registration assert below runs.
+            let _ = gate_rx.await;
             let _ = done_tx.send(());
         })
         .await;
-        // Registered synchronously at spawn.
+        // Registered synchronously at spawn; the gate keeps it alive.
         assert!(workers.lock().await.contains_key("w1"));
+        drop(gate_tx);
         // Body ran, then the worker self-removed.
         done_rx.await.unwrap();
         for _ in 0..100 {
@@ -3094,11 +3099,11 @@ mod tests {
         }
         assert!(!workers.lock().await.contains_key("w1"));
         // Abort path: removing a live handle drops it, Drop aborts the task.
-        let (gate_tx, gate_rx) = oneshot::channel::<()>();
+        let (gate2_tx, gate2_rx) = oneshot::channel::<()>();
         let (started_tx, started_rx) = oneshot::channel::<()>();
         spawn_tool_worker(&workers, "w2", "g1", CancelScope::Abandon, async move {
             let _ = started_tx.send(());
-            let _ = gate_rx.await;
+            let _ = gate2_rx.await;
         })
         .await;
         started_rx.await.unwrap();
@@ -3106,7 +3111,7 @@ mod tests {
         let handle = workers.lock().await.remove("w2");
         assert!(handle.is_some());
         drop(handle);
-        drop(gate_tx);
+        drop(gate2_tx);
         // Re-insert under the same id replaces the old handle (Drop aborts
         // the stale task) — a retry never leaves orphaned double-workers.
         let (d2_tx, d2_rx) = oneshot::channel::<()>();
