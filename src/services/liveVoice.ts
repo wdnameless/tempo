@@ -182,9 +182,9 @@ export class LiveVoice {
     return bindListener<Partial<LiveStatus>>('live://state', (status) => {
       const prev = cachedStatus ?? DEV_IDLE_STATUS;
       const patch = status ?? {};
+      // Explicit per-field merge, not spread: {...prev, ...patch} would let an
+      // explicit undefined clobber the previous value back to crashable.
       const next: LiveStatus = {
-        ...prev,
-        ...patch,
         state: patch.state ?? prev.state,
         model: patch.model ?? prev.model,
         vision: patch.vision ?? prev.vision,

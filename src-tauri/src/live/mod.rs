@@ -97,23 +97,6 @@ impl AccessLevel {
             other => Err(format!("unknown_access_level: {other}")),
         }
     }
-
-    /// Hermes dispatch gate: denied at `apps`, confirm at `ask`, free at `full`.
-    pub fn hermes_dispatch_gate(self) -> Gate {
-        match self {
-            AccessLevel::Apps => Gate::Denied,
-            AccessLevel::Ask => Gate::Confirm,
-            AccessLevel::Full => Gate::Allowed,
-        }
-    }
-}
-
-/// One gate verdict for a tool call at a given access level.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Gate {
-    Allowed,
-    Confirm,
-    Denied,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1433,6 +1416,21 @@ fn spawn_session_loop(
     });
 }
 
+/// Answers one tool call on both channels: the model gets its ToolResponse,
+/// the UI gets its tool-done tick. Every dispatcher arm pairs these two.
+async fn respond_tool(
+    outbound_tx: &mpsc::Sender<OutboundMsg>,
+    app: &AppHandle,
+    call_id: &str,
+    result: serde_json::Value,
+) {
+    let ok = result.get("ok").and_then(|v| v.as_bool()).unwrap_or(true);
+    let _ = outbound_tx
+        .send(OutboundMsg::ToolResponse { id: call_id.to_string(), result })
+        .await;
+    let _ = app.emit("live://tool-done", serde_json::json!({ "id": call_id, "ok": ok }));
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn handle_incoming_tool_calls(
     app: &AppHandle,
@@ -1456,9 +1454,7 @@ async fn handle_incoming_tool_calls(
             let run_id = match args.get("run_id").and_then(|v| v.as_str()) {
                 Some(s) => s.to_string(),
                 None => {
-                    let res = serde_json::json!({ "ok": false, "error": "missing run_id" });
-                    let _ = outbound_tx.send(OutboundMsg::ToolResponse { id: call_id.clone(), result: res }).await;
-                    let _ = app.emit("live://tool-done", serde_json::json!({ "id": call_id, "ok": false }));
+                    respond_tool(outbound_tx, app, &call_id, serde_json::json!({ "ok": false, "error": "missing run_id" })).await;
                     continue;
                 }
             };
@@ -1478,9 +1474,7 @@ async fn handle_incoming_tool_calls(
                 Err(e) => serde_json::json!({ "ok": false, "error": e.to_string() }),
             };
 
-            let ok = res.get("ok").and_then(|v| v.as_bool()).unwrap_or(true);
-            let _ = outbound_tx.send(OutboundMsg::ToolResponse { id: call_id.clone(), result: res }).await;
-            let _ = app.emit("live://tool-done", serde_json::json!({ "id": call_id, "ok": ok }));
+            respond_tool(outbound_tx, app, &call_id, res).await;
             continue;
         }
 
@@ -1488,9 +1482,7 @@ async fn handle_incoming_tool_calls(
             let input = match args.get("input").and_then(|v| v.as_str()) {
                 Some(s) => s.to_string(),
                 None => {
-                    let res = serde_json::json!({ "ok": false, "error": "missing input" });
-                    let _ = outbound_tx.send(OutboundMsg::ToolResponse { id: call_id.clone(), result: res }).await;
-                    let _ = app.emit("live://tool-done", serde_json::json!({ "id": call_id, "ok": false }));
+                    respond_tool(outbound_tx, app, &call_id, serde_json::json!({ "ok": false, "error": "missing input" })).await;
                     continue;
                 }
             };
@@ -1499,13 +1491,11 @@ async fn handle_incoming_tool_calls(
 
             // Access gate: `apps` denies Hermes outright, `ask` keeps the
             // confirm card below, `full` dispatches without asking.
-            if level.hermes_dispatch_gate() == Gate::Denied {
-                let res = serde_json::json!({ "ok": false, "error": "access_denied_apps_only" });
-                let _ = outbound_tx.send(OutboundMsg::ToolResponse { id: call_id.clone(), result: res }).await;
-                let _ = app.emit("live://tool-done", serde_json::json!({ "id": call_id, "ok": false }));
+            if level == AccessLevel::Apps {
+                respond_tool(outbound_tx, app, &call_id, serde_json::json!({ "ok": false, "error": "access_denied_apps_only" })).await;
                 continue;
             }
-            let skip_confirm = level.hermes_dispatch_gate() == Gate::Allowed;
+            let skip_confirm = level == AccessLevel::Full;
 
             let (tx, rx) = oneshot::channel();
             // At `full` the run is pre-approved: no row, no card, straight to
@@ -2009,14 +1999,12 @@ mod tests {
     }
 
     #[test]
-    fn test_access_level_gate_matrix() {
-        // Hermes dispatch: denied at apps, confirm at ask, free at full.
-        assert_eq!(AccessLevel::Apps.hermes_dispatch_gate(), Gate::Denied);
-        assert_eq!(AccessLevel::Ask.hermes_dispatch_gate(), Gate::Confirm);
-        assert_eq!(AccessLevel::Full.hermes_dispatch_gate(), Gate::Allowed);
+    fn test_access_level_parse_and_default() {
         // Parsing is strict: typos error, never silently widen or narrow.
         assert_eq!(AccessLevel::parse("FULL").unwrap(), AccessLevel::Full);
+        assert_eq!(AccessLevel::parse("ask").unwrap(), AccessLevel::Ask);
         assert!(AccessLevel::parse("everything").is_err());
+        assert_eq!(AccessLevel::default(), AccessLevel::Ask);
         // Old configs without the field default to the safest level.
         let legacy: LiveSettings = serde_json::from_value(serde_json::json!({
             "model": "m", "voice": "v", "language": "ru-RU",

@@ -1,6 +1,6 @@
 //! Hermes Agent gateway client and key resolution.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
@@ -102,11 +102,6 @@ pub fn resolve_key() -> Result<String, HermesError> {
         }
     }
     Err(HermesError::Unauthorized)
-}
-
-pub fn resolve_key_from_path(path: &Path) -> Result<String, HermesError> {
-    let content = std::fs::read_to_string(path).map_err(|_| HermesError::Unauthorized)?;
-    parse_env_for_key(&content, "API_SERVER_KEY").ok_or(HermesError::Unauthorized)
 }
 
 fn hermes_env_file_path() -> Option<PathBuf> {

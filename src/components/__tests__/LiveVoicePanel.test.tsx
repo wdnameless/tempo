@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, act } from '@testing-library/react';
 import { LiveVoicePanel } from '../LiveVoicePanel';
 import { LiveVoice, type LiveStatus, type LiveTurn } from '../../services/liveVoice';
+import { resetSettingsCacheForTesting } from '../../services/settings';
 import * as liveTools from '../../services/liveTools';
 
 let emitLiveStatus: (s: LiveStatus) => void = () => {};
@@ -45,6 +46,7 @@ vi.mock('../../services/liveVoice', () => ({
 describe('LiveVoicePanel', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    resetSettingsCacheForTesting();
     HTMLCanvasElement.prototype.getContext = vi.fn(() => ({
       scale: vi.fn(),
       clearRect: vi.fn(),
@@ -186,6 +188,28 @@ describe('LiveVoicePanel', () => {
     // Must NOT append duplicate: still exactly 1 turn
     expect(turnsAfter).toHaveLength(1);
     expect(turnsAfter[0].textContent).toBe('Поставь будильник на 7');
+  });
+
+  it('model interim chunks with turn prefix update one row, new turn appends', () => {
+    render(<LiveVoicePanel />);
+    act(() => {
+      emitLiveTranscript({ id: 'aaa:0', role: 'model', text: 'При', final: false, at: 100 });
+    });
+    act(() => {
+      emitLiveTranscript({ id: 'aaa:1', role: 'model', text: 'Привет', final: false, at: 101 });
+    });
+    let turns = screen.getAllByTestId('live-turn-text');
+    expect(turns).toHaveLength(1);
+    expect(turns[0].textContent).toBe('Привет');
+    act(() => {
+      emitLiveTranscript({ id: 'aaa:final', role: 'model', text: 'Привет!', final: true, at: 102 });
+    });
+    act(() => {
+      emitLiveTranscript({ id: 'bbb:0', role: 'model', text: 'Чем', final: false, at: 103 });
+    });
+    turns = screen.getAllByTestId('live-turn-text');
+    expect(turns).toHaveLength(2);
+    expect(turns[1].textContent).toBe('Чем');
   });
   it('renders single config line in header with model and voice', () => {
     render(<LiveVoicePanel />);
