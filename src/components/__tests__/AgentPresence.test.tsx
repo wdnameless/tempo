@@ -47,6 +47,8 @@ vi.mock('../../services/liveVoice', () => ({
       };
     }),
     subscribeTranscript: vi.fn(() => () => {}),
+    subscribeCursor: vi.fn(() => () => {}),
+    setMicMuted: vi.fn(async (muted: boolean) => muted),
   },
 }));
 
