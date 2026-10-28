@@ -110,8 +110,10 @@ for (;;) {
   try {
     const res = await fetch(`http://127.0.0.1:${port}/json/list`);
     if (res.ok) {
-      // WebView2 may expose an extra empty target first; wait for the real window.
-      const page = (await res.json()).find((t) => t.type === 'page' && !t.url.startsWith('about:'));
+      // WebView2 may expose an extra empty target first, and overlay windows
+      // expose their own page targets later — always prefer the main window.
+      const list = await res.json();
+      const page = list.find((t) => t.type === 'page' && t.title === 'Tempo' && !t.url.includes('overlay')) || list.find((t) => t.type === 'page' && !t.url.startsWith('about:') && !t.url.includes('overlay'));
       if (page) {
         console.log(`READY ${page.url}`);
         process.exitCode = 0;

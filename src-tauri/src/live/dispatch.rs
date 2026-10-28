@@ -1,0 +1,880 @@
+use std::collections::HashMap;
+use std::future::Future;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, RwLock};
+use std::time::{Duration, Instant};
+
+use tauri::{AppHandle, Emitter};
+use tokio::sync::{mpsc, oneshot, Mutex};
+
+use super::hermes;
+use super::mcp;
+use super::os::{self, classify_action, ActionClass, OsAction, WindowAction};
+use super::session::{FunctionCall, SessionConfig};
+use super::types::{
+    guard, route_tool_call, CancelScope, GuardClass, GuardVerdict, LiveSettings, LiveState,
+    LiveStatus, OutboundMsg, PendingOsAction, PendingTool, WorkerHandle,
+};
+use super::vision::{MonitorRect, VisionMode};
+
+/// Abandons every `CancelScope::Abandon` pending entry: confirm cards
+/// resolve `false` (their waiters answer `declined`), webview calls drop
+/// (their waiters see a closed channel and stay silent — the turn is over,
+/// there is nothing to re-inject into). Survive entries are untouched.
+pub(crate) async fn sweep_abandoned(
+    pending_os: &Arc<Mutex<HashMap<String, PendingOsAction>>>,
+    pending_tools: &Arc<Mutex<HashMap<String, PendingTool>>>,
+) {
+    let mut os = pending_os.lock().await;
+    let doomed: Vec<String> = os
+        .iter()
+        .filter(|(_, e)| e.cancel == CancelScope::Abandon)
+        .map(|(id, _)| id.clone())
+        .collect();
+    for id in doomed {
+        if let Some(entry) = os.remove(&id) {
+            let _ = entry.tx.send(false);
+        }
+    }
+    drop(os);
+    // Webview entries are always Abandon (Hermes never lands here), but
+    // check the flag anyway: cheaper than a second bug when that changes.
+    let mut tools = pending_tools.lock().await;
+    tools.retain(|_, entry| entry.cancel != CancelScope::Abandon);
+}
+
+/// Cancels exactly the named calls, honouring scope: Abandon entries drop
+/// (confirm cards decline), Survive entries stay — the server cannot kill a
+/// Hermes run it only observed.
+pub(crate) async fn sweep_cancelled(
+    pending_os: &Arc<Mutex<HashMap<String, PendingOsAction>>>,
+    pending_tools: &Arc<Mutex<HashMap<String, PendingTool>>>,
+    ids: &[String],
+) {
+    let mut os = pending_os.lock().await;
+    for id in ids {
+        let abandon = os.get(id).is_some_and(|e| e.cancel == CancelScope::Abandon);
+        if abandon {
+            if let Some(entry) = os.remove(id) {
+                let _ = entry.tx.send(false);
+            }
+        }
+    }
+    drop(os);
+    let mut tools = pending_tools.lock().await;
+    for id in ids {
+        let abandon = tools.get(id).is_some_and(|e| e.cancel == CancelScope::Abandon);
+        if abandon {
+            tools.remove(id);
+        }
+    }
+}
+
+/// Answers one tool call on both channels: the model gets its ToolResponse,
+async fn respond_tool(
+    outbound_tx: &mpsc::Sender<OutboundMsg>,
+    app: &AppHandle,
+    call_id: &str,
+    result: serde_json::Value,
+) {
+    let ok = result.get("ok").and_then(|v| v.as_bool()).unwrap_or(true);
+    let _ = outbound_tx
+        .send(OutboundMsg::ToolResponse { id: call_id.to_string(), result })
+        .await;
+    let _ = app.emit("live://tool-done", serde_json::json!({ "id": call_id, "ok": ok }));
+}
+
+/// Stages a confirm card: records the pending action (group + cancel scope
+/// included) and emits `live://confirm`. Returns the receiver the spawned
+/// waiter resolves on user decision or its 120 s timeout.
+#[allow(clippy::too_many_arguments)]
+async fn stage_confirm(
+    app: &AppHandle,
+    pending_os: &Arc<Mutex<HashMap<String, PendingOsAction>>>,
+    action: OsAction,
+    call_id: &str,
+    group_id: &str,
+    cancel: CancelScope,
+    kind: &str,
+    command: String,
+) -> oneshot::Receiver<bool> {
+    let (tx, rx) = oneshot::channel();
+    pending_os.lock().await.insert(
+        call_id.to_string(),
+        PendingOsAction {
+            action,
+            tool_call_id: call_id.to_string(),
+            created_at: Instant::now(),
+            group_id: group_id.to_string(),
+            cancel,
+            tx,
+        },
+    );
+    let _ = app.emit(
+        "live://confirm",
+        serde_json::json!({ "id": call_id, "kind": kind, "command": command }),
+    );
+    rx
+}
+
+/// Spawns a tool worker into the call-id-keyed pool (Slice C C1). The worker
+/// runs `fut` to completion, re-injects nothing itself (each future ends in
+/// `respond_tool`), then self-removes from the pool. Registration is atomic
+/// with the spawn: a same-id retry replaces the old handle, whose Drop
+/// aborts the stale task — no orphaned double-responses.
+pub(crate) async fn spawn_tool_worker<F>(
+    workers: &Arc<Mutex<HashMap<String, WorkerHandle>>>,
+    call_id: &str,
+    group_id: &str,
+    cancel: CancelScope,
+    fut: F,
+) where
+    F: Future<Output = ()> + Send + 'static,
+{
+    let pool = Arc::clone(workers);
+    let id = call_id.to_string();
+    let cleanup_id = id.clone();
+    let task = tauri::async_runtime::spawn(async move {
+        fut.await;
+        pool.lock().await.remove(&cleanup_id);
+    });
+    workers.lock().await.insert(
+        id,
+        WorkerHandle { group_id: group_id.to_string(), cancel, task },
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn handle_incoming_tool_calls(
+    app: &AppHandle,
+    function_calls: Vec<FunctionCall>,
+    outbound_tx: &mpsc::Sender<OutboundMsg>,
+    pending_tools: &Arc<Mutex<HashMap<String, PendingTool>>>,
+    pending_os: &Arc<Mutex<HashMap<String, PendingOsAction>>>,
+    open_hermes_runs: &Arc<Mutex<HashMap<String, hermes::OpenRun>>>,
+    os_armed: &Arc<AtomicBool>,
+    awaiting_arm: &Arc<AtomicBool>,
+    vision_mode: &Arc<RwLock<VisionMode>>,
+    last_monitor: &Arc<RwLock<Option<MonitorRect>>>,
+    session_cfg: &SessionConfig,
+    settings: &Arc<RwLock<LiveSettings>>,
+    mcp: &Arc<std::sync::Mutex<mcp::McpSupervisor>>,
+    workers: &Arc<Mutex<HashMap<String, WorkerHandle>>>,
+    extra_tools: &Arc<RwLock<HashMap<String, serde_json::Value>>>,
+) {
+    // so parallel calls share a unit (Slice C re-triggers the group once).
+    let group_id = uuid::Uuid::new_v4().to_string();
+    for call in function_calls {
+        let call_id = call.id.clone();
+        let name = call.name.clone();
+        let args = call.args.clone();
+        let (_tier, cancel) = route_tool_call(&name);
+        if name == "hermes_status" {
+            let run_id = match args.get("run_id").and_then(|v| v.as_str()) {
+                Some(s) => s.to_string(),
+                None => {
+                    respond_tool(outbound_tx, app, &call_id, serde_json::json!({ "ok": false, "error": "missing run_id" })).await;
+                    continue;
+                }
+            };
+
+            let res = match hermes::resolve_key() {
+                Ok(key) => {
+                    match hermes::status(&key, hermes::DEFAULT_BASE_URL, &run_id).await {
+                        Ok(st) => serde_json::json!({
+                            "ok": true,
+                            "status": st.status,
+                            "output": st.output,
+                            "error": st.error
+                        }),
+                        Err(e) => serde_json::json!({ "ok": false, "error": e.to_string() }),
+                    }
+                }
+                Err(e) => serde_json::json!({ "ok": false, "error": e.to_string() }),
+            };
+
+            respond_tool(outbound_tx, app, &call_id, res).await;
+            continue;
+        }
+
+        if name == "hermes_dispatch" || name == "hermes_task" {
+            // hermes_task carries {task, context?}; hermes_dispatch carries
+            // {input, session_id?}. Both land in one composed Hermes input.
+            let input = if name == "hermes_task" {
+                match args.get("task").and_then(|v| v.as_str()) {
+                    Some(t) => {
+                        let ctx = args.get("context").and_then(|v| v.as_str()).unwrap_or("");
+                        if ctx.trim().is_empty() {
+                            t.to_string()
+                        } else {
+                            format!("{t}\n\nContext: {ctx}")
+                        }
+                    }
+                    None => {
+                        respond_tool(outbound_tx, app, &call_id, serde_json::json!({ "ok": false, "error": "missing task" })).await;
+                        continue;
+                    }
+                }
+            } else {
+                match args.get("input").and_then(|v| v.as_str()) {
+                    Some(s) => s.to_string(),
+                    None => {
+                        respond_tool(outbound_tx, app, &call_id, serde_json::json!({ "ok": false, "error": "missing input" })).await;
+                        continue;
+                    }
+                }
+            };
+            // Operator profile rides every dispatch so Hermes always works
+            // under the same rules (cli-anything preference, RU status lines).
+            let input = hermes::compose_input(&input);
+            let session_id = args.get("session_id").and_then(|v| v.as_str()).map(|s| s.to_string());
+            let verdict = {
+                let snap = settings.read().unwrap();
+                guard(snap.access_level, snap.auto_approve, GuardClass::Hermes)
+            };
+            if verdict == GuardVerdict::Deny {
+                respond_tool(outbound_tx, app, &call_id, serde_json::json!({ "ok": false, "error": "access_denied_apps_only" })).await;
+                continue;
+            }
+            let rx = match verdict {
+                GuardVerdict::Deny => unreachable!("denied above"),
+                GuardVerdict::Allow => {
+                    let (tx, rx) = oneshot::channel();
+                    let _ = tx.send(true);
+                    rx
+                }
+                GuardVerdict::Confirm => {
+                    stage_confirm(
+                        app,
+                        pending_os,
+                        OsAction::Shell { command: input.clone() },
+                        &call_id,
+                        &group_id,
+                        cancel,
+                        "shell",
+                        format!("hermes: {input}"),
+                    )
+                    .await
+                }
+            };
+            let out_tx = outbound_tx.clone();
+            let app_h = app.clone();
+            let c_id = call_id.clone();
+            let open_runs = Arc::clone(open_hermes_runs);
+            spawn_tool_worker(workers, &call_id, &group_id, cancel, async move {
+                let timeout = tokio::time::timeout(Duration::from_secs(120), rx).await;
+                let approved = match timeout {
+                    Ok(Ok(appr)) => appr,
+                    _ => false,
+                };
+
+                let res = if approved {
+                    match hermes::resolve_key() {
+                        Ok(key) => {
+                            match hermes::dispatch(&key, hermes::DEFAULT_BASE_URL, &input, session_id.as_deref()).await {
+                                Ok(run) => {
+                                    let run_id = run.run_id.clone();
+                                    open_runs.lock().await.insert(
+                                        run_id.clone(),
+                                        hermes::OpenRun {
+                                            run_id: run_id.clone(),
+                                            prompt: input.clone(),
+                                        },
+                                    );
+                                    serde_json::json!({ "ok": true, "run_id": run_id })
+                                }
+                                Err(e) => serde_json::json!({ "ok": false, "error": e.to_string() }),
+                            }
+                        }
+                        Err(e) => serde_json::json!({ "ok": false, "error": e.to_string() }),
+                    }
+                } else {
+                    serde_json::json!({ "ok": false, "error": "declined" })
+                };
+
+                eprintln!("Hermes dispatch: prompt={input:?} result={res:?}");
+
+                respond_tool(&out_tx, &app_h, &c_id, res).await;
+            })
+            .await;
+            continue;
+        }
+
+        if name == "os_list_windows" {
+            let windows = os::list_open_windows();
+            let res = serde_json::json!({ "ok": true, "windows": windows });
+            let _ = outbound_tx.send(OutboundMsg::ToolResponse { id: call_id.clone(), result: res }).await;
+            let _ = app.emit("live://tool-done", serde_json::json!({ "id": call_id, "ok": true }));
+            continue;
+        }
+        if name.starts_with("mcp__") {
+            // Tier 1: `mcp__server__tool`. The client is blocking stdio, so
+            // it runs on spawn_blocking; checkout/retire keeps the process
+            // alive across calls while never parking the voice loop.
+            let parts: Vec<&str> = name.splitn(3, "__").collect();
+            let (server, tool) = match parts.as_slice() {
+                [_, s, t] => (*s, *t),
+                _ => {
+                    respond_tool(outbound_tx, app, &call_id, serde_json::json!({ "ok": false, "error": "malformed_mcp_name" })).await;
+                    continue;
+                }
+            };
+            // MCP sidecars run untrusted code paths: at `ask`/`apps` a
+            // confirm card gates every call; `full` and `auto_approve` skip
+            // it. OsConfirm-grade work never reaches this arm anyway.
+            let verdict = {
+                let snap = settings.read().unwrap();
+                guard(snap.access_level, snap.auto_approve, GuardClass::Mcp)
+            };
+            match verdict {
+                GuardVerdict::Deny => {
+                    respond_tool(outbound_tx, app, &call_id, serde_json::json!({ "ok": false, "error": "mcp_denied" })).await;
+                    continue;
+                }
+                GuardVerdict::Confirm => {
+                    let approved = stage_confirm(
+                        app,
+                        pending_os,
+                        OsAction::Shell { command: format!("mcp: {server}::{tool}") },
+                        &call_id,
+                        &group_id,
+                        cancel,
+                        "shell",
+                        format!("mcp: {server}::{tool}"),
+                    )
+                    .await
+                    .await
+                    .unwrap_or(false);
+                    if !approved {
+                        respond_tool(outbound_tx, app, &call_id, serde_json::json!({ "ok": false, "error": "declined" })).await;
+                        continue;
+                    }
+                }
+                GuardVerdict::Allow => {}
+            }
+            let checkout = mcp.lock().unwrap().checkout(server);
+            let mut client = match checkout {
+                Ok(c) => c,
+                Err(mcp::McpError::Protocol(e)) if e.starts_with("unknown server") => {
+                    respond_tool(outbound_tx, app, &call_id, serde_json::json!({ "ok": false, "error": "mcp_not_configured", "server": server })).await;
+                    continue;
+                }
+                Err(e) => {
+                    respond_tool(outbound_tx, app, &call_id, serde_json::json!({ "ok": false, "error": format!("mcp_unavailable: {e}") })).await;
+                    continue;
+                }
+            };
+            let timeout = mcp.lock().unwrap().call_timeout();
+            let args_clone = args.clone();
+            let tool_name = tool.to_string();
+            let call_res = tokio::task::spawn_blocking(move || {
+                let res = client.call_tool(&tool_name, args_clone);
+                (res, client)
+            });
+            let mcp_back = Arc::clone(mcp);
+            let server_name = server.to_string();
+            let out_tx = outbound_tx.clone();
+            let app_h = app.clone();
+            let c_id = call_id.clone();
+            spawn_tool_worker(workers, &call_id, &group_id, cancel, async move {
+                let res = match tokio::time::timeout(timeout, call_res).await {
+                    Ok(Ok((Ok(content), client))) => {
+                        mcp_back.lock().unwrap().retire(&server_name, client);
+                        serde_json::json!({ "ok": true, "content": content })
+                    }
+                    Ok(Ok((Err(e), _client))) => {
+                        // Failed client is dropped, not retired: a dead or
+                        // desynced child must respawn on next use; the
+                        // supervisor re-creates it lazily via ensure_client.
+                        serde_json::json!({ "ok": false, "error": format!("mcp_error: {e}") })
+                    }
+                    _ => serde_json::json!({ "ok": false, "error": "mcp_timeout" }),
+                };
+                respond_tool(&out_tx, &app_h, &c_id, res).await;
+            })
+            .await;
+            continue;
+        }
+        if name == "os_list_apps" {
+            let allowlist = os::load_allowlist(app);
+            let mut allowed: Vec<String> = allowlist.keys().cloned().collect();
+            allowed.sort();
+            let res = serde_json::json!({ "ok": true, "apps": allowed });
+            let _ = outbound_tx.send(OutboundMsg::ToolResponse { id: call_id.clone(), result: res }).await;
+            let _ = app.emit("live://tool-done", serde_json::json!({ "id": call_id, "ok": true }));
+            continue;
+        }
+        if name == "tempo_command" || name == "tempo_context" || extra_tools.read().unwrap().contains_key(&name) {
+            // Webview-hosted call: builtins (`tempo_*`) plus Slice D dynamic
+            // registrations. Unknown names never reach here — the registry
+            // lookup fails closed and the call falls to unknown_tool below.
+            let (tx, rx) = oneshot::channel();
+            pending_tools.lock().await.insert(
+                call_id.clone(),
+                PendingTool { group_id: group_id.clone(), cancel, tx },
+            );
+            let _ = app.emit(
+                "live://tool",
+                serde_json::json!({
+                    "id": call_id,
+                    "name": name,
+                    "args": args
+                }),
+            );
+
+            let out_tx = outbound_tx.clone();
+            let app_h = app.clone();
+            let c_id = call_id.clone();
+            spawn_tool_worker(workers, &call_id, &group_id, cancel, async move {
+                if let Ok(res) = rx.await {
+                    respond_tool(&out_tx, &app_h, &c_id, res).await;
+                }
+            })
+            .await;
+        } else if name.starts_with("os_") {
+            // OS tool call executed in Rust
+            let action_res = parse_os_action(&name, &args, vision_mode);
+            let action = match action_res {
+                Ok(a) => a,
+                Err(e) => {
+                    let res = serde_json::json!({ "ok": false, "error": e });
+                    let _ = outbound_tx
+                        .send(OutboundMsg::ToolResponse {
+                            id: call_id.clone(),
+                            result: res,
+                        })
+                        .await;
+                    let _ = app.emit(
+                        "live://tool-done",
+                        serde_json::json!({ "id": call_id, "ok": false }),
+                    );
+                    continue;
+                }
+            };
+
+            let fg = os::get_foreground_window_info();
+            let class = classify_action(&action, fg.as_ref());
+
+            match class {
+                ActionClass::Safe => {
+                    let mon = *last_monitor.read().unwrap();
+                    let exec_res = os::execute(action, app, mon.as_ref())
+                        .unwrap_or_else(|e| serde_json::json!({ "ok": false, "error": e.message }));
+                    let ok = exec_res.get("ok").and_then(|v| v.as_bool()).unwrap_or(true);
+                    let _ = outbound_tx
+                        .send(OutboundMsg::ToolResponse {
+                            id: call_id.clone(),
+                            result: exec_res,
+                        })
+                        .await;
+                    let _ = app.emit(
+                        "live://tool-done",
+                        serde_json::json!({ "id": call_id, "ok": ok }),
+                    );
+                }
+                ActionClass::Armed => {
+                    if !os_armed.load(Ordering::SeqCst) {
+                        awaiting_arm.store(true, Ordering::SeqCst);
+                        let _ = app.emit(
+                            "live://state",
+                            LiveStatus {
+                                state: LiveState::Listening,
+                                model: session_cfg.model.clone(),
+                                vision: *vision_mode.read().unwrap(),
+                                os_armed: os_armed.load(Ordering::SeqCst),
+                                awaiting_arm: awaiting_arm.load(Ordering::SeqCst),
+                                since_ms: None,
+                                error: None,
+                            },
+                        );
+                        let res = serde_json::json!({ "ok": false, "error": "os_not_armed" });
+                        let _ = outbound_tx
+                            .send(OutboundMsg::ToolResponse {
+                                id: call_id.clone(),
+                                result: res,
+                            })
+                            .await;
+                        let _ = app.emit(
+                            "live://tool-done",
+                            serde_json::json!({ "id": call_id, "ok": false }),
+                        );
+                    } else {
+                        let mon = *last_monitor.read().unwrap();
+                        let exec_res = os::execute(action, app, mon.as_ref()).unwrap_or_else(
+                            |e| serde_json::json!({ "ok": false, "error": e.message }),
+                        );
+                        let ok = exec_res.get("ok").and_then(|v| v.as_bool()).unwrap_or(true);
+                        let _ = outbound_tx
+                            .send(OutboundMsg::ToolResponse {
+                                id: call_id.clone(),
+                                result: exec_res,
+                            })
+                            .await;
+                        let _ = app.emit(
+                            "live://tool-done",
+                            serde_json::json!({ "id": call_id, "ok": ok }),
+                        );
+                    }
+                }
+                ActionClass::Confirm => {
+                    let kind_str = match &action {
+                        OsAction::Shell { .. } => "shell",
+                        OsAction::WindowAction {
+                            action: WindowAction::Close,
+                            ..
+                        } => "window-close",
+                        OsAction::RecycleFile { .. } => "recycle-file",
+                        _ => "shell",
+                    };
+                    let cmd_str = match &action {
+                        OsAction::Shell { command } => command.clone(),
+                        OsAction::WindowAction { title, .. } => title.clone(),
+                        OsAction::RecycleFile { path } => path.clone(),
+                        OsAction::TypeText { text } => text.clone(),
+                        OsAction::PressKeys { keys } => keys.join("+"),
+                        _ => String::new(),
+                    };
+                    let rx = stage_confirm(
+                        app,
+                        pending_os,
+                        action.clone(),
+                        &call_id,
+                        &group_id,
+                        cancel,
+                        kind_str,
+                        cmd_str,
+                    )
+                    .await;
+                    let out_tx = outbound_tx.clone();
+                    let app_h = app.clone();
+                    let c_id = call_id.clone();
+                    let mon = *last_monitor.read().unwrap();
+                    spawn_tool_worker(workers, &call_id, &group_id, cancel, async move {
+                        let timeout = tokio::time::timeout(Duration::from_secs(120), rx).await;
+                        let approved = match timeout {
+                            Ok(Ok(appr)) => appr,
+                            _ => false, // 120 s elapsed or channel dropped -> decline
+                        };
+                        let res = if approved {
+                            os::execute(action, &app_h, mon.as_ref()).unwrap_or_else(|e| {
+                                serde_json::json!({ "ok": false, "error": e.message })
+                            })
+                        } else {
+                            serde_json::json!({ "ok": false, "error": "declined" })
+                        };
+                        respond_tool(&out_tx, &app_h, &c_id, res).await;
+                    })
+                    .await;
+                }
+            }
+        }
+    }
+}
+
+/// Reads one `[0, 1000]` grid coordinate. Accepts integers (the declared
+/// wire type) and whole-valued floats the model sometimes emits (`500.0`);
+/// anything else is `None`, never a silent zero.
+pub(crate) fn parse_grid_coord(v: Option<&serde_json::Value>) -> Option<i32> {
+    let v = v?;
+    if let Some(n) = v.as_i64() {
+        return Some(n.clamp(0, 1000) as i32);
+    }
+    if let Some(f) = v.as_f64() {
+        if f.is_finite() {
+            return Some((f.round() as i64).clamp(0, 1000) as i32);
+        }
+    }
+    None
+}
+
+pub(crate) fn parse_os_action(
+    name: &str,
+    args: &serde_json::Value,
+    vision_mode: &Arc<RwLock<VisionMode>>,
+) -> Result<OsAction, String> {
+    match name {
+        "os_list_apps" => Err("handled_directly".into()),
+        "os_launch_app" => {
+            let app_name = args
+                .get("name")
+                .and_then(|v| v.as_str())
+                .ok_or("missing name")?;
+            Ok(OsAction::LaunchApp {
+                name: app_name.to_string(),
+            })
+        }
+        "os_list_windows" => Err("handled_directly".into()),
+        "os_focus_window" => {
+            let title = args
+                .get("title")
+                .and_then(|v| v.as_str())
+                .ok_or("missing title")?;
+            Ok(OsAction::FocusWindow {
+                title: title.to_string(),
+            })
+        }
+        "os_window_action" => {
+            let title = args
+                .get("title")
+                .and_then(|v| v.as_str())
+                .ok_or("missing title")?;
+            let act_str = args
+                .get("action")
+                .and_then(|v| v.as_str())
+                .ok_or("missing action")?;
+            let action = match act_str.to_lowercase().as_str() {
+                "minimize" => WindowAction::Minimize,
+                "maximize" => WindowAction::Maximize,
+                "close" => WindowAction::Close,
+                _ => return Err("invalid window action".into()),
+            };
+            Ok(OsAction::WindowAction {
+                title: title.to_string(),
+                action,
+            })
+        }
+        "os_type_text" => {
+            let text = args
+                .get("text")
+                .and_then(|v| v.as_str())
+                .ok_or("missing text")?;
+            Ok(OsAction::TypeText {
+                text: text.to_string(),
+            })
+        }
+        "os_press_keys" => {
+            let keys_arr = args
+                .get("keys")
+                .and_then(|v| v.as_array())
+                .ok_or("missing keys")?;
+            let keys: Vec<String> = keys_arr
+                .iter()
+                .filter_map(|k| k.as_str().map(|s| s.to_string()))
+                .collect();
+            Ok(OsAction::PressKeys { keys })
+        }
+        "os_click" => {
+            let x = parse_grid_coord(args.get("x")).ok_or("missing x")?;
+            let y = parse_grid_coord(args.get("y")).ok_or("missing y")?;
+            let btn_str = args
+                .get("button")
+                .and_then(|v| v.as_str())
+                .unwrap_or("left");
+            let button = match btn_str {
+                "right" => os::Button::Right,
+                "middle" => os::Button::Middle,
+                _ => os::Button::Left,
+            };
+            Ok(OsAction::Click { x, y, button })
+        }
+        "os_move_mouse" => {
+            let x = parse_grid_coord(args.get("x")).ok_or("missing x")?;
+            let y = parse_grid_coord(args.get("y")).ok_or("missing y")?;
+            Ok(OsAction::MoveMouse { x, y })
+        }
+        "os_scroll" => {
+            let dx = args.get("dx").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+            let dy = args.get("dy").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+            Ok(OsAction::Scroll { dx, dy })
+        }
+        "os_volume" => {
+            let delta = args
+                .get("delta")
+                .and_then(|v| v.as_i64())
+                .ok_or("missing delta")? as i32;
+            Ok(OsAction::Volume { delta })
+        }
+        "os_lock_screen" => Ok(OsAction::LockScreen),
+        "os_recycle_file" => {
+            let path = args
+                .get("path")
+                .and_then(|v| v.as_str())
+                .ok_or("missing path")?;
+            Ok(OsAction::RecycleFile {
+                path: path.to_string(),
+            })
+        }
+        "os_shell" => {
+            let command = args
+                .get("command")
+                .and_then(|v| v.as_str())
+                .ok_or("missing command")?;
+            Ok(OsAction::Shell {
+                command: command.to_string(),
+            })
+        }
+        "os_look_at_screen" => {
+            let mode_str = args
+                .get("mode")
+                .and_then(|v| v.as_str())
+                .unwrap_or("once");
+            let mode = VisionMode::parse(mode_str)?;
+            *vision_mode.write().unwrap() = mode;
+            Ok(OsAction::LookAtScreen { mode })
+        }
+        _ => Err("unknown_tool".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_grid_coord_accepts_int_and_whole_float() {
+        assert_eq!(parse_grid_coord(Some(&serde_json::json!(500))), Some(500));
+        assert_eq!(parse_grid_coord(Some(&serde_json::json!(500.0))), Some(500));
+        assert_eq!(parse_grid_coord(Some(&serde_json::json!(499.6))), Some(500));
+        // Clamps, never wraps or errors on range.
+        assert_eq!(parse_grid_coord(Some(&serde_json::json!(-5))), Some(0));
+        assert_eq!(parse_grid_coord(Some(&serde_json::json!(1200))), Some(1000));
+        // Garbage is None, never a silent zero.
+        assert_eq!(parse_grid_coord(Some(&serde_json::json!("500"))), None);
+        assert_eq!(parse_grid_coord(Some(&serde_json::json!(null))), None);
+        assert_eq!(parse_grid_coord(None), None);
+        assert_eq!(parse_grid_coord(Some(&serde_json::json!(f64::NAN))), None);
+    }
+
+    #[test]
+    fn test_parse_os_click_uses_grid() {
+        let mode = Arc::new(RwLock::new(VisionMode::Off));
+        let action = parse_os_action(
+            "os_click",
+            &serde_json::json!({"x": 250, "y": 750, "button": "right"}),
+            &mode,
+        )
+        .unwrap();
+        assert!(matches!(
+            action,
+            OsAction::Click { x: 250, y: 750, button: os::Button::Right }
+        ));
+        let action = parse_os_action("os_move_mouse", &serde_json::json!({"x": 1, "y": 2}), &mode).unwrap();
+        assert!(matches!(action, OsAction::MoveMouse { x: 1, y: 2 }));
+        assert!(parse_os_action("os_click", &serde_json::json!({"x": 1}), &mode).is_err());
+    }
+
+    /// Two pending OS entries sharing one group: `"h"` survives interruption
+    /// (Hermes-backed), `"o"` is abandoned. Returns the maps plus both
+    /// receivers so tests can observe the decline.
+    async fn sweep_fixture() -> (
+        Arc<Mutex<HashMap<String, PendingOsAction>>>,
+        Arc<Mutex<HashMap<String, PendingTool>>>,
+        oneshot::Receiver<bool>,
+        oneshot::Receiver<bool>,
+    ) {
+        let pending_os: Arc<Mutex<HashMap<String, PendingOsAction>>> =
+            Arc::new(Mutex::new(HashMap::new()));
+        let pending_tools: Arc<Mutex<HashMap<String, PendingTool>>> =
+            Arc::new(Mutex::new(HashMap::new()));
+        let (tx_h, rx_h) = oneshot::channel();
+        pending_os.lock().await.insert(
+            "h".into(),
+            PendingOsAction {
+                action: OsAction::Shell { command: "hermes: x".into() },
+                tool_call_id: "h".into(),
+                created_at: Instant::now(),
+                group_id: "g".into(),
+                cancel: CancelScope::Survive,
+                tx: tx_h,
+            },
+        );
+        let (tx_o, rx_o) = oneshot::channel();
+        pending_os.lock().await.insert(
+            "o".into(),
+            PendingOsAction {
+                action: OsAction::Shell { command: "rm x".into() },
+                tool_call_id: "o".into(),
+                created_at: Instant::now(),
+                group_id: "g".into(),
+                cancel: CancelScope::Abandon,
+                tx: tx_o,
+            },
+        );
+        (pending_os, pending_tools, rx_h, rx_o)
+    }
+
+    #[tokio::test]
+    async fn test_sweep_abandoned_keeps_survivors() {
+        let (pending_os, pending_tools, rx_h, rx_o) = sweep_fixture().await;
+        let (tx_t, _rx_t) = oneshot::channel();
+        pending_tools.lock().await.insert(
+            "t".into(),
+            PendingTool { group_id: "g".into(), cancel: CancelScope::Abandon, tx: tx_t },
+        );
+        sweep_abandoned(&pending_os, &pending_tools).await;
+        // Survivor stays pending; abandoned entries resolve `false`.
+        assert!(pending_os.lock().await.contains_key("h"));
+        assert!(!pending_os.lock().await.contains_key("o"));
+        assert!(pending_tools.lock().await.is_empty());
+        assert!(!rx_o.await.unwrap());
+        drop(rx_h);
+    }
+
+    #[tokio::test]
+    async fn test_sweep_cancelled_honours_scope() {
+        let (pending_os, pending_tools, _rx_h, rx_o) = sweep_fixture().await;
+        sweep_cancelled(&pending_os, &pending_tools, &["h".to_string(), "o".to_string()]).await;
+        // The server cannot kill a Hermes run it only observed.
+        assert!(pending_os.lock().await.contains_key("h"));
+        assert!(!pending_os.lock().await.contains_key("o"));
+        assert!(!rx_o.await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn test_worker_pool_registers_self_removes_and_aborts() {
+        // tauri::async_runtime::spawn lazily creates a global Tokio runtime,
+        // so pool mechanics are testable without a Tauri app handle.
+        let workers: Arc<Mutex<HashMap<String, WorkerHandle>>> =
+            Arc::new(Mutex::new(HashMap::new()));
+        let (done_tx, done_rx) = oneshot::channel::<()>();
+        let (gate_tx, gate_rx) = oneshot::channel::<()>();
+        spawn_tool_worker(&workers, "w1", "g1", CancelScope::Abandon, async move {
+            // Gate first: without it the body completes instantly and the
+            // worker self-removes before the registration assert below runs.
+            let _ = gate_rx.await;
+            let _ = done_tx.send(());
+        })
+        .await;
+        // Registered synchronously at spawn; the gate keeps it alive.
+        assert!(workers.lock().await.contains_key("w1"));
+        drop(gate_tx);
+        // Body ran, then the worker self-removed.
+        done_rx.await.unwrap();
+        for _ in 0..100 {
+            if !workers.lock().await.contains_key("w1") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(!workers.lock().await.contains_key("w1"));
+        // Abort path: removing a live handle drops it, Drop aborts the task.
+        let (gate2_tx, gate2_rx) = oneshot::channel::<()>();
+        let (started_tx, started_rx) = oneshot::channel::<()>();
+        spawn_tool_worker(&workers, "w2", "g1", CancelScope::Abandon, async move {
+            let _ = started_tx.send(());
+            let _ = gate2_rx.await;
+        })
+        .await;
+        started_rx.await.unwrap();
+        assert!(workers.lock().await.contains_key("w2"));
+        let handle = workers.lock().await.remove("w2");
+        assert!(handle.is_some());
+        drop(handle);
+        drop(gate2_tx);
+        // Re-insert under the same id replaces the old handle (Drop aborts
+        // the stale task) — a retry never leaves orphaned double-workers.
+        let (d2_tx, d2_rx) = oneshot::channel::<()>();
+        spawn_tool_worker(&workers, "w2", "g1", CancelScope::Abandon, async move {
+            let _ = d2_tx.send(());
+        })
+        .await;
+        d2_rx.await.unwrap();
+        for _ in 0..100 {
+            if !workers.lock().await.contains_key("w2") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(!workers.lock().await.contains_key("w2"));
+    }
+}

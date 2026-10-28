@@ -4,11 +4,11 @@ Dependency graph. T3 launches one T2 slice per ready frontier in an
 isolated worktree; integration oracle at the end.
 
 ## Slice A — Live duplex hardening (T2)
-- [ ] A1 — Endpointing/interruption settings (LiveSettings fields +
+- [x] A1 — Endpointing/interruption settings (LiveSettings fields +
       `live_settings_set` keys + Settings UI). blocked-by: —
-- [ ] A2 — Bundled-field parse + interaction-status TurnComplete deferral
+- [x] A2 — Bundled-field parse + interaction-status TurnComplete deferral
       in `session.rs`/`mod.rs`. blocked-by: A1
-- [ ] A3 — Resumption history normalization (tool→text rewrite). blocked-by: A2
+- [x] A3 — Resumption history normalization (tool→text rewrite). blocked-by: A2
 
 ## Slice B — 3-tier router (T2)
 - [x] B1 — MCP stdio client (`live/mcp.rs`: spawn, JSON-RPC, tools/list,
@@ -32,4 +32,4 @@ isolated worktree; integration oracle at the end.
       event. blocked-by: D1
 
 ## Integration (parent)
-- [ ] Full gate (clippy/cargo/tsc/vitest) + live smoke + blind oracle.
+- [x] Full gate (clippy/cargo/tsc/vitest) + live smoke + blind oracle.

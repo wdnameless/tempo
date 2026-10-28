@@ -293,9 +293,15 @@ describe('liveTools service', () => {
     };
 
     vi.mocked(listAlarms).mockResolvedValueOnce([fakeAlarm]);
+    // Дата срабатывания — всегда завтра в 07:00 относительно Date.now():
+    // захардкоженный '2026-10-26' ушёл в прошлое и фильтр `firingTime > now`
+    // в readTempoContext начал возвращать null (date-бомба).
+    const future = new Date(Date.now() + 24 * 3600 * 1000);
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const nextStr = `${future.getFullYear()}-${pad(future.getMonth() + 1)}-${pad(future.getDate())}T07:00:00`;
     vi.mocked(computeLocalAlarmPreview).mockReturnValueOnce({
       id: 'alarm_test_1',
-      next: ['2026-10-26T07:00:00'],
+      next: [nextStr],
       disabled: false,
     });
 

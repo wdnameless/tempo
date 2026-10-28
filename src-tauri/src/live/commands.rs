@@ -1,0 +1,761 @@
+//! Tauri IPC commands for Gemini Live voice control.
+
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+
+use base64::Engine as _;
+use tauri::{AppHandle, State};
+
+use super::manager::LiveManager;
+use super::types::{
+    AccessLevel, InterruptionMode, KeyCheck, LiveSettings, LiveStatus, OutboundMsg,
+};
+use super::vision::{capture_frame_throttled, VisionMode};
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+/// Validates webview-hosted tool declarations: each needs a string `name`
+/// outside the reserved prefixes plus a string `description`. Pure (no
+/// manager access) so unit tests cover it without a Tauri `State`.
+pub fn validate_declarations(declarations: &[serde_json::Value]) -> Result<Vec<String>, String> {
+    let mut names = Vec::with_capacity(declarations.len());
+    for decl in declarations {
+        let name = decl.get("name").and_then(|n| n.as_str()).ok_or_else(|| {
+            format!("invalid declaration (missing name): {decl}")
+        })?;
+        if name.starts_with("tempo_")
+            || name.starts_with("hermes_")
+            || name.starts_with("os_")
+            || name.starts_with("mcp__")
+        {
+            return Err(format!("reserved tool name: {name}"));
+        }
+        if decl.get("description").and_then(|d| d.as_str()).is_none() {
+            return Err(format!("missing description: {name}"));
+        }
+        names.push(name.to_string());
+    }
+    Ok(names)
+}
+
+/// Pushes the merged tool list to the running session, if any. Best-effort
+/// by design: on models without `session.update` the registration still
+/// lands (start/reconnect merge it), only the mid-call push is a no-op.
+pub async fn push_tool_update(manager: &LiveManager) {
+    let Some(tx) = manager.outbound_tx.lock().await.as_ref().cloned() else {
+        return;
+    };
+    let tools = merged_tool_declarations(manager);
+    let _ = tx.send(OutboundMsg::ToolsUpdate(tools)).await;
+}
+
+pub fn default_tool_declarations() -> Vec<serde_json::Value> {
+    serde_json::json!([
+        {
+            "name": "hermes_dispatch",
+            "description": "Передать задачу автономному агенту Hermes на этой рабочей станции. Подходит для сложных многошаговых действий, поиска, разработки и управления системой.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "input": {
+                        "type": "STRING",
+                        "description": "Текст задания или команды для агента Hermes"
+                    },
+                    "session_id": {
+                        "type": "STRING",
+                        "description": "Необязательный идентификатор сессии для продолжения диалога"
+                    }
+                },
+                "required": ["input"]
+            }
+        },
+        {
+            "name": "hermes_task",
+            "description": "Поручить открытую задачу автономному агенту Hermes: разработка, исследование, многошаговая работа с файлами и приложениями. Делегируй сюда всё, что не решается одним локальным действием. НЕ используй для: болтовни, действий внутри Tempo (будильники, задачи, заметки — это tempo_command), быстрых переключений ОС (громкость, окна). Hermes работает минуты в фоне; его прогресс озвучивается автоматически.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "task": {
+                        "type": "STRING",
+                        "description": "Формулировка задачи своими словами: цель, контекст, ожидаемый результат"
+                    },
+                    "context": {
+                        "type": "STRING",
+                        "description": "Необязательный контекст: пути, имена, ограничения"
+                    }
+                },
+                "required": ["task"]
+            }
+        },
+        {
+            "name": "hermes_status",
+            "description": "Проверить текущее состояние выполнения задачи Hermes по её идентификатору run_id.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "run_id": {
+                        "type": "STRING",
+                        "description": "Идентификатор задачи run_id, полученный при вызове hermes_dispatch"
+                    }
+                },
+                "required": ["run_id"]
+            }
+        },
+        {
+            "name": "tempo_command",
+            "description": "Выполнить действие в приложении Tempo. Внутри — обычная фраза пользователя, как если бы он напечатал её в чат: «поставь будильник на 7:00», «создай задачу купить хлеб», «запусти помодоро на 25 минут», «открой заметки». Список возможностей задаёт приложение, а не ты.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "command": {
+                        "type": "STRING",
+                        "description": "Фраза на языке пользователя, без твоих добавлений"
+                    }
+                },
+                "required": ["command"]
+            }
+        },
+        {
+            "name": "tempo_context",
+            "description": "Что сейчас в Tempo: открытый экран, активный таймер, ближайший будильник. Вызывай перед вопросом «что сейчас / сколько осталось / что дальше».",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {}
+            }
+        },
+        {
+            "name": "os_list_apps",
+            "description": "Разрешённые к запуску приложения. Вызывай перед os_launch_app, если не уверен в имени.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {}
+            }
+        },
+        {
+            "name": "os_launch_app",
+            "description": "Запустить приложение из разрешённого списка.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "name": {
+                        "type": "STRING",
+                        "description": "Имя из os_list_apps"
+                    }
+                },
+                "required": ["name"]
+            }
+        },
+        {
+            "name": "os_list_windows",
+            "description": "Заголовки открытых окон, чтобы не угадывать.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {}
+            }
+        },
+        {
+            "name": "os_focus_window",
+            "description": "Переключиться на окно по подстроке заголовка.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "title": {
+                        "type": "STRING",
+                        "description": "Подстрока заголовка, регистр не важен"
+                    }
+                },
+                "required": ["title"]
+            }
+        },
+        {
+            "name": "os_window_action",
+            "description": "Свернуть, развернуть или закрыть окно. close требует подтверждения пользователя.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "title": { "type": "STRING" },
+                    "action": {
+                        "type": "STRING",
+                        "enum": ["minimize", "maximize", "close"]
+                    }
+                },
+                "required": ["title", "action"]
+            }
+        },
+        {
+            "name": "os_type_text",
+            "description": "Напечатать текст в активное окно. Требует, чтобы пользователь разрешил управление ПК в этой сессии.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "text": { "type": "STRING" }
+                },
+                "required": ["text"]
+            }
+        },
+        {
+            "name": "os_press_keys",
+            "description": "Нажать сочетание клавиш в активном окне, например [\"CTRL\",\"S\"] или [\"ENTER\"].",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "keys": {
+                        "type": "ARRAY",
+                        "items": { "type": "STRING" }
+                    }
+                },
+                "required": ["keys"]
+            }
+        },
+        {
+            "name": "os_click",
+            "description": "Клик в точке кадра, который ты видел через os_look_at_screen. Координаты — целые числа сетки 0..1000 от левого верхнего угла кадра, не пиксели и не доли.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "x": { "type": "INTEGER" },
+                    "y": { "type": "INTEGER" },
+                    "button": {
+                        "type": "STRING",
+                        "enum": ["left", "right", "middle"]
+                    }
+                },
+                "required": ["x", "y"]
+            }
+        },
+        {
+            "name": "os_move_mouse",
+            "description": "Перевести курсор в точку кадра (сетка 0..1000).",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "x": { "type": "INTEGER" },
+                    "y": { "type": "INTEGER" }
+                },
+                "required": ["x", "y"]
+            }
+        },
+        {
+            "name": "os_scroll",
+            "description": "Прокрутить активное окно. Отрицательный dy — вверх.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "dx": { "type": "INTEGER" },
+                    "dy": { "type": "INTEGER" }
+                }
+            }
+        },
+        {
+            "name": "os_volume",
+            "description": "Изменить громкость системы шагами по 2 процента.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "delta": {
+                        "type": "INTEGER",
+                        "description": "−100..100"
+                    }
+                },
+                "required": ["delta"]
+            }
+        },
+        {
+            "name": "os_lock_screen",
+            "description": "Заблокировать рабочую станцию.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {}
+            }
+        },
+        {
+            "name": "os_recycle_file",
+            "description": "Переместить файл в корзину. Только абсолютный путь внутри домашнего каталога пользователя; удаления без возможности восстановления у тебя нет.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "path": {
+                        "type": "STRING",
+                        "description": "Абсолютный путь"
+                    }
+                },
+                "required": ["path"]
+            }
+        },
+        {
+            "name": "os_shell",
+            "description": "Выполнить команду оболочки. Всегда показывается пользователю на подтверждение; без него не выполняется.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "command": { "type": "STRING" }
+                },
+                "required": ["command"]
+            }
+        },
+        {
+            "name": "os_look_at_screen",
+            "description": "Посмотреть на экран. once — один кадр сейчас, continuous — обновлять раз в секунду, off — прекратить.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "mode": {
+                        "type": "STRING",
+                        "enum": ["once", "continuous", "off"]
+                    }
+                },
+                "required": ["mode"]
+            }
+        }
+    ])
+    .as_array()
+    .cloned()
+    .unwrap_or_default()
+}
+/// Default declarations plus webview-registered extras, extras sorted by
+/// name for a stable frame across pushes.
+pub fn merged_tool_declarations(manager: &LiveManager) -> Vec<serde_json::Value> {
+    let mut tools = default_tool_declarations();
+    let extra = manager.extra_tools.read().unwrap();
+    let mut names: Vec<&String> = extra.keys().collect();
+    names.sort();
+    for name in names {
+        if let Some(decl) = extra.get(name) {
+            tools.push(decl.clone());
+        }
+    }
+    tools
+}
+
+// ---------------------------------------------------------------------------
+// Tauri Commands
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub async fn live_start(
+    _app: AppHandle,
+    manager: State<'_, LiveManager>,
+) -> Result<LiveStatus, String> {
+    manager.start().await
+}
+
+#[tauri::command]
+pub async fn live_stop(manager: State<'_, LiveManager>) -> Result<LiveStatus, String> {
+    manager.stop().await
+}
+
+#[tauri::command]
+pub fn live_status(manager: State<'_, LiveManager>) -> LiveStatus {
+    manager.status()
+}
+
+/// Microphone level of the running session, 0..1, for the audio visualizer.
+///
+/// Reads the same `AudioCaptureState` that feeds the websocket, so the animation
+/// shows what the model actually hears rather than a second, unsynchronised probe
+/// competing for the device.
+#[tauri::command]
+pub fn live_mic_level(manager: State<'_, LiveManager>) -> f32 {
+    if !manager.is_active() {
+        return 0.0;
+    }
+    if manager.mic_muted.load(Ordering::SeqCst) {
+        return 0.0;
+    }
+    manager.capture.level().clamp(0.0, 1.0)
+}
+
+/// Agent output level 0..1, for the presence mark. Same contract as the mic
+/// level: 0 while idle, smoothed RMS while the session runs.
+#[tauri::command]
+pub async fn live_agent_level(manager: State<'_, LiveManager>) -> Result<f32, String> {
+    if !manager.is_active() {
+        return Ok(0.0);
+    }
+    Ok(manager
+        .inner
+        .lock()
+        .await
+        .as_ref()
+        .map(|s| s.playback.take_level())
+        .unwrap_or(0.0))
+}
+
+/// Sets agent playback gain (0 = mute, 1 = unity, max 1.5). Persists into the
+/// in-memory settings and applies to the live sink at once.
+#[tauri::command]
+pub async fn live_set_volume(
+    volume: f32,
+    manager: State<'_, LiveManager>,
+) -> Result<LiveSettings, String> {
+    let v = volume.clamp(0.0, 1.5);
+    manager.settings.write().unwrap().volume = v;
+    if let Some(s) = manager.inner.lock().await.as_ref() {
+        s.playback.set_volume(v);
+    }
+    manager.emit_state();
+    Ok(manager.settings.read().unwrap().clone())
+}
+
+#[tauri::command]
+pub async fn live_send_text(
+    text: String,
+    manager: State<'_, LiveManager>,
+) -> Result<(), String> {
+    if !manager.is_active() {
+        return Err("session_not_active".into());
+    }
+    if let Some(tx) = manager.outbound_tx.lock().await.as_ref() {
+        tx.send(OutboundMsg::Text(text))
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    } else {
+        Err("session_not_active".into())
+    }
+}
+
+#[tauri::command]
+pub async fn live_set_vision(
+    mode: String,
+    manager: State<'_, LiveManager>,
+) -> Result<LiveStatus, String> {
+    let parsed_mode = VisionMode::parse(&mode)?;
+
+    *manager.vision_mode.write().unwrap() = parsed_mode;
+
+    if parsed_mode == VisionMode::Once || parsed_mode == VisionMode::Continuous {
+        let target = *manager.vision_target.read().unwrap();
+        if let Ok(frame) = capture_frame_throttled(target) {
+            *manager.last_monitor.write().unwrap() = Some(frame.monitor);
+            let b64 = base64::engine::general_purpose::STANDARD.encode(&frame.jpeg);
+            if let Some(tx) = manager.outbound_tx.lock().await.as_ref() {
+                let _ = tx.send(OutboundMsg::Video(b64)).await;
+            }
+        }
+    } else {
+        // Vision off means the model no longer has a picture of this screen, so a
+        // click must not resolve against the geometry of a frame it cannot see.
+        // Clearing the monitor makes `os::execute` answer `vision_required`.
+        *manager.last_monitor.write().unwrap() = None;
+    }
+
+    manager.emit_state();
+    Ok(manager.status())
+}
+
+#[tauri::command]
+pub async fn live_arm_os(
+    armed: bool,
+    manager: State<'_, LiveManager>,
+) -> Result<LiveStatus, String> {
+    manager.os_armed.store(armed, Ordering::SeqCst);
+    if armed {
+        manager.awaiting_arm.store(false, Ordering::SeqCst);
+    }
+    manager.emit_state();
+    Ok(manager.status())
+}
+
+/// Registers webview-hosted tool declarations mid-call (Slice D D1). Names
+/// must be fresh (`tempo_`/`hermes_`/`os_`/`mcp__` are reserved) and carry a
+/// string `description`; invalid entries are rejected with the offending
+/// name, never half-registered. On 3.8+ the merged list pushes via
+/// `session.update`; older models get the tools at next (re)connect.
+#[tauri::command]
+pub async fn live_tools_register(
+    declarations: Vec<serde_json::Value>,
+    manager: State<'_, LiveManager>,
+) -> Result<Vec<String>, String> {
+    let names = validate_declarations(&declarations)?;
+    {
+        let mut extra = manager.extra_tools.write().unwrap();
+        for (decl, name) in declarations.into_iter().zip(names.iter()) {
+            extra.insert(name.clone(), decl);
+        }
+    }
+    push_tool_update(&manager).await;
+    Ok(names)
+}
+
+/// Unregisters webview-hosted tools by name. Unknown names are ignored (the
+/// call is idempotent); reserved builtins can never be removed this way.
+#[tauri::command]
+pub async fn live_tools_unregister(
+    names: Vec<String>,
+    manager: State<'_, LiveManager>,
+) -> Result<Vec<String>, String> {
+    {
+        let mut extra = manager.extra_tools.write().unwrap();
+        for name in &names {
+            extra.remove(name);
+        }
+    }
+    push_tool_update(&manager).await;
+    Ok(names)
+}
+
+/// Injects context text as a completed user turn (`turnComplete: true`) that
+/// the model must not answer: the prefix marks it as background, and the
+/// completed turn means no response is generated for it.
+#[tauri::command]
+pub async fn live_inject_context(
+    text: String,
+    manager: State<'_, LiveManager>,
+) -> Result<(), String> {
+    if !manager.is_active() {
+        return Err("session_not_active".into());
+    }
+    if text.trim().is_empty() {
+        return Err("empty_context".into());
+    }
+    if let Some(tx) = manager.outbound_tx.lock().await.as_ref() {
+        tx.send(OutboundMsg::ContextInject(text))
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    } else {
+        Err("session_not_active".into())
+    }
+}
+
+/// Mutes/unmutes the microphone gate: muted chunks are dropped before the
+/// outbound queue, so the model hears silence while the session stays alive.
+/// `live_mic_level` reports 0 while muted, matching what the model hears.
+#[tauri::command]
+pub fn live_set_mic_muted(muted: bool, manager: State<'_, LiveManager>) -> bool {
+    manager.mic_muted.store(muted, Ordering::SeqCst);
+    muted
+}
+
+/// Switches the vision target monitor mid-call. `None` (or omitted id)
+/// restores cursor-following. The next frame (manual or pump) uses it; the
+/// stale cached frame is dropped so the model never sees the old screen.
+#[tauri::command]
+pub async fn live_set_vision_target(
+    monitor_id: Option<u32>,
+    manager: State<'_, LiveManager>,
+) -> Result<(), String> {
+    *manager.vision_target.write().unwrap() = monitor_id;
+    crate::live::vision::drop_cached_frame();
+    manager.emit_state();
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn live_tool_result(
+    id: String,
+    result: serde_json::Value,
+    manager: State<'_, LiveManager>,
+) -> Result<(), String> {
+    let mut pending = manager.pending_tools.lock().await;
+    if let Some(entry) = pending.remove(&id) {
+        let _ = entry.tx.send(result);
+        Ok(())
+    } else {
+        Err("unknown_tool_call_id".into())
+    }
+}
+
+#[tauri::command]
+pub async fn live_confirm(
+    id: String,
+    approved: bool,
+    manager: State<'_, LiveManager>,
+) -> Result<(), String> {
+    let mut pending = manager.pending_os.lock().await;
+    if let Some(item) = pending.remove(&id) {
+        let _ = item.tx.send(approved);
+        Ok(())
+    } else {
+        Err("unknown_confirm_id".into())
+    }
+}
+
+#[tauri::command]
+pub fn live_settings_get(manager: State<'_, LiveManager>) -> LiveSettings {
+    manager.settings.read().unwrap().clone()
+}
+
+#[tauri::command]
+pub fn live_settings_set(
+    patch: serde_json::Value,
+    manager: State<'_, LiveManager>,
+) -> Result<LiveSettings, String> {
+    let mut current = manager.settings.write().unwrap();
+    if let Some(m) = patch.get("model").and_then(|v| v.as_str()) {
+        current.model = m.to_string();
+    }
+    if let Some(v) = patch.get("voice").and_then(|v| v.as_str()) {
+        current.voice = v.to_string();
+    }
+    if let Some(l) = patch.get("language").and_then(|v| v.as_str()) {
+        current.language = l.to_string();
+    }
+    if let Some(h) = patch.get("hotkey").and_then(|v| v.as_str()) {
+        current.hotkey = h.to_string();
+    }
+    if let Some(vd) = patch
+        .get("visionDefault")
+        .or_else(|| patch.get("vision_default"))
+        .and_then(|v| v.as_str())
+    {
+        current.vision_default = match vd.to_lowercase().as_str() {
+            "continuous" => VisionMode::Continuous,
+            "once" => VisionMode::Once,
+            _ => VisionMode::Off,
+        };
+    }
+    if let Some(al) = patch
+        .get("accessLevel")
+        .or_else(|| patch.get("access_level"))
+        .and_then(|v| v.as_str())
+    {
+        current.access_level = AccessLevel::parse(al)?;
+    }
+    if let Some(ms) = patch
+        .get("endpointingMs")
+        .or_else(|| patch.get("endpointing_ms"))
+        .and_then(|v| v.as_u64())
+    {
+        current.endpointing_ms = ms.min(5000);
+    }
+    if let Some(im) = patch
+        .get("interruptionMode")
+        .or_else(|| patch.get("interruption_mode"))
+        .and_then(|v| v.as_str())
+    {
+        current.interruption_mode = InterruptionMode::parse(im)?;
+    }
+    if let Some(servers) = patch
+        .get("mcpServers")
+        .or_else(|| patch.get("mcp_servers"))
+    {
+        // Whole-fleet replace: partial merges would strand renamed servers.
+        // Rejected mid-session: a running turn may hold a checked-out client
+        // whose spec just vanished. Stop the session, edit, start again.
+        if manager.is_active() {
+            return Err("mcp_fleet_locked_while_active".into());
+        }
+        current.mcp_servers = serde_json::from_value(servers.clone())
+            .map_err(|e| format!("invalid mcp_servers: {e}"))?;
+        manager.mcp.lock().unwrap().sync_servers(&current.mcp_servers);
+    }
+    if let Some(aa) = patch
+        .get("autoApprove")
+        .or_else(|| patch.get("auto_approve"))
+        .and_then(|v| v.as_bool())
+    {
+        current.auto_approve = aa;
+    }
+    Ok(current.clone())
+}
+
+#[tauri::command]
+pub async fn live_set_key(key: String) -> Result<(), String> {
+    crate::credentials::set_live(&key)
+}
+
+#[tauri::command]
+pub async fn live_check_key() -> Result<KeyCheck, String> {
+    let key = match crate::credentials::get_live() {
+        Some(k) if !k.trim().is_empty() => k,
+        _ => return Ok(KeyCheck { ok: false, code: Some("no_key".into()) }),
+    };
+
+    let url = format!(
+        "https://generativelanguage.googleapis.com/v1beta/models?key={}",
+        percent_encoding::utf8_percent_encode(&key, percent_encoding::NON_ALPHANUMERIC)
+    );
+
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .map_err(|_| "client_build_failed".to_string())?;
+
+    // A reqwest error's Display embeds the request URL — and the URL carries the
+    // key (`?key=...`). Passing it through put the secret on the IPC wire and into
+    // any log the UI writes. Report a class, never the original string.
+    let resp = match client.get(&url).send().await {
+        Ok(r) => r,
+        Err(e) => {
+            let class = if e.is_timeout() {
+                "network_timeout"
+            } else if e.is_connect() {
+                "network_unreachable"
+            } else {
+                "network_error"
+            };
+            return Ok(KeyCheck { ok: false, code: Some(class.into()) });
+        }
+    };
+
+    let status = resp.status();
+    if status.is_success() {
+        Ok(KeyCheck {
+            ok: true,
+            code: Some("200".into()),
+        })
+    } else if status.as_u16() == 400 {
+        Ok(KeyCheck {
+            ok: false,
+            code: Some("API_KEY_INVALID".into()),
+        })
+    } else {
+        Ok(KeyCheck {
+            ok: false,
+            code: Some(status.as_str().to_string()),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_hermes_task_declaration_present_with_guidance() {
+        let tools = default_tool_declarations();
+        let task = tools
+            .iter()
+            .find(|t| t.get("name").and_then(|n| n.as_str()) == Some("hermes_task"))
+            .expect("hermes_task declaration");
+        let desc = task.get("description").and_then(|d| d.as_str()).unwrap_or("");
+        // Guidance must teach delegate-vs-local, or the model spams Hermes.
+        assert!(desc.contains("tempo_command"), "must name the local alternative");
+        assert!(desc.contains("фоне"), "must set the background expectation");
+        let props = task
+            .get("parameters")
+            .and_then(|p| p.get("properties"))
+            .and_then(|p| p.as_object())
+            .expect("properties");
+        assert!(props.contains_key("task"));
+    }
+
+    #[test]
+    fn test_validate_declarations_accepts_fresh_names() {
+        let decls = vec![
+            serde_json::json!({"name": "notes_search", "description": "Search notes"}),
+            serde_json::json!({"name": "crm_lookup", "description": "Look up CRM"}),
+        ];
+        assert_eq!(
+            validate_declarations(&decls).unwrap(),
+            vec!["notes_search".to_string(), "crm_lookup".to_string()]
+        );
+    }
+
+    #[test]
+    fn test_validate_declarations_rejects_reserved_and_malformed() {
+        for reserved in ["tempo_x", "hermes_x", "os_x", "mcp__s__t"] {
+            let decls = vec![serde_json::json!({"name": reserved, "description": "d"})];
+            let err = validate_declarations(&decls).unwrap_err();
+            assert!(err.starts_with("reserved tool name"), "got: {err}");
+        }
+        let no_name = vec![serde_json::json!({"description": "d"})];
+        assert!(validate_declarations(&no_name).unwrap_err().contains("missing name"));
+        let no_desc = vec![serde_json::json!({"name": "fresh_tool"})];
+        assert!(validate_declarations(&no_desc).unwrap_err().contains("missing description"));
+    }
+}

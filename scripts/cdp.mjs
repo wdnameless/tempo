@@ -37,7 +37,7 @@ try {
   process.exit(1);
 }
 
-const page = targets.find((t) => t.type === 'page' && !t.url.startsWith('about:')) || targets.find((t) => t.type === 'page');
+const page = targets.find((t) => t.type === 'page' && t.title === 'Tempo' && !t.url.includes('overlay')) || targets.find((t) => t.type === 'page' && !t.url.startsWith('about:') && !t.url.includes('overlay')) || targets.find((t) => t.type === 'page');
 if (!page) {
   console.error('cdp: the window is not exposing a page target');
   process.exit(1);
@@ -123,6 +123,9 @@ async function captureProofScreenshot(path) {
 
 try {
   if (expression) {
+    // Холодный старт Vite грузит граф ESM дольше, чем READY app-qa: без
+    // ожидания eval опрашивает DOM до createRoot и видит пустой root.
+    await waitFor(`(document.getElementById('root')?.childElementCount ?? 0) > 0`, 'React root mounted');
     const val = await evaluate(expression);
     console.log(JSON.stringify(val ?? null, null, 2));
   }

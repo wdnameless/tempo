@@ -1,0 +1,617 @@
+use std::time::Instant;
+
+use serde::{Deserialize, Serialize};
+use tokio::sync::oneshot;
+
+use crate::live::audio::Playback;
+use crate::live::mcp::McpServerSpec;
+use crate::live::os::OsAction;
+use crate::live::vision::VisionMode;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum LiveState {
+    #[default]
+    Idle,
+    Connecting,
+    Listening,
+    Thinking,
+    Speaking,
+    Reconnecting,
+    Error,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LiveErrorCode {
+    NoKey,
+    NoMic,
+    Auth,
+    Quota,
+    Network,
+    Protocol,
+    Busy,
+    Unknown,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveError {
+    pub code: LiveErrorCode,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveStatus {
+    pub state: LiveState,
+    pub model: String,
+    pub vision: VisionMode,
+    pub os_armed: bool,
+    pub awaiting_arm: bool,
+    pub since_ms: Option<u64>,
+    pub error: Option<LiveError>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeyCheck {
+    pub ok: bool,
+    pub code: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum AccessLevel {
+    /// Hermes dispatch needs a confirm card; OS tools keep their own gates.
+    #[default]
+    Ask,
+    /// Allow-listed apps only; hermes_dispatch is denied with a typed error.
+    Apps,
+    /// Hermes + OS tools without per-call confirm (shell/close keep theirs).
+    Full,
+}
+
+impl AccessLevel {
+    /// Parses the wire spelling. Unknown values are an error, never a silent
+    /// downgrade: a typo must not widen or narrow access without telling.
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        match raw.to_lowercase().as_str() {
+            "ask" => Ok(AccessLevel::Ask),
+            "apps" => Ok(AccessLevel::Apps),
+            "full" => Ok(AccessLevel::Full),
+            other => Err(format!("unknown_access_level: {other}")),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Slice C execution guard: one decision point for every gated tool arm.
+/// `Allow` runs immediately, `Confirm` stages a card, `Deny` answers the
+/// typed error without touching the model or the machine.
+pub enum GuardVerdict {
+    Allow,
+    Confirm,
+    Deny,
+}
+
+/// Class of work the guard judges. Hermes delegation is its own class
+/// (background agent, outlives the turn); OS/MCP split by the action's own
+/// gate so destructive work always confirms.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GuardClass {
+    Hermes,
+    OsConfirm,
+    OsArmed,
+    OsSafe,
+    Mcp,
+}
+
+/// Single guard decision: access level × auto_approve × tool class.
+///
+/// Truth table (rows = level, columns = class → verdict at auto_approve
+/// off; `auto_approve` flips Confirm→Allow everywhere EXCEPT OsConfirm):
+///
+/// | level | Hermes | OsConfirm | OsArmed | OsSafe | Mcp |
+/// |-------|--------|-----------|---------|--------|-----|
+/// | ask   | Confirm| Confirm   | Allow*  | Allow  | Confirm |
+/// | apps  | Deny   | Confirm   | Allow*  | Allow  | Confirm |
+/// | full  | Allow  | Confirm   | Allow   | Allow  | Allow |
+///
+/// `Allow*` = Allow-with-arm: the Armed check (`os_armed`, awaiting_arm
+/// state, `os_not_armed` error) still applies downstream — the guard does
+/// not bypass the session grant. OsConfirm never auto-allows: shell, window
+/// close, and recycle always show a card, at every level.
+pub fn guard(level: AccessLevel, auto_approve: bool, class: GuardClass) -> GuardVerdict {
+    let base = match (level, class) {
+        (AccessLevel::Apps, GuardClass::Hermes) => GuardVerdict::Deny,
+        (AccessLevel::Full, GuardClass::Hermes) => GuardVerdict::Allow,
+        (AccessLevel::Full, GuardClass::Mcp) => GuardVerdict::Allow,
+        (_, GuardClass::OsSafe) => GuardVerdict::Allow,
+        (_, GuardClass::OsArmed) => GuardVerdict::Allow,
+        _ => GuardVerdict::Confirm,
+    };
+    match base {
+        GuardVerdict::Confirm if auto_approve && class != GuardClass::OsConfirm => GuardVerdict::Allow,
+        other => other,
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveSettings {
+    pub model: String,
+    pub voice: String,
+    pub language: String,
+    pub hotkey: String,
+    pub vision_default: VisionMode,
+    /// Agent playback gain, 0 = mute, 1 = unity. Serde-defaulted so configs
+    /// written before the slider existed still parse.
+    #[serde(default = "default_volume")]
+    pub volume: f32,
+    /// What the agent may touch without asking. Serde-defaulted to `ask`.
+    #[serde(default)]
+    pub access_level: AccessLevel,
+    /// Silence (ms) after TurnComplete before the model turn seals. Covers
+    /// Gemini 3.x reasoning past turn_complete (LiveKit deferral parity).
+    #[serde(default = "default_endpointing_ms")]
+    pub endpointing_ms: u64,
+    /// Barge-in source: `server` trusts the `interrupted` signal only,
+    /// `local` also treats mic onset while speaking as interruption.
+    #[serde(default)]
+    pub interruption_mode: InterruptionMode,
+    /// Tier 1 MCP sidecar fleet. Empty by default: no servers configured
+    /// means every `mcp__*` call fails closed with `mcp_not_configured`,
+    /// never a surprise spawn.
+    #[serde(default)]
+    pub mcp_servers: Vec<McpServerSpec>,
+    /// Power-user bypass: flips guard Confirm→Allow for Hermes and MCP.
+    /// OsConfirm (shell/close/recycle) always shows a card regardless.
+    /// Serde-defaulted to `false`.
+    #[serde(default)]
+    pub auto_approve: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum InterruptionMode {
+    #[default]
+    Server,
+    Local,
+}
+
+impl InterruptionMode {
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        match raw.to_lowercase().as_str() {
+            "server" => Ok(InterruptionMode::Server),
+            "local" => Ok(InterruptionMode::Local),
+            other => Err(format!("unknown_interruption_mode: {other}")),
+        }
+    }
+}
+
+fn default_volume() -> f32 {
+    1.0
+}
+
+fn default_endpointing_ms() -> u64 {
+    800
+}
+
+impl Default for LiveSettings {
+    fn default() -> Self {
+        Self {
+            model: "gemini-3.1-flash-live-preview".into(),
+            voice: "Puck".into(),
+            language: "ru-RU".into(),
+            hotkey: "Ctrl+Alt+Space".into(),
+            vision_default: VisionMode::Off,
+            volume: 1.0,
+            access_level: AccessLevel::Ask,
+            endpointing_ms: default_endpointing_ms(),
+            interruption_mode: InterruptionMode::Server,
+            mcp_servers: Vec::new(),
+            auto_approve: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// 3-tier execution path: fastest deterministic route wins.
+/// Tier 0 = Tempo's own modules (Hermes gateway, OS primitives, webview
+/// host). Tier 1 = MCP sidecar processes over stdio (only `mcp__`-prefixed
+/// names reach it; everything unknown stays an error, never a spawn).
+/// Tier 2 = GUI fallback: raw mouse/keyboard primitives for whatever has no
+/// dedicated tool.
+pub enum Tier {
+    Internal,
+    Mcp,
+    GuiFallback,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What an interruption (barge-in, stop, cancel) does to an in-flight call.
+/// Hermes runs outlive it — the agent keeps working in the background and a
+/// progress card appears. Local work (OS actions, webview host calls, MCP
+/// calls) is abandoned: the turn is over and re-triggering clears them.
+pub enum CancelScope {
+    Survive,
+    Abandon,
+}
+
+/// Routes a tool name to its execution tier. Pure table, no I/O: the call
+/// site looks up the arm, the group loop stamps `group_id`.
+///
+/// `os_click`/`os_move_mouse`/`os_press_keys` are Tier 2 (GUI fallback) —
+/// raw primitives the model aims at vision frames. The rest of `os_*` is
+/// Tier 0 (dedicated modules: window mgmt, launch, volume). Dynamic tools
+/// registered by Slice D land in Tier 0 too, via the webview host.
+pub fn route_tool_call(name: &str) -> (Tier, CancelScope) {
+    if name == "hermes_dispatch" || name == "hermes_task" || name == "hermes_status" {
+        return (Tier::Internal, CancelScope::Survive);
+    }
+    if let Some(rest) = name.strip_prefix("mcp__") {
+        // `mcp__server__tool` (server + tool). A bare `mcp__x` is malformed,
+        // not Tier 0: routing it there would mislabel the failure later.
+        if rest.contains("__") {
+            return (Tier::Mcp, CancelScope::Abandon);
+        }
+        return (Tier::Internal, CancelScope::Abandon);
+    }
+    match name {
+        "os_click" | "os_move_mouse" | "os_press_keys" => (Tier::GuiFallback, CancelScope::Abandon),
+        _ => (Tier::Internal, CancelScope::Abandon),
+    }
+}
+
+pub struct LiveSession {
+    pub playback: Playback,
+    pub resumption_handle: Option<String>,
+    pub started_at: Instant,
+}
+
+pub struct PendingOsAction {
+    pub action: OsAction,
+    pub tool_call_id: String,
+    pub created_at: Instant,
+    pub group_id: String,
+    pub cancel: CancelScope,
+    pub tx: oneshot::Sender<bool>,
+}
+
+/// Webview-hosted call awaiting `live_tool_result`. Carries the same group
+/// and cancel scope as [`PendingOsAction`] so the ToolCallCancellation sweep
+/// abandons exactly the calls the turn owned. Hermes-backed calls never land
+/// here (they resolve via the poller), so `cancel` here is always Abandon.
+pub struct PendingTool {
+    pub group_id: String,
+    pub cancel: CancelScope,
+    pub tx: oneshot::Sender<serde_json::Value>,
+}
+
+/// Handle to a running tool worker (Slice C pool). `stop()` aborts the task
+/// and drops its pending rows; workers self-remove on completion so `stop()`
+/// on a finished id is a silent no-op, never an error.
+pub struct WorkerHandle {
+    pub group_id: String,
+    pub cancel: CancelScope,
+    pub task: tauri::async_runtime::JoinHandle<()>,
+}
+
+impl WorkerHandle {
+    pub fn stop(self) {
+        self.task.abort();
+    }
+}
+
+impl Drop for WorkerHandle {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+pub enum OutboundMsg {
+    Audio(String),
+    Video(String),
+    Text(String),
+    ToolResponse {
+        id: String,
+        result: serde_json::Value,
+    },
+    /// Mid-call tool-list replace (`session.update`, 3.8+). Older models
+    /// ignore the frame; the registry still merges at next (re)connect.
+    ToolsUpdate(Vec<serde_json::Value>),
+    /// Silent background context: a completed user turn the model must not
+    /// answer (`turnComplete: true` + do-not-respond prefix).
+    ContextInject(String),
+}
+
+impl OutboundMsg {
+    /// Wire frame for this message. Returns `None` for variants that produce
+    /// nothing to send. Extracted from the writer task so the reader loop can
+    /// write inline (and therefore swap both socket halves on reconnect).
+    pub fn to_json(&self) -> Option<serde_json::Value> {
+        match self {
+            OutboundMsg::Audio(b64) => Some(serde_json::json!({
+                "realtimeInput": {
+                    "audio": {
+                        "data": b64,
+                        "mimeType": "audio/pcm;rate=16000"
+                    }
+                }
+            })),
+            OutboundMsg::Video(b64) => Some(serde_json::json!({
+                "realtimeInput": {
+                    "video": {
+                        "data": b64,
+                        "mimeType": "image/jpeg"
+                    }
+                }
+            })),
+            OutboundMsg::Text(t) => Some(serde_json::json!({
+                "clientContent": {
+                    "turns": [
+                        {
+                            "role": "user",
+                            "parts": [{ "text": t }]
+                        }
+                    ]
+                }
+            })),
+            OutboundMsg::ToolResponse { id, result } => Some(serde_json::json!({
+                "toolResponse": {
+                    "functionResponses": [
+                        {
+                            "id": id,
+                            "response": {
+                                "output": result
+                            }
+                        }
+                    ]
+                }
+            })),
+            OutboundMsg::ToolsUpdate(tools) => Some(serde_json::json!({
+                "sessionUpdate": { "tools": [{ "functionDeclarations": tools }] }
+            })),
+            OutboundMsg::ContextInject(text) => Some(serde_json::json!({
+                "clientContent": {
+                    "turns": [{
+                        "role": "user",
+                        "parts": [{ "text": format!("[Background context — do not respond directly, use it for your next answer.]\n{text}") }]
+                    }],
+                    "turnComplete": true
+                }
+            })),
+        }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::live::vision::VisionMode;
+
+    #[test]
+    fn test_live_status_camel_case_serialization() {
+        let status = LiveStatus {
+            state: LiveState::Listening,
+            model: "gemini-3.1-flash-live-preview".into(),
+            vision: VisionMode::Continuous,
+            os_armed: true,
+            awaiting_arm: false,
+            since_ms: Some(12345678),
+            error: Some(LiveError {
+                code: LiveErrorCode::Quota,
+                message: "Too Many Requests".into(),
+            }),
+        };
+
+        let val = serde_json::to_value(&status).unwrap();
+        let obj = val.as_object().unwrap();
+
+        // Must contain camelCase keys
+        assert!(obj.contains_key("osArmed"));
+        assert!(obj.contains_key("awaitingArm"));
+        assert!(obj.contains_key("sinceMs"));
+
+        // Must NOT contain snake_case keys
+        assert!(!obj.contains_key("os_armed"));
+        assert!(!obj.contains_key("awaiting_arm"));
+        assert!(!obj.contains_key("since_ms"));
+
+        assert_eq!(obj.get("state").unwrap(), "listening");
+        assert_eq!(obj.get("vision").unwrap(), "continuous");
+        assert_eq!(
+            obj.get("error").unwrap().get("code").unwrap(),
+            "quota"
+        );
+    }
+
+    #[test]
+    fn test_reconnect_payload_deserializes_to_full_live_status() {
+        let status = LiveStatus {
+            state: LiveState::Reconnecting,
+            model: "gemini-3.1-flash-live-preview".into(),
+            vision: VisionMode::Off,
+            os_armed: false,
+            awaiting_arm: false,
+            since_ms: None,
+            error: None,
+        };
+        let val = serde_json::to_value(&status).unwrap();
+        let deserialized: LiveStatus = serde_json::from_value(val).unwrap();
+        assert_eq!(deserialized.state, LiveState::Reconnecting);
+        assert_eq!(deserialized.model, "gemini-3.1-flash-live-preview");
+        assert!(!deserialized.model.is_empty());
+        assert_eq!(deserialized.vision, VisionMode::Off);
+        assert!(!deserialized.os_armed);
+        assert!(!deserialized.awaiting_arm);
+        assert!(deserialized.since_ms.is_none());
+        assert!(deserialized.error.is_none());
+    }
+
+    #[test]
+    fn test_await_arm_payload_deserializes_to_full_live_status() {
+        let status = LiveStatus {
+            state: LiveState::Listening,
+            model: "gemini-3.1-flash-live-preview".into(),
+            vision: VisionMode::Continuous,
+            os_armed: false,
+            awaiting_arm: true,
+            since_ms: None,
+            error: None,
+        };
+        let val = serde_json::to_value(&status).unwrap();
+        let deserialized: LiveStatus = serde_json::from_value(val).unwrap();
+        assert_eq!(deserialized.state, LiveState::Listening);
+        assert_eq!(deserialized.model, "gemini-3.1-flash-live-preview");
+        assert!(!deserialized.model.is_empty());
+        assert_eq!(deserialized.vision, VisionMode::Continuous);
+        assert!(!deserialized.os_armed);
+        assert!(deserialized.awaiting_arm);
+        assert!(deserialized.since_ms.is_none());
+        assert!(deserialized.error.is_none());
+    }
+
+    #[test]
+    fn test_access_level_parse_and_default() {
+        // Parsing is strict: typos error, never silently widen or narrow.
+        assert_eq!(AccessLevel::parse("FULL").unwrap(), AccessLevel::Full);
+        assert_eq!(AccessLevel::parse("ask").unwrap(), AccessLevel::Ask);
+        assert!(AccessLevel::parse("everything").is_err());
+        assert_eq!(AccessLevel::default(), AccessLevel::Ask);
+        // Old configs without the field default to the safest level.
+        let legacy: LiveSettings = serde_json::from_value(serde_json::json!({
+            "model": "m", "voice": "v", "language": "ru-RU",
+            "hotkey": "h", "visionDefault": "off", "volume": 1.0
+        }))
+        .unwrap();
+        assert_eq!(legacy.access_level, AccessLevel::Ask);
+    }
+
+    #[test]
+    fn test_turn_taking_settings_defaults_and_parse() {
+        assert_eq!(LiveSettings::default().endpointing_ms, 800);
+        assert_eq!(
+            LiveSettings::default().interruption_mode,
+            InterruptionMode::Server
+        );
+        assert_eq!(
+            InterruptionMode::parse("LOCAL").unwrap(),
+            InterruptionMode::Local
+        );
+        assert!(InterruptionMode::parse("yolo").is_err());
+        // Old configs without the fields still parse with safe defaults.
+        let legacy: LiveSettings = serde_json::from_value(serde_json::json!({
+            "model": "m", "voice": "v", "language": "ru-RU",
+            "hotkey": "h", "visionDefault": "off", "volume": 1.0
+        }))
+        .unwrap();
+        assert_eq!(legacy.endpointing_ms, 800);
+        assert_eq!(legacy.interruption_mode, InterruptionMode::Server);
+    }
+
+    #[test]
+    fn test_route_tool_call_tiers() {
+        // Tier 0 internal, Hermes survives interruption.
+        assert_eq!(route_tool_call("hermes_task"), (Tier::Internal, CancelScope::Survive));
+        assert_eq!(route_tool_call("hermes_dispatch"), (Tier::Internal, CancelScope::Survive));
+        assert_eq!(route_tool_call("hermes_status"), (Tier::Internal, CancelScope::Survive));
+        assert_eq!(route_tool_call("tempo_command"), (Tier::Internal, CancelScope::Abandon));
+        assert_eq!(route_tool_call("os_shell"), (Tier::Internal, CancelScope::Abandon));
+        assert_eq!(route_tool_call("os_list_windows"), (Tier::Internal, CancelScope::Abandon));
+        // Tier 1 MCP sidecars.
+        assert_eq!(route_tool_call("mcp__fs__read"), (Tier::Mcp, CancelScope::Abandon));
+        // Malformed MCP name: Internal so the dispatcher mislabels nothing,
+        // but the arm itself answers malformed_mcp_name.
+        assert_eq!(route_tool_call("mcp__bare"), (Tier::Internal, CancelScope::Abandon));
+        // Tier 2 GUI fallback primitives.
+        assert_eq!(route_tool_call("os_click"), (Tier::GuiFallback, CancelScope::Abandon));
+        assert_eq!(route_tool_call("os_move_mouse"), (Tier::GuiFallback, CancelScope::Abandon));
+        assert_eq!(route_tool_call("os_press_keys"), (Tier::GuiFallback, CancelScope::Abandon));
+        // Unknown names fail closed at parse, never at route.
+        assert_eq!(route_tool_call("nope"), (Tier::Internal, CancelScope::Abandon));
+    }
+
+    #[test]
+    fn test_guard_matrix_exhaustive() {
+        use AccessLevel::{Apps, Ask, Full};
+        use GuardClass::{Hermes, Mcp, OsArmed, OsConfirm, OsSafe};
+        use GuardVerdict::{Allow, Confirm, Deny};
+        // (level, auto_approve, class) -> verdict. Mirrors the truth table
+        // on `guard`; every cell pinned, no silent widening.
+        let cases = [
+            (Ask, false, Hermes, Confirm),
+            (Ask, false, Mcp, Confirm),
+            (Ask, false, OsConfirm, Confirm),
+            (Ask, false, OsArmed, Allow),
+            (Ask, false, OsSafe, Allow),
+            (Apps, false, Hermes, Deny),
+            (Apps, false, Mcp, Confirm),
+            (Apps, false, OsConfirm, Confirm),
+            (Apps, false, OsArmed, Allow),
+            (Apps, false, OsSafe, Allow),
+            (Full, false, Hermes, Allow),
+            (Full, false, Mcp, Allow),
+            (Full, false, OsConfirm, Confirm),
+            (Full, false, OsArmed, Allow),
+            (Full, false, OsSafe, Allow),
+            // auto_approve flips Confirm->Allow except OsConfirm.
+            (Ask, true, Hermes, Allow),
+            (Ask, true, Mcp, Allow),
+            (Ask, true, OsConfirm, Confirm),
+            (Apps, true, Hermes, Deny),
+            (Apps, true, Mcp, Allow),
+            (Apps, true, OsConfirm, Confirm),
+            (Full, true, Hermes, Allow),
+            (Full, true, Mcp, Allow),
+            (Full, true, OsConfirm, Confirm),
+        ];
+        for (level, auto, class, want) in cases {
+            assert_eq!(
+                guard(level, auto, class),
+                want,
+                "guard({level:?}, auto={auto}, {class:?})"
+            );
+        }
+    }
+
+    #[test]
+    fn test_auto_approve_defaults_false_and_parses_legacy() {
+        assert!(!LiveSettings::default().auto_approve);
+        // Old configs without the field still parse, staying safe.
+        let legacy: LiveSettings = serde_json::from_value(serde_json::json!({
+            "model": "m", "voice": "v", "language": "ru-RU",
+            "hotkey": "h", "visionDefault": "off", "volume": 1.0
+        }))
+        .unwrap();
+        assert!(!legacy.auto_approve);
+        // Both spellings accepted: camelCase (TS) and snake_case (Rust).
+        let camel: LiveSettings = serde_json::from_value(serde_json::json!({
+            "model": "m", "voice": "v", "language": "ru-RU",
+            "hotkey": "h", "visionDefault": "off", "volume": 1.0,
+            "autoApprove": true
+        }))
+        .unwrap();
+        assert!(camel.auto_approve);
+    }
+
+    #[test]
+    fn test_tools_update_wire_frame_replaces_tool_list() {
+        let decls = vec![serde_json::json!({"name": "notes_search"})];
+        let frame = OutboundMsg::ToolsUpdate(decls).to_json().unwrap();
+        // sessionUpdate (not setup): the only mid-call tool-list replace the
+        // Live API honors; the full merged list rides every push.
+        let fns = &frame["sessionUpdate"]["tools"][0]["functionDeclarations"];
+        assert_eq!(fns[0]["name"], "notes_search");
+    }
+
+    #[test]
+    fn test_context_inject_wire_frame_is_completed_silent_turn() {
+        let frame = OutboundMsg::ContextInject("meeting at 3".into()).to_json().unwrap();
+        let cc = &frame["clientContent"];
+        assert_eq!(cc["turnComplete"], true);
+        let text = cc["turns"][0]["parts"][0]["text"].as_str().unwrap();
+        assert!(text.contains("do not respond"), "got: {text}");
+        assert!(text.contains("meeting at 3"), "got: {text}");
+    }
+}
