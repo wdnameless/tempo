@@ -7,7 +7,7 @@ import * as liveTools from '../../services/liveTools';
 
 let emitLiveStatus: (s: LiveStatus) => void = () => {};
 let emitLiveTranscript: (t: LiveTurn) => void = () => {};
-
+let emitLiveCursor: (c: { x: number; y: number; action: string }) => void = () => {};
 vi.mock('../../services/liveTools', () => ({
   setCurrentScreen: vi.fn(),
 }));
@@ -41,7 +41,12 @@ vi.mock('../../services/liveVoice', () => ({
         emitLiveTranscript = () => {};
       };
     }),
-    subscribeCursor: vi.fn(() => () => {}),
+    subscribeCursor: vi.fn((cb: (c: { x: number; y: number; action: string }) => void) => {
+      emitLiveCursor = cb;
+      return () => {
+        emitLiveCursor = () => {};
+      };
+    }),
   },
 }));
 
@@ -263,7 +268,37 @@ describe('LiveVoicePanel', () => {
         state: 'reconnecting',
       } as unknown as LiveStatus);
     });
-
     expect(modelLabel.textContent).toBe('');
+  });
+
+  it('second cursor event resets the flash timer instead of early clear', () => {
+    vi.useFakeTimers();
+    try {
+      render(<LiveVoicePanel />);
+      act(() => {
+        emitLiveCursor({ x: 100, y: 100, action: 'move' });
+      });
+      expect(screen.getByTestId('live-cursor-flash')).toBeDefined();
+      // 1 s later a fresh event arrives: the old 1.5 s timer must be
+      // cancelled, otherwise it clears the NEW flash at t=1.5 s.
+      act(() => {
+        vi.advanceTimersByTime(1000);
+      });
+      act(() => {
+        emitLiveCursor({ x: 500, y: 250, action: 'click' });
+      });
+      act(() => {
+        vi.advanceTimersByTime(1000);
+      });
+      // t=2 s: first timer would have fired at 1.5 s — flash must survive
+      // until 1.5 s after the SECOND event.
+      expect(screen.getByTestId('live-cursor-flash')).toBeDefined();
+      act(() => {
+        vi.advanceTimersByTime(600);
+      });
+      expect(screen.queryByTestId('live-cursor-flash')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

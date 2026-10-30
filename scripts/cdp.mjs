@@ -122,10 +122,11 @@ async function captureProofScreenshot(path) {
 }
 
 try {
+  // Холодный старт Vite грузит граф ESM дольше, чем READY app-qa: без
+  // ожидания eval/скриншот/сценарий опрашивают DOM до createRoot и видят
+  // пустой root. Ждём один раз здесь, а не в каждой ветке.
+  await waitFor(`(document.getElementById('root')?.childElementCount ?? 0) > 0`, 'React root mounted');
   if (expression) {
-    // Холодный старт Vite грузит граф ESM дольше, чем READY app-qa: без
-    // ожидания eval опрашивает DOM до createRoot и видит пустой root.
-    await waitFor(`(document.getElementById('root')?.childElementCount ?? 0) > 0`, 'React root mounted');
     const val = await evaluate(expression);
     console.log(JSON.stringify(val ?? null, null, 2));
   }

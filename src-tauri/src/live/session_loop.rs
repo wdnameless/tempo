@@ -221,7 +221,10 @@ pub(crate) fn spawn_session_loop(
                     "at": now_ms
                 }),
             );
-            let _ = tx.send(OutboundMsg::Text(text)).await;
+            // Progress/final lines ride ContextInject (a *completed* turn), not
+            // Text: an uncompleted user turn would sit open in Gemini's buffer
+            // and swallow the next real user utterance into the same turn.
+            let _ = tx.send(OutboundMsg::ContextInject(text)).await;
         }
 
         // 3. Outbound sender task
@@ -405,10 +408,11 @@ pub(crate) fn spawn_session_loop(
                                         sess.playback.flush();
                                     }
                                     // Barge-in abandons local in-flight work: pending
-                                    // confirms get declined, webview calls dropped. Hermes
-                                    // runs survive (CancelScope::Survive) — the Hermes
-                                    // poller keeps narrating them to completion.
-                                    dispatch::sweep_abandoned(&pending_os, &pending_tools).await;
+                                    // confirms get declined, webview calls dropped,
+                                    // Abandon workers aborted. Hermes runs survive
+                                    // (CancelScope::Survive) — the Hermes poller keeps
+                                    // narrating them to completion.
+                                    dispatch::sweep_abandoned(&pending_os, &pending_tools, &workers).await;
                                     let mut s = state.write().unwrap();
                                     *s = LiveState::Listening;
                                     drop(s);
@@ -565,7 +569,7 @@ pub(crate) fn spawn_session_loop(
                                     .await;
                                 }
                                 ServerEvent::ToolCallCancellation { ids } => {
-                                    dispatch::sweep_cancelled(&pending_os, &pending_tools, &ids).await;
+                                    dispatch::sweep_cancelled(&pending_os, &pending_tools, &workers, &ids).await;
                                 }
                                 _ => {}
                             }

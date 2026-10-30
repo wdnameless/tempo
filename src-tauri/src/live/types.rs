@@ -318,7 +318,7 @@ pub enum OutboundMsg {
         id: String,
         result: serde_json::Value,
     },
-    /// Mid-call tool-list replace (`session.update`, 3.8+). Older models
+    /// Mid-call tool-list replace (`contextUpdate`, 3.8+). Older models
     /// ignore the frame; the registry still merges at next (re)connect.
     ToolsUpdate(Vec<serde_json::Value>),
     /// Silent background context: a completed user turn the model must not
@@ -371,7 +371,7 @@ impl OutboundMsg {
                 }
             })),
             OutboundMsg::ToolsUpdate(tools) => Some(serde_json::json!({
-                "sessionUpdate": { "tools": [{ "functionDeclarations": tools }] }
+                "contextUpdate": { "tools": [{ "functionDeclarations": tools }] }
             })),
             OutboundMsg::ContextInject(text) => Some(serde_json::json!({
                 "clientContent": {
@@ -599,9 +599,10 @@ mod tests {
     fn test_tools_update_wire_frame_replaces_tool_list() {
         let decls = vec![serde_json::json!({"name": "notes_search"})];
         let frame = OutboundMsg::ToolsUpdate(decls).to_json().unwrap();
-        // sessionUpdate (not setup): the only mid-call tool-list replace the
-        // Live API honors; the full merged list rides every push.
-        let fns = &frame["sessionUpdate"]["tools"][0]["functionDeclarations"];
+        // contextUpdate (BidiGenerateContentContextUpdate): the only mid-call
+        // tool-list replace the Live API honors; the full merged list rides
+        // every push. `sessionUpdate` is an OpenAI term — Gemini rejects it.
+        let fns = &frame["contextUpdate"]["tools"][0]["functionDeclarations"];
         assert_eq!(fns[0]["name"], "notes_search");
     }
 

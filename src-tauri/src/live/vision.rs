@@ -77,26 +77,23 @@ fn project_to_desktop(
 /// its bottom-right. Integers keep the model honest — fractional 0..1 coords
 /// drifted by a pixel per rounding, which at 200% DPI is a missed button.
 ///
-/// DPI: `rect` comes from xcap (`DEVMODE.dmPels*`, physical pixels), while
-/// `virtual_desktop` comes from `GetSystemMetrics` (logical pixels under
-/// per-monitor-V2 awareness). Mixing them shifts the click by the scale
-/// factor, so the monitor rect is first converted to logical units:
-/// `logical = physical / scale`. A zero/negative scale means "unprobed" —
-/// treat as 1.0 rather than dividing by garbage.
+/// Coordinate spaces: the process is Per-Monitor-V2 aware (tao calls
+/// `SetProcessDpiAwarenessContext(PER_MONITOR_AWARE_V2)` at event-loop
+/// init), so BOTH inputs are physical pixels — `rect` from xcap
+/// (`DEVMODE.dmPels*`/`dmPosition`, always physical) and `virtual_desktop`
+/// from `GetSystemMetrics` (unvirtualized for PMV2 processes). No scale
+/// conversion anywhere: dividing either side by `rect.scale` mixes spaces
+/// and shifts every click on scaled displays. The grid path is the integer
+/// twin of `normalize_click` — same math, coarser wire format.
 pub fn grid_to_physical(
     x01k: i32,
     y01k: i32,
     rect: &MonitorRect,
     virtual_desktop: (i32, i32, u32, u32),
 ) -> (i32, i32) {
-    let scale = if rect.scale > 0.0 { rect.scale as f64 } else { 1.0 };
     let fx = (x01k.clamp(0, 1000) as f64) / 1000.0;
     let fy = (y01k.clamp(0, 1000) as f64) / 1000.0;
-    // Monitor origin is virtual-desktop-relative already (same space as
-    // `vx`/`vy`); only the *extent* needs the physical→logical shrink.
-    let px = rect.x as f64 + fx * (rect.w as f64 / scale);
-    let py = rect.y as f64 + fy * (rect.h as f64 / scale);
-    project_to_desktop(px, py, virtual_desktop)
+    normalize_click(rect, virtual_desktop, fx, fy)
 }
 
 /// Normalizes fractional coordinates (0.0..1.0) on a monitor into absolute
@@ -394,16 +391,14 @@ mod tests {
 
     #[test]
     fn test_grid_applies_per_monitor_dpi() {
-        // 4K panel at 200%: xcap reports physical 3840x2160, the virtual
-        // desktop is logical 1920x1080. Grid (1000,1000) = monitor
-        // bottom-right = logical (1920,1080) = absolute max.
+        // 4K panel at 200% in a PMV2 process: xcap reports physical
+        // 3840x2160 AND the virtual desktop is physical too — no division.
+        // Dividing by scale would land the center at 16384 (quarter point).
         let rect = MonitorRect { x: 0, y: 0, w: 3840, h: 2160, scale: 2.0 };
-        let vd = (0, 0, 1920, 1080);
+        let vd = (0, 0, 3840, 2160);
         assert_eq!(grid_to_physical(1000, 1000, &rect, vd), (65535, 65535));
         assert_eq!(grid_to_physical(500, 500, &rect, vd), (32768, 32768));
-        // Without the /scale shrink, (1000,1000) would project to 3840
-        // logical px — clamped to 65535 only by luck; the center proves it:
-        // 1920 logical px wide → 32768, not 65535.
+        assert_eq!(grid_to_physical(0, 0, &rect, vd), (0, 0));
     }
 
     #[test]
@@ -412,7 +407,8 @@ mod tests {
         let vd = (0, 0, 1920, 1080);
         // Out-of-range grid clamps to the monitor edges, never wraps.
         assert_eq!(grid_to_physical(-50, 2000, &rect, vd), (0, 65535));
-        // Zero scale = unprobed: treated as 1.0, no div-by-zero.
+        // Scale is ignored (physical space throughout): zero scale cannot
+        // divide by zero, it simply rides along in the struct.
         assert_eq!(grid_to_physical(500, 500, &rect, vd), (32768, 32768));
         let empty_vd = (0, 0, 0, 0);
         assert_eq!(grid_to_physical(500, 500, &rect, empty_vd), (0, 0));
@@ -426,6 +422,17 @@ mod tests {
         let vd = (0, 0, 3840, 1080);
         assert_eq!(grid_to_physical(0, 0, &rect, vd), (32768, 0));
         assert_eq!(grid_to_physical(500, 500, &rect, vd), (49151, 32768));
+    }
+
+    #[test]
+    fn test_grid_scaled_secondary_monitor_physical_origin() {
+        // Primary 1920@100% + secondary 4K@200% to the right, all physical:
+        // secondary origin x=1920 is NOT divided (dividing gives 960 and
+        // shifts every click left); vd union is 5760x2160 physical.
+        let rect = MonitorRect { x: 1920, y: 0, w: 3840, h: 2160, scale: 2.0 };
+        let vd = (0, 0, 5760, 2160);
+        assert_eq!(grid_to_physical(0, 0, &rect, vd), (21845, 0));
+        assert_eq!(grid_to_physical(500, 500, &rect, vd), (43690, 32768));
     }
 }
 #[cfg(test)]

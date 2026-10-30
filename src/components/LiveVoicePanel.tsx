@@ -57,7 +57,7 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
   // oracle caught (gap 1), without spamming IPC on every render.
   const pushedVolumeRef = useRef<number | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
-
+  const cursorTimerRef = useRef<number | null>(null);
   useEffect(() => {
     setCurrentScreen(activeScreen ?? 'dashboard');
 
@@ -104,13 +104,20 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
     // model clicked. Auto-clears after 1.5 s; no overlay redesign.
     const unsubCursor = LiveVoice.subscribeCursor((pos) => {
       setCursorFlash(pos);
-      window.setTimeout(() => setCursorFlash(null), 1500);
+      if (cursorTimerRef.current !== null) {
+        window.clearTimeout(cursorTimerRef.current);
+      }
+      cursorTimerRef.current = window.setTimeout(() => setCursorFlash(null), 1500);
     });
 
     return () => {
       unsubStatus();
       unsubTranscript();
       unsubCursor();
+      if (cursorTimerRef.current !== null) {
+        window.clearTimeout(cursorTimerRef.current);
+        cursorTimerRef.current = null;
+      }
       setCurrentScreen(null);
     };
   }, [activeScreen]);

@@ -8,6 +8,8 @@ import {
   installLiveToolHost,
   readTempoContext,
   setCurrentScreen,
+  registerLiveToolHandler,
+  unregisterLiveToolHandler,
   type LiveToolCall,
 } from '../liveTools';
 import { AICompilerService } from '../aiCompiler';
@@ -74,6 +76,10 @@ describe('liveTools service', () => {
     vi.clearAllMocks();
     invokeCalls = [];
     setCurrentScreen(null);
+    // Dynamic handlers persist module-wide: a leaked registration would make
+    // the fallback test pass for the wrong reason (or fail spuriously).
+    unregisterLiveToolHandler('notes_search');
+    unregisterLiveToolHandler('boom_tool');
 
     vi.mocked(coreApi.invoke).mockImplementation(async (cmd, args) => {
       invokeCalls.push({ cmd, args });
@@ -356,5 +362,50 @@ describe('liveTools service', () => {
 
     const resultsAfter = invokeCalls.filter((c) => c.cmd === 'live_tool_result');
     expect(resultsAfter.length).toBe(1);
+  });
+
+  it('dynamic handler answers before the unrecognised fallback', async () => {
+    registerLiveToolHandler('notes_search', async (args) => ({ hits: [args['q']] }));
+    const confirm = vi.fn();
+    await handleLiveToolCall(
+      { id: 'dyn_1', name: 'notes_search', args: { q: 'rent' } },
+      { confirm },
+    );
+    const results = invokeCalls.filter((c) => c.cmd === 'live_tool_result');
+    expect(results).toHaveLength(1);
+    expect(results[0].args).toEqual({
+      id: 'dyn_1',
+      result: expect.objectContaining({ ok: true, result: { hits: ['rent'] } }),
+    });
+    unregisterLiveToolHandler('notes_search');
+  });
+
+  it('unregistered dynamic tool falls back to unrecognised', async () => {
+    const confirm = vi.fn();
+    await handleLiveToolCall(
+      { id: 'dyn_2', name: 'notes_search', args: {} },
+      { confirm },
+    );
+    const results = invokeCalls.filter((c) => c.cmd === 'live_tool_result');
+    expect(results).toHaveLength(1);
+    expect(results[0].args).toEqual({
+      id: 'dyn_2',
+      result: expect.objectContaining({ ok: false, error: 'unrecognised' }),
+    });
+  });
+
+  it('throwing dynamic handler reports error, not crash', async () => {
+    registerLiveToolHandler('boom_tool', async () => {
+      throw new Error('kaput');
+    });
+    const confirm = vi.fn();
+    await handleLiveToolCall({ id: 'dyn_3', name: 'boom_tool', args: {} }, { confirm });
+    const results = invokeCalls.filter((c) => c.cmd === 'live_tool_result');
+    expect(results).toHaveLength(1);
+    expect(results[0].args).toEqual({
+      id: 'dyn_3',
+      result: expect.objectContaining({ ok: false, error: 'kaput' }),
+    });
+    unregisterLiveToolHandler('boom_tool');
   });
 });

@@ -42,6 +42,8 @@ import { SectionTabs } from './components/SectionTabs';
 import { DictationIndicator } from './components/DictationIndicator';
 import { SttNotices } from './components/SttNotices';
 import { CaptureOverlay } from './components/screenshot/CaptureOverlay';
+import { ConfirmOsCard } from './components/ConfirmOsCard';
+import { LiveVoice, type LiveConfirmRequest } from './services/liveVoice';
 import { onOpenCapture } from './services/screenshots';
 import { DynamicBackground } from './components/DynamicBackground';
 import { I18nService } from './services/i18n';
@@ -235,6 +237,9 @@ function MainShell() {
   });
   const [activeTab, setActiveTab] = useState<ScreenId>('dashboard');
   const [isAiOpen, setIsAiOpen] = useState(false);
+  // OS confirm lives at App level (not in the drawer): a voice session can
+  // run with the drawer closed, and a card nobody sees is a 120 s hang.
+  const [osConfirmReq, setOsConfirmReq] = useState<LiveConfirmRequest | null>(null);
   const [isPinned, setIsPinned] = useState(false);
   const [isCompact, setIsCompact] = useState(false);
 
@@ -328,6 +333,10 @@ function MainShell() {
       }
     }
   }, []);
+
+  // OS confirm subscription lives here (not in the drawer): the voice
+  // session outlives the drawer, and a card nobody sees is a 120 s hang.
+  useEffect(() => LiveVoice.subscribeConfirm((req) => setOsConfirmReq(req)), []);
 
   // Listen to window shortcut events
   useEffect(() => {
@@ -777,6 +786,29 @@ function MainShell() {
           )}
           {/* Dictation pill indicator: visible only while recording and drawer is closed */}
           {!isAiOpen && <DictationIndicator />}
+          {/* OS confirm overlay: App-level so it shows even with the drawer closed */}
+          {osConfirmReq && (
+            <div
+              data-testid="os-confirm-overlay"
+              className="absolute inset-x-0 bottom-0 z-50 flex justify-center pb-4 pointer-events-none"
+            >
+              <div className="pointer-events-auto w-full max-w-md">
+                <ConfirmOsCard
+                  request={osConfirmReq}
+                  onApprove={() => {
+                    const id = osConfirmReq.id;
+                    setOsConfirmReq(null);
+                    void LiveVoice.confirm(id, true);
+                  }}
+                  onDecline={() => {
+                    const id = osConfirmReq.id;
+                    setOsConfirmReq(null);
+                    void LiveVoice.confirm(id, false);
+                  }}
+                />
+              </div>
+            </div>
+          )}
         </div>
       </div>
     </ErrorBoundary>

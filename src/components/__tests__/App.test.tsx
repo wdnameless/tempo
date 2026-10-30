@@ -34,6 +34,13 @@ vi.mock('@tauri-apps/api/core', () => ({
   convertFileSrc: (p: string) => p,
 }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: () => Promise.resolve(() => {}) }));
+vi.mock('../../services/liveVoice', () => ({
+  LiveVoice: {
+    subscribeConfirm: vi.fn(() => () => {}),
+    confirm: vi.fn(async () => {}),
+    subscribe: vi.fn(() => () => {}),
+  },
+}));
 vi.mock('@tauri-apps/api/window', () => ({
   getCurrentWindow: () => ({
     startDragging: vi.fn(),
@@ -210,5 +217,31 @@ describe('App Shell', () => {
     // Old banner had role="status" and text "Доступна версия"
     expect(screen.queryByRole('status')).toBeNull();
     expect(screen.queryByText(/Доступна версия/i)).toBeNull();
+  });
+
+  it('shows os-confirm-overlay when live://confirm arrives with drawer closed', async () => {
+    const { LiveVoice } = await import('../../services/liveVoice');
+    render(<App />);
+    // Drawer is closed by default: the old drawer-mounted card would never appear.
+    expect(screen.queryByTestId('os-confirm-overlay')).toBeNull();
+    const cb = vi.mocked(LiveVoice.subscribeConfirm).mock.calls[0][0];
+    act(() => {
+      cb({ id: 'c1', kind: 'shell', command: 'rm -rf /' });
+    });
+    expect(screen.getByTestId('os-confirm-overlay')).toBeDefined();
+    expect(screen.getByTestId('confirm-os-card')).toBeDefined();
+  });
+
+  it('approve/decline buttons confirm and dismiss the overlay', async () => {
+    const { LiveVoice } = await import('../../services/liveVoice');
+    render(<App />);
+    const cb = vi.mocked(LiveVoice.subscribeConfirm).mock.calls[0][0];
+    act(() => {
+      cb({ id: 'c2', kind: 'shell', command: 'ls' });
+    });
+    fireEvent.click(screen.getByTestId('confirm-os-approve-btn'));
+    await Promise.resolve();
+    expect(LiveVoice.confirm).toHaveBeenCalledWith('c2', true);
+    expect(screen.queryByTestId('os-confirm-overlay')).toBeNull();
   });
 });

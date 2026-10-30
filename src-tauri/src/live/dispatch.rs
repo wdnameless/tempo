@@ -17,13 +17,16 @@ use super::types::{
 };
 use super::vision::{MonitorRect, VisionMode};
 
-/// Abandons every `CancelScope::Abandon` pending entry: confirm cards
-/// resolve `false` (their waiters answer `declined`), webview calls drop
-/// (their waiters see a closed channel and stay silent — the turn is over,
-/// there is nothing to re-inject into). Survive entries are untouched.
+/// Abandons every `CancelScope::Abandon` pending entry and background
+/// worker: confirm cards resolve `false` (their waiters answer `declined`),
+/// webview calls drop (their waiters see a closed channel and stay silent —
+/// the turn is over, there is nothing to re-inject into), and worker tasks
+/// are aborted via Drop so no late ToolResponse lands in the next turn.
+/// Survive entries are untouched.
 pub(crate) async fn sweep_abandoned(
     pending_os: &Arc<Mutex<HashMap<String, PendingOsAction>>>,
     pending_tools: &Arc<Mutex<HashMap<String, PendingTool>>>,
+    workers: &Arc<Mutex<HashMap<String, WorkerHandle>>>,
 ) {
     let mut os = pending_os.lock().await;
     let doomed: Vec<String> = os
@@ -41,14 +44,21 @@ pub(crate) async fn sweep_abandoned(
     // check the flag anyway: cheaper than a second bug when that changes.
     let mut tools = pending_tools.lock().await;
     tools.retain(|_, entry| entry.cancel != CancelScope::Abandon);
+    drop(tools);
+    // Abort in-flight Abandon workers; Survive workers (Hermes) keep running
+    // and the poller narrates them to completion.
+    let mut pool = workers.lock().await;
+    pool.retain(|_, h| h.cancel != CancelScope::Abandon);
 }
 
 /// Cancels exactly the named calls, honouring scope: Abandon entries drop
 /// (confirm cards decline), Survive entries stay — the server cannot kill a
-/// Hermes run it only observed.
+/// Hermes run it only observed. Named Abandon workers are aborted too, so a
+/// cancelled MCP/OS call cannot re-inject a late ToolResponse.
 pub(crate) async fn sweep_cancelled(
     pending_os: &Arc<Mutex<HashMap<String, PendingOsAction>>>,
     pending_tools: &Arc<Mutex<HashMap<String, PendingTool>>>,
+    workers: &Arc<Mutex<HashMap<String, WorkerHandle>>>,
     ids: &[String],
 ) {
     let mut os = pending_os.lock().await;
@@ -66,6 +76,14 @@ pub(crate) async fn sweep_cancelled(
         let abandon = tools.get(id).is_some_and(|e| e.cancel == CancelScope::Abandon);
         if abandon {
             tools.remove(id);
+        }
+    }
+    drop(tools);
+    let mut pool = workers.lock().await;
+    for id in ids {
+        let abandon = pool.get(id).is_some_and(|h| h.cancel == CancelScope::Abandon);
+        if abandon {
+            pool.remove(id);
         }
     }
 }
@@ -119,9 +137,11 @@ async fn stage_confirm(
 
 /// Spawns a tool worker into the call-id-keyed pool (Slice C C1). The worker
 /// runs `fut` to completion, re-injects nothing itself (each future ends in
-/// `respond_tool`), then self-removes from the pool. Registration is atomic
-/// with the spawn: a same-id retry replaces the old handle, whose Drop
-/// aborts the stale task — no orphaned double-responses.
+/// `respond_tool`), then self-removes from the pool — but only if the pooled
+/// handle is still its own task (same-id retry replaces the handle, and the
+/// stale task's cleanup must not evict the fresh one). Registration holds
+/// the pool lock across spawn+insert, so an instant body can never slip its
+/// self-remove between the two and strand a dead handle in the map.
 pub(crate) async fn spawn_tool_worker<F>(
     workers: &Arc<Mutex<HashMap<String, WorkerHandle>>>,
     call_id: &str,
@@ -131,14 +151,29 @@ pub(crate) async fn spawn_tool_worker<F>(
 ) where
     F: Future<Output = ()> + Send + 'static,
 {
+    use tauri::async_runtime::JoinHandle as TauriJoinHandle;
     let pool = Arc::clone(workers);
     let id = call_id.to_string();
     let cleanup_id = id.clone();
+    let mut guard = workers.lock().await;
     let task = tauri::async_runtime::spawn(async move {
         fut.await;
-        pool.lock().await.remove(&cleanup_id);
+        // Self-cleanup: evict only if the pooled entry is still THIS task.
+        // A same-id retry may have replaced the handle meanwhile; comparing
+        // task ids keeps the fresh worker alive. `forget` skips the Drop
+        // abort — the task already finished, there is nothing to cancel.
+        let mut pool = pool.lock().await;
+        let stale = match pool.get(&cleanup_id) {
+            Some(h) => matches!(&h.task, TauriJoinHandle::Tokio(t) if t.id() == tokio::task::id()),
+            None => false,
+        };
+        if stale {
+            if let Some(h) = pool.remove(&cleanup_id) {
+                std::mem::forget(h);
+            }
+        }
     });
-    workers.lock().await.insert(
+    guard.insert(
         id,
         WorkerHandle { group_id: group_id.to_string(), cancel, task },
     );
@@ -326,13 +361,18 @@ pub(crate) async fn handle_incoming_tool_calls(
                 let snap = settings.read().unwrap();
                 guard(snap.access_level, snap.auto_approve, GuardClass::Mcp)
             };
-            match verdict {
-                GuardVerdict::Deny => {
-                    respond_tool(outbound_tx, app, &call_id, serde_json::json!({ "ok": false, "error": "mcp_denied" })).await;
-                    continue;
-                }
-                GuardVerdict::Confirm => {
-                    let approved = stage_confirm(
+            if verdict == GuardVerdict::Deny {
+                respond_tool(outbound_tx, app, &call_id, serde_json::json!({ "ok": false, "error": "mcp_denied" })).await;
+                continue;
+            }
+            // Confirm stages the card NOW (fast: insert + emit only) but the
+            // decision is awaited INSIDE the worker below — awaiting here
+            // would park the WebSocket read loop for up to 120 s (R03).
+            let rx_opt = match verdict {
+                GuardVerdict::Deny => unreachable!("denied above"),
+                GuardVerdict::Allow => None,
+                GuardVerdict::Confirm => Some(
+                    stage_confirm(
                         app,
                         pending_os,
                         OsAction::Shell { command: format!("mcp: {server}::{tool}") },
@@ -342,52 +382,57 @@ pub(crate) async fn handle_incoming_tool_calls(
                         "shell",
                         format!("mcp: {server}::{tool}"),
                     )
-                    .await
-                    .await
-                    .unwrap_or(false);
-                    if !approved {
-                        respond_tool(outbound_tx, app, &call_id, serde_json::json!({ "ok": false, "error": "declined" })).await;
-                        continue;
-                    }
-                }
-                GuardVerdict::Allow => {}
-            }
-            let checkout = mcp.lock().unwrap().checkout(server);
-            let mut client = match checkout {
-                Ok(c) => c,
-                Err(mcp::McpError::Protocol(e)) if e.starts_with("unknown server") => {
-                    respond_tool(outbound_tx, app, &call_id, serde_json::json!({ "ok": false, "error": "mcp_not_configured", "server": server })).await;
-                    continue;
-                }
-                Err(e) => {
-                    respond_tool(outbound_tx, app, &call_id, serde_json::json!({ "ok": false, "error": format!("mcp_unavailable: {e}") })).await;
-                    continue;
-                }
+                    .await,
+                ),
             };
             let timeout = mcp.lock().unwrap().call_timeout();
-            let args_clone = args.clone();
-            let tool_name = tool.to_string();
-            let call_res = tokio::task::spawn_blocking(move || {
-                let res = client.call_tool(&tool_name, args_clone);
-                (res, client)
-            });
+            let mcp_pool = Arc::clone(mcp);
             let mcp_back = Arc::clone(mcp);
             let server_name = server.to_string();
+            let server_retire = server.to_string();
+            let tool_name = tool.to_string();
+            let args_clone = args.clone();
             let out_tx = outbound_tx.clone();
             let app_h = app.clone();
             let c_id = call_id.clone();
             spawn_tool_worker(workers, &call_id, &group_id, cancel, async move {
+                if let Some(rx) = rx_opt {
+                    let timeout = tokio::time::timeout(Duration::from_secs(120), rx).await;
+                    let approved = matches!(timeout, Ok(Ok(true)));
+                    if !approved {
+                        respond_tool(&out_tx, &app_h, &c_id, serde_json::json!({ "ok": false, "error": "declined" })).await;
+                        return;
+                    }
+                }
+                // Checkout (spawn + stdio handshake) runs on the blocking
+                // pool: a hanging MCP server must never park a tokio worker.
+                // A ready client checkouts in microseconds; a missing binary
+                // answers `mcp_unavailable` from inside the thread.
+                let call_res = tokio::task::spawn_blocking(move || {
+                    let mut client = match mcp_pool.lock().unwrap().checkout(&server_name) {
+                        Ok(c) => c,
+                        Err(mcp::McpError::Protocol(e)) if e.starts_with("unknown server") => {
+                            return (Err(serde_json::json!({ "ok": false, "error": "mcp_not_configured", "server": server_name })), None);
+                        }
+                        Err(e) => {
+                            return (Err(serde_json::json!({ "ok": false, "error": format!("mcp_unavailable: {e}") })), None);
+                        }
+                    };
+                    let res = client.call_tool(&tool_name, args_clone);
+                    (Ok(res), Some(client))
+                });
                 let res = match tokio::time::timeout(timeout, call_res).await {
-                    Ok(Ok((Ok(content), client))) => {
-                        mcp_back.lock().unwrap().retire(&server_name, client);
+                    Ok(Ok((Ok(Ok(content)), Some(client)))) => {
+                        mcp_back.lock().unwrap().retire(&server_retire, client);
                         serde_json::json!({ "ok": true, "content": content })
                     }
-                    Ok(Ok((Err(e), _client))) => {
+                    Ok(Ok((Ok(Err(e)), _client))) => {
                         // Failed client is dropped, not retired: a dead or
                         // desynced child must respawn on next use; the
                         // supervisor re-creates it lazily via ensure_client.
                         serde_json::json!({ "ok": false, "error": format!("mcp_error: {e}") })
                     }
+                    Ok(Ok((Err(early), _))) => early,
                     _ => serde_json::json!({ "ok": false, "error": "mcp_timeout" }),
                 };
                 respond_tool(&out_tx, &app_h, &c_id, res).await;
@@ -567,6 +612,11 @@ pub(crate) async fn handle_incoming_tool_calls(
                     .await;
                 }
             }
+        } else {
+            // Unknown tool (model hallucination, typo, removed tool): answer
+            // explicitly — Gemini waits for a ToolResponse per call_id, and
+            // silence here hangs the turn forever.
+            respond_tool(outbound_tx, app, &call_id, serde_json::json!({ "ok": false, "error": "unknown_tool", "name": name })).await;
         }
     }
 }
@@ -754,17 +804,22 @@ mod tests {
     }
 
     /// Two pending OS entries sharing one group: `"h"` survives interruption
-    /// (Hermes-backed), `"o"` is abandoned. Returns the maps plus both
-    /// receivers so tests can observe the decline.
+    /// (Hermes-backed), `"o"` is abandoned. Also seeds the workers pool with
+    /// a Survive worker (`"hw"`) and an Abandon worker (`"ow"`) so sweep
+    /// tests observe the abort path. Returns the maps plus both receivers
+    /// so tests can observe the decline.
     async fn sweep_fixture() -> (
         Arc<Mutex<HashMap<String, PendingOsAction>>>,
         Arc<Mutex<HashMap<String, PendingTool>>>,
+        Arc<Mutex<HashMap<String, WorkerHandle>>>,
         oneshot::Receiver<bool>,
         oneshot::Receiver<bool>,
     ) {
         let pending_os: Arc<Mutex<HashMap<String, PendingOsAction>>> =
             Arc::new(Mutex::new(HashMap::new()));
         let pending_tools: Arc<Mutex<HashMap<String, PendingTool>>> =
+            Arc::new(Mutex::new(HashMap::new()));
+        let workers: Arc<Mutex<HashMap<String, WorkerHandle>>> =
             Arc::new(Mutex::new(HashMap::new()));
         let (tx_h, rx_h) = oneshot::channel();
         pending_os.lock().await.insert(
@@ -790,34 +845,65 @@ mod tests {
                 tx: tx_o,
             },
         );
-        (pending_os, pending_tools, rx_h, rx_o)
+        (pending_os, pending_tools, workers, rx_h, rx_o)
+    }
+
+    /// Seeds one Survive (`"hw"`) and one Abandon (`"ow"`) worker via the
+    /// real spawner. Returns the gate senders: dropping them would resolve
+    /// `gate.await` with `Err`, finish both tasks and self-remove them from
+    /// the pool before the sweep even runs — the exact flake this guards.
+    async fn seed_workers(
+        workers: &Arc<Mutex<HashMap<String, WorkerHandle>>>,
+    ) -> Vec<oneshot::Sender<()>> {
+        let mut keeps = Vec::new();
+        for (id, scope) in [("hw", CancelScope::Survive), ("ow", CancelScope::Abandon)] {
+            let (keep, gate) = oneshot::channel::<()>();
+            let (started_tx, started_rx) = oneshot::channel::<()>();
+            spawn_tool_worker(workers, id, "g", scope, async move {
+                let _ = started_tx.send(());
+                let _ = gate.await;
+            })
+            .await;
+            started_rx.await.unwrap();
+            keeps.push(keep);
+        }
+        keeps
     }
 
     #[tokio::test]
     async fn test_sweep_abandoned_keeps_survivors() {
-        let (pending_os, pending_tools, rx_h, rx_o) = sweep_fixture().await;
+        let (pending_os, pending_tools, workers, rx_h, rx_o) = sweep_fixture().await;
         let (tx_t, _rx_t) = oneshot::channel();
         pending_tools.lock().await.insert(
             "t".into(),
             PendingTool { group_id: "g".into(), cancel: CancelScope::Abandon, tx: tx_t },
         );
-        sweep_abandoned(&pending_os, &pending_tools).await;
+        let _keeps = seed_workers(&workers).await;
+        sweep_abandoned(&pending_os, &pending_tools, &workers).await;
         // Survivor stays pending; abandoned entries resolve `false`.
         assert!(pending_os.lock().await.contains_key("h"));
         assert!(!pending_os.lock().await.contains_key("o"));
         assert!(pending_tools.lock().await.is_empty());
         assert!(!rx_o.await.unwrap());
         drop(rx_h);
+        let pool = workers.lock().await;
+        assert!(pool.contains_key("hw"));
+        assert!(!pool.contains_key("ow"));
     }
 
     #[tokio::test]
     async fn test_sweep_cancelled_honours_scope() {
-        let (pending_os, pending_tools, _rx_h, rx_o) = sweep_fixture().await;
-        sweep_cancelled(&pending_os, &pending_tools, &["h".to_string(), "o".to_string()]).await;
+        let (pending_os, pending_tools, workers, _rx_h, rx_o) = sweep_fixture().await;
+        let _keeps = seed_workers(&workers).await;
+        sweep_cancelled(&pending_os, &pending_tools, &workers, &["h".to_string(), "o".to_string(), "hw".to_string(), "ow".to_string()]).await;
         // The server cannot kill a Hermes run it only observed.
         assert!(pending_os.lock().await.contains_key("h"));
         assert!(!pending_os.lock().await.contains_key("o"));
         assert!(!rx_o.await.unwrap());
+        // Named Abandon worker aborted, Survive worker untouched.
+        let pool = workers.lock().await;
+        assert!(pool.contains_key("hw"));
+        assert!(!pool.contains_key("ow"));
     }
 
     #[tokio::test]

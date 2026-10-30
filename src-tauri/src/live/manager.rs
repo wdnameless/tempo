@@ -316,9 +316,13 @@ impl LiveManager {
         }
         self.os_armed.store(false, Ordering::SeqCst);
         self.awaiting_arm.store(false, Ordering::SeqCst);
+        // Host-binding state must not leak into the next session: a muted mic
+        // with a lit UI mic (panel defaults to false) means the model hears
+        // nothing while the user believes it does; a stale target captures the
+        // wrong screen after monitor reconfiguration.
+        self.mic_muted.store(false, Ordering::SeqCst);
+        *self.vision_target.write().unwrap() = None;
         self.since_ms.store(0, Ordering::SeqCst);
-        *self.last_error.write().unwrap() = None;
-        self.set_state(LiveState::Idle);
 
         Ok(self.status())
     }

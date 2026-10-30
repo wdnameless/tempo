@@ -1,11 +1,10 @@
 import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import { Mic } from 'lucide-react';
 import { applyAlarmDrafts } from '../services/alarmIntents';
-import { LiveVoice, type LiveConfirmRequest } from '../services/liveVoice';
+import { LiveVoice } from '../services/liveVoice';
 import { installLiveToolHost } from '../services/liveTools';
 import { LiveVoicePanel } from './LiveVoicePanel';
 import { LiveConfirmCard } from './LiveConfirmCard';
-import { ConfirmOsCard } from './ConfirmOsCard';
 import { AIGateway } from '../services/aiGateway';
 import {
   ThemeColors,
@@ -358,7 +357,6 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({
   // users reported "I cannot find the interface" — a mode nobody can see is a mode
   // nobody has. The tab is the entry point; the button is gone.
   const [assistantTab, setAssistantTab] = useState<'chat' | 'live'>('chat');
-  const [pendingOsConfirm, setPendingOsConfirm] = useState<LiveConfirmRequest | null>(null);
   const [voicePendingPlan, setVoicePendingPlan] = useState<{
     plan: AIActionPlan;
     resolve: (approved: boolean) => void;
@@ -381,19 +379,7 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({
     }
   };
 
-  const handleApproveOs = async () => {
-    if (!pendingOsConfirm) return;
-    const id = pendingOsConfirm.id;
-    setPendingOsConfirm(null);
-    await LiveVoice.confirm(id, true);
-  };
-
-  const handleDeclineOs = async () => {
-    if (!pendingOsConfirm) return;
-    const id = pendingOsConfirm.id;
-    setPendingOsConfirm(null);
-    await LiveVoice.confirm(id, false);
-  };
+  // NOTE: OS confirm handlers live in App (os-confirm-overlay) — see NOTE above.
 
   // Resize state
   const [drawerWidth, setDrawerWidth] = useState<number>(() =>
@@ -436,10 +422,8 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({
       },
     });
 
-    const unsubConfirm = LiveVoice.subscribeConfirm((req) => {
-      setPendingOsConfirm(req);
-    });
-
+    // NOTE: live://confirm is subscribed at App level (os-confirm-overlay),
+    // not here — the drawer unmounts on close and would drop the card.
     const unsubState = LiveVoice.subscribe((status) => {
       if (status.state !== 'idle') {
         setAssistantTab('live');
@@ -448,7 +432,6 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({
 
     return () => {
       unsubTools();
-      unsubConfirm();
       unsubState();
     };
   }, [sendAssistantMsg]);
@@ -1213,15 +1196,8 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({
         <div ref={messagesEndRef} />
       </div>
 
-      {pendingOsConfirm && (
-        <div className="p-3 border-t border-[var(--border)] bg-[var(--surface)]/30">
-          <ConfirmOsCard
-            request={pendingOsConfirm}
-            onApprove={handleApproveOs}
-            onDecline={handleDeclineOs}
-          />
-        </div>
-      )}
+      {/* NOTE: OS confirm renders at App level (os-confirm-overlay), not
+          here — this drawer unmounts on close. */}
 
       {voicePendingPlan && (
         <div className="p-3 border-t border-[var(--border)] bg-[var(--surface)]/30">

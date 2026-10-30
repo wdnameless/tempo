@@ -28,6 +28,20 @@ export function setCurrentScreen(screen: string | null): void {
   currentScreen = screen;
 }
 
+/** Handler for a webview-hosted dynamic tool: receives raw args, returns a JSON-able result. */
+export type LiveToolHandler = (args: Record<string, unknown>) => Promise<unknown> | unknown;
+
+const dynamicHandlers = new Map<string, LiveToolHandler>();
+
+/** Registers a handler for a Slice D dynamic tool (paired with `live_tools_register`). */
+export function registerLiveToolHandler(name: string, handler: LiveToolHandler): void {
+  dynamicHandlers.set(name, handler);
+}
+
+/** Removes a dynamic tool handler; idempotent, unknown names are ignored. */
+export function unregisterLiveToolHandler(name: string): void {
+  dynamicHandlers.delete(name);
+}
 /** Full application context: active screen, timer state, and nearest future alarm. */
 export async function readTempoContext(): Promise<TempoContext> {
   const screen: string | null = currentScreen;
@@ -240,6 +254,29 @@ export async function handleLiveToolCall(call: LiveToolCall, opts: LiveToolHostO
           ok: false,
           error: err instanceof Error ? err.message : String(err),
           explanation: 'Ошибка выполнения действия.',
+        });
+      }
+      return;
+    }
+
+    // Slice D dynamic tools: a registered handler answers before the
+    // `unrecognised` fallback. Without this the whole register/unregister
+    // surface is dead — the model calls a registered tool and the host
+    // immediately errors.
+    const dynamic = dynamicHandlers.get(call.name);
+    if (dynamic) {
+      try {
+        const result = await dynamic(call.args ?? {});
+        await sendResult({
+          ok: true,
+          result,
+          explanation: `Инструмент «${call.name}» выполнен.`,
+        });
+      } catch (err: unknown) {
+        await sendResult({
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+          explanation: `Ошибка инструмента «${call.name}».`,
         });
       }
       return;

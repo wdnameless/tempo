@@ -41,7 +41,7 @@ pub fn validate_declarations(declarations: &[serde_json::Value]) -> Result<Vec<S
 }
 
 /// Pushes the merged tool list to the running session, if any. Best-effort
-/// by design: on models without `session.update` the registration still
+/// by design: on models without `contextUpdate` the registration still
 /// lands (start/reconnect merge it), only the mid-call push is a no-op.
 pub async fn push_tool_update(manager: &LiveManager) {
     let Some(tx) = manager.outbound_tx.lock().await.as_ref().cloned() else {
@@ -463,7 +463,7 @@ pub async fn live_arm_os(
 /// must be fresh (`tempo_`/`hermes_`/`os_`/`mcp__` are reserved) and carry a
 /// string `description`; invalid entries are rejected with the offending
 /// name, never half-registered. On 3.8+ the merged list pushes via
-/// `session.update`; older models get the tools at next (re)connect.
+/// `contextUpdate`; older models get the tools at next (re)connect.
 #[tauri::command]
 pub async fn live_tools_register(
     declarations: Vec<serde_json::Value>,
