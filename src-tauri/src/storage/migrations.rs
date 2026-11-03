@@ -3,7 +3,7 @@
 
 use rusqlite::{params, Connection};
 
-pub const SCHEMA_VERSION_LATEST: u32 = 9;
+pub const SCHEMA_VERSION_LATEST: u32 = 12;
 pub fn migrate(conn: &Connection) -> Result<u32, String> {
     // 1. Ensure schema_version table exists
     conn.execute_batch(
@@ -47,6 +47,15 @@ pub fn migrate(conn: &Connection) -> Result<u32, String> {
     }
     if current_version < 9 {
         apply_migration_0009(conn)?;
+    }
+    if current_version < 10 {
+        apply_migration_0010(conn)?;
+    }
+    if current_version < 11 {
+        apply_migration_0011(conn)?;
+    }
+    if current_version < 12 {
+        apply_migration_0012(conn)?;
     }
     // Return the latest applied version
     let latest_version: u32 = conn
@@ -617,6 +626,129 @@ CREATE INDEX IF NOT EXISTS idx_translate_history_translated_at ON translate_hist
 
     Ok(())
 }
+fn apply_migration_0010(conn: &Connection) -> Result<(), String> {
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|e| format!("Failed to start transaction for migration 0010: {e}"))?;
+
+    tx.execute_batch(
+        "
+CREATE TABLE IF NOT EXISTS interview_sessions (
+  id TEXT PRIMARY KEY,
+  title TEXT,
+  scenario TEXT NOT NULL DEFAULT 'interview',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_interview_sessions_updated_at ON interview_sessions(updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS interview_turns (
+  id TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL,
+  role TEXT NOT NULL,
+  text TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_interview_turns_session_id ON interview_turns(session_id, created_at ASC);
+
+CREATE TABLE IF NOT EXISTS interview_prompts (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  body TEXT NOT NULL,
+  is_default INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_interview_prompts_updated_at ON interview_prompts(updated_at DESC);
+        ",
+    )
+    .map_err(|e| format!("Migration 0010 DDL failed: {e}"))?;
+
+    let now = chrono::Utc::now().to_rfc3339();
+    tx.execute(
+        "INSERT INTO schema_version (version, applied_at) VALUES (?1, ?2);",
+        params![10, now],
+    )
+    .map_err(|e| format!("Failed to record schema version 10: {e}"))?;
+
+    tx.commit()
+        .map_err(|e| format!("Failed to commit migration 0010: {e}"))?;
+
+    Ok(())
+}
+fn apply_migration_0011(conn: &Connection) -> Result<(), String> {
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|e| format!("Failed to start transaction for migration 0011: {e}"))?;
+
+    tx.execute_batch(
+        "
+CREATE TABLE IF NOT EXISTS interview_docs (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  kind TEXT NOT NULL DEFAULT 'doc',
+  body TEXT NOT NULL,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_interview_docs_updated_at ON interview_docs(updated_at DESC);
+        ",
+    )
+    .map_err(|e| format!("Migration 0011 DDL failed: {e}"))?;
+
+    let now = chrono::Utc::now().to_rfc3339();
+    tx.execute(
+        "INSERT INTO schema_version (version, applied_at) VALUES (?1, ?2);",
+        params![11, now],
+    )
+    .map_err(|e| format!("Failed to record schema version 11: {e}"))?;
+
+    tx.commit()
+        .map_err(|e| format!("Failed to commit migration 0011: {e}"))?;
+
+    Ok(())
+}
+fn apply_migration_0012(conn: &Connection) -> Result<(), String> {
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|e| format!("Failed to start transaction for migration 0012: {e}"))?;
+
+    tx.execute_batch(
+        "
+CREATE TABLE IF NOT EXISTS interview_rules (
+  id TEXT PRIMARY KEY,
+  text TEXT NOT NULL,
+  source TEXT NOT NULL DEFAULT 'manual',
+  enabled INTEGER NOT NULL DEFAULT 1,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_interview_rules_updated_at ON interview_rules(updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS interview_scores (
+  id TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL,
+  score INTEGER NOT NULL,
+  summary TEXT,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_interview_scores_session_id ON interview_scores(session_id, created_at ASC);
+        ",
+    )
+    .map_err(|e| format!("Migration 0012 DDL failed: {e}"))?;
+
+    let now = chrono::Utc::now().to_rfc3339();
+    tx.execute(
+        "INSERT INTO schema_version (version, applied_at) VALUES (?1, ?2);",
+        params![12, now],
+    )
+    .map_err(|e| format!("Failed to record schema version 12: {e}"))?;
+
+    tx.commit()
+        .map_err(|e| format!("Failed to commit migration 0012: {e}"))?;
+
+    Ok(())
+}
+
+
 
 
 
@@ -653,6 +785,9 @@ mod tests {
         if up_to >= 7 { apply_migration_0007(&conn).unwrap(); }
         if up_to >= 8 { apply_migration_0008(&conn).unwrap(); }
         if up_to >= 9 { apply_migration_0009(&conn).unwrap(); }
+        if up_to >= 10 { apply_migration_0010(&conn).unwrap(); }
+        if up_to >= 11 { apply_migration_0011(&conn).unwrap(); }
+        if up_to >= 12 { apply_migration_0012(&conn).unwrap(); }
         conn
     }
 
@@ -826,6 +961,60 @@ mod tests {
                 "updated_at",
                 "deleted_at",
             ]
+        );
+    }
+
+    #[test]
+    fn test_migration_0010_creates_interview_tables() {
+        let (conn, version) = migrated_db();
+        assert_eq!(version, SCHEMA_VERSION_LATEST);
+
+        let session_cols = table_columns(&conn, "interview_sessions");
+        assert_eq!(
+            session_cols,
+            vec!["id", "title", "scenario", "created_at", "updated_at"]
+        );
+
+        let turn_cols = table_columns(&conn, "interview_turns");
+        assert_eq!(
+            turn_cols,
+            vec!["id", "session_id", "role", "text", "created_at"]
+        );
+
+        let prompt_cols = table_columns(&conn, "interview_prompts");
+        assert_eq!(
+            prompt_cols,
+            vec!["id", "name", "body", "is_default", "updated_at"]
+        );
+    }
+
+    #[test]
+    fn test_migration_0011_creates_interview_docs_table() {
+        let (conn, version) = migrated_db();
+        assert_eq!(version, SCHEMA_VERSION_LATEST);
+
+        let doc_cols = table_columns(&conn, "interview_docs");
+        assert_eq!(
+            doc_cols,
+            vec!["id", "name", "kind", "body", "enabled", "updated_at"]
+        );
+    }
+
+    #[test]
+    fn test_migration_0012_creates_interview_rules_and_scores_tables() {
+        let (conn, version) = migrated_db();
+        assert_eq!(version, SCHEMA_VERSION_LATEST);
+
+        let rule_cols = table_columns(&conn, "interview_rules");
+        assert_eq!(
+            rule_cols,
+            vec!["id", "text", "source", "enabled", "updated_at"]
+        );
+
+        let score_cols = table_columns(&conn, "interview_scores");
+        assert_eq!(
+            score_cols,
+            vec!["id", "session_id", "score", "summary", "created_at"]
         );
     }
 }

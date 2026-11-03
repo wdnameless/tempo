@@ -506,6 +506,82 @@ export interface Translations {
   navStats: string;
   navStt: string;
   navSettings: string;
+  navInterview: string;
+  interviewStart: string;
+  interviewStop: string;
+  interviewQuestion: string;
+  interviewAnswer: string;
+  interviewEmpty: string;
+  interviewError: string;
+  interviewStatusListening: string;
+  interviewStatusIdle: string;
+  interviewStatusAnswering: string;
+  interviewScenarioInterview: string;
+  interviewScenarioChat: string;
+  interviewScenarioCode: string;
+  interviewPlaceholder: string;
+  interviewNote: string;
+  interviewNotePlaceholder: string;
+  interviewClear: string;
+  interviewTabLive: string;
+  interviewTabHistory: string;
+  interviewTabPrompts: string;
+  interviewHistoryTitle: string;
+  interviewHistoryEmpty: string;
+  interviewHistoryTurns: string;
+  interviewHistoryDelete: string;
+  interviewHistoryDeleteConfirm: string;
+  interviewHistoryNonTauri: string;
+  interviewHistorySelectSession: string;
+  interviewPromptTitle: string;
+  interviewPromptEmpty: string;
+  interviewPromptNew: string;
+  interviewPromptEdit: string;
+  interviewPromptName: string;
+  interviewPromptBody: string;
+  interviewPromptSave: string;
+  interviewPromptCancel: string;
+  interviewPromptDelete: string;
+  interviewPromptDeleteConfirm: string;
+  interviewPromptSetDefault: string;
+  interviewPromptUnsetDefault: string;
+  interviewPromptDefaultBadge: string;
+  interviewPromptNonTauri: string;
+  interviewTabContext: string;
+  interviewContextTitle: string;
+  interviewContextEmpty: string;
+  interviewContextUpload: string;
+  interviewContextUploadHint: string;
+  interviewContextDelete: string;
+  interviewContextDeleteConfirm: string;
+  interviewContextNonTauri: string;
+  interviewContextEnable: string;
+  interviewContextDisable: string;
+  interviewContextErrorTooLarge: string;
+  interviewContextErrorInvalidType: string;
+  interviewContextErrorRead: string;
+  interviewTabLearn: string;
+  interviewLearnTitle: string;
+  interviewLearnEmpty: string;
+  interviewLearnNew: string;
+  interviewLearnEdit: string;
+  interviewLearnText: string;
+  interviewLearnSave: string;
+  interviewLearnCancel: string;
+  interviewLearnDelete: string;
+  interviewLearnDeleteConfirm: string;
+  interviewLearnEnable: string;
+  interviewLearnDisable: string;
+  interviewLearnCapture: string;
+  interviewLearnNonTauri: string;
+  interviewLearnSourceManual: string;
+  interviewLearnSourceAnswer: string;
+  interviewScoreButton: string;
+  interviewScoreScoring: string;
+  interviewScoreTitle: string;
+  interviewScoreBadge: string;
+  interviewScoreEmpty: string;
+  interviewScoreError: string;
   navDailyPlanning: string;
   toggleSidebar: string;
   sttScreenTitle: string;
@@ -1746,6 +1822,82 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     navStats: 'Статистика',
     navStt: 'STT',
     navSettings: 'Настройки',
+    navInterview: 'Интервью',
+    interviewStart: 'Начать сессию',
+    interviewStop: 'Остановить',
+    interviewQuestion: 'Вопрос',
+    interviewAnswer: 'Ответить',
+    interviewEmpty: 'Нет сообщений. Начните сессию или произнесите вопрос.',
+    interviewError: 'Ошибка сессии',
+    interviewStatusListening: 'Слушаем...',
+    interviewStatusIdle: 'Остановлено',
+    interviewStatusAnswering: 'Генерация ответа...',
+    interviewScenarioInterview: 'Интервью',
+    interviewScenarioChat: 'Чат',
+    interviewScenarioCode: 'Код',
+    interviewPlaceholder: 'Введите вопрос или говорите в микрофон...',
+    interviewNote: 'Заметка',
+    interviewNotePlaceholder: 'Добавить заметку к сессии...',
+    interviewClear: 'Очистить',
+    interviewTabLive: 'Сессия',
+    interviewTabHistory: 'История',
+    interviewTabPrompts: 'Промпты',
+    interviewHistoryTitle: 'История сессий',
+    interviewHistoryEmpty: 'История сессий пуста',
+    interviewHistoryTurns: 'реплик',
+    interviewHistoryDelete: 'Удалить сессию',
+    interviewHistoryDeleteConfirm: 'Удалить?',
+    interviewHistoryNonTauri: 'История сессий доступна в настольной версии приложения.',
+    interviewHistorySelectSession: 'Выберите сессию из списка слева для просмотра.',
+    interviewPromptTitle: 'Пользовательские промпты',
+    interviewPromptEmpty: 'Нет сохраненных промптов',
+    interviewPromptNew: 'Новый промпт',
+    interviewPromptEdit: 'Редактировать',
+    interviewPromptName: 'Название промпта',
+    interviewPromptBody: 'Системный промпт',
+    interviewPromptSave: 'Сохранить',
+    interviewPromptCancel: 'Отмена',
+    interviewPromptDelete: 'Удалить промпт',
+    interviewPromptDeleteConfirm: 'Удалить?',
+    interviewPromptSetDefault: 'Сделать по умолчанию',
+    interviewPromptUnsetDefault: 'Снять по умолчанию',
+    interviewPromptDefaultBadge: 'По умолчанию',
+    interviewPromptNonTauri: 'Управление промптами доступно в настольной версии приложения.',
+    interviewTabContext: 'Контекст',
+    interviewContextTitle: 'Документы контекста',
+    interviewContextEmpty: 'Нет загруженных документов',
+    interviewContextUpload: 'Загрузить документ',
+    interviewContextUploadHint: 'Файлы .txt и .md до 200 КБ',
+    interviewContextDelete: 'Удалить документ',
+    interviewContextDeleteConfirm: 'Удалить?',
+    interviewContextNonTauri: 'Документы контекста доступны в настольной версии приложения.',
+    interviewContextEnable: 'Включить в контекст',
+    interviewContextDisable: 'Отключить из контекста',
+    interviewContextErrorTooLarge: 'Файл превышает лимит 200 КБ',
+    interviewContextErrorInvalidType: 'Поддерживаются только файлы .txt и .md',
+    interviewContextErrorRead: 'Не удалось прочитать файл',
+    interviewTabLearn: 'Обучение',
+    interviewLearnTitle: 'Правила и коррекции',
+    interviewLearnEmpty: 'Нет сохраненных правил. Добавьте вручную или сохраняйте удачные ответы реплик.',
+    interviewLearnNew: 'Новое правило',
+    interviewLearnEdit: 'Редактировать правило',
+    interviewLearnText: 'Текст правила или коррекции',
+    interviewLearnSave: 'Сохранить',
+    interviewLearnCancel: 'Отмена',
+    interviewLearnDelete: 'Удалить правило',
+    interviewLearnDeleteConfirm: 'Удалить?',
+    interviewLearnEnable: 'Включить правило',
+    interviewLearnDisable: 'Отключить правило',
+    interviewLearnCapture: 'Сохранить как правило',
+    interviewLearnNonTauri: 'Обучение и правила доступны в настольной версии приложения.',
+    interviewLearnSourceManual: 'Вручную',
+    interviewLearnSourceAnswer: 'Из ответа',
+    interviewScoreButton: 'Оценить сессию',
+    interviewScoreScoring: 'Оценка...',
+    interviewScoreTitle: 'Оценка сессии',
+    interviewScoreBadge: 'Балл',
+    interviewScoreEmpty: 'Сессия еще не оценена',
+    interviewScoreError: 'Не удалось получить оценку',
     navDailyPlanning: 'План на день',
     toggleSidebar: 'Свернуть/развернуть боковую панель',
     sttScreenTitle: 'Распознавание речи (STT)',
@@ -2968,6 +3120,82 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     navStats: 'Stats',
     navStt: 'STT',
     navSettings: 'Settings',
+    navInterview: 'Interview',
+    interviewStart: 'Start session',
+    interviewStop: 'Stop',
+    interviewQuestion: 'Question',
+    interviewAnswer: 'Answer',
+    interviewEmpty: 'No messages yet. Start a session or ask a question.',
+    interviewError: 'Session error',
+    interviewStatusListening: 'Listening...',
+    interviewStatusIdle: 'Idle',
+    interviewStatusAnswering: 'Generating answer...',
+    interviewScenarioInterview: 'Interview',
+    interviewScenarioChat: 'Chat',
+    interviewScenarioCode: 'Code',
+    interviewPlaceholder: 'Type a question or speak into microphone...',
+    interviewNote: 'Note',
+    interviewNotePlaceholder: 'Add a note to session...',
+    interviewClear: 'Clear',
+    interviewTabLive: 'Session',
+    interviewTabHistory: 'History',
+    interviewTabPrompts: 'Prompts',
+    interviewHistoryTitle: 'Session History',
+    interviewHistoryEmpty: 'No sessions recorded yet',
+    interviewHistoryTurns: 'turns',
+    interviewHistoryDelete: 'Delete session',
+    interviewHistoryDeleteConfirm: 'Delete?',
+    interviewHistoryNonTauri: 'Session history is available in the desktop application.',
+    interviewHistorySelectSession: 'Select a session from the list on the left to view.',
+    interviewPromptTitle: 'Custom Prompts',
+    interviewPromptEmpty: 'No custom prompts saved yet',
+    interviewPromptNew: 'New prompt',
+    interviewPromptEdit: 'Edit',
+    interviewPromptName: 'Prompt name',
+    interviewPromptBody: 'System prompt body',
+    interviewPromptSave: 'Save',
+    interviewPromptCancel: 'Cancel',
+    interviewPromptDelete: 'Delete prompt',
+    interviewPromptDeleteConfirm: 'Delete?',
+    interviewPromptSetDefault: 'Set as default',
+    interviewPromptUnsetDefault: 'Remove default',
+    interviewPromptDefaultBadge: 'Default',
+    interviewPromptNonTauri: 'Custom prompts are available in the desktop application.',
+    interviewTabContext: 'Context',
+    interviewContextTitle: 'Context Documents',
+    interviewContextEmpty: 'No documents uploaded yet',
+    interviewContextUpload: 'Upload document',
+    interviewContextUploadHint: '.txt and .md files up to 200 KB',
+    interviewContextDelete: 'Delete document',
+    interviewContextDeleteConfirm: 'Delete?',
+    interviewContextNonTauri: 'Context documents are available in the desktop application.',
+    interviewContextEnable: 'Enable in context',
+    interviewContextDisable: 'Disable from context',
+    interviewContextErrorTooLarge: 'File exceeds 200 KB limit',
+    interviewContextErrorInvalidType: 'Only .txt and .md files are supported',
+    interviewContextErrorRead: 'Failed to read file',
+    interviewTabLearn: 'Learn',
+    interviewLearnTitle: 'Rules & Corrections',
+    interviewLearnEmpty: 'No saved rules yet. Add rules manually or capture from answer turns.',
+    interviewLearnNew: 'New rule',
+    interviewLearnEdit: 'Edit rule',
+    interviewLearnText: 'Rule or correction text',
+    interviewLearnSave: 'Save',
+    interviewLearnCancel: 'Cancel',
+    interviewLearnDelete: 'Delete rule',
+    interviewLearnDeleteConfirm: 'Delete?',
+    interviewLearnEnable: 'Enable rule',
+    interviewLearnDisable: 'Disable rule',
+    interviewLearnCapture: 'Save as rule',
+    interviewLearnNonTauri: 'Learning and rules are available in the desktop application.',
+    interviewLearnSourceManual: 'Manual',
+    interviewLearnSourceAnswer: 'From answer',
+    interviewScoreButton: 'Score session',
+    interviewScoreScoring: 'Scoring...',
+    interviewScoreTitle: 'Session score',
+    interviewScoreBadge: 'Score',
+    interviewScoreEmpty: 'Session has not been scored yet',
+    interviewScoreError: 'Failed to score session',
     navDailyPlanning: 'Daily Planning',
     toggleSidebar: 'Toggle sidebar',
     sttScreenTitle: 'Speech to Text (STT)',

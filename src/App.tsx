@@ -14,10 +14,12 @@ import {
   AudioLines,
   Languages,
   Clapperboard,
+  Briefcase,
 } from 'lucide-react';
 import { SpeechPanel } from './components/speech/SpeechPanel';
 import { TranslatorPanel } from './components/translate/TranslatorPanel';
 import { PlayerView } from './components/player/PlayerView';
+import { InterviewView } from './components/interview/InterviewView';
 
 import { TitleBar } from './components/TitleBar';
 import { MiniOverlay } from './components/MiniOverlay';
@@ -194,8 +196,8 @@ class ErrorBoundary extends React.Component<
   }
 }
 
-export type ScreenId = 'dashboard' | 'day' | 'calendar' | 'alarms' | 'tasks' | 'lists' | 'notes' | 'drawings' | 'recordings' | 'player' | 'stats' | 'stt' | 'translate' | 'settings';
-type SectionId = 'dashboard' | 'day' | 'calendar' | 'notes' | 'recordings' | 'player' | 'stats' | 'stt' | 'translate' | 'settings';
+export type ScreenId = 'dashboard' | 'day' | 'calendar' | 'alarms' | 'tasks' | 'lists' | 'notes' | 'drawings' | 'recordings' | 'player' | 'stats' | 'stt' | 'translate' | 'interview' | 'settings';
+type SectionId = 'dashboard' | 'day' | 'calendar' | 'notes' | 'recordings' | 'player' | 'stats' | 'stt' | 'translate' | 'interview' | 'settings';
 
 interface NavSection {
   id: SectionId;
@@ -489,6 +491,7 @@ function MainShell() {
     { id: 'stats', label: t.navStats, icon: <BarChart2 size={18} />, tabs: ['stats'] },
     { id: 'stt', label: t.navStt, icon: <AudioLines size={18} />, tabs: ['stt'] },
     { id: 'translate', label: t.tempo_translate_panel_title || 'Переводчик', icon: <Languages size={18} />, tabs: ['translate'] },
+    { id: 'interview', label: t.navInterview, icon: <Briefcase size={18} />, tabs: ['interview'] },
     { id: 'settings', label: t.navSettings, icon: <Settings size={18} />, tabs: ['settings'] },
   ];
 
@@ -513,6 +516,7 @@ function MainShell() {
       case 'stats': return t.navStats;
       case 'stt': return t.navStt;
       case 'translate': return t.tempo_translate_panel_title || 'Переводчик';
+      case 'interview': return t.navInterview;
       case 'settings': return t.navSettings;
     }
   };
@@ -632,7 +636,7 @@ function MainShell() {
               }))}
               onChange={handleNavigate}
             />
-            <div className={`flex-1 overflow-y-auto overflow-x-hidden ${['dashboard', 'drawings', 'stats', 'stt', 'translate', 'alarms', 'player'].includes(activeTab) ? 'p-0' : 'p-6'}`}>
+            <div className={`flex-1 overflow-y-auto overflow-x-hidden ${['dashboard', 'drawings', 'stats', 'stt', 'translate', 'interview', 'alarms', 'player'].includes(activeTab) ? 'p-0' : 'p-6'}`}>
               {activeTab === 'dashboard' && (
                 <DashboardView
                   theme={theme}
@@ -686,6 +690,7 @@ function MainShell() {
 
               {activeTab === 'stt' && <SpeechPanel />}
               {activeTab === 'translate' && <TranslatorPanel />}
+              {activeTab === 'interview' && <InterviewView />}
 
               {activeTab === 'settings' && (
                 <SettingsView

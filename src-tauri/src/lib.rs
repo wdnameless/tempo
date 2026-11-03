@@ -22,6 +22,7 @@ pub mod setup_export;
 pub mod translate;
 pub mod screenshot;
 pub mod live;
+mod interview;
 
 /// Whether this build keeps its data beside the executable.
 #[tauri::command]
@@ -1722,6 +1723,25 @@ pub fn run() {
             live::live_inject_context,
             live::live_set_mic_muted,
             live::live_set_vision_target,
+            interview::interview_create_session,
+            interview::interview_append_turn,
+            interview::interview_list_sessions,
+            interview::interview_get_session,
+            interview::interview_delete_session,
+            interview::interview_list_prompts,
+            interview::interview_save_prompt,
+            interview::interview_delete_prompt,
+            interview::interview_set_default_prompt,
+            interview::interview_list_docs,
+            interview::interview_save_doc,
+            interview::interview_delete_doc,
+            interview::interview_set_doc_enabled,
+            interview::interview_list_rules,
+            interview::interview_save_rule,
+            interview::interview_delete_rule,
+            interview::interview_set_rule_enabled,
+            interview::interview_save_score,
+            interview::interview_list_scores,
         ])
         .setup(|app| {
 
