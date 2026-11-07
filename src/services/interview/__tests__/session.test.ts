@@ -98,4 +98,85 @@ describe('InterviewAssembler', () => {
     expect(assembler.flushMs).toBe(1200);
   });
 
+  it('autoAsk on invokes onQuestion on silence flush', () => {
+    const onQuestion = vi.fn();
+    const assembler = new InterviewAssembler({ onQuestion, autoAsk: true });
+    expect(assembler.autoAsk).toBe(true);
+    expect(assembler.getAutoAsk()).toBe(true);
+
+    assembler.pushFinal('Вопрос автоответа');
+    vi.advanceTimersByTime(1200);
+
+    expect(onQuestion).toHaveBeenCalledTimes(1);
+    expect(onQuestion).toHaveBeenCalledWith('Вопрос автоответа');
+    expect(assembler.getMonologue()).toBe('');
+  });
+
+  it('autoAsk off accumulates monologue without onQuestion and flushes manually', () => {
+    const onQuestion = vi.fn();
+    const assembler = new InterviewAssembler({ onQuestion });
+    assembler.setAutoAsk(false);
+    expect(assembler.autoAsk).toBe(false);
+    expect(assembler.getAutoAsk()).toBe(false);
+
+    assembler.pushFinal('Первая мысль');
+    vi.advanceTimersByTime(1200);
+
+    expect(onQuestion).not.toHaveBeenCalled();
+    expect(assembler.getMonologue()).toBe('Первая мысль');
+
+    assembler.pushFinal('Вторая мысль');
+    vi.advanceTimersByTime(1200);
+
+    expect(onQuestion).not.toHaveBeenCalled();
+    expect(assembler.getMonologue()).toBe('Первая мысль Вторая мысль');
+
+    // Manual flush path: flushes accumulated monologue to onQuestion
+    const manualResult = assembler.flushMonologue();
+    expect(manualResult).toBe('Первая мысль Вторая мысль');
+    expect(onQuestion).toHaveBeenCalledTimes(1);
+    expect(onQuestion).toHaveBeenCalledWith('Первая мысль Вторая мысль');
+    expect(assembler.getMonologue()).toBe('');
+
+    // Calling clearMonologue resets buffer
+    assembler.pushFinal('Третья мысль');
+    assembler.flush();
+    expect(assembler.getMonologue()).toBe('Третья мысль');
+    assembler.clearMonologue();
+    expect(assembler.getMonologue()).toBe('');
+  });
+
+  it('applies vocab corrections case-insensitively on pushFinal and flush', () => {
+    const onQuestion = vi.fn();
+    const assembler = new InterviewAssembler({
+      onQuestion,
+      corrections: [
+        { wrong: 'тайпскрипт', right: 'TypeScript' },
+        { wrong: 'джаваскрипт', right: 'JavaScript' },
+      ],
+    });
+
+    assembler.pushFinal('Расскажи про Тайпскрипт и ДЖАВАСКРИПТ');
+    expect(assembler.getBuffer()).toBe('Расскажи про TypeScript и JavaScript');
+
+    const flushed = assembler.flush();
+    expect(flushed).toBe('Расскажи про TypeScript и JavaScript');
+    expect(onQuestion).toHaveBeenCalledWith('Расскажи про TypeScript и JavaScript');
+  });
+
+  it('supports updating corrections dynamically via setCorrections', () => {
+    const onQuestion = vi.fn();
+    const assembler = new InterviewAssembler({ onQuestion });
+
+    assembler.pushFinal('Используем кубернетес');
+    expect(assembler.getBuffer()).toBe('Используем кубернетес');
+
+    assembler.setCorrections([{ wrong: 'кубернетес', right: 'Kubernetes' }]);
+    assembler.pushFinal('в проде');
+    expect(assembler.getBuffer()).toBe('Используем кубернетес в проде');
+
+    const flushed = assembler.flush();
+    expect(flushed).toBe('Используем Kubernetes в проде');
+  });
+
 });

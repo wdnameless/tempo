@@ -767,6 +767,10 @@ pub fn show_overlay(app: &AppHandle, state: &str) {
             return;
         }
     }
+    if crate::interview::is_interview_session_active() {
+        let _ = app.emit("stt://overlay-hide", serde_json::json!({}));
+        return;
+    }
     if let Ok(mut guard) = OVERLAY_LAST_STATE.lock() {
         *guard = Some(state.to_string());
     }

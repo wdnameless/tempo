@@ -9,7 +9,8 @@
     "screenshot-overlay",
     "tempo_stt_overlay",
     "translate-popup",
-    "translate-ocr"
+    "translate-ocr",
+    "interview-pill"
   ],
   "permissions": [
     "core:default",

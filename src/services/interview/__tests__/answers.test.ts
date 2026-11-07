@@ -3,6 +3,8 @@ import { describe, it, expect, vi } from 'vitest';
 import {
   buildPrompt,
   streamAnswer,
+  extractRuleCandidate,
+  sanitizeErrorMessage,
   BUILTIN_PROMPTS,
   type Turn,
 } from '../answers';
@@ -257,6 +259,100 @@ describe('interview answers service', () => {
 
       expect(prompt.system).not.toContain('Rules:');
     });
+
+    it('injects enabled style rules with feedback or candidate source into Rules block', () => {
+      const prompt = buildPrompt({
+        question: 'Refactor this module',
+        rules: [
+          { text: 'Avoid verbose filler', source: 'feedback', enabled: true },
+          { text: 'Prefer functional style', source: 'candidate', enabled: true },
+          { text: 'Disabled old rule', source: 'feedback', enabled: false },
+          { text: 'Unknown source rule', source: 'unsupported_src', enabled: true },
+        ],
+      });
+
+      expect(prompt.system).toContain('Rules:\n- Avoid verbose filler\n- Prefer functional style');
+      expect(prompt.system).not.toContain('Disabled old rule');
+      expect(prompt.system).not.toContain('Unknown source rule');
+    });
+
+    it('merges styleRules alongside rules without creating a separate block', () => {
+      const prompt = buildPrompt({
+        question: 'Any question',
+        rules: ['Manual rule A'],
+        styleRules: [{ text: 'Keep answers concise', source: 'feedback', enabled: true }],
+      });
+
+      expect(prompt.system).toContain('Rules:\n- Manual rule A\n- Keep answers concise');
+      expect(prompt.system).not.toContain('Style Rules:');
+    });
+
+    it('appends thought mode instructions instructing <think> reasoning and spoken answer', () => {
+      const promptRu = buildPrompt({
+        question: 'Как оптимизировать SQL запрос?',
+        mode: 'thought',
+        lang: 'ru',
+      });
+      expect(promptRu.system).toContain('<think>...</think>');
+      expect(promptRu.system).toContain('голосовой ответ');
+
+      const promptEn = buildPrompt({
+        question: 'How to optimize SQL query?',
+        mode: 'thought',
+        lang: 'en',
+      });
+      expect(promptEn.system).toContain('<think>...</think>');
+      expect(promptEn.system).toContain('spoken answer');
+    });
+
+    it('appends livecode mode instructions instructing plan sentence, fenced code and explanation', () => {
+      const promptRu = buildPrompt({
+        question: 'Напиши binary search',
+        mode: 'livecode',
+        lang: 'ru',
+      });
+      expect(promptRu.system).toContain('планом решения');
+      expect(promptRu.system).toContain('```...```');
+      expect(promptRu.system).toContain('устное пояснение');
+
+      const promptEn = buildPrompt({
+        question: 'Write binary search',
+        mode: 'livecode',
+        lang: 'en',
+      });
+      expect(promptEn.system).toContain('plan');
+      expect(promptEn.system).toContain('```...```');
+      expect(promptEn.system).toContain('spoken explanation');
+    });
+
+    it('defaults to interview mode without thought/code format instructions', () => {
+      const prompt = buildPrompt({
+        question: 'Simple question',
+        mode: 'interview',
+      });
+      expect(prompt.system).not.toContain('<think>');
+      expect(prompt.system).not.toContain('```...```');
+    });
+  });
+
+  describe('extractRuleCandidate', () => {
+    it('extracts candidate from Russian imperative sentences with надо, нужно, лучше', () => {
+      expect(extractRuleCandidate('Надо отвечать короче и без воды.')).toBe('Надо отвечать короче и без воды');
+      expect(extractRuleCandidate('Здесь нужно использовать мемоизацию')).toBe('Здесь нужно использовать мемоизацию');
+      expect(extractRuleCandidate('Лучше приводить практические примеры')).toBe('Лучше приводить практические примеры');
+    });
+
+    it('extracts candidate from English directive sentences with should and must', () => {
+      expect(extractRuleCandidate('You should keep answers under 2 minutes.')).toBe('You should keep answers under 2 minutes');
+      expect(extractRuleCandidate('Candidate must explain Big-O complexity')).toBe('Candidate must explain Big-O complexity');
+    });
+
+    it('returns null for non-directive questions or empty text', () => {
+      expect(extractRuleCandidate('Расскажите о себе?')).toBeNull();
+      expect(extractRuleCandidate('How does garbage collection work in V8?')).toBeNull();
+      expect(extractRuleCandidate('')).toBeNull();
+      expect(extractRuleCandidate('   ')).toBeNull();
+    });
   });
 
   describe('streamAnswer', () => {
@@ -287,6 +383,57 @@ describe('interview answers service', () => {
       expect(mockComplete).toHaveBeenCalledWith('', 'Простой запрос');
       expect(result).toBe('Ответ');
       expect(tokens).toEqual(['Ответ']);
+    });
+
+    it('sanitizes error message when completeFn throws with API key', async () => {
+      const mockComplete = vi.fn().mockRejectedValue(
+        new Error('401 Unauthorized: Invalid API key provided: sk-32e95a8b7c6d4e2f1a0b9c8d7e6f5a4b3c2d1e0f24a7'),
+      );
+      await expect(
+        streamAnswer('test prompt', () => {}, { completeFn: mockComplete }),
+      ).rejects.toThrow('401 Unauthorized: Invalid API key provided: sk-***');
+    });
+  });
+
+  describe('sanitizeErrorMessage', () => {
+    it('masks 401 sample with OpenAI sk- key', () => {
+      const raw = '401 Unauthorized: Invalid API key provided: sk-32e95a8b7c6d4e2f1a0b9c8d7e6f5a4b3c2d1e0f24a7';
+      const result = sanitizeErrorMessage(raw);
+      expect(result).toBe('401 Unauthorized: Invalid API key provided: sk-***');
+    });
+
+    it('masks server-masked 401 sample containing asterisks', () => {
+      const raw = '401 Unauthorized: Invalid API key provided: sk-32e95***********************24a7';
+      const result = sanitizeErrorMessage(raw);
+      expect(result).toBe('401 Unauthorized: Invalid API key provided: sk-***');
+      expect(result).toContain('sk-***');
+      expect(result).not.toContain('32e95');
+    });
+
+    it('masks Bearer tokens', () => {
+      const raw = 'Request failed with Bearer secret-bearer-token-12345';
+      const result = sanitizeErrorMessage(raw);
+      expect(result).toBe('Request failed with Bearer ***');
+    });
+
+    it('masks api_key, api-key and apiKey patterns', () => {
+      expect(sanitizeErrorMessage('Error: api_key="secret-api-key-12345"')).toBe('Error: api_key ***"');
+      expect(sanitizeErrorMessage('Error: api-key: secret-key-value-999')).toBe('Error: api_key ***');
+      expect(sanitizeErrorMessage('Error: apiKey = supersecrettoken123')).toBe('Error: api_key ***');
+    });
+
+    it('leaves clean messages untouched', () => {
+      expect(sanitizeErrorMessage('Network connection lost')).toBe('Network connection lost');
+      expect(sanitizeErrorMessage('Gateway timeout 504')).toBe('Gateway timeout 504');
+      expect(sanitizeErrorMessage('Model is currently overloaded')).toBe('Model is currently overloaded');
+    });
+
+    it('handles empty or non-string inputs safely', () => {
+      expect(sanitizeErrorMessage('')).toBe('');
+      // @ts-expect-error testing runtime robustness
+      expect(sanitizeErrorMessage(null)).toBe('');
+      // @ts-expect-error testing runtime robustness
+      expect(sanitizeErrorMessage(undefined)).toBe('');
     });
   });
 });

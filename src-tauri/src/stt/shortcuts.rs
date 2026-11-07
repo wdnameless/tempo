@@ -8,7 +8,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
 use crate::stt::ptt::{ShortcutActivation, TranscriptionCoordinator, DEFAULT_HOLD_THRESHOLD_MS};
@@ -360,18 +360,32 @@ fn handle_cancel_event(app: &AppHandle, is_pressed: bool) {
     if !is_pressed {
         return;
     }
+    let is_pill_visible = app
+        .get_webview_window(crate::interview::pill::PILL_LABEL)
+        .and_then(|w| w.is_visible().ok())
+        .unwrap_or(false);
 
-    let is_recording = if let Some(coordinator) = app.try_state::<TranscriptionCoordinator>() {
-        coordinator.is_recording()
-    } else if let Some(state) = app.try_state::<crate::stt::SttState>() {
-        state.capture_state.is_recording()
-    } else {
-        false
-    };
+    match crate::interview::pill::decide_esc_action(is_pill_visible) {
+        crate::interview::pill::EscAction::HidePill => {
+            if let Some(win) = app.get_webview_window(crate::interview::pill::PILL_LABEL) {
+                let _ = win.hide();
+                let _ = app.emit("pill://visibility", false);
+            }
+        }
+        crate::interview::pill::EscAction::CancelDictation => {
+            let is_recording = if let Some(coordinator) = app.try_state::<TranscriptionCoordinator>() {
+                coordinator.is_recording()
+            } else if let Some(state) = app.try_state::<crate::stt::SttState>() {
+                state.capture_state.is_recording()
+            } else {
+                false
+            };
 
-    if is_recording {
-        if let Some(coordinator) = app.try_state::<TranscriptionCoordinator>() {
-            coordinator.notify_cancel();
+            if is_recording {
+                if let Some(coordinator) = app.try_state::<TranscriptionCoordinator>() {
+                    coordinator.notify_cancel();
+                }
+            }
         }
     }
 }

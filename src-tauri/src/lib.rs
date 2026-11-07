@@ -22,7 +22,7 @@ pub mod setup_export;
 pub mod translate;
 pub mod screenshot;
 pub mod live;
-mod interview;
+pub mod interview;
 
 /// Whether this build keeps its data beside the executable.
 #[tauri::command]
@@ -533,7 +533,7 @@ fn build_fullscreen_overlay(
 fn open_ocr_overlay(app: &tauri::AppHandle) -> Result<(), String> {
     open_fullscreen_overlay(app, "translate-ocr", "index.html?window=translate-ocr", "Tempo — OCR")
 }
-fn open_screenshot_overlay(app: &tauri::AppHandle) -> Result<(), String> {
+pub(crate) fn open_screenshot_overlay(app: &tauri::AppHandle) -> Result<(), String> {
     open_fullscreen_overlay(
         app,
         "screenshot-overlay",
@@ -1245,6 +1245,9 @@ async fn register_shortcuts(app: tauri::AppHandle) -> Result<(), String> {
         Err(e) => eprintln!("live shortcut unavailable: {e}"),
     }
 
+    let pill_bound = crate::interview::pill::register_pill_shortcuts(&app);
+    bound += pill_bound;
+
     if bound == 0 {
         return Err("no global shortcuts could be bound".to_string());
     }
@@ -1742,6 +1745,26 @@ pub fn run() {
             interview::interview_set_rule_enabled,
             interview::interview_save_score,
             interview::interview_list_scores,
+            interview::interview_vocab_list,
+            interview::interview_vocab_save,
+            interview::interview_vocab_delete,
+            interview::interview_memory_index,
+            interview::interview_memory_search,
+            interview::interview_jobprofile_list,
+            interview::interview_jobprofile_save,
+            interview::interview_jobprofile_delete,
+            interview::interview_jobprofile_activate,
+            interview::interview_set_session_active,
+            interview::pill::pill_show,
+            interview::pill::pill_hide,
+            interview::pill::pill_toggle,
+            interview::pill::pill_set_opacity,
+            interview::pill::pill_set_pinned,
+            interview::pill::pill_set_stealth,
+            interview::loopback::interview_loopback_start,
+            interview::loopback::interview_loopback_stop,
+            interview::loopback::interview_loopback_status,
+            interview::loopback::interview_warm_llm,
         ])
         .setup(|app| {
 

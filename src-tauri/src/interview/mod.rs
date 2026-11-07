@@ -1,10 +1,32 @@
 // src-tauri/src/interview/mod.rs
 // Tauri IPC commands for the interview module.
 
+pub mod loopback;
+pub mod pill;
+pub mod stealth;
 pub mod store;
 
 use tauri::AppHandle;
-pub use store::{DocRecord, PromptRecord, RuleRecord, ScoreRecord, SessionDetail, SessionSummary};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+pub static INTERVIEW_SESSION_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+pub fn is_interview_session_active() -> bool {
+    INTERVIEW_SESSION_ACTIVE.load(Ordering::Relaxed)
+}
+
+pub fn set_interview_session_active(active: bool) {
+    INTERVIEW_SESSION_ACTIVE.store(active, Ordering::Relaxed);
+}
+
+#[tauri::command]
+pub fn interview_set_session_active(active: bool) {
+    set_interview_session_active(active);
+}
+pub use store::{
+    DocRecord, JobProfile, MemoryHit, PromptRecord, RuleRecord, ScoreRecord, SessionDetail,
+    SessionSummary, VocabRecord,
+};
 
 #[tauri::command]
 pub fn interview_create_session(
@@ -180,4 +202,110 @@ pub fn interview_list_scores(
     session_id: String,
 ) -> Result<Vec<ScoreRecord>, String> {
     crate::storage::with_db(&app, |conn| store::list_scores(conn, &session_id))
+}
+
+#[tauri::command]
+pub fn interview_vocab_list(
+    app: AppHandle,
+) -> Result<Vec<VocabRecord>, String> {
+    crate::storage::with_db(&app, store::list_vocab)
+}
+
+#[tauri::command]
+pub fn interview_vocab_save(
+    app: AppHandle,
+    wrong: String,
+    right: String,
+    id: Option<String>,
+) -> Result<String, String> {
+    crate::storage::with_db(&app, |conn| {
+        store::save_vocab(conn, &wrong, &right, id.as_deref())
+    })
+}
+
+#[tauri::command]
+pub fn interview_vocab_delete(
+    app: AppHandle,
+    id: String,
+) -> Result<(), String> {
+    crate::storage::with_db(&app, |conn| store::delete_vocab(conn, &id))
+}
+
+#[tauri::command]
+pub fn interview_memory_index(
+    app: AppHandle,
+    session_id: Option<String>,
+    text: String,
+) -> Result<String, String> {
+    crate::storage::with_db(&app, |conn| {
+        store::index_memory(conn, session_id.as_deref(), &text)
+    })
+}
+
+#[tauri::command]
+pub fn interview_memory_search(
+    app: AppHandle,
+    query: String,
+    limit: Option<u32>,
+) -> Result<Vec<MemoryHit>, String> {
+    crate::storage::with_db(&app, |conn| {
+        store::search_memory(conn, &query, limit)
+    })
+}
+
+#[tauri::command]
+pub fn interview_jobprofile_list(
+    app: AppHandle,
+) -> Result<Vec<JobProfile>, String> {
+    crate::storage::with_db(&app, store::list_job_profiles)
+}
+
+#[tauri::command]
+pub fn interview_jobprofile_save(
+    app: AppHandle,
+    name: String,
+    resume_doc_id: Option<String>,
+    vacancy_doc_id: Option<String>,
+    id: Option<String>,
+) -> Result<String, String> {
+    crate::storage::with_db(&app, |conn| {
+        store::jobprofile_save(
+            conn,
+            &name,
+            resume_doc_id.as_deref(),
+            vacancy_doc_id.as_deref(),
+            id.as_deref(),
+        )
+    })
+}
+
+#[tauri::command]
+pub fn interview_jobprofile_delete(
+    app: AppHandle,
+    id: String,
+) -> Result<(), String> {
+    crate::storage::with_db(&app, |conn| store::jobprofile_delete(conn, &id))
+}
+
+#[tauri::command]
+pub fn interview_jobprofile_activate(
+    app: AppHandle,
+    id: Option<String>,
+) -> Result<(), String> {
+    crate::storage::with_db(&app, |conn| store::jobprofile_activate(conn, id.as_deref()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_interview_session_active_flag() {
+        set_interview_session_active(false);
+        assert!(!is_interview_session_active());
+        interview_set_session_active(true);
+        assert!(is_interview_session_active());
+        interview_set_session_active(false);
+        assert!(!is_interview_session_active());
+    }
 }

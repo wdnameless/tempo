@@ -7,6 +7,7 @@ import { QuickPopup } from "./components/translate/QuickPopup";
 import { OcrOverlay } from "./components/translate/OcrOverlay";
 import { CaptureOverlay } from "./components/screenshot/CaptureOverlay";
 import { RecordingOverlay } from "./overlay/RecordingOverlay";
+import { PillRoot } from "./components/interview/pill/PillRoot";
 import { dbReady } from "./services/db";
 import { isTauri } from "./services/platform";
 import { installSearchRegistry } from "./services/searchRegistry";
@@ -35,6 +36,10 @@ function Root() {
   const isRecordingOverlay = window.location.search.includes('window=stt-overlay');
   if (isRecordingOverlay) {
     return <RecordingOverlay />;
+  }
+  const isInterviewPill = window.location.search.includes('window=interview-pill');
+  if (isInterviewPill) {
+    return <PillRoot />;
   }
   const isOverlay = window.location.search.includes('window=mini-overlay');
   return isOverlay ? <MiniOverlayWindow /> : <App />;

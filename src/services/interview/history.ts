@@ -65,6 +65,28 @@ export interface ScoreRecord {
   created_at: number;
 }
 
+export interface VocabRecord {
+  id: string;
+  wrong: string;
+  right: string;
+  updated_at: number;
+}
+
+export interface MemoryHit {
+  id: string;
+  snippet: string;
+  rank?: number;
+}
+
+export interface JobProfile {
+  id: string;
+  name: string;
+  resume_doc_id?: string | null;
+  vacancy_doc_id?: string | null;
+  is_active: boolean;
+  updated_at: number;
+}
+
 /**
  * Lists all interview sessions ordered by updated_at descending.
  */
@@ -264,3 +286,126 @@ export async function listScores(
     sessionId,
   });
 }
+
+/**
+ * Lists all vocabulary corrections ordered by updated_at descending.
+ */
+export async function listVocab(invoker: Invoker): Promise<VocabRecord[]> {
+  return invoker<VocabRecord[]>('interview_vocab_list');
+}
+
+/**
+ * Saves or updates a vocabulary correction (wrong -> right).
+ */
+export async function saveVocab(
+  invoker: Invoker,
+  wrong: string,
+  right: string,
+  id?: string | null,
+): Promise<string> {
+  return invoker<string>('interview_vocab_save', {
+    wrong,
+    right,
+    id: id ?? null,
+  });
+}
+
+/**
+ * Deletes a vocabulary correction by ID.
+ */
+export async function deleteVocab(invoker: Invoker, id: string): Promise<void> {
+  return invoker<void>('interview_vocab_delete', { id });
+}
+
+/**
+ * Appends a turn to an interview session.
+ */
+export async function appendTurn(
+  invoker: Invoker,
+  sessionId: string,
+  role: string,
+  text: string,
+): Promise<string> {
+  return invoker<string>('interview_append_turn', {
+    sessionId,
+    role,
+    text,
+  });
+}
+
+/**
+ * Indexes text into the interview memory table, optionally linked to a session.
+ */
+export async function memoryIndex(
+  invoker: Invoker,
+  sessionId: string | null | undefined,
+  text: string,
+): Promise<string> {
+  return invoker<string>('interview_memory_index', {
+    session_id: sessionId ?? null,
+    text,
+  });
+}
+
+/**
+ * Searches interview memory by query, returning ranked snippet hits.
+ */
+export async function memorySearch(
+  invoker: Invoker,
+  query: string,
+  limit: number = 3,
+): Promise<MemoryHit[]> {
+  return invoker<MemoryHit[]>('interview_memory_search', {
+    query,
+    limit,
+  });
+}
+
+/**
+ * Lists all job profiles ordered by updated_at descending.
+ */
+export async function jobList(invoker: Invoker): Promise<JobProfile[]> {
+  return invoker<JobProfile[]>('interview_jobprofile_list');
+}
+
+/**
+ * Saves or updates a job profile.
+ */
+export async function jobSave(
+  invoker: Invoker,
+  name: string,
+  resume?: string | null,
+  vacancy?: string | null,
+  id?: string | null,
+): Promise<string> {
+  return invoker<string>('interview_jobprofile_save', {
+    name,
+    resume_doc_id: resume ?? null,
+    vacancy_doc_id: vacancy ?? null,
+    id: id ?? null,
+  });
+}
+
+/**
+ * Deletes a job profile by ID.
+ */
+export async function jobDelete(invoker: Invoker, id: string): Promise<void> {
+  return invoker<void>('interview_jobprofile_delete', { id });
+}
+
+/**
+ * Activates a job profile by ID, deactivating any previously active profile.
+ * Pass null or undefined to clear active profile.
+ */
+export async function jobActivate(
+  invoker: Invoker,
+  id?: string | null,
+): Promise<void> {
+  return invoker<void>('interview_jobprofile_activate', { id: id ?? null });
+}
+
+// Aliases
+export const listJobs = jobList;
+export const saveJob = jobSave;
+export const deleteJob = jobDelete;
+export const activateJob = jobActivate;

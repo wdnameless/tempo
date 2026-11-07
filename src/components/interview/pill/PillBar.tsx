@@ -1,0 +1,473 @@
+// src/components/interview/pill/PillBar.tsx
+// Floating 520x64 transparent overlay bar for TEMPO interview pill.
+
+import React, { useState, useEffect, useRef } from 'react';
+import {
+  Pin,
+  EyeOff,
+  Code,
+  Sliders,
+  ChevronDown,
+  ChevronUp,
+  Mic,
+  Users,
+  Loader2,
+} from 'lucide-react';
+import { getCurrentWindow } from '@tauri-apps/api/window';
+import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
+import { isTauri } from '../../../services/platform';
+import { I18nService } from '../../../services/i18n';
+import { clampOpacity, formatOpacityPercent } from './helpers';
+
+export { type PillMode } from '../../../services/interview/pillMode';
+import type { PillMode } from '../../../services/interview/pillMode';
+export type PillStatus = 'idle' | 'listening' | 'answering' | 'error';
+
+export interface PillBarProps {
+  mode: PillMode;
+  onModeChange: (mode: PillMode) => void;
+  status: PillStatus;
+  isPinned: boolean;
+  onTogglePin: () => void;
+  isStealth: boolean;
+  onToggleStealth: () => void;
+  codeMode: boolean;
+  onToggleCodeMode: () => void;
+  opacity: number;
+  onOpacityChange: (opacity: number) => void;
+  isExpanded: boolean;
+  onToggleExpand: () => void;
+  isMicActive?: boolean;
+  isMeActive?: boolean;
+  isThemActive?: boolean;
+  insertTargetHint?: string;
+}
+
+export const PillBar: React.FC<PillBarProps> = ({
+  mode,
+  onModeChange,
+  status,
+  isPinned,
+  onTogglePin,
+  isStealth,
+  onToggleStealth,
+  codeMode,
+  onToggleCodeMode,
+  opacity,
+  onOpacityChange,
+  isExpanded,
+  onToggleExpand,
+  isMicActive = true,
+  isMeActive = false,
+  isThemActive = false,
+  insertTargetHint,
+}) => {
+  const t = I18nService.t();
+  const [showOpacityPopover, setShowOpacityPopover] = useState(false);
+  const popoverRef = useRef<HTMLDivElement | null>(null);
+  const modeRef = useRef(mode);
+  useEffect(() => {
+    modeRef.current = mode;
+  }, [mode]);
+
+  // Close opacity popover on outside click
+  useEffect(() => {
+    if (!showOpacityPopover) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (popoverRef.current && !popoverRef.current.contains(e.target as Node)) {
+        setShowOpacityPopover(false);
+      }
+    };
+    window.addEventListener('mousedown', handleOutside);
+    return () => window.removeEventListener('mousedown', handleOutside);
+  }, [showOpacityPopover]);
+
+  // Listen to pill:// events
+  useEffect(() => {
+    let cancelled = false;
+    const unlistens: Array<() => void> = [];
+
+    // Web custom events (works both in browser and Tauri)
+    const onWebLoopbackToggle = () => onModeChange(modeRef.current === 'meeting' ? 'dictation' : 'meeting');
+    const onWebLangSwitch = () => {
+      const next = I18nService.getLang() === 'ru' ? 'en' : 'ru';
+      I18nService.setLang(next);
+    };
+    const onWebSetOpacity = (e: Event) => {
+      const custom = e as CustomEvent<{ opacity: number }>;
+      if (custom.detail?.opacity !== undefined) {
+        onOpacityChange(clampOpacity(custom.detail.opacity));
+      }
+    };
+
+    window.addEventListener('pill://loopback-toggle', onWebLoopbackToggle);
+    window.addEventListener('pill://code-mode', onToggleCodeMode);
+    window.addEventListener('pill://lang-switch', onWebLangSwitch);
+    window.addEventListener('pill://toggle-pin', onTogglePin);
+    window.addEventListener('pill://toggle-stealth', onToggleStealth);
+    window.addEventListener('pill://set-opacity', onWebSetOpacity);
+
+    // Tauri backend event listeners
+    if (isTauri()) {
+      void listen('pill://loopback-toggle', () => {
+        onModeChange(modeRef.current === 'meeting' ? 'dictation' : 'meeting');
+      }).then((u) => {
+        if (cancelled) u();
+        else unlistens.push(u);
+      });
+
+      void listen('pill://code-mode', () => {
+        onToggleCodeMode();
+      }).then((u) => {
+        if (cancelled) u();
+        else unlistens.push(u);
+      });
+
+      void listen('pill://lang-switch', () => {
+        const next = I18nService.getLang() === 'ru' ? 'en' : 'ru';
+        I18nService.setLang(next);
+      }).then((u) => {
+        if (cancelled) u();
+        else unlistens.push(u);
+      });
+
+      void listen<{ opacity: number }>('pill://set-opacity', (event) => {
+        if (event.payload?.opacity !== undefined) {
+          onOpacityChange(clampOpacity(event.payload.opacity));
+        }
+      }).then((u) => {
+        if (cancelled) u();
+        else unlistens.push(u);
+      });
+    }
+
+    return () => {
+      cancelled = true;
+      window.removeEventListener('pill://loopback-toggle', onWebLoopbackToggle);
+      window.removeEventListener('pill://code-mode', onToggleCodeMode);
+      window.removeEventListener('pill://lang-switch', onWebLangSwitch);
+      window.removeEventListener('pill://toggle-pin', onTogglePin);
+      window.removeEventListener('pill://toggle-stealth', onToggleStealth);
+      window.removeEventListener('pill://set-opacity', onWebSetOpacity);
+      for (const u of unlistens) {
+        try {
+          u();
+        } catch {
+          // listener already removed
+        }
+      }
+    };
+  }, [onModeChange, onToggleCodeMode, onTogglePin, onToggleStealth, onOpacityChange]);
+  const handleMouseDown = (e: React.MouseEvent) => {
+    // If user clicked any control or inside no-drag cluster, do not drag window
+    if ((e.target as HTMLElement).closest('button, input, [data-no-drag="true"]')) {
+      return;
+    }
+    try {
+      if (isTauri()) {
+        void getCurrentWindow().startDragging();
+      }
+    } catch {
+      // Ignored outside Tauri
+    }
+  };
+
+  const handleSliderChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const val = Number(e.target.value) / 100;
+    const clamped = clampOpacity(val);
+    onOpacityChange(clamped);
+    if (isTauri()) {
+      void invoke('pill_set_opacity', { opacity: clamped }).catch(() => {});
+    }
+  };
+
+  const handlePinClick = () => {
+    const next = !isPinned;
+    onTogglePin();
+    if (isTauri()) {
+      void invoke('pill_set_pinned', { pinned: next }).catch(() => {});
+    }
+  };
+
+  const handleStealthClick = () => {
+    const next = !isStealth;
+    onToggleStealth();
+    if (isTauri()) {
+      void invoke('pill_set_stealth', { stealth: next }).catch(() => {});
+    }
+  };
+
+  const handleCodeModeClick = () => {
+    onToggleCodeMode();
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('pill://code-mode'));
+    }
+  };
+
+  return (
+    <div
+      data-testid="pill-bar"
+      data-tauri-drag-region="true"
+      onMouseDown={handleMouseDown}
+      className="relative w-[520px] h-[64px] select-none flex items-center justify-between px-3.5 rounded-2xl border backdrop-blur-xl shadow-2xl transition-all duration-200 cursor-move shrink-0"
+      style={{
+        backgroundColor: `rgba(10, 10, 14, ${opacity})`,
+        borderColor: 'var(--border)',
+        color: 'var(--text)',
+      }}
+    >
+      {/* LEFT: Mode Switch (Dictation / Meeting) */}
+      <div
+        data-no-drag="true"
+        onMouseDown={(e) => e.stopPropagation()}
+        className="flex items-center p-0.5 rounded-xl bg-white/[0.04] border border-white/[0.08]"
+      >
+        <button
+          type="button"
+          data-testid="pill-mode-dictation"
+          onClick={() => onModeChange('dictation')}
+          title={t.pillModeDictation}
+          aria-pressed={mode === 'dictation'}
+          className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-all cursor-pointer ${
+            mode === 'dictation'
+              ? 'bg-white/15 text-white shadow-sm ring-1 ring-white/20'
+              : 'text-neutral-400 hover:text-white hover:bg-white/5'
+          }`}
+        >
+          <Mic className="w-3.5 h-3.5" />
+          <span>{t.pillModeDictation}</span>
+        </button>
+
+        <button
+          type="button"
+          data-testid="pill-mode-meeting"
+          onClick={() => onModeChange('meeting')}
+          title={t.pillModeMeeting}
+          aria-pressed={mode === 'meeting'}
+          className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-all cursor-pointer ${
+            mode === 'meeting'
+              ? 'bg-white/15 text-white shadow-sm ring-1 ring-white/20'
+              : 'text-neutral-400 hover:text-white hover:bg-white/5'
+          }`}
+        >
+          <Users className="w-3.5 h-3.5" />
+          <span>{t.pillModeMeeting}</span>
+        </button>
+      </div>
+
+      {/* CENTER: Status Indicators (Per-mode indicators) */}
+      <div
+        data-no-drag="true"
+        onMouseDown={(e) => e.stopPropagation()}
+        className="flex items-center gap-2.5 px-2 py-1"
+      >
+        {mode === 'dictation' ? (
+          <>
+            {/* Dictation mode: mic badge + insert-target hint */}
+            <div
+              data-testid="pill-mic-badge"
+              title={isMicActive ? t.pillMicActive : t.pillMicMuted}
+              className={`flex items-center gap-1 text-[11px] font-mono px-1.5 py-0.5 rounded ${
+                isMicActive ? 'text-emerald-400 bg-emerald-500/10' : 'text-zinc-500 bg-white/5'
+              }`}
+            >
+              <Mic className="w-3 h-3" />
+            </div>
+
+            <div
+              data-testid="pill-insert-target-hint"
+              title={insertTargetHint || t.pillMode_dictation_hint}
+              className="flex items-center gap-1.5 text-[10px] text-zinc-400 bg-white/[0.04] px-2 py-0.5 rounded border border-white/10 font-sans"
+            >
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400/80 animate-pulse" />
+              <span className="truncate max-w-[140px]">
+                {insertTargetHint || t.pillMode_dictation_hint}
+              </span>
+            </div>
+          </>
+        ) : (
+          <>
+            {/* Meeting mode: dual dots (me/them) + waveform anim while either stream active + AI spinner while answering */}
+            <div
+              data-testid="pill-dual-dots"
+              className="flex items-center gap-1.5 px-1.5 py-0.5 rounded bg-white/[0.04] border border-white/[0.08]"
+            >
+              <span
+                data-testid="pill-dot-me"
+                title={t.pillMode_meeting_dual_me}
+                className={`w-2 h-2 rounded-full transition-colors ${
+                  isMeActive || (status === 'listening' && !isThemActive)
+                    ? 'bg-emerald-400 ring-2 ring-emerald-400/30'
+                    : 'bg-zinc-600'
+                }`}
+              />
+              <span
+                data-testid="pill-dot-them"
+                title={t.pillMode_meeting_dual_them}
+                className={`w-2 h-2 rounded-full transition-colors ${
+                  isThemActive
+                    ? 'bg-sky-400 ring-2 ring-sky-400/30'
+                    : 'bg-zinc-600'
+                }`}
+              />
+            </div>
+
+            {/* Waveform anim while either stream active */}
+            {(isMeActive || isThemActive || status === 'listening') && (
+              <div
+                data-testid="pill-waveform"
+                className="flex items-center gap-0.5 h-5 px-1.5 rounded-md bg-emerald-500/10 text-emerald-400"
+                title={t.pillListening}
+              >
+                <div className="w-0.5 h-2 bg-emerald-400 rounded-full animate-pulse" />
+                <div className="w-0.5 h-3.5 bg-emerald-400 rounded-full animate-bounce" style={{ animationDelay: '100ms' }} />
+                <div className="w-0.5 h-4 bg-emerald-400 rounded-full animate-pulse" style={{ animationDelay: '200ms' }} />
+                <div className="w-0.5 h-2.5 bg-emerald-400 rounded-full animate-bounce" style={{ animationDelay: '300ms' }} />
+                <div className="w-0.5 h-1.5 bg-emerald-400 rounded-full animate-pulse" style={{ animationDelay: '400ms' }} />
+              </div>
+            )}
+
+            {/* AI spinner while answering */}
+            {status === 'answering' ? (
+              <div
+                data-testid="pill-ai-spinner"
+                title={t.pillAnswering}
+                className="flex items-center gap-1 text-xs text-amber-300 font-medium animate-pulse"
+              >
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              </div>
+            ) : !(isMeActive || isThemActive || status === 'listening') && (
+              <div
+                data-testid="pill-status-dot"
+                className={`w-2 h-2 rounded-full transition-colors ${
+                  status === 'error' ? 'bg-rose-500' : 'bg-zinc-600'
+                }`}
+                title={status === 'error' ? 'Error' : t.pillIdle}
+              />
+            )}
+          </>
+        )}
+      </div>
+
+      {/* RIGHT: Action Controls Cluster */}
+      <div
+        data-no-drag="true"
+        onMouseDown={(e) => e.stopPropagation()}
+        className="relative flex items-center gap-1"
+      >
+        {/* Pin button */}
+        <button
+          type="button"
+          data-testid="pill-pin-btn"
+          onClick={handlePinClick}
+          title={isPinned ? t.pillPinned : t.pillPin}
+          aria-pressed={isPinned}
+          className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
+            isPinned
+              ? 'bg-white/20 text-white shadow-sm ring-1 ring-white/30'
+              : 'text-neutral-400 hover:text-white hover:bg-white/5'
+          }`}
+        >
+          <Pin className="w-3.5 h-3.5" />
+        </button>
+
+        {/* Stealth mode button */}
+        <button
+          type="button"
+          data-testid="pill-stealth-btn"
+          onClick={handleStealthClick}
+          title={isStealth ? t.pillStealthOn : t.pillStealth}
+          aria-pressed={isStealth}
+          className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
+            isStealth
+              ? 'bg-amber-500/20 text-amber-300 shadow-sm ring-1 ring-amber-500/40'
+              : 'text-neutral-400 hover:text-white hover:bg-white/5'
+          }`}
+        >
+          <EyeOff className="w-3.5 h-3.5" />
+        </button>
+
+        {/* Code mode button */}
+        <button
+          type="button"
+          data-testid="pill-code-mode-btn"
+          onClick={handleCodeModeClick}
+          title={codeMode ? t.pillCodeModeOn : t.pillCodeMode}
+          aria-pressed={codeMode}
+          className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
+            codeMode
+              ? 'bg-indigo-500/20 text-indigo-300 shadow-sm ring-1 ring-indigo-500/40'
+              : 'text-neutral-400 hover:text-white hover:bg-white/5'
+          }`}
+        >
+          <Code className="w-3.5 h-3.5" />
+        </button>
+
+        {/* Opacity slider popover button */}
+        <div className="relative" ref={popoverRef}>
+          <button
+            type="button"
+            data-testid="pill-opacity-btn"
+            onClick={() => setShowOpacityPopover(!showOpacityPopover)}
+            title={`${t.pillOpacity} (${formatOpacityPercent(opacity)})`}
+            aria-expanded={showOpacityPopover}
+            className={`flex items-center gap-1 px-2 py-1.5 rounded-lg text-xs font-mono transition-colors cursor-pointer ${
+              showOpacityPopover
+                ? 'bg-white/20 text-white'
+                : 'text-neutral-400 hover:text-white hover:bg-white/5'
+            }`}
+          >
+            <Sliders className="w-3.5 h-3.5" />
+            <span className="text-[10px]">{Math.round(opacity * 100)}%</span>
+          </button>
+
+          {/* Opacity popover menu */}
+          {showOpacityPopover && (
+            <div
+              data-testid="pill-opacity-popover"
+              className="absolute right-0 top-full mt-2 w-48 p-3 rounded-xl border border-white/10 bg-[#111116]/95 backdrop-blur-xl shadow-2xl z-50 flex flex-col gap-2"
+            >
+              <div className="flex items-center justify-between text-xs">
+                <span className="text-neutral-400">{t.pillOpacity}</span>
+                <span className="font-mono font-medium text-white">
+                  {formatOpacityPercent(opacity)}
+                </span>
+              </div>
+              <input
+                type="range"
+                data-testid="pill-opacity-slider"
+                min="20"
+                max="100"
+                step="5"
+                value={Math.round(opacity * 100)}
+                onChange={handleSliderChange}
+                className="w-full accent-white cursor-pointer h-1.5 bg-white/10 rounded-lg appearance-none"
+              />
+              <div className="flex justify-between text-[10px] text-neutral-500 font-mono">
+                <span>20%</span>
+                <span>100%</span>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Collapse / Expand docked panel button */}
+        <button
+          type="button"
+          data-testid="pill-toggle-panel-btn"
+          onClick={onToggleExpand}
+          title={isExpanded ? t.pillCollapse : t.pillExpand}
+          aria-expanded={isExpanded}
+          className="p-1.5 rounded-lg text-neutral-400 hover:text-white hover:bg-white/5 transition-colors cursor-pointer ml-1"
+        >
+          {isExpanded ? (
+            <ChevronUp className="w-4 h-4" />
+          ) : (
+            <ChevronDown className="w-4 h-4" />
+          )}
+        </button>
+      </div>
+    </div>
+  );
+};

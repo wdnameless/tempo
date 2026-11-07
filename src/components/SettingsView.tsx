@@ -18,6 +18,7 @@ import {
   AlertTriangle,
   FileJson,
   Mic,
+  X,
 } from 'lucide-react';
 import {
   formatShortcutKeys,
@@ -25,6 +26,7 @@ import {
   resetShortcutKeys,
   isCustomShortcut,
   isMacPlatform,
+  detectShortcutConflict,
 } from '../services/shortcuts';
 import { invoke } from '@tauri-apps/api/core';
 import { isTauri } from '../services/platform';
@@ -343,6 +345,7 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
   const [updateCheckStatus, setUpdateCheckStatus] = useState<'idle' | 'checking' | 'latest' | 'available' | 'error'>('idle');
   const [recordingShortcutId, setRecordingShortcutId] = useState<string | null>(null);
   const [, setShortcutsTick] = useState<number>(0);
+  const [conflictNotice, setConflictNotice] = useState<string | null>(null);
   // Sync status & settings
   const [syncStatus, setSyncStatus] = useState<SyncStatus | null>(null);
   const [syncFolderInput, setSyncFolderInput] = useState<string>('');
@@ -443,13 +446,19 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
       if (!keys.includes(keyName)) {
         keys.push(keyName);
       }
+      const conflict = typeof detectShortcutConflict === 'function' ? detectShortcutConflict(recordingShortcutId, keys) : null;
+      if (conflict) {
+        const conflictLabel = getShortcutLabel(conflict);
+        setConflictNotice(`${t.shortcutConflict}: ${conflictLabel} (${formatShortcutKeys(conflict.keys)})`);
+      } else {
+        setConflictNotice(null);
+      }
 
       updateShortcutKeys(recordingShortcutId, keys);
       setRecordingShortcutId(null);
       setShortcutsTick((n) => n + 1);
       notifySaved();
     };
-
     window.addEventListener('keydown', handleRecordKey, true);
     return () => window.removeEventListener('keydown', handleRecordKey, true);
   }, [recordingShortcutId]);
@@ -1637,6 +1646,22 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
                   {t.settingsShortcutsHint}
                 </p>
               </div>
+              {conflictNotice && (
+                <div
+                  data-testid="shortcut-conflict-notice"
+                  className="flex items-center justify-between p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs"
+                >
+                  <span>{conflictNotice}</span>
+                  <button
+                    type="button"
+                    onClick={() => setConflictNotice(null)}
+                    aria-label="Dismiss conflict notice"
+                    className="p-1 hover:bg-amber-500/20 rounded cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
 
               {/* Dynamic list rendered from listShortcuts() */}
               <div className="space-y-4" data-testid="shortcuts-list">
@@ -1650,21 +1675,29 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
                     );
                   }
 
-                  // Group by scope
-                  const byScope: Record<string, ShortcutDef[]> = {};
+                  // Group by group property or scope
+                  const byGroup: Record<string, ShortcutDef[]> = {};
                   for (const sc of items) {
-                    const group = sc.scope || 'general';
-                    if (!byScope[group]) byScope[group] = [];
-                    byScope[group].push(sc);
+                    const groupKey = sc.group || sc.scope || 'general';
+                    if (!byGroup[groupKey]) byGroup[groupKey] = [];
+                    byGroup[groupKey].push(sc);
                   }
 
-                  return Object.entries(byScope).map(([group, groupItems]) => (
+                  const getGroupName = (key: string): string => {
+                    if (key === 'pill') return t.shortcutGroupPill;
+                    if (key === 'general') return t.shortcutGroupGeneral;
+                    if (key === 'navigation') return t.shortcutGroupNavigation;
+                    if (key === 'actions') return t.shortcutGroupActions;
+                    return key.charAt(0).toUpperCase() + key.slice(1);
+                  };
+
+                  return Object.entries(byGroup).map(([group, groupItems]) => (
                     <div key={group} className="space-y-2">
                       <h3
                         className="text-xs font-semibold uppercase tracking-wider px-1"
                         style={{ color: 'var(--text-muted)' }}
                       >
-                        {group}
+                        {getGroupName(group)}
                       </h3>
                       <div
                         className="divide-y rounded-xl border overflow-hidden"
@@ -1706,12 +1739,14 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
                               {isCustomShortcut(sc.id) && (
                                 <button
                                   type="button"
-                                  title="Сбросить по умолчанию"
+                                  title={t.shortcutReset}
+                                  aria-label={t.shortcutReset}
                                   onClick={() => {
-                                    resetShortcutKeys(sc.id, sc.keys);
+                                    resetShortcutKeys(sc.id);
                                     setShortcutsTick((n) => n + 1);
+                                    setConflictNotice(null);
                                   }}
-                                  className="p-1 rounded hover:bg-white/10 text-white/40 hover:text-white transition-colors"
+                                  className="p-1 rounded hover:bg-white/10 text-white/40 hover:text-white transition-colors cursor-pointer"
                                 >
                                   <RotateCcw className="w-3.5 h-3.5" />
                                 </button>

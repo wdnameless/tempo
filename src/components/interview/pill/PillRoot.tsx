@@ -1,0 +1,176 @@
+// src/components/interview/pill/PillRoot.tsx
+// Standalone root component for the interview-pill window.
+// Renders the 520x64 bar and docked resizable panel without App shell.
+
+import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { getCurrentWindow, LogicalSize } from '@tauri-apps/api/window';
+import { listen } from '@tauri-apps/api/event';
+import { isTauri } from '../../../services/platform';
+import { onSttEvent } from '../../../services/sttEvents';
+import {
+  pillModeState,
+  switchMode,
+  type PillMode,
+} from '../../../services/interview/pillMode';
+import { PillBar, type PillStatus } from './PillBar';
+import { PillPanel } from './PillPanel';
+
+const BAR_HEIGHT = 64;
+const DEFAULT_PANEL_HEIGHT = 360;
+const GAP = 6;
+
+export const PillRoot: React.FC = () => {
+  const [mode, setMode] = useState<PillMode>(() => pillModeState.mode);
+  const [status, setStatus] = useState<PillStatus>('idle');
+  const [isMeActive, setIsMeActive] = useState(false);
+  const [isThemActive, setIsThemActive] = useState(false);
+  const meTimerRef = useRef<number | undefined>(undefined);
+  const themTimerRef = useRef<number | undefined>(undefined);
+
+  // Subscribe to pill mode changes (single source of truth with loopback)
+  useEffect(() => {
+    return pillModeState.subscribe((m) => {
+      setMode(m);
+    });
+  }, []);
+
+  const triggerMeActive = useCallback(() => {
+    setIsMeActive(true);
+    clearTimeout(meTimerRef.current);
+    meTimerRef.current = window.setTimeout(() => setIsMeActive(false), 1500);
+  }, []);
+
+  const triggerThemActive = useCallback(() => {
+    setIsThemActive(true);
+    clearTimeout(themTimerRef.current);
+    themTimerRef.current = window.setTimeout(() => setIsThemActive(false), 1500);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      clearTimeout(meTimerRef.current);
+      clearTimeout(themTimerRef.current);
+    };
+  }, []);
+
+  // Stream event listener to trigger active wave indicators for me and them
+  useEffect(() => {
+    if (!isTauri()) return;
+    let unsub: (() => void) | undefined;
+    listen<{ stream?: string }>('interview://stream', (event) => {
+      if (event.payload?.stream === 'me') {
+        triggerMeActive();
+      } else if (event.payload?.stream === 'them') {
+        triggerThemActive();
+      }
+    }).then((u) => {
+      unsub = u;
+    }).catch(() => {});
+
+    return () => {
+      if (unsub) unsub();
+    };
+  }, [triggerMeActive, triggerThemActive]);
+  const [isPinned, setIsPinned] = useState(true);
+  const [isStealth, setIsStealth] = useState(false);
+  const [codeMode, setCodeMode] = useState(false);
+  const [opacity, setOpacity] = useState(0.95);
+  const [isExpanded, setIsExpanded] = useState(false);
+  const [panelHeight, setPanelHeight] = useState(DEFAULT_PANEL_HEIGHT);
+
+  const isExpandedRef = useRef(isExpanded);
+  const panelHeightRef = useRef(panelHeight);
+
+  useEffect(() => {
+    isExpandedRef.current = isExpanded;
+    panelHeightRef.current = panelHeight;
+  });
+
+  // Sync window size with expanded / collapsed state
+  const syncWindowDimensions = useCallback(async (expanded: boolean, pHeight: number) => {
+    if (!isTauri()) return;
+    try {
+      const targetHeight = expanded ? BAR_HEIGHT + pHeight + GAP : BAR_HEIGHT;
+      const win = getCurrentWindow();
+      await win.setSize(new LogicalSize(520, targetHeight));
+    } catch {
+      // Ignored outside Tauri
+    }
+  }, []);
+
+  const handleToggleExpand = useCallback(() => {
+    const next = !isExpanded;
+    setIsExpanded(next);
+    void syncWindowDimensions(next, panelHeight);
+  }, [isExpanded, panelHeight, syncWindowDimensions]);
+
+  const handlePanelHeightChange = useCallback(
+    (newHeight: number) => {
+      setPanelHeight(newHeight);
+      if (isExpanded) {
+        void syncWindowDimensions(true, newHeight);
+      }
+    },
+    [isExpanded, syncWindowDimensions]
+  );
+
+  // Sync window size on initial mount
+  useEffect(() => {
+    void syncWindowDimensions(isExpanded, panelHeight);
+  }, [isExpanded, panelHeight, syncWindowDimensions]);
+
+  // STT event listener for live speech updates
+  useEffect(() => {
+    const unsub = onSttEvent((e) => {
+      if (e.type === 'dictation-started') {
+        setStatus('listening');
+        triggerMeActive();
+      } else if (e.type === 'dictation-stopped' || e.type === 'dictation-cancelled') {
+        setStatus('idle');
+      }
+    });
+    return () => unsub();
+  }, [triggerMeActive]);
+  const handleToggleCodeMode = useCallback(() => setCodeMode((prev) => !prev), []);
+  const handleTogglePin = useCallback(() => setIsPinned((prev) => !prev), []);
+  const handleToggleStealth = useCallback(() => setIsStealth((prev) => !prev), []);
+  const handleOpacityChange = useCallback((val: number) => setOpacity(val), []);
+  const handleModeChange = useCallback((next: PillMode) => void switchMode(next), []);
+
+  return (
+    <div
+      data-testid="pill-root"
+      className="w-[520px] select-none flex flex-col items-center justify-start p-0 m-0 overflow-hidden bg-transparent"
+    >
+      <PillBar
+        mode={mode}
+        onModeChange={handleModeChange}
+        status={status}
+        isPinned={isPinned}
+        onTogglePin={handleTogglePin}
+        isStealth={isStealth}
+        onToggleStealth={handleToggleStealth}
+        codeMode={codeMode}
+        onToggleCodeMode={handleToggleCodeMode}
+        opacity={opacity}
+        onOpacityChange={handleOpacityChange}
+        isExpanded={isExpanded}
+        onToggleExpand={handleToggleExpand}
+        isMicActive={status === 'listening' || isMeActive || mode === 'meeting'}
+        isMeActive={isMeActive}
+        isThemActive={isThemActive}
+      />
+
+      {isExpanded && (
+        <PillPanel
+          mode={mode}
+          opacity={opacity}
+          height={panelHeight}
+          onHeightChange={handlePanelHeightChange}
+          onClose={handleToggleExpand}
+          onStatusChange={setStatus}
+        />
+      )}
+    </div>
+  );
+};

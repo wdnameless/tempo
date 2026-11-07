@@ -24,6 +24,7 @@ import {
   type RuleRecord,
   type Invoker,
 } from '../../services/interview/history';
+import { sanitizeErrorMessage } from '../../services/interview/answers';
 
 export interface RulesPanelProps {
   invoker?: Invoker;
@@ -49,7 +50,7 @@ export function RulesPanel({ invoker }: RulesPanelProps): React.ReactElement {
         setErrorMessage(null);
       })
       .catch((err) => {
-        setErrorMessage(err instanceof Error ? err.message : String(err));
+        setErrorMessage(sanitizeErrorMessage(err instanceof Error ? err.message : String(err)));
       })
       .finally(() => {
         setLoading(false);
@@ -94,7 +95,7 @@ export function RulesPanel({ invoker }: RulesPanelProps): React.ReactElement {
       setLoading(true);
       await refreshRules();
     } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : String(err));
+      setErrorMessage(sanitizeErrorMessage(err instanceof Error ? err.message : String(err)));
     }
   };
 
@@ -113,7 +114,7 @@ export function RulesPanel({ invoker }: RulesPanelProps): React.ReactElement {
       }
       setRules((prev) => prev.filter((r) => r.id !== id));
     } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : String(err));
+      setErrorMessage(sanitizeErrorMessage(err instanceof Error ? err.message : String(err)));
     }
   };
 
@@ -130,7 +131,7 @@ export function RulesPanel({ invoker }: RulesPanelProps): React.ReactElement {
         prev.map((r) => (r.id === rule.id ? { ...r, enabled: nextState } : r)),
       );
     } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : String(err));
+      setErrorMessage(sanitizeErrorMessage(err instanceof Error ? err.message : String(err)));
     }
   };
 

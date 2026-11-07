@@ -39,6 +39,8 @@ export function ShortcutsSection() {
         return t.shortcutGroupNavigation;
       case 'actions':
         return t.shortcutGroupActions;
+      case 'pill':
+        return t.shortcutGroupPill;
       default:
         return groupKey.charAt(0).toUpperCase() + groupKey.slice(1);
     }

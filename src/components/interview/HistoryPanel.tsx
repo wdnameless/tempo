@@ -12,6 +12,9 @@ import {
   Loader2,
   AlertCircle,
   Award,
+  Download,
+  Search,
+  Send,
 } from 'lucide-react';
 import { I18nService } from '../../services/i18n';
 import { isTauri } from '../../services/platform';
@@ -23,14 +26,28 @@ import {
   deleteSession,
   saveScore,
   listScores,
+  appendTurn,
   type SessionSummary,
   type SessionDetail,
   type ScoreRecord,
   type Invoker,
 } from '../../services/interview/history';
+import {
+  exportSessionsToJson,
+  exportSessionsToMarkdown,
+  exportSingleSessionToJson,
+  exportSingleSessionToMarkdown,
+  filterSessions,
+  downloadFile,
+} from '../../services/interview/historyExport';
 import { requestScore } from '../../services/interview/scoring';
 import type { TurnRole } from '../../services/interview/session';
 import { TurnBubble } from './TurnBubble';
+import { RatingButtons } from './RatingButtons';
+import { detectAnswerMode, splitThought } from '../../services/interview/livecode';
+import { ThoughtTrace } from './ThoughtTrace';
+import { LivecodeBlock } from './LivecodeBlock';
+import { sanitizeErrorMessage } from '../../services/interview/answers';
 export interface HistoryPanelProps {
   invoker?: Invoker;
 }
@@ -49,6 +66,13 @@ export function HistoryPanel({ invoker }: HistoryPanelProps): React.ReactElement
   const [scoringLoading, setScoringLoading] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [detailsCache, setDetailsCache] = useState<Record<string, SessionDetail>>({});
+  const [manualText, setManualText] = useState('');
+  const [manualRole, setManualRole] = useState<'question' | 'note'>('question');
+  const [sendingManual, setSendingManual] = useState(false);
+  const [exportingAll, setExportingAll] = useState(false);
+
   // Derive selected detail during render
   const currentDetail = selectedId && detail?.session.id === selectedId ? detail : null;
 
@@ -70,7 +94,7 @@ export function HistoryPanel({ invoker }: HistoryPanelProps): React.ReactElement
       })
       .catch((err) => {
         if (!cancelled) {
-          setErrorMessage(err instanceof Error ? err.message : String(err));
+          setErrorMessage(sanitizeErrorMessage(err instanceof Error ? err.message : String(err)));
         }
       })
       .finally(() => {
@@ -93,13 +117,14 @@ export function HistoryPanel({ invoker }: HistoryPanelProps): React.ReactElement
 
     getSession(activeInvoker, selectedId)
       .then((d) => {
-        if (!cancelled) {
+        if (!cancelled && d) {
           setDetail(d);
+          setDetailsCache((prev) => ({ ...prev, [d.session.id]: d }));
         }
       })
       .catch((err) => {
         if (!cancelled) {
-          setErrorMessage(err instanceof Error ? err.message : String(err));
+          setErrorMessage(sanitizeErrorMessage(err instanceof Error ? err.message : String(err)));
         }
       })
       .finally(() => {
@@ -120,6 +145,96 @@ export function HistoryPanel({ invoker }: HistoryPanelProps): React.ReactElement
       cancelled = true;
     };
   }, [hasBackend, selectedId, activeInvoker]);
+  // Prefetch session details for search across turn texts and quick export
+  useEffect(() => {
+    if (!hasBackend || sessions.length === 0) return;
+    let cancelled = false;
+
+    const unbacked = sessions.filter((s) => !detailsCache[s.id]);
+    if (unbacked.length === 0) return;
+
+    void Promise.all(
+      unbacked.map((s) =>
+        getSession(activeInvoker, s.id)
+          .then((d) => {
+            if (!cancelled && d) {
+              setDetailsCache((prev) => ({ ...prev, [s.id]: d }));
+            }
+          })
+          .catch(() => {}),
+      ),
+    );
+
+    return () => {
+      cancelled = true;
+    };
+  }, [hasBackend, sessions, activeInvoker, detailsCache]);
+
+  // Export all sessions
+  const handleExportAll = async () => {
+    if (sessions.length === 0 || exportingAll) return;
+    setExportingAll(true);
+    try {
+      const fullDetails: SessionDetail[] = [];
+      for (const s of sessions) {
+        let d: SessionDetail | undefined = detailsCache[s.id];
+        if (!d) {
+          const fetched = await getSession(activeInvoker, s.id);
+          if (fetched) {
+            d = fetched;
+            setDetailsCache((prev) => ({ ...prev, [s.id]: fetched }));
+          }
+        }
+        if (d) fullDetails.push(d);
+      }
+      const dateStr = new Date().toISOString().slice(0, 10);
+      downloadFile(`interview-chats-${dateStr}.json`, exportSessionsToJson(fullDetails), 'application/json');
+      downloadFile(`interview-chats-${dateStr}.md`, exportSessionsToMarkdown(fullDetails), 'text/markdown');
+    } catch (err) {
+      setErrorMessage(sanitizeErrorMessage(err instanceof Error ? err.message : String(err)));
+    } finally {
+      setExportingAll(false);
+    }
+  };
+
+  // Export single chat
+  const handleExportSingle = () => {
+    if (!currentDetail) return;
+    const dateStr = new Date().toISOString().slice(0, 10);
+    downloadFile(
+      `interview-chats-${dateStr}.json`,
+      exportSingleSessionToJson(currentDetail),
+      'application/json',
+    );
+    downloadFile(
+      `interview-chats-${dateStr}.md`,
+      exportSingleSessionToMarkdown(currentDetail),
+      'text/markdown',
+    );
+  };
+
+  // Manual turn sender in thread
+  const handleSendManual = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const text = manualText.trim();
+    if (!currentDetail || !text || sendingManual) return;
+    setSendingManual(true);
+    try {
+      await appendTurn(activeInvoker, currentDetail.session.id, manualRole, text);
+      setManualText('');
+      const updated = await getSession(activeInvoker, currentDetail.session.id);
+      if (updated) {
+        setDetail(updated);
+        setDetailsCache((prev) => ({ ...prev, [updated.session.id]: updated }));
+      }
+    } catch (err) {
+      setErrorMessage(sanitizeErrorMessage(err instanceof Error ? err.message : String(err)));
+    } finally {
+      setSendingManual(false);
+    }
+  };
+
+  const filteredSessions = filterSessions(sessions, searchQuery, detailsCache);
 
   const handleSelectSession = (id: string) => {
     if (id !== selectedId) {
@@ -145,7 +260,7 @@ export function HistoryPanel({ invoker }: HistoryPanelProps): React.ReactElement
         setDetail(null);
       }
     } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : String(err));
+      setErrorMessage(sanitizeErrorMessage(err instanceof Error ? err.message : String(err)));
     }
   };
 
@@ -183,10 +298,10 @@ export function HistoryPanel({ invoker }: HistoryPanelProps): React.ReactElement
         const updated = await listScores(activeInvoker, currentDetail.session.id);
         setScores(updated);
       } else {
-        setErrorMessage(t.interviewScoreError);
+        setErrorMessage(sanitizeErrorMessage(t.interviewScoreError));
       }
     } catch (err) {
-      setErrorMessage(err instanceof Error ? err.message : String(err));
+      setErrorMessage(sanitizeErrorMessage(err instanceof Error ? err.message : String(err)));
     } finally {
       setScoringLoading(false);
     }
@@ -217,14 +332,54 @@ export function HistoryPanel({ invoker }: HistoryPanelProps): React.ReactElement
     >
       {/* Session list sidebar */}
       <aside className="w-72 sm:w-80 border-r border-[var(--border)] flex flex-col shrink-0 bg-[var(--card)]/30 backdrop-blur-sm">
-        <div className="px-4 py-3 border-b border-[var(--border)] flex items-center justify-between">
+        <div className="px-4 py-3 border-b border-[var(--border)] flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <MessageSquare size={15} className="text-[var(--accent)]" />
             <h3 className="text-xs font-semibold">{t.interviewHistoryTitle}</h3>
           </div>
-          <span className="text-[10px] text-[var(--text-muted)] font-mono">
-            {sessions.length}
-          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              data-testid="history-export-all"
+              onClick={() => void handleExportAll()}
+              disabled={sessions.length === 0 || exportingAll}
+              title={t.historyExport_all || 'Экспорт всех'}
+              aria-label={t.historyExport_all || 'Экспорт всех'}
+              className="flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-medium bg-[var(--surface)] border border-[var(--border)] text-[var(--accent)] hover:bg-white/5 disabled:opacity-40 transition-colors"
+            >
+              <Download size={11} className={exportingAll ? 'animate-bounce' : ''} />
+              <span>{t.historyExport_all || 'Экспорт'}</span>
+            </button>
+            <span className="text-[10px] text-[var(--text-muted)] font-mono">
+              {filteredSessions.length}
+            </span>
+          </div>
+        </div>
+
+        {/* Search box */}
+        <div className="px-3 py-2 border-b border-[var(--border)] bg-[var(--surface)]/30">
+          <div className="relative flex items-center">
+            <Search size={12} className="absolute left-2.5 text-[var(--text-muted)] pointer-events-none" />
+            <input
+              type="text"
+              data-testid="history-search"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder={t.historySearch_placeholder || 'Поиск по истории...'}
+              aria-label={t.historySearch_placeholder || 'Поиск по истории...'}
+              className="w-full bg-[var(--surface)] text-xs text-[var(--text)] placeholder-[var(--text-muted)] pl-7 pr-7 py-1.5 rounded-lg border border-[var(--border)] focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                className="absolute right-2 text-[var(--text-muted)] hover:text-[var(--text)] p-0.5"
+                aria-label="Clear search"
+              >
+                <X size={11} />
+              </button>
+            )}
+          </div>
         </div>
 
         {errorMessage && (
@@ -244,9 +399,14 @@ export function HistoryPanel({ invoker }: HistoryPanelProps): React.ReactElement
               <MessageSquare size={24} className="mb-2 opacity-40" />
               <p className="text-xs">{t.interviewHistoryEmpty}</p>
             </div>
+          ) : filteredSessions.length === 0 ? (
+            <div className="flex flex-col items-center justify-center h-full p-6 text-center text-[var(--text-muted)]">
+              <Search size={22} className="mb-2 opacity-30" />
+              <p className="text-xs">{t.historySearch_empty || 'Сессии не найдены'}</p>
+            </div>
           ) : (
             <ul role="list" className="divide-y divide-[var(--border)]/30">
-              {sessions.map((session) => {
+              {filteredSessions.map((session) => {
                 const isSelected = selectedId === session.id;
                 const isConfirming = confirmDeleteId === session.id;
                 const formattedDate = new Date(session.updated_at).toLocaleString(undefined, {
@@ -361,10 +521,21 @@ export function HistoryPanel({ invoker }: HistoryPanelProps): React.ReactElement
                   </span>
                 )}
               </div>
-              <div className="flex items-center gap-3">
+              <div className="flex items-center gap-2">
                 <span className="text-xs text-[var(--text-muted)] font-mono">
                   {currentDetail.turns.length} {t.interviewHistoryTurns}
                 </span>
+                <button
+                  type="button"
+                  data-testid="thread-export"
+                  onClick={handleExportSingle}
+                  title={t.threadExport_button || 'Экспорт чата'}
+                  aria-label={t.threadExport_button || 'Экспорт чата'}
+                  className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium bg-[var(--surface)] border border-[var(--border)] text-[var(--text)] hover:bg-white/5 transition-colors shadow-sm"
+                >
+                  <Download size={12} />
+                  <span>{t.threadExport_button || 'Экспорт'}</span>
+                </button>
                 {currentDetail.turns.length > 0 && (
                   <button
                     onClick={() => void handleScoreSession()}
@@ -411,16 +582,105 @@ export function HistoryPanel({ invoker }: HistoryPanelProps): React.ReactElement
                   <p className="text-xs">{t.interviewEmpty}</p>
                 </div>
               ) : (
-                currentDetail.turns.map((turn) => (
-                  <TurnBubble
-                    key={turn.id}
-                    role={turn.role}
-                    text={turn.text}
-                    invoker={activeInvoker}
-                  />
-                ))
+                currentDetail.turns.map((turn) => {
+                  const isAnswer = turn.role === 'answer';
+                  const detectedMode = isAnswer ? detectAnswerMode(turn.text) : 'interview';
+                  const { spoken } = isAnswer ? splitThought(turn.text) : { spoken: '' };
+
+                  return (
+                    <div key={turn.id} className="space-y-1">
+                      {isAnswer && detectedMode === 'thought' ? (
+                        <div className="space-y-2">
+                          <ThoughtTrace text={turn.text} />
+                          {spoken ? (
+                            <div className="flex justify-start">
+                              <div className="max-w-[85%] rounded-2xl p-4 bg-[var(--card)] border border-[var(--border)] text-[var(--text)] shadow-sm text-xs leading-relaxed whitespace-pre-wrap font-sans">
+                                {spoken}
+                              </div>
+                            </div>
+                          ) : null}
+                        </div>
+                      ) : isAnswer && detectedMode === 'livecode' ? (
+                        <div className="flex justify-start">
+                          <div className="max-w-[85%] w-full">
+                            <LivecodeBlock text={turn.text} />
+                          </div>
+                        </div>
+                      ) : (
+                        <TurnBubble
+                          role={turn.role}
+                          text={turn.text}
+                          invoker={activeInvoker}
+                        />
+                      )}
+                      {isAnswer && (
+                        <div className="flex justify-start pl-10 -mt-2 mb-2">
+                          <RatingButtons
+                            turnId={turn.id}
+                            turnText={turn.text}
+                            invoker={activeInvoker}
+                          />
+                        </div>
+                      )}
+                    </div>
+                  );
+                })
               )}
             </div>
+
+            {/* Manual message sender in thread detail */}
+            <form
+              onSubmit={(e) => void handleSendManual(e)}
+              className="p-3 border-t border-[var(--border)] bg-[var(--card)]/40 flex items-center gap-2 shrink-0"
+            >
+              <div className="flex items-center rounded-lg bg-[var(--surface)] border border-[var(--border)] p-0.5 shrink-0 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => setManualRole('question')}
+                  className={`px-2 py-1 rounded-md transition-colors ${
+                    manualRole === 'question'
+                      ? 'bg-[var(--accent)] text-white font-medium'
+                      : 'text-[var(--text-muted)] hover:text-[var(--text)]'
+                  }`}
+                >
+                  {t.threadSend_roleQuestion || 'Вопрос'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setManualRole('note')}
+                  className={`px-2 py-1 rounded-md transition-colors ${
+                    manualRole === 'note'
+                      ? 'bg-[var(--accent)] text-white font-medium'
+                      : 'text-[var(--text-muted)] hover:text-[var(--text)]'
+                  }`}
+                >
+                  {t.threadSend_roleNote || 'Заметка'}
+                </button>
+              </div>
+              <input
+                type="text"
+                value={manualText}
+                onChange={(e) => setManualText(e.target.value)}
+                placeholder={t.threadSend_placeholder || 'Введите сообщение или заметку...'}
+                aria-label={t.threadSend_placeholder || 'Введите сообщение или заметку...'}
+                className="flex-1 bg-[var(--surface)] text-xs text-[var(--text)] placeholder-[var(--text-muted)] px-3 py-2 rounded-xl border border-[var(--border)] focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
+              />
+              <button
+                type="submit"
+                data-testid="thread-send"
+                disabled={!manualText.trim() || sendingManual}
+                aria-label={t.threadSend_send || 'Отправить'}
+                title={t.threadSend_send || 'Отправить'}
+                className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-[var(--accent)] text-white hover:opacity-90 disabled:opacity-40 transition-opacity shrink-0 shadow-sm"
+              >
+                {sendingManual ? (
+                  <Loader2 size={13} className="animate-spin" />
+                ) : (
+                  <Send size={13} />
+                )}
+                <span>{t.threadSend_send || 'Отправить'}</span>
+              </button>
+            </form>
           </div>
         )}
       </main>

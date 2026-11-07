@@ -1,6 +1,8 @@
 import { onSttEvent } from './sttEvents';
 import { openCapture } from './screenshots';
-
+import { invoke } from '@tauri-apps/api/core';
+import { isTauri } from './platform';
+import { startDictation, stopDictation, cancelDictation } from './stt';
 export type ShortcutScope = 'app' | 'global';
 
 export interface ShortcutDef {
@@ -14,6 +16,7 @@ export interface ShortcutDef {
 
 // Registry map: id -> ShortcutDef
 const registry: Map<string, ShortcutDef> = new Map();
+const defaultRegistry: Map<string, string[]> = new Map();
 
 /** Screens that render the registry (the shortcuts screen) subscribe here. */
 const registryListeners = new Set<() => void>();
@@ -115,20 +118,25 @@ export function updateShortcutKeys(id: string, newKeys: string[]): void {
   notifyShortcutsChanged();
 }
 
-export function resetShortcutKeys(id: string, defaultKeys: string[]): void {
+export function getDefaultShortcutKeys(id: string): string[] | undefined {
+  return defaultRegistry.get(id);
+}
+
+export function resetShortcutKeys(id: string, defaultKeys?: string[]): void {
   const custom = loadCustomBindings();
   delete custom[id];
   saveCustomBindings(custom);
   const def = registry.get(id);
+  const target = defaultKeys ?? defaultRegistry.get(id) ?? def?.keys ?? [];
   if (def) {
-    def.keys = defaultKeys;
+    def.keys = target;
   }
   notifyShortcutsChanged();
 }
 /**
  * Normalizes a key token to a canonical representation.
  */
-function normalizeKey(key: string): string {
+export function normalizeKey(key: string): string {
   const lower = key.toLowerCase().trim();
   switch (lower) {
     case 'cmd':
@@ -156,6 +164,32 @@ function normalizeKey(key: string): string {
     default:
       return lower;
   }
+}
+
+/**
+ * Compares two shortcut key lists for equivalence regardless of modifier order.
+ */
+export function areKeysEqual(keysA: string[], keysB: string[]): boolean {
+  if (!Array.isArray(keysA) || !Array.isArray(keysB)) return false;
+  if (keysA.length !== keysB.length) return false;
+  if (keysA.length === 0) return true;
+
+  const normA = keysA.map(normalizeKey).sort();
+  const normB = keysB.map(normalizeKey).sort();
+
+  return normA.join('+') === normB.join('+');
+}
+
+/**
+ * Detects if a key combination conflicts with an existing registered shortcut.
+ */
+export function detectShortcutConflict(id: string, keys: string[]): ShortcutDef | null {
+  for (const def of registry.values()) {
+    if (def.id !== id && areKeysEqual(def.keys, keys)) {
+      return def;
+    }
+  }
+  return null;
 }
 
 /**
@@ -273,6 +307,9 @@ function isEditableElement(target: EventTarget | null): boolean {
  * Returns an unregister function to remove this shortcut.
  */
 export function registerShortcut(def: ShortcutDef): () => void {
+  if (!defaultRegistry.has(def.id)) {
+    defaultRegistry.set(def.id, [...def.keys]);
+  }
   const custom = loadCustomBindings();
   if (custom[def.id]) {
     def.keys = custom[def.id];
@@ -325,6 +362,7 @@ export function subscribeShortcuts(listener: () => void): () => void {
  */
 export function clearShortcuts(): void {
   registry.clear();
+  defaultRegistry.clear();
   dictationRecording = false;
 }
 
@@ -493,6 +531,143 @@ export function registerDefaultShortcuts(): void {
     },
   });
 
+
+  // Pill Overlay Shortcuts (P1 Parity)
+  registerShortcut({
+    id: 'pill-toggle',
+    keys: ['Ctrl', '\\'],
+    scope: 'global',
+    group: 'pill',
+    description: 'shortcutPillToggle',
+    run: () => {
+      if (isTauri()) {
+        void invoke('pill_toggle').catch(() => {});
+      }
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('pill://toggle'));
+      }
+    },
+  });
+
+  registerShortcut({
+    id: 'pill-contextual-esc',
+    keys: ['Escape'],
+    scope: 'global',
+    group: 'pill',
+    description: 'shortcutPillEsc',
+    run: () => {
+      if (isTauri()) {
+        void invoke('pill_hide').catch(() => {
+          void cancelDictation().catch(() => {});
+        });
+      } else if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('pill://hide'));
+      }
+    },
+  });
+
+  registerShortcut({
+    id: 'pill-open-interview',
+    keys: ['Ctrl', 'Shift', 'D'],
+    scope: 'global',
+    group: 'pill',
+    description: 'shortcutPillOpenInterview',
+    run: () => dispatchNavigate('interview'),
+  });
+
+  registerShortcut({
+    id: 'pill-toggle-loopback',
+    keys: ['Ctrl', 'Shift', 'M'],
+    scope: 'global',
+    group: 'pill',
+    description: 'shortcutPillToggleLoopback',
+    run: () => {
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('pill://loopback-toggle'));
+      }
+    },
+  });
+
+  registerShortcut({
+    id: 'pill-toggle-dictation',
+    keys: ['Ctrl', 'Shift', 'A'],
+    scope: 'global',
+    group: 'pill',
+    description: 'shortcutPillToggleDictation',
+    run: () => {
+      if (isDictationRecording()) {
+        void stopDictation().catch(() => {});
+      } else {
+        void startDictation().catch(() => {});
+      }
+    },
+  });
+
+  registerShortcut({
+    id: 'pill-focus-input',
+    keys: ['Ctrl', 'Shift', 'I'],
+    scope: 'global',
+    group: 'pill',
+    description: 'shortcutPillFocusInput',
+    run: () => {
+      if (isTauri()) {
+        void invoke('pill_show').catch(() => {});
+      }
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('pill://focus-input'));
+      }
+    },
+  });
+
+  registerShortcut({
+    id: 'pill-code-mode',
+    keys: ['Ctrl', 'Shift', 'K'],
+    scope: 'global',
+    group: 'pill',
+    description: 'shortcutPillCodeMode',
+    run: () => {
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('pill://code-mode'));
+      }
+    },
+  });
+
+  registerShortcut({
+    id: 'pill-lang-switch',
+    keys: ['Ctrl', 'Shift', 'L'],
+    scope: 'global',
+    group: 'pill',
+    description: 'shortcutPillLangSwitch',
+    run: () => {
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('pill://lang-switch'));
+      }
+    },
+  });
+
+  registerShortcut({
+    id: 'pill-screenshot',
+    keys: ['Ctrl', 'Shift', 'S'],
+    scope: 'global',
+    group: 'pill',
+    description: 'shortcutPillScreenshot',
+    run: () => {
+      void openCapture();
+    },
+  });
+
+  registerShortcut({
+    id: 'pill-move',
+    keys: ['Ctrl', 'Arrows'],
+    scope: 'global',
+    group: 'pill',
+    description: 'shortcutPillMove',
+    run: () => {
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('pill://move'));
+      }
+    },
+  });
 }
 
 /**

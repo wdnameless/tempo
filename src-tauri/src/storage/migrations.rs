@@ -3,7 +3,7 @@
 
 use rusqlite::{params, Connection};
 
-pub const SCHEMA_VERSION_LATEST: u32 = 12;
+pub const SCHEMA_VERSION_LATEST: u32 = 14;
 pub fn migrate(conn: &Connection) -> Result<u32, String> {
     // 1. Ensure schema_version table exists
     conn.execute_batch(
@@ -56,6 +56,12 @@ pub fn migrate(conn: &Connection) -> Result<u32, String> {
     }
     if current_version < 12 {
         apply_migration_0012(conn)?;
+    }
+    if current_version < 13 {
+        apply_migration_0013(conn)?;
+    }
+    if current_version < 14 {
+        apply_migration_0014(conn)?;
     }
     // Return the latest applied version
     let latest_version: u32 = conn
@@ -747,6 +753,75 @@ CREATE INDEX IF NOT EXISTS idx_interview_scores_session_id ON interview_scores(s
 
     Ok(())
 }
+fn apply_migration_0013(conn: &Connection) -> Result<(), String> {
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|e| format!("Failed to start transaction for migration 0013: {e}"))?;
+
+    tx.execute_batch(
+        "
+CREATE TABLE IF NOT EXISTS interview_vocab (
+  id TEXT PRIMARY KEY,
+  wrong TEXT NOT NULL UNIQUE,
+  right TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_interview_vocab_updated_at ON interview_vocab(updated_at DESC);
+        ",
+    )
+    .map_err(|e| format!("Migration 0013 DDL failed: {e}"))?;
+
+    let now = chrono::Utc::now().to_rfc3339();
+    tx.execute(
+        "INSERT INTO schema_version (version, applied_at) VALUES (?1, ?2);",
+        params![13, now],
+    )
+    .map_err(|e| format!("Failed to record schema version 13: {e}"))?;
+
+    tx.commit()
+        .map_err(|e| format!("Failed to commit migration 0013: {e}"))?;
+
+    Ok(())
+}
+fn apply_migration_0014(conn: &Connection) -> Result<(), String> {
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|e| format!("Failed to start transaction for migration 0014: {e}"))?;
+
+    tx.execute_batch(
+        "
+CREATE VIRTUAL TABLE IF NOT EXISTS interview_memory_fts USING fts5(
+  id UNINDEXED,
+  session_id UNINDEXED,
+  text,
+  created_at UNINDEXED
+);
+
+CREATE TABLE IF NOT EXISTS interview_job_profiles (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  resume_doc_id TEXT,
+  vacancy_doc_id TEXT,
+  is_active INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_interview_job_profiles_updated_at ON interview_job_profiles(updated_at DESC);
+        ",
+    )
+    .map_err(|e| format!("Migration 0014 DDL failed: {e}"))?;
+
+    let now = chrono::Utc::now().to_rfc3339();
+    tx.execute(
+        "INSERT INTO schema_version (version, applied_at) VALUES (?1, ?2);",
+        params![14, now],
+    )
+    .map_err(|e| format!("Failed to record schema version 14: {e}"))?;
+
+    tx.commit()
+        .map_err(|e| format!("Failed to commit migration 0014: {e}"))?;
+
+    Ok(())
+}
 
 
 
@@ -788,6 +863,8 @@ mod tests {
         if up_to >= 10 { apply_migration_0010(&conn).unwrap(); }
         if up_to >= 11 { apply_migration_0011(&conn).unwrap(); }
         if up_to >= 12 { apply_migration_0012(&conn).unwrap(); }
+        if up_to >= 13 { apply_migration_0013(&conn).unwrap(); }
+        if up_to >= 14 { apply_migration_0014(&conn).unwrap(); }
         conn
     }
 
@@ -1015,6 +1092,41 @@ mod tests {
         assert_eq!(
             score_cols,
             vec!["id", "session_id", "score", "summary", "created_at"]
+        );
+    }
+    #[test]
+    fn test_migration_0013_creates_interview_vocab_table() {
+        let (conn, version) = migrated_db();
+        assert_eq!(version, SCHEMA_VERSION_LATEST);
+
+        let vocab_cols = table_columns(&conn, "interview_vocab");
+        assert_eq!(
+            vocab_cols,
+            vec!["id", "wrong", "right", "updated_at"]
+        );
+    }
+    #[test]
+    fn test_migration_0014_creates_memory_and_job_profiles_tables() {
+        let (conn, version) = migrated_db();
+        assert_eq!(version, SCHEMA_VERSION_LATEST);
+
+        let mem_cols = table_columns(&conn, "interview_memory_fts");
+        assert_eq!(
+            mem_cols,
+            vec!["id", "session_id", "text", "created_at"]
+        );
+
+        let job_cols = table_columns(&conn, "interview_job_profiles");
+        assert_eq!(
+            job_cols,
+            vec![
+                "id",
+                "name",
+                "resume_doc_id",
+                "vacancy_doc_id",
+                "is_active",
+                "updated_at",
+            ]
         );
     }
 }

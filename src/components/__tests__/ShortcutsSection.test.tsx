@@ -26,7 +26,7 @@ describe('ShortcutsSection component', () => {
     render(<ShortcutsSection />);
     expect(screen.getByText('Test Custom Spotlight')).toBeTruthy();
     expect(screen.getByText(isMacPlatform() ? '⌘' : 'Ctrl')).toBeTruthy();
-    expect(screen.getByText('K')).toBeTruthy();
+    expect(screen.getAllByText('K').length).toBeGreaterThanOrEqual(1);
   });
 
   it('renders default shortcuts with translations and groups', () => {
@@ -35,7 +35,7 @@ describe('ShortcutsSection component', () => {
     render(<ShortcutsSection />);
     const cmdKeys = screen.getAllByText(isMacPlatform() ? '⌘' : 'Ctrl');
     expect(cmdKeys.length).toBeGreaterThanOrEqual(1);
-    expect(screen.getByText('K')).toBeTruthy();
+    expect(screen.getAllByText('K').length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText('Быстрый поиск (Spotlight)')).toBeTruthy();
     expect(screen.getByText('Открыть задачи')).toBeTruthy();
   });

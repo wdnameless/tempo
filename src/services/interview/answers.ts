@@ -11,16 +11,57 @@ export interface Turn {
   text: string;
 }
 
+export interface RuleInputItem {
+  text: string;
+  source?: string | null;
+  enabled?: boolean;
+}
+
+export type PromptRule = string | RuleInputItem;
+export type AnswerMode = 'interview' | 'thought' | 'livecode';
+export type LengthPreset = 'auto' | 'short' | 'medium' | 'long';
+
+export const LENGTH_PRESET_MAP: Record<LengthPreset, number | null> = {
+  auto: null,
+  short: 200,
+  medium: 600,
+  long: 1200,
+};
+
+/**
+ * Maps an optional lengthPreset to an answer length override:
+ * short=200, medium=600, long=1200, auto=profile default.
+ */
+export function resolveAnswerLen(preset?: LengthPreset, defaultLen: number = 400): number {
+  if (!preset || preset === 'auto') return defaultLen;
+  return LENGTH_PRESET_MAP[preset] ?? defaultLen;
+}
+
+/**
+ * Masks sensitive API-key material and Bearer tokens in error strings.
+ */
+export function sanitizeErrorMessage(msg: string): string {
+  if (!msg) return '';
+  const str = typeof msg === 'string' ? msg : String(msg);
+  return str
+    .replace(/sk-[A-Za-z0-9_\-*]{5,}/g, 'sk-***')
+    .replace(/Bearer [A-Za-z0-9-_.~+/=]{8,}/gi, 'Bearer ***')
+    .replace(/api[_-]?key["'\s:=]+[A-Za-z0-9-_.~+/=]{8,}/gi, 'api_key ***');
+}
+
 export interface BuildPromptInput {
   scenario?: Scenario;
+  mode?: AnswerMode;
   base?: string | null;
   history?: Turn[];
   question: string;
   lang?: 'ru' | 'en';
   context?: string[];
-  rules?: string[];
+  rules?: PromptRule[];
+  styleRules?: PromptRule[];
+  lengthPreset?: LengthPreset;
+  memory?: string[];
 }
-
 export interface BuiltPrompt {
   system: string;
   user: string;
@@ -40,6 +81,50 @@ export const BUILTIN_PROMPTS: Record<Scenario, { ru: string; en: string }> = {
     en: 'You are a lead software engineer. Provide clean, idiomatic code, architectural advice, and concise explanations.',
   },
 };
+export const ALLOWED_RULE_SOURCES: Record<string, true> = {
+  manual: true,
+  answer: true,
+  feedback: true,
+  candidate: true,
+};
+
+export const RULE_CANDIDATE_REGEX =
+  /(?:^|[^\p{L}\p{N}_])(надо|нужно|лучше|следует|нельзя|should|must)(?:$|[^\p{L}\p{N}_])/iu;
+
+/**
+ * Pure heuristic: extracts rule candidates from interviewer utterances.
+ * Matches imperative sentences or directives containing 'надо|нужно|лучше|should|must'.
+ */
+export function extractRuleCandidate(interviewerText: string): string | null {
+  if (!interviewerText || typeof interviewerText !== 'string') {
+    return null;
+  }
+  const trimmed = interviewerText.trim();
+  if (!trimmed) {
+    return null;
+  }
+
+  const sentences = trimmed
+    .split(/(?<=[.!?\n])\s+/)
+    .map((s) => s.trim().replace(/^[•\-*\d.]+\s*/, ''))
+    .filter((s) => s.length > 0);
+
+  for (const sentence of sentences) {
+    if (RULE_CANDIDATE_REGEX.test(sentence)) {
+      const cleaned = sentence.replace(/[.!?]+$/, '').trim();
+      if (cleaned.length >= 4) {
+        return cleaned.length > 500 ? `${cleaned.slice(0, 500)}…` : cleaned;
+      }
+    }
+  }
+
+  if (sentences.length === 0 && RULE_CANDIDATE_REGEX.test(trimmed)) {
+    const cleaned = trimmed.replace(/[.!?]+$/, '').trim();
+    return cleaned.length > 500 ? `${cleaned.slice(0, 500)}…` : cleaned;
+  }
+
+  return null;
+}
 
 /**
  * Builds system and user prompts with scenario-specific defaults, history cap, and length constraints.
@@ -55,26 +140,72 @@ export function buildPrompt(input: BuildPromptInput): BuiltPrompt {
       ? input.base.trim()
       : BUILTIN_PROMPTS[scenario][lang];
 
-  // Append length cap constraint from scenario profile
+  // Append length cap constraint from scenario profile or lengthPreset override
+  const answerLen = resolveAnswerLen(input.lengthPreset, profile.answerLen);
   const lengthConstraint =
     lang === 'ru'
-      ? `Ограничение: ответ должен быть компактным (до ~${profile.answerLen} символов).`
-      : `Constraint: keep the answer concise (under ~${profile.answerLen} characters).`;
+      ? `Ограничение: ответ должен быть компактным (до ~${answerLen} символов).`
+      : `Constraint: keep the answer concise (under ~${answerLen} characters).`;
 
   // Filter, truncate and cap rules: max 5 rules x 500 chars, skip empties
+  // Supports string rules and rule objects with sources (manual, answer, feedback, candidate)
+  const combinedRules = [
+    ...(input.rules ?? []),
+    ...(input.styleRules ?? []),
+  ];
+
   const ruleLines: string[] = [];
-  for (const raw of input.rules ?? []) {
+  for (const raw of combinedRules) {
     if (!raw) continue;
-    const text = raw.trim();
+    let text = '';
+    if (typeof raw === 'string') {
+      text = raw.trim();
+    } else if (typeof raw === 'object' && raw !== null) {
+      if (raw.enabled === false) continue;
+      if (raw.source && !ALLOWED_RULE_SOURCES[raw.source]) continue;
+      text = (raw.text ?? '').trim();
+    }
     if (!text) continue;
     const capped = text.length > 500 ? `${text.slice(0, 500)}…` : text;
-    ruleLines.push(capped);
+    if (!ruleLines.includes(capped)) {
+      ruleLines.push(capped);
+    }
     if (ruleLines.length === 5) break;
+  }
+  // Filter, truncate and cap memory snippets: max 3 x 500 chars, skip empties
+  const memoryLines: string[] = [];
+  for (const raw of input.memory ?? []) {
+    if (!raw) continue;
+    const text = typeof raw === 'string' ? raw.trim() : '';
+    if (!text) continue;
+    const capped = text.length > 500 ? text.slice(0, 500) : text;
+    memoryLines.push(capped);
+    if (memoryLines.length === 3) break;
+  }
+  // Mode-specific format instruction
+  const mode = input.mode ?? 'interview';
+  let modeInstruction: string | null = null;
+  if (mode === 'thought') {
+    modeInstruction =
+      lang === 'ru'
+        ? 'Формат ответа: Сначала укажи ход рассуждений внутри тега <think>...</think>, затем краткий голосовой ответ для собеседника.'
+        : 'Answer format: First provide your reasoning inside a <think>...</think> tag, followed by your spoken answer for the interviewer.';
+  } else if (mode === 'livecode') {
+    modeInstruction =
+      lang === 'ru'
+        ? 'Формат ответа: Сначала одно предложение с планом решения, затем блок кода в markdown-ограждении (```...```), затем краткое устное пояснение.'
+        : 'Answer format: First one sentence outlining the solution plan, then a fenced code block (```...```), followed by a concise spoken explanation.';
   }
 
   const systemParts = [systemBase];
+  if (modeInstruction) {
+    systemParts.push(modeInstruction);
+  }
   if (ruleLines.length > 0) {
     systemParts.push(`Rules:\n${ruleLines.map((r) => `- ${r}`).join('\n')}`);
+  }
+  if (memoryLines.length > 0) {
+    systemParts.push(`Memory:\n${memoryLines.map((m) => `- ${m}`).join('\n')}`);
   }
   systemParts.push(lengthConstraint);
   const system = systemParts.join('\n').trim();
@@ -137,17 +268,25 @@ export async function streamAnswer(
 
   let content: string;
 
-  if (options.completeFn) {
-    content = await options.completeFn(system, user);
-  } else {
-    const baseUrl =
-      options.baseUrl ??
-      StoreService.getPreference<string>('tempo_ai_base_url', DEFAULT_AI_SETTINGS.baseUrl);
-    const model =
-      options.model ??
-      StoreService.getPreference<string>('tempo_ai_model', DEFAULT_AI_SETTINGS.model);
+  try {
+    if (options.completeFn) {
+      content = await options.completeFn(system, user);
+    } else {
+      const baseUrl =
+        options.baseUrl ??
+        StoreService.getPreference<string>('tempo_ai_base_url', DEFAULT_AI_SETTINGS.baseUrl);
+      const model =
+        options.model ??
+        StoreService.getPreference<string>('tempo_ai_model', DEFAULT_AI_SETTINGS.model);
 
-    content = await AIGateway.generateCompletion(system, user, { baseUrl, model });
+      content = await AIGateway.generateCompletion(system, user, { baseUrl, model });
+    }
+  } catch (err: unknown) {
+    if (err instanceof Error) {
+      err.message = sanitizeErrorMessage(err.message);
+      throw err;
+    }
+    throw new Error(sanitizeErrorMessage(String(err)), { cause: err });
   }
 
   if (content) onToken(content);

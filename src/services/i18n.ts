@@ -523,6 +523,7 @@ export interface Translations {
   interviewNote: string;
   interviewNotePlaceholder: string;
   interviewClear: string;
+  interviewOpenPill: string;
   interviewTabLive: string;
   interviewTabHistory: string;
   interviewTabPrompts: string;
@@ -560,6 +561,31 @@ export interface Translations {
   interviewContextErrorTooLarge: string;
   interviewContextErrorInvalidType: string;
   interviewContextErrorRead: string;
+  // Resume, Vacancy, Job Profiles, Memory, Document Extraction
+  resume_title: string;
+  resume_upload: string;
+  resume_empty: string;
+  vacancy_title: string;
+  vacancy_upload: string;
+  vacancy_empty: string;
+  job_profiles_title: string;
+  job_create_placeholder: string;
+  job_create_button: string;
+  job_activate: string;
+  job_active: string;
+  job_no_resume: string;
+  job_no_vacancy: string;
+  job_empty: string;
+  job_delete: string;
+  job_delete_confirm: string;
+  job_select_resume: string;
+  job_select_vacancy: string;
+  memory_title: string;
+  memory_empty: string;
+  extractErr_ext: string;
+  extractErr_size: string;
+  extractErr_empty: string;
+  extractErr_generic: string;
   interviewTabLearn: string;
   interviewLearnTitle: string;
   interviewLearnEmpty: string;
@@ -582,6 +608,129 @@ export interface Translations {
   interviewScoreBadge: string;
   interviewScoreEmpty: string;
   interviewScoreError: string;
+  turnGateWaiting: string;
+  turnGateForce: string;
+  turnGate_waiting?: string;
+  turnGate_force?: string;
+  interviewAutoAskOn: string;
+  interviewAutoAskOff: string;
+  interviewAutoAskAria: string;
+  autoAsk_on?: string;
+  autoAsk_off?: string;
+  autoAsk_aria?: string;
+  interviewLoopbackOn: string;
+  interviewLoopbackOff: string;
+  interviewLoopbackAria: string;
+  loopback_on?: string;
+  loopback_off?: string;
+  loopback_aria?: string;
+  thought_title?: string;
+  thought_copy?: string;
+  thought_copied?: string;
+  thought_toggle?: string;
+  livecode_plan?: string;
+  livecode_copy?: string;
+  livecode_copied?: string;
+  livecode_narration?: string;
+  mode_interview?: string;
+  mode_thought?: string;
+  mode_livecode?: string;
+  subtitle_original?: string;
+  subtitle_translation?: string;
+  subtitle_translating?: string;
+  vocab_title?: string;
+  vocab_empty?: string;
+  vocab_wrong?: string;
+  vocab_right?: string;
+  vocab_save?: string;
+  vocab_cancel?: string;
+  vocab_delete?: string;
+  vocab_edit?: string;
+  vocab_saved?: string;
+  feedback_thumbs_up_aria?: string;
+  feedback_thumbs_down_aria?: string;
+  feedback_toast_up?: string;
+  feedback_toast_saved?: string;
+  feedback_reasons_title?: string;
+  feedback_note_placeholder?: string;
+  feedback_submit?: string;
+  feedback_cancel?: string;
+  feedback_reason_verbosity?: string;
+  feedback_reason_academic_tone?: string;
+  feedback_reason_cliches?: string;
+  feedback_reason_too_long?: string;
+  feedback_reason_too_short?: string;
+  feedback_reason_off_topic?: string;
+  feedback_reason_wrong_lang?: string;
+  feedback_reason_no_example?: string;
+  feedback_reason_too_formal?: string;
+  feedback_reason_repeats_question?: string;
+  feedback_reason_misses_context?: string;
+  feedback_reason_other?: string;
+  banner_candidate_title?: string;
+  banner_candidate_apply?: string;
+  banner_candidate_dismiss?: string;
+  banner_candidate_aria?: string;
+  watch_prompt_title?: string;
+  watch_shorten_title?: string;
+  watch_elaborate_title?: string;
+  watch_shorten_rule?: string;
+  watch_elaborate_rule?: string;
+  watch_apply?: string;
+  watch_dismiss?: string;
+  interviewTabSetup?: string;
+  historySearch_placeholder?: string;
+  historySearch_empty?: string;
+  historyExport_all?: string;
+  historyExport_json?: string;
+  historyExport_md?: string;
+  threadExport_button?: string;
+  threadSend_placeholder?: string;
+  threadSend_send?: string;
+  threadSend_roleQuestion?: string;
+  threadSend_roleNote?: string;
+  promptsSearch_placeholder?: string;
+  promptsSearch_empty?: string;
+  template_sectionTitle?: string;
+  template_apply?: string;
+  template_applied?: string;
+  wizard_button?: string;
+  wizard_title?: string;
+  wizard_descPlaceholder?: string;
+  wizard_generate?: string;
+  wizard_generating?: string;
+  wizard_error?: string;
+  wizard_cancel?: string;
+  setup_title?: string;
+  responses_title?: string;
+  responses_lenLabel?: string;
+  responses_lenAuto?: string;
+  responses_lenShort?: string;
+  responses_lenMedium?: string;
+  responses_lenLong?: string;
+  responses_langLabel?: string;
+  responses_langAuto?: string;
+  responses_langRu?: string;
+  responses_langEn?: string;
+  responses_autoscroll?: string;
+  responses_autoscrollDesc?: string;
+  audio_title?: string;
+  audio_micLabel?: string;
+  audio_loopbackLabel?: string;
+  audio_refresh?: string;
+  audio_defaultDevice?: string;
+  audio_noDevices?: string;
+  screenshotCfg_title?: string;
+  screenshotCfg_methodLabel?: string;
+  screenshotCfg_fullscreen?: string;
+  screenshotCfg_region?: string;
+  screenshotCfg_modeLabel?: string;
+  screenshotCfg_manual?: string;
+  screenshotCfg_auto?: string;
+  setup_linksTitle?: string;
+  setup_linkStt?: string;
+  setup_linkAi?: string;
+  setup_currentBadge?: string;
   navDailyPlanning: string;
   toggleSidebar: string;
   sttScreenTitle: string;
@@ -878,6 +1027,53 @@ export interface Translations {
   shortcutChangeBackground: string;
   shortcutResetMusic: string;
   shortcutScreenshot: string;
+  // Pill & parity shortcuts UI (P1)
+  pillModeDictation: string;
+  pillModeMeeting: string;
+  pillPin: string;
+  pillPinned: string;
+  pillUnpinned: string;
+  pillStealth: string;
+  pillStealthOn: string;
+  pillStealthOff: string;
+  pillCodeMode: string;
+  pillCodeModeOn: string;
+  pillCodeModeOff: string;
+  pillOpacity: string;
+  pillExpand: string;
+  pillCollapse: string;
+  pillListening: string;
+  pillIdle: string;
+  pillAnswering: string;
+  pillMicActive: string;
+  pillMicMuted: string;
+  pillDockedPanel: string;
+  pillMode_dictation: string;
+  pillMode_meeting: string;
+  pillMode_dictation_hint: string;
+  pillMode_meeting_dual_me: string;
+  pillMode_meeting_dual_them: string;
+  dictation_textarea_placeholder: string;
+  dictation_insert_btn: string;
+  dictation_copy_btn: string;
+  dictation_clear_btn: string;
+  dictation_copied: string;
+  dictation_inserted: string;
+  dictation_lang_note: string;
+  dictation_target_hint: string;
+  shortcutGroupPill: string;
+  shortcutConflict: string;
+  shortcutReset: string;
+  shortcutPillToggle: string;
+  shortcutPillEsc: string;
+  shortcutPillOpenInterview: string;
+  shortcutPillToggleLoopback: string;
+  shortcutPillToggleDictation: string;
+  shortcutPillFocusInput: string;
+  shortcutPillCodeMode: string;
+  shortcutPillLangSwitch: string;
+  shortcutPillScreenshot: string;
+  shortcutPillMove: string;
   chatYesterday: string;
   chatNew: string;
   chatClear: string;
@@ -1839,6 +2035,7 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     interviewNote: 'Заметка',
     interviewNotePlaceholder: 'Добавить заметку к сессии...',
     interviewClear: 'Очистить',
+    interviewOpenPill: 'Открыть пилюлю',
     interviewTabLive: 'Сессия',
     interviewTabHistory: 'История',
     interviewTabPrompts: 'Промпты',
@@ -1876,6 +2073,30 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     interviewContextErrorTooLarge: 'Файл превышает лимит 200 КБ',
     interviewContextErrorInvalidType: 'Поддерживаются только файлы .txt и .md',
     interviewContextErrorRead: 'Не удалось прочитать файл',
+    resume_title: 'Резюме',
+    resume_upload: 'Загрузить резюме',
+    resume_empty: 'Резюме не загружено',
+    vacancy_title: 'Вакансия',
+    vacancy_upload: 'Загрузить вакансию',
+    vacancy_empty: 'Вакансия не загружена',
+    job_profiles_title: 'Профили вакансий',
+    job_create_placeholder: 'Название вакансии...',
+    job_create_button: 'Создать',
+    job_activate: 'Активировать',
+    job_active: 'Активен',
+    job_no_resume: 'Без резюме',
+    job_no_vacancy: 'Без вакансии',
+    job_empty: 'Нет профилей вакансий',
+    job_delete: 'Удалить',
+    job_delete_confirm: 'Подтвердить?',
+    job_select_resume: 'Выбрать резюме',
+    job_select_vacancy: 'Выбрать вакансию',
+    memory_title: 'Память',
+    memory_empty: 'Память пуста',
+    extractErr_ext: 'Неподдерживаемый формат файла (поддерживаются .pdf, .docx, .txt, .md)',
+    extractErr_size: 'Файл превышает лимит размера (5 МБ)',
+    extractErr_empty: 'Документ не содержит текста',
+    extractErr_generic: 'Ошибка чтения файла',
     interviewTabLearn: 'Обучение',
     interviewLearnTitle: 'Правила и коррекции',
     interviewLearnEmpty: 'Нет сохраненных правил. Добавьте вручную или сохраняйте удачные ответы реплик.',
@@ -1898,6 +2119,129 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     interviewScoreBadge: 'Балл',
     interviewScoreEmpty: 'Сессия еще не оценена',
     interviewScoreError: 'Не удалось получить оценку',
+    turnGateWaiting: 'Ждёт продолжения',
+    turnGateForce: 'Ответить всё равно',
+    turnGate_waiting: 'Ждёт продолжения',
+    turnGate_force: 'Ответить всё равно',
+    interviewAutoAskOn: 'Автоответ вкл',
+    interviewAutoAskOff: 'Автоответ выкл',
+    interviewAutoAskAria: 'Автоматический ответ на распознанные вопросы',
+    autoAsk_on: 'Автоответ вкл',
+    autoAsk_off: 'Автоответ выкл',
+    autoAsk_aria: 'Автоматический ответ на распознанные вопросы',
+    interviewLoopbackOn: 'Системный звук вкл',
+    interviewLoopbackOff: 'Системный звук выкл',
+    interviewLoopbackAria: 'Захват системного звука (Loopback)',
+    loopback_on: 'Системный звук вкл',
+    loopback_off: 'Системный звук выкл',
+    loopback_aria: 'Захват системного звука (Loopback)',
+    thought_title: 'Ход мыслей',
+    thought_copy: 'Скопировать ответ',
+    thought_copied: 'Скопировано',
+    thought_toggle: 'Рассуждения',
+    livecode_plan: 'План решения',
+    livecode_copy: 'Скопировать код',
+    livecode_copied: 'Код скопирован',
+    livecode_narration: 'Пояснение',
+    mode_interview: 'Ответ',
+    mode_thought: 'Мысли',
+    mode_livecode: 'Код',
+    subtitle_original: 'Оригинал',
+    subtitle_translation: 'Перевод',
+    subtitle_translating: 'Перевод...',
+    vocab_title: 'Словарь коррекций',
+    vocab_empty: 'Нет сохраненных коррекций',
+    vocab_wrong: 'Распознано неверно',
+    vocab_right: 'Правильный вариант',
+    vocab_save: 'Сохранить',
+    vocab_cancel: 'Отмена',
+    vocab_delete: 'Удалить',
+    vocab_edit: 'Добавить коррекцию',
+    vocab_saved: 'Коррекция сохранена',
+    feedback_thumbs_up_aria: 'Полезный ответ',
+    feedback_thumbs_down_aria: 'Неудачный ответ',
+    feedback_toast_up: 'Спасибо за отзыв!',
+    feedback_toast_saved: 'Правило стиля сохранено',
+    feedback_reasons_title: 'Что не так с ответом?',
+    feedback_note_placeholder: 'Дополнительное пожелание к стилю (необязательно)...',
+    feedback_submit: 'Сохранить правило',
+    feedback_cancel: 'Отмена',
+    feedback_reason_verbosity: 'Многословие',
+    feedback_reason_academic_tone: 'Академический тон',
+    feedback_reason_cliches: 'Штампы и клише',
+    feedback_reason_too_long: 'Слишком длинно',
+    feedback_reason_too_short: 'Слишком коротко',
+    feedback_reason_off_topic: 'Не по теме',
+    feedback_reason_wrong_lang: 'Не тот язык',
+    feedback_reason_no_example: 'Нет примеров',
+    feedback_reason_too_formal: 'Слишком формально',
+    feedback_reason_repeats_question: 'Повторяет вопрос',
+    feedback_reason_misses_context: 'Упускает контекст',
+    feedback_reason_other: 'Другое',
+    banner_candidate_title: 'Обнаружено пожелание к стилю ответа',
+    banner_candidate_apply: 'Применить',
+    banner_candidate_dismiss: 'Отклонить',
+    banner_candidate_aria: 'Предложение правила',
+    watch_prompt_title: 'Замечено повторяющееся пожелание к ответам',
+    watch_shorten_title: 'Вы несколько раз запросили краткие ответы',
+    watch_elaborate_title: 'Вы несколько раз запросили подробные ответы',
+    watch_shorten_rule: 'Отвечать более кратко и лаконично',
+    watch_elaborate_rule: 'Давать более подробные и развернутые ответы',
+    watch_apply: 'Добавить правило',
+    watch_dismiss: 'Не напоминать',
+    interviewTabSetup: 'Настройки',
+    historySearch_placeholder: 'Поиск по истории...',
+    historySearch_empty: 'Сессии не найдены',
+    historyExport_all: 'Экспорт всех',
+    historyExport_json: 'Экспорт JSON',
+    historyExport_md: 'Экспорт Markdown',
+    threadExport_button: 'Экспорт чата',
+    threadSend_placeholder: 'Введите сообщение или заметку...',
+    threadSend_send: 'Отправить',
+    threadSend_roleQuestion: 'Вопрос',
+    threadSend_roleNote: 'Заметка',
+    promptsSearch_placeholder: 'Поиск по промптам...',
+    promptsSearch_empty: 'Промпты не найдены',
+    template_sectionTitle: 'Встроенные шаблоны',
+    template_apply: 'Применить',
+    template_applied: 'Шаблон применен',
+    wizard_button: 'AI-мастер',
+    wizard_title: 'Мастер системных промптов',
+    wizard_descPlaceholder: 'Опишите роль, компанию или требования к ответам...',
+    wizard_generate: 'Сгенерировать',
+    wizard_generating: 'Генерация...',
+    wizard_error: 'Не удалось сгенерировать промпт',
+    wizard_cancel: 'Отмена',
+    setup_title: 'Настройки интервью',
+    responses_title: 'Параметры ответов',
+    responses_lenLabel: 'Длина ответа',
+    responses_lenAuto: 'Авто',
+    responses_lenShort: 'Короткий (~200)',
+    responses_lenMedium: 'Средний (~600)',
+    responses_lenLong: 'Развернутый (~1200)',
+    responses_langLabel: 'Язык ответов',
+    responses_langAuto: 'Авто',
+    responses_langRu: 'Русский',
+    responses_langEn: 'English',
+    responses_autoscroll: 'Автопрокрутка ленты',
+    responses_autoscrollDesc: 'Прокручивать экран к новым сообщениям',
+    audio_title: 'Аудиоустройства',
+    audio_micLabel: 'Микрофон (я)',
+    audio_loopbackLabel: 'Захват звука системы (собеседник)',
+    audio_refresh: 'Обновить устройства',
+    audio_defaultDevice: 'Системное устройство по умолчанию',
+    audio_noDevices: 'Устройства не найдены',
+    screenshotCfg_title: 'Конфигурация скриншотов',
+    screenshotCfg_methodLabel: 'Метод захвата',
+    screenshotCfg_fullscreen: 'Весь экран',
+    screenshotCfg_region: 'Выделенная область',
+    screenshotCfg_modeLabel: 'Режим обработки',
+    screenshotCfg_manual: 'Ручное прикрепление',
+    screenshotCfg_auto: 'Автоматическая отправка',
+    setup_linksTitle: 'Службы и настройки',
+    setup_linkStt: 'Каталог моделей STT',
+    setup_linkAi: 'Провайдеры AI',
+    setup_currentBadge: 'Текущий провайдер',
     navDailyPlanning: 'План на день',
     toggleSidebar: 'Свернуть/развернуть боковую панель',
     sttScreenTitle: 'Распознавание речи (STT)',
@@ -2187,6 +2531,53 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     shortcutChangeBackground: 'Сменить фон',
     shortcutResetMusic: 'Сбросить музыку',
     shortcutScreenshot: 'Снимок экрана',
+    // Pill & parity shortcuts UI (P1)
+    pillModeDictation: 'Диктовка',
+    pillModeMeeting: 'Встреча',
+    pillPin: 'Закрепить поверх окон',
+    pillPinned: 'Закреплено',
+    pillUnpinned: 'Откреплено',
+    pillStealth: 'Скрытный режим (защита от записи)',
+    pillStealthOn: 'Скрытный режим включен',
+    pillStealthOff: 'Скрытный режим выключен',
+    pillCodeMode: 'Режим кода',
+    pillCodeModeOn: 'Режим кода включен',
+    pillCodeModeOff: 'Режим кода выключен',
+    pillOpacity: 'Прозрачность',
+    pillExpand: 'Развернуть панель',
+    pillCollapse: 'Свернуть панель',
+    pillListening: 'Слушаю...',
+    pillIdle: 'В ожидании',
+    pillAnswering: 'Генерация ответа...',
+    pillMicActive: 'Микрофон активен',
+    pillMicMuted: 'Микрофон отключен',
+    pillDockedPanel: 'Панель диалога',
+    pillMode_dictation: 'Диктовка',
+    pillMode_meeting: 'Встреча',
+    pillMode_dictation_hint: 'Вставка в активное окно',
+    pillMode_meeting_dual_me: 'Вы (микрофон)',
+    pillMode_meeting_dual_them: 'Собеседник (система)',
+    dictation_textarea_placeholder: 'Говорите в микрофон — распознанный текст появится здесь...',
+    dictation_insert_btn: 'Вставить',
+    dictation_copy_btn: 'Копировать',
+    dictation_clear_btn: 'Очистить',
+    dictation_copied: 'Скопировано',
+    dictation_inserted: 'Вставлено',
+    dictation_lang_note: 'Язык',
+    dictation_target_hint: 'Вставка в фокус ввода',
+    shortcutGroupPill: 'Плавающая пилюля',
+    shortcutConflict: 'Конфликт с комбинацией',
+    shortcutReset: 'Сбросить комбинацию',
+    shortcutPillToggle: 'Показать / скрыть пилюлю',
+    shortcutPillEsc: 'Контекстный Esc (скрыть / отменить)',
+    shortcutPillOpenInterview: 'Открыть вкладку интервью',
+    shortcutPillToggleLoopback: 'Переключить захват звука (loopback)',
+    shortcutPillToggleDictation: 'Переключить запись микрофона',
+    shortcutPillFocusInput: 'Фокус на поле ввода пилюли',
+    shortcutPillCodeMode: 'Переключить режим кода',
+    shortcutPillLangSwitch: 'Переключить язык (RU / EN)',
+    shortcutPillScreenshot: 'Сделать снимок экрана',
+    shortcutPillMove: 'Переместить пилюлю (стрелки)',
     chatYesterday: 'вчера',
     chatNew: 'Новый чат',
     chatClear: 'Очистить',
@@ -3137,6 +3528,7 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     interviewNote: 'Note',
     interviewNotePlaceholder: 'Add a note to session...',
     interviewClear: 'Clear',
+    interviewOpenPill: 'Open pill',
     interviewTabLive: 'Session',
     interviewTabHistory: 'History',
     interviewTabPrompts: 'Prompts',
@@ -3174,6 +3566,30 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     interviewContextErrorTooLarge: 'File exceeds 200 KB limit',
     interviewContextErrorInvalidType: 'Only .txt and .md files are supported',
     interviewContextErrorRead: 'Failed to read file',
+    resume_title: 'Resume',
+    resume_upload: 'Upload resume',
+    resume_empty: 'No resume uploaded',
+    vacancy_title: 'Vacancy',
+    vacancy_upload: 'Upload vacancy',
+    vacancy_empty: 'No vacancy uploaded',
+    job_profiles_title: 'Job Profiles',
+    job_create_placeholder: 'Job profile name...',
+    job_create_button: 'Create',
+    job_activate: 'Activate',
+    job_active: 'Active',
+    job_no_resume: 'No resume',
+    job_no_vacancy: 'No vacancy',
+    job_empty: 'No job profiles yet',
+    job_delete: 'Delete',
+    job_delete_confirm: 'Confirm?',
+    job_select_resume: 'Select resume',
+    job_select_vacancy: 'Select vacancy',
+    memory_title: 'Memory',
+    memory_empty: 'Memory is empty',
+    extractErr_ext: 'Unsupported file format (.pdf, .docx, .txt, .md)',
+    extractErr_size: 'File exceeds 5 MB size limit',
+    extractErr_empty: 'Document text is empty',
+    extractErr_generic: 'Failed to extract document text',
     interviewTabLearn: 'Learn',
     interviewLearnTitle: 'Rules & Corrections',
     interviewLearnEmpty: 'No saved rules yet. Add rules manually or capture from answer turns.',
@@ -3196,6 +3612,129 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     interviewScoreBadge: 'Score',
     interviewScoreEmpty: 'Session has not been scored yet',
     interviewScoreError: 'Failed to score session',
+    turnGateWaiting: 'Waiting for continuation',
+    turnGateForce: 'Answer anyway',
+    turnGate_waiting: 'Waiting for continuation',
+    turnGate_force: 'Answer anyway',
+    interviewAutoAskOn: 'Auto-ask on',
+    interviewAutoAskOff: 'Auto-ask off',
+    interviewAutoAskAria: 'Automatic answer to recognized questions',
+    autoAsk_on: 'Auto-ask on',
+    autoAsk_off: 'Auto-ask off',
+    autoAsk_aria: 'Automatic answer to recognized questions',
+    interviewLoopbackOn: 'System audio on',
+    interviewLoopbackOff: 'System audio off',
+    interviewLoopbackAria: 'Capture system loopback audio',
+    loopback_on: 'System audio on',
+    loopback_off: 'System audio off',
+    loopback_aria: 'Capture system loopback audio',
+    thought_title: 'Thought Process',
+    thought_copy: 'Copy answer',
+    thought_copied: 'Copied',
+    thought_toggle: 'Reasoning',
+    livecode_plan: 'Solution plan',
+    livecode_copy: 'Copy code',
+    livecode_copied: 'Code copied',
+    livecode_narration: 'Explanation',
+    mode_interview: 'Answer',
+    mode_thought: 'Thought',
+    mode_livecode: 'Code',
+    subtitle_original: 'Original',
+    subtitle_translation: 'Translation',
+    subtitle_translating: 'Translating...',
+    vocab_title: 'Vocabulary Corrections',
+    vocab_empty: 'No corrections saved yet',
+    vocab_wrong: 'Wrong text',
+    vocab_right: 'Correction',
+    vocab_save: 'Save',
+    vocab_cancel: 'Cancel',
+    vocab_delete: 'Delete',
+    vocab_edit: 'Add correction',
+    vocab_saved: 'Correction saved',
+    feedback_thumbs_up_aria: 'Good answer',
+    feedback_thumbs_down_aria: 'Poor answer',
+    feedback_toast_up: 'Thanks for feedback!',
+    feedback_toast_saved: 'Style rule saved',
+    feedback_reasons_title: 'What went wrong?',
+    feedback_note_placeholder: 'Optional note on preferred style...',
+    feedback_submit: 'Save rule',
+    feedback_cancel: 'Cancel',
+    feedback_reason_verbosity: 'Verbosity',
+    feedback_reason_academic_tone: 'Academic tone',
+    feedback_reason_cliches: 'Clichés',
+    feedback_reason_too_long: 'Too long',
+    feedback_reason_too_short: 'Too short',
+    feedback_reason_off_topic: 'Off topic',
+    feedback_reason_wrong_lang: 'Wrong language',
+    feedback_reason_no_example: 'No examples',
+    feedback_reason_too_formal: 'Too formal',
+    feedback_reason_repeats_question: 'Repeats question',
+    feedback_reason_misses_context: 'Misses context',
+    feedback_reason_other: 'Other',
+    banner_candidate_title: 'Detected style preference',
+    banner_candidate_apply: 'Apply',
+    banner_candidate_dismiss: 'Dismiss',
+    banner_candidate_aria: 'Rule candidate banner',
+    watch_prompt_title: 'Repeated answer style preference detected',
+    watch_shorten_title: 'You repeatedly requested shorter answers',
+    watch_elaborate_title: 'You repeatedly requested detailed answers',
+    watch_shorten_rule: 'Keep answers concise and brief',
+    watch_elaborate_rule: 'Provide more detailed and comprehensive answers',
+    watch_apply: 'Add rule',
+    watch_dismiss: 'Dismiss',
+    interviewTabSetup: 'Setup',
+    historySearch_placeholder: 'Search history...',
+    historySearch_empty: 'No sessions found',
+    historyExport_all: 'Export all',
+    historyExport_json: 'Export JSON',
+    historyExport_md: 'Export Markdown',
+    threadExport_button: 'Export chat',
+    threadSend_placeholder: 'Type a message or note...',
+    threadSend_send: 'Send',
+    threadSend_roleQuestion: 'Question',
+    threadSend_roleNote: 'Note',
+    promptsSearch_placeholder: 'Search prompts...',
+    promptsSearch_empty: 'No prompts found',
+    template_sectionTitle: 'Built-in templates',
+    template_apply: 'Apply',
+    template_applied: 'Template applied',
+    wizard_button: 'AI Wizard',
+    wizard_title: 'System Prompt Wizard',
+    wizard_descPlaceholder: 'Describe role, company or answer style...',
+    wizard_generate: 'Generate',
+    wizard_generating: 'Generating...',
+    wizard_error: 'Failed to generate prompt',
+    wizard_cancel: 'Cancel',
+    setup_title: 'Interview Setup',
+    responses_title: 'Responses Presets',
+    responses_lenLabel: 'Response Length',
+    responses_lenAuto: 'Auto',
+    responses_lenShort: 'Short (~200)',
+    responses_lenMedium: 'Medium (~600)',
+    responses_lenLong: 'Long (~1200)',
+    responses_langLabel: 'Output Language',
+    responses_langAuto: 'Auto',
+    responses_langRu: 'Russian',
+    responses_langEn: 'English',
+    responses_autoscroll: 'Auto-scroll feed',
+    responses_autoscrollDesc: 'Automatically scroll to bottom on new messages',
+    audio_title: 'Audio Devices',
+    audio_micLabel: 'Microphone (Me)',
+    audio_loopbackLabel: 'System Loopback (Them)',
+    audio_refresh: 'Refresh Devices',
+    audio_defaultDevice: 'System Default',
+    audio_noDevices: 'No devices found',
+    screenshotCfg_title: 'Screenshot Configuration',
+    screenshotCfg_methodLabel: 'Capture Method',
+    screenshotCfg_fullscreen: 'Fullscreen',
+    screenshotCfg_region: 'Region',
+    screenshotCfg_modeLabel: 'Processing Mode',
+    screenshotCfg_manual: 'Manual Attach',
+    screenshotCfg_auto: 'Auto Submit',
+    setup_linksTitle: 'Services & Settings',
+    setup_linkStt: 'STT Models',
+    setup_linkAi: 'AI Providers',
+    setup_currentBadge: 'Active Provider',
     navDailyPlanning: 'Daily Planning',
     toggleSidebar: 'Toggle sidebar',
     sttScreenTitle: 'Speech to Text (STT)',
@@ -3485,6 +4024,53 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     shortcutChangeBackground: 'Change Background',
     shortcutResetMusic: 'Reset Music',
     shortcutScreenshot: 'Screenshot',
+    // Pill & parity shortcuts UI (P1)
+    pillModeDictation: 'Dictation',
+    pillModeMeeting: 'Meeting',
+    pillPin: 'Always on top',
+    pillPinned: 'Pinned',
+    pillUnpinned: 'Unpinned',
+    pillStealth: 'Stealth mode (screen capture protection)',
+    pillStealthOn: 'Stealth mode active',
+    pillStealthOff: 'Stealth mode off',
+    pillCodeMode: 'Code mode',
+    pillCodeModeOn: 'Code mode active',
+    pillCodeModeOff: 'Code mode off',
+    pillOpacity: 'Opacity',
+    pillExpand: 'Expand panel',
+    pillCollapse: 'Collapse panel',
+    pillListening: 'Listening...',
+    pillIdle: 'Idle',
+    pillAnswering: 'Answering...',
+    pillMicActive: 'Microphone active',
+    pillMicMuted: 'Microphone muted',
+    pillDockedPanel: 'Docked Panel',
+    pillMode_dictation: 'Dictation',
+    pillMode_meeting: 'Meeting',
+    pillMode_dictation_hint: 'Inserts into active window',
+    pillMode_meeting_dual_me: 'You (mic)',
+    pillMode_meeting_dual_them: 'Them (system)',
+    dictation_textarea_placeholder: 'Speak into microphone — transcribed text will appear here...',
+    dictation_insert_btn: 'Insert',
+    dictation_copy_btn: 'Copy',
+    dictation_clear_btn: 'Clear',
+    dictation_copied: 'Copied',
+    dictation_inserted: 'Inserted',
+    dictation_lang_note: 'Language',
+    dictation_target_hint: 'Insert into target',
+    shortcutGroupPill: 'Pill Overlay',
+    shortcutConflict: 'Shortcut conflict with',
+    shortcutReset: 'Reset shortcut',
+    shortcutPillToggle: 'Toggle pill window',
+    shortcutPillEsc: 'Contextual Esc (hide / cancel)',
+    shortcutPillOpenInterview: 'Open interview tab',
+    shortcutPillToggleLoopback: 'Toggle loopback audio capture',
+    shortcutPillToggleDictation: 'Toggle microphone dictation',
+    shortcutPillFocusInput: 'Focus pill text input',
+    shortcutPillCodeMode: 'Toggle code mode',
+    shortcutPillLangSwitch: 'Switch language (RU / EN)',
+    shortcutPillScreenshot: 'Capture screenshot',
+    shortcutPillMove: 'Move pill window (arrows)',
     chatYesterday: 'yesterday',
     chatNew: 'New chat',
     chatClear: 'Clear',
