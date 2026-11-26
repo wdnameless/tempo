@@ -37,6 +37,11 @@ struct ShortcutRegistryState {
     transcribe_shortcut: Option<Shortcut>,
     cancel_shortcut: Option<Shortcut>,
     suspended: bool,
+    /// Bare-key cancel (e.g. `Escape`) binds only while recording, so the key
+    /// passes through to other applications the rest of the time.
+    cancel_dynamic: bool,
+    /// Whether the dynamic cancel is currently OS-registered.
+    cancel_bound: bool,
 }
 
 impl ShortcutRegistryState {
@@ -46,6 +51,8 @@ impl ShortcutRegistryState {
             transcribe_shortcut: None,
             cancel_shortcut: None,
             suspended: false,
+            cancel_dynamic: false,
+            cancel_bound: false,
         }
     }
 }
@@ -159,6 +166,22 @@ pub fn parse_accelerator(s: &str) -> Result<Shortcut, String> {
         .map_err(|e| format!("Invalid accelerator syntax '{s}': {e}"))
 }
 
+/// Reports whether an accelerator string contains a modifier token.
+///
+/// Bare keys (`Escape`, `Space`, `F5`) must never be bound OS-globally at
+/// startup: the OS delivers the key to us instead of the focused app, so a
+/// bare `Escape` would break Esc in every program while Tempo runs. Such
+/// bindings register only for the moments they are needed (cancel while
+/// recording, pill keys while the pill is visible).
+pub fn accelerator_has_modifier(s: &str) -> bool {
+    s.split('+').any(|tok| {
+        matches!(
+            tok.trim().to_ascii_lowercase().as_str(),
+            "ctrl" | "control" | "alt" | "option" | "shift" | "super" | "cmd" | "command" | "win" | "windows" | "meta"
+        )
+    })
+}
+
 /// Register speech global shortcuts with Tauri's shortcut plugin.
 ///
 /// Transcribe fires on both `Pressed` and `Released` so push-to-talk and
@@ -194,12 +217,23 @@ pub fn apply_bindings(app: &AppHandle, bindings: &SpeechBindings) -> Result<(), 
     register_transcribe(app, transcribe)
         .map_err(|e| format!("Failed to register transcribe shortcut '{}': {e}", bindings.transcribe))?;
 
+    // A bare cancel key (no modifiers) is never bound at startup: a global
+    // `Escape` would swallow Esc in every application while Tempo runs. It is
+    // registered when recording starts and removed when it stops instead
+    // (see `set_cancel_active`), so Esc cancels dictation yet passes through
+    // the rest of the time. A cancel WITH modifiers binds statically as before.
+    state.cancel_dynamic = !accelerator_has_modifier(&cancel_str);
+    if state.cancel_dynamic {
+        state.cancel_bound = false;
+        return Ok(());
+    }
     if let Err(e) = register_cancel(app, cancel) {
         let _ = app.global_shortcut().unregister(transcribe);
         state.transcribe_shortcut = None;
         state.cancel_shortcut = None;
         return Err(format!("Failed to register cancel shortcut '{}': {e}", bindings.cancel));
     }
+    state.cancel_bound = true;
 
     Ok(())
 }
@@ -247,6 +281,8 @@ pub fn unregister_all(app: &AppHandle) {
         }
         state.active_bindings = None;
         state.suspended = false;
+        state.cancel_dynamic = false;
+        state.cancel_bound = false;
     }
 }
 
@@ -265,6 +301,7 @@ pub fn suspend(app: &AppHandle) {
         if let Some(sc) = state.cancel_shortcut {
             let _ = app.global_shortcut().unregister(sc);
         }
+        state.cancel_bound = false;
     }
 }
 
@@ -276,15 +313,56 @@ pub fn resume(app: &AppHandle) {
                 return;
             }
             state.suspended = false;
-            (state.transcribe_shortcut, state.cancel_shortcut)
+            (state.transcribe_shortcut, state.cancel_shortcut, state.cancel_dynamic)
         } else {
             return;
         }
     };
 
-    if let (Some(transcribe), Some(cancel)) = to_register {
+    if let (Some(transcribe), Some(cancel), dynamic) = to_register {
         let _ = register_transcribe(app, transcribe);
-        let _ = register_cancel(app, cancel);
+        // A dynamic (bare-key) cancel re-binds on the next recording start,
+        // never here: binding it at resume would swallow the key again even
+        // though nothing is recording.
+        if !dynamic {
+            let _ = register_cancel(app, cancel);
+        }
+    }
+}
+
+/// Binds or unbinds a dynamic (bare-key) cancel shortcut.
+///
+/// Called by the dictation driver when recording starts/stops, so `Escape`
+/// cancels dictation yet reaches other applications the rest of the time.
+/// No-op for modifier cancels (statically bound) and while suspended.
+pub fn set_cancel_active(app: &AppHandle, active: bool) {
+    let cancel = {
+        if let Ok(mut state) = REGISTRY.lock() {
+            if !state.cancel_dynamic || state.suspended {
+                return;
+            }
+            if active == state.cancel_bound {
+                return;
+            }
+            state.cancel_bound = active;
+            state.cancel_shortcut
+        } else {
+            return;
+        }
+    };
+    if active {
+        if let Some(sc) = cancel {
+            if register_cancel(app, sc).is_err() {
+                // Lost the race (pill Esc owns the key, or the OS refused):
+                // roll back so the next start retries instead of believing
+                // a binding that does not exist.
+                if let Ok(mut state) = REGISTRY.lock() {
+                    state.cancel_bound = false;
+                }
+            }
+        }
+    } else if let Some(sc) = cancel {
+        let _ = app.global_shortcut().unregister(sc);
     }
 }
 
@@ -434,6 +512,18 @@ fn get_hold_threshold(app: &AppHandle) -> Duration {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn test_accelerator_has_modifier() {
+        assert!(accelerator_has_modifier("Ctrl+Space"));
+        assert!(accelerator_has_modifier("ctrl+shift+t"));
+        assert!(accelerator_has_modifier("Alt+R"));
+        assert!(accelerator_has_modifier("Super+Esc"));
+        assert!(!accelerator_has_modifier("Escape"));
+        assert!(!accelerator_has_modifier("PrintScreen"));
+        assert!(!accelerator_has_modifier("F5"));
+        assert!(!accelerator_has_modifier("Space"));
+    }
+
     use super::*;
     use tauri_plugin_global_shortcut::{Code, Modifiers};
 

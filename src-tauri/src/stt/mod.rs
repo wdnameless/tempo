@@ -1060,6 +1060,9 @@ impl DictationDriver for TempoDictationDriver {
                     }
                 });
 
+                // The bare-key cancel (Esc) binds only while recording, so it
+                // cancels dictation yet passes through to other apps otherwise.
+                crate::stt::shortcuts::set_cancel_active(&self.app, true);
                 true
             }
             Err(e) => {
@@ -1088,6 +1091,9 @@ impl DictationDriver for TempoDictationDriver {
         // coordinator thread and emits throughout.
         let _rt = tauri::async_runtime::handle().inner().clone();
         let _rt_guard = _rt.enter();
+        // Drop the dynamic cancel first: from here on Esc belongs to the
+        // focused application again, even if the stop path returns early.
+        crate::stt::shortcuts::set_cancel_active(&self.app, false);
         self.level_stop.store(true, Ordering::SeqCst);
         let cfg = load_speech_config(&self.app);
         let theme = SoundTheme::from_str(&cfg.sound_theme).unwrap_or(SoundTheme::Default);

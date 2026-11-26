@@ -144,7 +144,9 @@ pub fn toggle_interview_pill(app: &AppHandle, open: Option<bool>) -> Result<(), 
     if should_show {
         win.show().map_err(|e| format!("Failed to show pill overlay: {e}"))?;
         let _ = app.emit("pill://visibility", true);
+        set_pill_context_keys(app, true);
     } else {
+        set_pill_context_keys(app, false);
         win.hide().map_err(|e| format!("Failed to hide pill overlay: {e}"))?;
         let _ = app.emit("pill://visibility", false);
     }
@@ -239,7 +241,73 @@ where
     }
 }
 
-/// Registers all 10 interview pill shortcuts.
+/// Handles a contextual Esc press: hides the pill when visible, otherwise
+/// cancels dictation through the existing STT path.
+fn handle_pill_esc(app: &AppHandle) {
+    let is_pill_visible = app
+        .get_webview_window(PILL_LABEL)
+        .and_then(|w| w.is_visible().ok())
+        .unwrap_or(false);
+
+    match decide_esc_action(is_pill_visible) {
+        EscAction::HidePill => {
+            // Through the toggle, not win.hide(): hiding must unbind the
+            // context keys again.
+            let _ = toggle_interview_pill(app, Some(false));
+        }
+        EscAction::CancelDictation => {
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                let _ = crate::stt::stt_cancel_dictation(app).await;
+            });
+        }
+    }
+}
+
+/// Binds or unbinds the pill's context keys (Esc, Ctrl+Arrows).
+///
+/// Called from `toggle_interview_pill`: the keys exist globally only while the
+/// pill is visible, so Esc and word-jump navigation keep working in other
+/// applications the rest of the time. Unregister-before-bind makes this
+/// idempotent; a lost race against the STT dynamic cancel just means Esc is
+/// already owned (its handler covers HidePill too).
+pub fn set_pill_context_keys(app: &AppHandle, visible: bool) {
+    let esc = Shortcut::new(None, Code::Escape);
+    let arrows = [
+        (Shortcut::new(Some(Modifiers::CONTROL), Code::ArrowUp), 0.0, -20.0),
+        (
+            Shortcut::new(Some(Modifiers::CONTROL), Code::ArrowDown),
+            0.0,
+            20.0,
+        ),
+        (
+            Shortcut::new(Some(Modifiers::CONTROL), Code::ArrowLeft),
+            -20.0,
+            0.0,
+        ),
+        (
+            Shortcut::new(Some(Modifiers::CONTROL), Code::ArrowRight),
+            20.0,
+            0.0,
+        ),
+    ];
+    let _ = app.global_shortcut().unregister(esc);
+    for (sc, _, _) in &arrows {
+        let _ = app.global_shortcut().unregister(*sc);
+    }
+    if !visible {
+        return;
+    }
+    bind_press(app, esc, handle_pill_esc);
+    for (sc, dx, dy) in arrows {
+        bind_press(app, sc, move |app| {
+            move_pill_window(app, dx, dy);
+        });
+    }
+}
+
+/// Registers the pill's static shortcuts. Esc and Ctrl+Arrows are context keys
+/// bound dynamically while the pill is visible (see `set_pill_context_keys`).
 pub fn register_pill_shortcuts(app: &AppHandle) -> usize {
     let mut bound = 0usize;
 
@@ -254,32 +322,9 @@ pub fn register_pill_shortcuts(app: &AppHandle) -> usize {
         bound += 1;
     }
 
-    // 2. Esc -> contextual: hide pill if visible, else delegate to existing dictation cancel
-    let esc = Shortcut::new(None, Code::Escape);
-    let _ = app.global_shortcut().unregister(esc);
-    if bind_press(app, esc, |app| {
-        let is_pill_visible = app
-            .get_webview_window(PILL_LABEL)
-            .and_then(|w| w.is_visible().ok())
-            .unwrap_or(false);
-
-        match decide_esc_action(is_pill_visible) {
-            EscAction::HidePill => {
-                if let Some(win) = app.get_webview_window(PILL_LABEL) {
-                    let _ = win.hide();
-                    let _ = app.emit("pill://visibility", false);
-                }
-            }
-            EscAction::CancelDictation => {
-                let app = app.clone();
-                tauri::async_runtime::spawn(async move {
-                    let _ = crate::stt::stt_cancel_dictation(app).await;
-                });
-            }
-        }
-    }) {
-        bound += 1;
-    }
+    // NOTE: Esc and Ctrl+Arrows are NOT bound here. A static global Esc would
+    // swallow the key in every application, and static Ctrl+Arrows would break
+    // word-jump navigation in every editor (see `set_pill_context_keys`).
 
     // 3. Ctrl+Shift+D -> open interview tab in main window
     let ctrl_shift_d = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::KeyD);
@@ -366,24 +411,7 @@ pub fn register_pill_shortcuts(app: &AppHandle) -> usize {
         bound += 1;
     }
 
-    // 10. Ctrl+Arrows -> move pill window by 20px
-    let arrow_bindings = [
-        (Shortcut::new(Some(Modifiers::CONTROL), Code::ArrowUp), 0.0, -20.0),
-        (Shortcut::new(Some(Modifiers::CONTROL), Code::ArrowDown), 0.0, 20.0),
-        (Shortcut::new(Some(Modifiers::CONTROL), Code::ArrowLeft), -20.0, 0.0),
-        (Shortcut::new(Some(Modifiers::CONTROL), Code::ArrowRight), 20.0, 0.0),
-    ];
-    let mut arrow_bound = false;
-    for (shortcut, dx, dy) in arrow_bindings {
-        if bind_press(app, shortcut, move |app| {
-            move_pill_window(app, dx, dy);
-        }) {
-            arrow_bound = true;
-        }
-    }
-    if arrow_bound {
-        bound += 1;
-    }
+    // Ctrl+Arrows live in `set_pill_context_keys` (see NOTE above).
 
     bound
 }
