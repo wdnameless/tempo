@@ -2,7 +2,7 @@
 
 ## Modified Requirements
 
-### REQ-LIVE-STOP
+### Requirement: REQ-LIVE-STOP
 `LiveManager::stop()` SHALL terminate the session task and all pumps and reset
 vision/state, making stop idempotent and leak-free.
 
@@ -10,7 +10,7 @@ vision/state, making stop idempotent and leak-free.
 - WHEN stop is called on an active Continuous-vision session
 - THEN no video/audio frames are sent afterwards AND a new start begins clean.
 
-### REQ-CONFIRM-GATE
+### Requirement: REQ-CONFIRM-GATE
 While a destructive-action confirmation is pending, GUI automation tools
 (os_click/move/scroll/press_keys/type_text) SHALL be rejected with
 `confirm_pending` and SHALL NOT execute.
@@ -19,7 +19,7 @@ While a destructive-action confirmation is pending, GUI automation tools
 - WHEN the model calls os_shell (pending Confirm) then os_click on Approve
 - THEN the click is rejected AND the command does not run without human approve.
 
-### REQ-KEY-NORMALIZE
+### Requirement: REQ-KEY-NORMALIZE
 Terminal guard and key executor SHALL share one normalization: LCTRL, RCTRL,
 CONTROL, CTRL denote the same modifier.
 
