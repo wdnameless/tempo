@@ -384,6 +384,13 @@ fn tick(state: &mut SchedulerState, now: NaiveDateTime) -> (Vec<AlarmFiredEvent>
             if late_by <= CATCH_UP_MINUTES {
                 fired.push(ring(state, &alarm, &firing_time, 0, late_by as u32));
             } else {
+                // R07: a missed one-shot would otherwise stay armed. Switch
+                // it off like a ring does; Date alarms keep their schedule.
+                if alarm.repeat == Repeat::Once {
+                    if let Some(slot) = state.alarms.iter_mut().find(|a| a.id == alarm.id) {
+                        slot.enabled = false;
+                    }
+                }
                 missed.push(MissedAlarm {
                     id: alarm.id.clone(),
                     label: alarm.label.clone(),
@@ -743,6 +750,27 @@ mod tests {
         let (fired, missed) = tick(&mut state, wednesday(7, 0));
         assert!(fired.is_empty());
         assert!(missed.is_empty());
+    }
+
+    #[test]
+    fn missed_one_shot_is_disabled_while_date_is_untouched() {
+        let mut date_alarm = alarm("d", "07:00", Vec::new());
+        date_alarm.repeat = Repeat::Date;
+        date_alarm.date = Some("2026-01-07".to_string());
+        let mut state = state_with(vec![one_shot("o", "07:00"), date_alarm]);
+
+        let (fired, missed) = tick(&mut state, wednesday(11, 30));
+
+        assert!(fired.is_empty(), "a stale reminder must not ring hours later");
+        assert_eq!(missed.len(), 2);
+        assert!(
+            !state.alarms.iter().find(|a| a.id == "o").unwrap().enabled,
+            "missed Once must switch itself off"
+        );
+        assert!(
+            state.alarms.iter().find(|a| a.id == "d").unwrap().enabled,
+            "missed Date must stay armed"
+        );
     }
 
     #[test]

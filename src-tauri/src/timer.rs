@@ -385,6 +385,7 @@ impl TimerState {
             }
         }
 
+        let mut focus_completed_at_startup = false;
         if let Some(deadline_ms) = map.get("tempo_deadline_epoch_ms").and_then(|v| v.as_u64()) {
             let deadline = SystemTime::UNIX_EPOCH + Duration::from_millis(deadline_ms);
             let now = SystemTime::now();
@@ -395,11 +396,46 @@ impl TimerState {
                 if self.phase == Phase::Focus {
                     self.session_started = Some(now);
                 }
+            } else if self.mode == TimerMode::Pomodoro && self.phase == Phase::Focus && self.total_secs > 0 {
+                // Expired while the app was closed: the focus completed.
+                // Same close + phase advance as `advance()`, so a restart
+                // never silently drops a finished session.
+                let now_dt = Local::now();
+                let start_dt = now_dt - chrono::Duration::seconds(self.total_secs as i64);
+                self.pending_sessions.push(TimerSession {
+                    id: Uuid::new_v4().to_string(),
+                    kind: "pomodoro".to_string(),
+                    started_at: start_dt.to_rfc3339(),
+                    ended_at: now_dt.to_rfc3339(),
+                    duration_sec: self.total_secs,
+                    completed: true,
+                    task_id: None,
+                });
+                self.completed_today += 1;
+                let next_phase = if self.pomodoro_index >= 4 {
+                    Phase::LongRest
+                } else {
+                    Phase::ShortRest
+                };
+                self.phase = next_phase;
+                let rest_min = match next_phase {
+                    Phase::LongRest => self.long_rest_min,
+                    _ => self.short_rest_min,
+                };
+                let rest_secs = (rest_min as u64) * 60;
+                self.total_secs = rest_secs;
+                self.remaining_secs = rest_secs;
+                self.elapsed_secs = 0;
+                self.deadline = Some(now + Duration::from_secs(rest_secs));
+                self.session_started = None;
+                self.session_accumulated_secs = 0;
+                self.save_persisted();
+                focus_completed_at_startup = true;
             }
         }
 
         let in_flight_sec = map.get("tempo_in_flight_focus_sec").and_then(|v| v.as_u64()).unwrap_or(0);
-        if in_flight_sec > 0 {
+        if in_flight_sec > 0 && !focus_completed_at_startup {
             let now_dt = Local::now();
             let start_dt = now_dt - chrono::Duration::seconds(in_flight_sec as i64);
             self.pending_sessions.push(TimerSession {
@@ -1275,6 +1311,42 @@ mod tests {
         assert_eq!(recovered.len(), 1, "in-flight focus session must be recovered");
         assert!(!recovered[0].completed, "in-flight session must be incomplete");
         assert!(recovered[0].duration_sec >= 180, "session duration must reflect in-flight elapsed time");
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn expired_focus_deadline_completes_session_and_advances_phase_on_startup() {
+        let tmp_dir = std::env::temp_dir().join(format!("tempo_test_{}", uuid::Uuid::new_v4()));
+        let _ = fs::create_dir_all(&tmp_dir);
+        let persist_path = tmp_dir.join("tempo.json");
+
+        let mut state = TimerState {
+            persist_path: Some(persist_path.clone()),
+            ..TimerState::default()
+        };
+        state.phase = Phase::Focus;
+        state.total_secs = 1500;
+        state.remaining_secs = 1500;
+        state.elapsed_secs = 0;
+        state.pomodoro_index = 1;
+        state.completed_today = 0;
+        state.deadline = Some(SystemTime::now() - Duration::from_secs(60));
+        state.session_started = None;
+        state.session_accumulated_secs = 0;
+        state.save_persisted();
+
+        let mut state2 = TimerState {
+            persist_path: Some(persist_path.clone()),
+            ..TimerState::default()
+        };
+        state2.load_persisted();
+
+        assert_eq!(state2.phase, Phase::ShortRest, "expired focus must advance to break on restart");
+        let sessions = state2.take_sessions();
+        assert_eq!(sessions.len(), 1, "expired focus must record one session");
+        assert!(sessions[0].completed, "restored session must be completed");
+        assert_eq!(sessions[0].duration_sec, 1500);
+        assert_eq!(state2.completed_today, 1);
         let _ = fs::remove_dir_all(&tmp_dir);
     }
 }

@@ -117,6 +117,10 @@ export function alarmFromRow(rawRow: Partial<AlarmRow> | Record<string, unknown>
     sound: a.sound,
     voicePrompt: a.voicePrompt || undefined,
     note: a.note || undefined,
+    date: a.date,
+    intervalMinutes: a.intervalMinutes,
+    windowStart: a.windowStart,
+    windowEnd: a.windowEnd,
   };
 }
 
@@ -144,7 +148,7 @@ export function taskFromRow(rawRow: Partial<TaskRow> | Record<string, unknown>):
   // SAFETY: this reader accepts both a typed row and an untyped legacy record,
   // so it narrows to a keyed record and reads every field through asString.
   const row = rawRow as unknown as Record<string, unknown>;
-  const status = asString(row.status, 'open');
+  const status = asString(row.status, row.done === true ? 'done' : 'open');
   const createdAt = asString(row.created_at, asString(row.updated_at, new Date().toISOString()));
 
   return {
@@ -216,7 +220,9 @@ export function chatMessageFromRow(rawRow: Partial<ChatMessageRow> | Record<stri
   // SAFETY: typed row or legacy record — every field is read through asString,
   // so nothing about the shape is assumed beyond "it has keys".
   const row = rawRow as unknown as Record<string, unknown>;
-  const role = asString(row.role, 'user');
+  // R04: backups carry canonical entities ({sender,text}), DB rows carry
+  // ({role,content}) — accept both, otherwise roles are lost on re-import.
+  const role = asString(row.role, asString(row.sender, 'user'));
   const sender: 'user' | 'assistant' | 'system' =
     role === 'assistant' ? 'assistant' : role === 'system' ? 'system' : 'user';
   return {
@@ -275,6 +281,37 @@ const alarmsRepo = repo<AlarmRow>('alarms');
 const tasksRepo = repo<TaskRow>('tasks');
 const notesRepo = repo<NoteRow>('notes');
 const chatRepo = repo<ChatMessageRow>('chat_messages');
+
+/** Live entity reads shared by hydrate() and exportJson() — never the cached snapshot. */
+async function readLiveEntities(): Promise<Pick<PersistedState, 'alarms' | 'tasks' | 'notes' | 'chatMessages'>> {
+  const [alarmRows, taskRows, noteRows, chatRows] = await Promise.all([
+    alarmsRepo.all(),
+    tasksRepo.all(),
+    notesRepo.all(),
+    chatRepo.all(),
+  ]);
+  return {
+    alarms: alarmRows.map(alarmFromRow),
+    tasks: taskRows.map(taskFromRow),
+    notes: noteRows.map(noteFromRow),
+    chatMessages: chatRows.map(chatMessageFromRow),
+  };
+}
+
+/** Live settings reads shared by hydrate() and exportJson(). */
+function readLiveSettings(): Pick<PersistedState, 'aiSettings' | 'dynamicUi'> {
+  return {
+    aiSettings: {
+      apiKey: '',
+      baseUrl: getPref<string>('tempo_ai_base_url', DEFAULT_AI_SETTINGS.baseUrl),
+      model: getPref<string>('tempo_ai_model', DEFAULT_AI_SETTINGS.model),
+      systemPrompt: getPref<string>('tempo_ai_system_prompt', DEFAULT_AI_SETTINGS.systemPrompt || ''),
+      enabled: getPref<boolean>('tempo_ai_enabled', DEFAULT_AI_SETTINGS.enabled ?? false),
+      autoAdjustIntervals: getPref<boolean>('tempo_ai_auto_adjust', DEFAULT_AI_SETTINGS.autoAdjustIntervals ?? false),
+    },
+    dynamicUi: getPref<DynamicUIConfig>('tempo_dynamic_ui', DEFAULT_DYNAMIC_UI),
+  };
+}
 
 /**
  * Migration 0.7: Run once at startup if the database is empty.
@@ -509,38 +546,18 @@ export const StoreService = {
     try {
       await runLegacyMigration();
       await normalizeLegacyAlarmSounds();
-      const [alarmRows, taskRows, noteRows, chatRows] = await Promise.all([
-        alarmsRepo.all(),
-        tasksRepo.all(),
-        notesRepo.all(),
-        chatRepo.all(),
-      ]);
-
-      const alarms: AlarmItem[] = alarmRows.map(alarmFromRow);
-      const tasks: TaskItem[] = taskRows.map(taskFromRow);
-      const notes: NoteItem[] = noteRows.map(noteFromRow);
-      const chatMessages: ChatMessage[] = chatRows.map(chatMessageFromRow);
-
-      const aiSettings: AISettings = {
-        apiKey: '',
-        baseUrl: getPref<string>('tempo_ai_base_url', DEFAULT_AI_SETTINGS.baseUrl),
-        model: getPref<string>('tempo_ai_model', DEFAULT_AI_SETTINGS.model),
-        systemPrompt: getPref<string>('tempo_ai_system_prompt', DEFAULT_AI_SETTINGS.systemPrompt || ''),
-        enabled: getPref<boolean>('tempo_ai_enabled', DEFAULT_AI_SETTINGS.enabled ?? false),
-        autoAdjustIntervals: getPref<boolean>('tempo_ai_auto_adjust', DEFAULT_AI_SETTINGS.autoAdjustIntervals ?? false),
-      };
-
-      const dynamicUi = getPref<DynamicUIConfig>('tempo_dynamic_ui', DEFAULT_DYNAMIC_UI);
+      const live = await readLiveEntities();
+      const settings = readLiveSettings();
 
       cachedSnapshot = {
         schemaVersion: 1,
-        alarms,
-        tasks,
-        aiSettings,
-        dynamicUi,
-        chatMessages,
+        alarms: live.alarms,
+        tasks: live.tasks,
+        aiSettings: settings.aiSettings,
+        dynamicUi: settings.dynamicUi,
+        chatMessages: live.chatMessages,
         preferences: {},
-        notes,
+        notes: live.notes,
       };
 
       isHydratedState = true;
@@ -696,19 +713,19 @@ export const StoreService = {
   },
 
   async exportJson(): Promise<string> {
-    const snap = this.snapshot();
+    // R04: read live repos + prefs, never the cached snapshot — the snapshot
+    // may predate writes made through repos/AI actions since the last hydrate.
+    const live = await readLiveEntities();
+    const settings = readLiveSettings();
     const exportData = {
       schemaVersion: 1,
-      alarms: snap.alarms,
-      tasks: snap.tasks,
-      aiSettings: {
-        ...snap.aiSettings,
-        apiKey: '',
-      },
-      dynamicUi: snap.dynamicUi,
-      chatMessages: snap.chatMessages,
-      preferences: snap.preferences,
-      notes: snap.notes,
+      alarms: live.alarms,
+      tasks: live.tasks,
+      aiSettings: settings.aiSettings,
+      dynamicUi: settings.dynamicUi,
+      chatMessages: live.chatMessages,
+      preferences: this.snapshot().preferences,
+      notes: live.notes,
     };
     return JSON.stringify(exportData, null, 2);
   },
@@ -725,26 +742,48 @@ export const StoreService = {
       throw new Error('Файл не похож на резервную копию Alarmer.');
     }
 
-    if (!('alarms' in parsed || 'tasks' in parsed || 'preferences' in parsed || 'notes' in parsed)) {
+    // Legacy alarmer.json wraps the payload one level down under `state`.
+    const payload = isRecord(parsed.state) ? parsed.state : parsed;
+
+    if (!('alarms' in payload || 'tasks' in payload || 'preferences' in payload || 'notes' in payload || 'chatMessages' in payload || 'aiSettings' in payload || 'dynamicUi' in payload)) {
       throw new Error('Файл не похож на резервную копию Alarmer.');
     }
 
     const patch: Partial<PersistedState> & { replaceAlarms?: boolean } = {};
-    if (Array.isArray(parsed.alarms)) {
-      patch.alarms = parsed.alarms.filter(isRecord).map(alarmFromRow);
+    if (Array.isArray(payload.alarms)) {
+      patch.alarms = payload.alarms.filter(isRecord).map(alarmFromRow);
       patch.replaceAlarms = true;
     }
-    if (Array.isArray(parsed.tasks)) {
-      patch.tasks = parsed.tasks.filter(isRecord).map(taskFromRow);
+    if (Array.isArray(payload.tasks)) {
+      patch.tasks = payload.tasks.filter(isRecord).map(taskFromRow);
     }
-    if (Array.isArray(parsed.notes)) {
-      patch.notes = parsed.notes.filter(isRecord).map(noteFromRow);
+    if (Array.isArray(payload.notes)) {
+      patch.notes = payload.notes.filter(isRecord).map(noteFromRow);
     }
-    if (Array.isArray(parsed.chatMessages)) {
-      patch.chatMessages = parsed.chatMessages.filter(isRecord).map(chatMessageFromRow);
+    if (Array.isArray(payload.chatMessages)) {
+      patch.chatMessages = payload.chatMessages.filter(isRecord).map(chatMessageFromRow);
+    }
+    if (isRecord(payload.aiSettings)) {
+      const ai = payload.aiSettings as Record<string, unknown>;
+      patch.aiSettings = {
+        apiKey: '',
+        baseUrl: typeof ai.baseUrl === 'string' ? ai.baseUrl : DEFAULT_AI_SETTINGS.baseUrl,
+        model: typeof ai.model === 'string' ? ai.model : DEFAULT_AI_SETTINGS.model,
+        systemPrompt: typeof ai.systemPrompt === 'string' ? ai.systemPrompt : (DEFAULT_AI_SETTINGS.systemPrompt || ''),
+        enabled: ai.enabled === true,
+        autoAdjustIntervals: ai.autoAdjustIntervals === true,
+      };
+    }
+    if (isRecord(payload.dynamicUi)) {
+      patch.dynamicUi = { ...DEFAULT_DYNAMIC_UI, ...(payload.dynamicUi as Record<string, unknown>) } as DynamicUIConfig;
     }
 
     await this.persist(patch);
+    if (isRecord(payload.preferences)) {
+      for (const [k, v] of Object.entries(payload.preferences)) {
+        await setPref(k, v);
+      }
+    }
     return this.snapshot();
   },
 

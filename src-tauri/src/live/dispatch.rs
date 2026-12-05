@@ -88,6 +88,17 @@ pub(crate) async fn sweep_cancelled(
     }
 }
 
+/// R02 confirm gate: while any OS action awaits the human decision, the
+/// model must not drive raw GUI tools behind the card's back. Pure so the
+/// rule is unit-testable without a runtime.
+pub(crate) fn pending_os_blocks_tool(name: &str, has_pending: bool) -> bool {
+    has_pending
+        && matches!(
+            name,
+            "os_click" | "os_move_mouse" | "os_scroll" | "os_press_keys" | "os_type_text"
+        )
+}
+
 /// Answers one tool call on both channels: the model gets its ToolResponse,
 async fn respond_tool(
     outbound_tx: &mpsc::Sender<OutboundMsg>,
@@ -477,8 +488,24 @@ pub(crate) async fn handle_incoming_tool_calls(
             })
             .await;
         } else if name.starts_with("os_") {
+            // R02: a pending confirm card blocks model-driven GUI tools.
+            // Answer `confirm_pending` without executing or staging anything.
+            if pending_os_blocks_tool(&name, !pending_os.lock().await.is_empty()) {
+                let res = serde_json::json!({ "ok": false, "error": "confirm_pending" });
+                let _ = outbound_tx
+                    .send(OutboundMsg::ToolResponse {
+                        id: call_id.clone(),
+                        result: res,
+                    })
+                    .await;
+                let _ = app.emit(
+                    "live://tool-done",
+                    serde_json::json!({ "id": call_id, "ok": false }),
+                );
+                continue;
+            }
             // OS tool call executed in Rust
-            let action_res = parse_os_action(&name, &args, vision_mode);
+            let action_res = parse_os_action(&name, &args, &vision_mode);
             let action = match action_res {
                 Ok(a) => a,
                 Err(e) => {
@@ -962,5 +989,16 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         assert!(!workers.lock().await.contains_key("w2"));
+    }
+
+    #[test]
+    fn test_pending_os_blocks_gui_tools_only() {
+        for name in ["os_click", "os_move_mouse", "os_scroll", "os_press_keys", "os_type_text"] {
+            assert!(pending_os_blocks_tool(name, true), "{name} must wait for confirm");
+            assert!(!pending_os_blocks_tool(name, false), "{name} must run with empty pending");
+        }
+        for name in ["os_shell", "os_launch_app", "os_focus_window", "os_volume", "os_lock_screen", "os_look_at_screen"] {
+            assert!(!pending_os_blocks_tool(name, true), "{name} is not a gated GUI tool");
+        }
     }
 }

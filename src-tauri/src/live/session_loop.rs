@@ -53,7 +53,7 @@ pub(crate) fn spawn_session_loop(
     workers: Arc<Mutex<HashMap<String, WorkerHandle>>>,
     vision_target: Arc<RwLock<Option<u32>>>,
     extra_tools: Arc<RwLock<HashMap<String, serde_json::Value>>>,
-) {
+) -> tauri::async_runtime::JoinHandle<()> {
     tauri::async_runtime::spawn(async move {
         let (mut ws_sink, mut ws_src) = ws_stream.split();
 
@@ -61,9 +61,22 @@ pub(crate) fn spawn_session_loop(
         let audio_pump_tx = outbound_tx.clone();
         let audio_pump = tauri::async_runtime::spawn(async move {
             loop {
-                let chunk = audio_queue.pop().await;
-                if audio_pump_tx.send(OutboundMsg::Audio(chunk)).await.is_err() {
-                    break;
+                tokio::select! {
+                    biased;
+                    chunk = audio_queue.pop() => {
+                        if audio_pump_tx.send(OutboundMsg::Audio(chunk)).await.is_err() {
+                            break;
+                        }
+                    }
+                    // `pop()` parks forever on an empty queue: without this
+                    // watchdog the pump would outlive `stop()` (which drops
+                    // `out_rx` by aborting the reader) by one leaked task per
+                    // session. 200 ms bounds the drift.
+                    _ = tokio::time::sleep(Duration::from_millis(200)) => {
+                        if audio_pump_tx.is_closed() {
+                            break;
+                        }
+                    }
                 }
             }
         });
@@ -77,6 +90,11 @@ pub(crate) fn spawn_session_loop(
             let mut interval = tokio::time::interval(Duration::from_millis(1000));
             loop {
                 interval.tick().await;
+                // `stop()` drops `out_rx` by aborting the reader: without
+                // this the mode-gated pump would idle-spin forever.
+                if vision_pump_tx.is_closed() {
+                    break;
+                }
                 let mode = *vision_mode_clone.read().unwrap();
                 if mode == VisionMode::Continuous {
                     let target = *vision_target_clone.read().unwrap();
@@ -103,6 +121,11 @@ pub(crate) fn spawn_session_loop(
             let mut interval = tokio::time::interval(Duration::from_millis(1500));
             loop {
                 interval.tick().await;
+                // Same as the vision pump: exit within one tick of `stop()`
+                // instead of polling a dead channel every 1.5 s per session.
+                if hermes_poller_tx.is_closed() {
+                    break;
+                }
                 let runs: Vec<hermes::OpenRun> = {
                     let guard = open_runs_hermes.lock().await;
                     guard.values().cloned().collect()
@@ -649,7 +672,7 @@ pub(crate) fn spawn_session_loop(
         audio_pump.abort();
         vision_pump.abort();
         hermes_pump.abort();
-    });
+    })
 }
 
 #[cfg(test)]

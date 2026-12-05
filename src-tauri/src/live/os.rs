@@ -251,18 +251,29 @@ pub fn classify_action(action: &OsAction, fg_info: Option<&ForegroundWindowInfo>
     }
 }
 
+/// One spelling for the Control modifier, shared by the terminal guard
+/// and the key executor so `LCTRL`/`RCTRL`/`CONTROL`/`CTRL` can never
+/// disagree (R03).
+pub(crate) fn normalize_key(key: &str) -> String {
+    let upper = key.trim().to_uppercase();
+    match upper.as_str() {
+        "LCTRL" | "RCTRL" | "CONTROL" => "CTRL".to_string(),
+        _ => upper,
+    }
+}
+
 fn has_enter_or_newline_keys(keys: &[String]) -> bool {
     let mut has_ctrl = false;
     let mut has_j_or_m = false;
     for k in keys {
-        let upper = k.trim().to_uppercase();
-        if upper == "ENTER" || upper == "RETURN" || upper == "CTRL+J" || upper == "CTRL+M" {
+        let n = normalize_key(k);
+        if n == "ENTER" || n == "RETURN" || n == "CTRL+J" || n == "CTRL+M" {
             return true;
         }
-        if upper == "CTRL" || upper == "CONTROL" {
+        if n == "CTRL" {
             has_ctrl = true;
         }
-        if upper == "J" || upper == "M" {
+        if n == "J" || n == "M" {
             has_j_or_m = true;
         }
     }
@@ -315,7 +326,7 @@ pub fn is_chord_denylisted(keys: &[String]) -> bool {
 
 /// Maps key name to Windows Virtual-Key code.
 pub fn map_key_to_vk(key: &str) -> Result<u16, String> {
-    let upper = key.trim().to_uppercase();
+    let upper = normalize_key(key);
     match upper.as_str() {
         "ENTER" | "RETURN" => Ok(VK_RETURN),
         "ESC" | "ESCAPE" => Ok(27),
@@ -332,7 +343,7 @@ pub fn map_key_to_vk(key: &str) -> Result<u16, String> {
         "DOWN" => Ok(40),
         "LEFT" => Ok(37),
         "RIGHT" => Ok(39),
-        "CTRL" | "CONTROL" | "LCTRL" | "RCTRL" => Ok(17),
+        "CTRL" => Ok(17),
         "ALT" | "LALT" | "RALT" => Ok(18),
         "SHIFT" | "LSHIFT" | "RSHIFT" => Ok(16),
         "WIN" | "LWIN" | "RWIN" | "SUPER" | "META" => Ok(91),
@@ -1176,5 +1187,44 @@ mod tests {
         let map = parse_apps_allowlist(json).unwrap();
         assert_eq!(map.get("notepad"), Some(&"notepad.exe".to_string()));
         assert_eq!(map.get("calc"), Some(&"calc.exe".to_string()));
+    }
+
+    fn terminal_fg() -> ForegroundWindowInfo {
+        ForegroundWindowInfo {
+            hwnd: 0,
+            class: "ConsoleWindowClass".into(),
+            process: "cmd.exe".into(),
+            title: String::new(),
+            kind: WindowKind::Console,
+        }
+    }
+
+    #[test]
+    fn test_ctrl_variants_normalize_identically() {
+        for k in ["CTRL", "CONTROL", "LCTRL", "RCTRL", "ctrl", " lctrl "] {
+            assert_eq!(normalize_key(k), "CTRL", "{k}");
+        }
+        assert_eq!(normalize_key("Enter"), "ENTER");
+    }
+
+    #[test]
+    fn test_ctrl_letter_in_terminal_requires_confirm() {
+        for ctrl in ["CTRL", "CONTROL", "LCTRL", "RCTRL"] {
+            let action = OsAction::PressKeys {
+                keys: vec![ctrl.to_string(), "J".to_string()],
+            };
+            assert_eq!(
+                classify_action(&action, Some(&terminal_fg())),
+                ActionClass::Confirm,
+                "{ctrl}+J in a terminal must confirm"
+            );
+        }
+    }
+
+    #[test]
+    fn test_map_key_ctrl_variants() {
+        for k in ["CTRL", "CONTROL", "LCTRL", "RCTRL"] {
+            assert_eq!(map_key_to_vk(k), Ok(17), "{k}");
+        }
     }
 }

@@ -48,6 +48,10 @@ pub struct LiveManager {
     /// Slice D vision target: monitor id override for capture; `None` keeps
     /// the cursor-following default.
     pub(crate) vision_target: Arc<RwLock<Option<u32>>>,
+    /// Abort handle for the running session reader. `stop()` aborts it,
+    /// which drops `out_rx` so the audio/vision/hermes pumps exit on
+    /// their own within one tick. `None` when idle — idempotent via `take()`.
+    session_task: Arc<Mutex<Option<tauri::async_runtime::JoinHandle<()>>>>,
 }
 
 impl LiveManager {
@@ -76,6 +80,7 @@ impl LiveManager {
             extra_tools: Arc::new(RwLock::new(HashMap::new())),
             mic_muted: Arc::new(AtomicBool::new(false)),
             vision_target: Arc::new(RwLock::new(None)),
+            session_task: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -246,7 +251,7 @@ impl LiveManager {
         self.set_state(LiveState::Listening);
 
         // Spawn session runner
-        super::session_loop::spawn_session_loop(
+        let session_task = super::session_loop::spawn_session_loop(
             self.app.clone(),
             api_key,
             session_cfg,
@@ -272,10 +277,17 @@ impl LiveManager {
             Arc::clone(&self.extra_tools),
         );
 
+        *self.session_task.lock().await = Some(session_task);
+
         Ok(self.status())
     }
 
     pub async fn stop(&self) -> Result<LiveStatus, String> {
+        // Abort the session reader first: dropping `out_rx` lets the
+        // audio/vision/hermes pumps exit on their own within one tick.
+        if let Some(task) = self.session_task.lock().await.take() {
+            task.abort();
+        }
         // Drop session outbound transmitter to terminate socket worker
         {
             let mut tx_guard = self.outbound_tx.lock().await;
@@ -322,7 +334,12 @@ impl LiveManager {
         // wrong screen after monitor reconfiguration.
         self.mic_muted.store(false, Ordering::SeqCst);
         *self.vision_target.write().unwrap() = None;
+        *self.vision_mode.write().unwrap() = VisionMode::Off;
+        *self.last_monitor.write().unwrap() = None;
         self.since_ms.store(0, Ordering::SeqCst);
+        if *self.state.read().unwrap() != LiveState::Idle {
+            self.set_state(LiveState::Idle);
+        }
 
         Ok(self.status())
     }

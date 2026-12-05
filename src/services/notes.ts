@@ -193,7 +193,9 @@ export async function createNote(input: CreateNoteInput = {}): Promise<NoteItem>
             counter++;
             continue;
           }
-          break;
+          // R05: a real file-write failure is visible to the caller — the
+          // draft text must not be silently kept only in the DB.
+          throw new Error(`Не удалось создать файл заметки «${filePath}»: ${msg}`, { cause: err });
         }
       } else {
         filePath = `${base} ${counter}.md`;
@@ -205,12 +207,11 @@ export async function createNote(input: CreateNoteInput = {}): Promise<NoteItem>
       await createNoteFile(filePath, body);
     } catch (err) {
       const msg = String(err);
-      if (!msg.includes('already exists')) {
-        try {
-          await writeNoteFile(filePath, body);
-        } catch {
-          // Vault file creation optional in mock/browser env
-        }
+      if (msg.includes('already exists') || msg.includes('File already exists')) {
+        await writeNoteFile(filePath, body);
+      } else {
+        // R05: propagate — the caller surfaces the error and keeps the draft.
+        throw new Error(`Не удалось создать файл заметки «${filePath}»: ${msg}`, { cause: err });
       }
     }
   }
@@ -256,15 +257,20 @@ export async function createNote(input: CreateNoteInput = {}): Promise<NoteItem>
 }
 
 async function updateNoteBodyAndFile(row: NoteRow, newBody: string): Promise<void> {
+  // R05: file write last — if it throws, the caller sees the error and the
+  // draft stays on screen for retry. No silent catch on write paths.
+  await writeNoteFileOrThrow(row, newBody);
   await noteRepo.update(row.id, { body_md: newBody });
   await syncOutgoingLinks(row.id, newBody);
+}
+
+async function writeNoteFileOrThrow(row: NoteRow, newBody: string): Promise<void> {
   const srcPath = getNoteFilePath(row);
-  if (srcPath) {
-    try {
-      await writeNoteFile(srcPath, newBody);
-    } catch {
-      // ignore
-    }
+  if (!srcPath) return;
+  try {
+    await writeNoteFile(srcPath, newBody);
+  } catch (err) {
+    throw new Error(`Не удалось записать файл заметки «${srcPath}»: ${String(err)}`, { cause: err });
   }
 }
 
@@ -313,12 +319,14 @@ export async function updateNote(
     }
   }
 
+  // R05: file first — a write failure throws before the DB is touched, so the
+  // caller's draft stays intact and the error is surfaced with a retry.
   const filePath = getNoteFilePath(current);
   if (filePath && (patch.body !== undefined || titleChanged)) {
     try {
       await writeNoteFile(filePath, newBody);
-    } catch {
-      // ignore
+    } catch (err) {
+      throw new Error(`Не удалось записать файл заметки «${filePath}»: ${String(err)}`, { cause: err });
     }
   }
 

@@ -60,6 +60,8 @@ export function NotesView(): React.ReactElement {
   const [lastSavedBody, setLastSavedBody] = useState('');
   const [backlinks, setBacklinks] = useState<BacklinkItem[]>([]);
   const [externalConflict, setExternalConflict] = useState<{ diskContent: string } | null>(null);
+  // R05: last note-save failure — draft (body) is preserved, banner offers retry.
+  const [saveError, setSaveError] = useState<string | null>(null);
 
   const [loadedNoteId, setLoadedNoteId] = useState<string | null>(null);
   const loadedNoteIdRef = useRef<string | null>(null);
@@ -266,7 +268,8 @@ export function NotesView(): React.ReactElement {
     };
   }, [currentNote, body]);
 
-  // Save current note to file and DB
+  // Save current note to file and DB. R05: any write failure is surfaced in
+  // the banner (draft stays in `body`), lastSavedBody only moves on success.
   const saveCurrentNote = useCallback(
     async (bodyToSave: string, titleToSave?: string) => {
       if (!selectedNoteId) return;
@@ -276,22 +279,20 @@ export function NotesView(): React.ReactElement {
       const targetTitle = titleToSave !== undefined ? titleToSave : title;
       const filePath = selectedPath;
 
-      if (filePath) {
-        try {
-          await writeNoteFile(filePath, bodyToSave);
-        } catch (err) {
-          console.error(`Failed to write note file ${filePath}:`, err);
-        }
-      }
-
       try {
+        if (filePath) {
+          await writeNoteFile(filePath, bodyToSave);
+        }
         await updateNote(selectedNoteId, { title: targetTitle, body: bodyToSave });
         await syncLinks(selectedNoteId, bodyToSave);
         emitDataChanged('notes', [selectedNoteId]);
       } catch (err) {
-        console.error(`Failed to update note ${selectedNoteId}:`, err);
+        console.error(`Failed to save note ${selectedNoteId}:`, err);
+        setSaveError(err instanceof Error ? err.message : String(err));
+        return;
       }
 
+      setSaveError(null);
       setLastSavedBody(bodyToSave);
     },
     [selectedNoteId, selectedPath, title, syncLinks]
@@ -511,9 +512,15 @@ export function NotesView(): React.ReactElement {
   // Title save on blur
   const handleTitleBlur = async () => {
     if (!currentNote || title === currentNote.title) return;
-    await updateNote(currentNote.id, { title, body });
-    emitDataChanged('notes', [currentNote.id]);
-    await reloadNotes(currentNote.id);
+    try {
+      await updateNote(currentNote.id, { title, body });
+      emitDataChanged('notes', [currentNote.id]);
+      await reloadNotes(currentNote.id);
+      setSaveError(null);
+    } catch (err) {
+      console.error(`Failed to save title for note ${currentNote.id}:`, err);
+      setSaveError(err instanceof Error ? err.message : String(err));
+    }
   };
 
   // Filtered suggestions for [[ link autocomplete
@@ -846,6 +853,37 @@ export function NotesView(): React.ReactElement {
                       className="px-2.5 py-1 rounded-[6px] bg-[var(--accent)] text-[var(--bg)] font-medium text-xs cursor-pointer hover:opacity-90"
                     >
                       {t.vaultKeepMine}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Save-failure banner (R05): draft preserved in editor, retry re-saves it */}
+              {saveError && (
+                <div
+                  data-testid="notes-save-error-banner"
+                  className="mx-4 mt-3 flex items-center justify-between p-3 rounded-[8px] bg-[var(--accent-red,#EF4444)]/15 border border-[var(--accent-red,#EF4444)]/40 text-xs text-[var(--text)]"
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <AlertTriangle className="h-4 w-4 text-[var(--accent-red,#EF4444)] flex-shrink-0" />
+                    <div className="truncate" title={saveError}>{saveError}</div>
+                  </div>
+                  <div className="flex items-center gap-2 flex-shrink-0">
+                    <button
+                      type="button"
+                      data-testid="notes-save-retry-btn"
+                      onClick={() => void saveCurrentNote(body)}
+                      className="px-2.5 py-1 rounded-[6px] bg-[var(--accent)] text-[var(--bg)] font-medium text-xs cursor-pointer hover:opacity-90"
+                    >
+                      {t.tempo_translate_retry}
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="notes-save-error-dismiss-btn"
+                      onClick={() => setSaveError(null)}
+                      className="px-2.5 py-1 rounded-[6px] bg-[var(--surface)] hover:bg-[var(--elevated)] border border-[var(--border)] font-medium text-xs cursor-pointer"
+                    >
+                      ✕
                     </button>
                   </div>
                 </div>
