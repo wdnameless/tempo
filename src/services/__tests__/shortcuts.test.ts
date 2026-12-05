@@ -450,4 +450,17 @@ describe('shortcuts service', () => {
 
     window.removeEventListener('tempo:toggle-sidebar', toggleSidebarSpy);
   });
+  it('leaves Escape to the focused screen instead of dismissing an unrelated pill', () => {
+    uninstall = installShortcutLayer();
+    const onEscape = vi.fn();
+    document.body.addEventListener('keydown', onEscape);
+    try {
+      const event = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+      document.body.dispatchEvent(event);
+      expect(onEscape).toHaveBeenCalledTimes(1);
+      expect(event.defaultPrevented).toBe(false);
+    } finally {
+      document.body.removeEventListener('keydown', onEscape);
+    }
+  });
 });

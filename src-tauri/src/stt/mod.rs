@@ -1048,20 +1048,40 @@ impl DictationDriver for TempoDictationDriver {
                 let state_level = Arc::clone(&self.capture_state);
                 let stop_flag = Arc::clone(&self.level_stop);
 
+                #[cfg(windows)]
+                let observe_escape = shortcuts::parse_accelerator(&cfg.cancel_hotkey).ok()
+                    == shortcuts::parse_accelerator("Escape").ok();
                 std::thread::spawn(move || {
                     // Same reactor requirement as start(): this thread outlives the
                     // start() guard but keeps emitting level events at 20 Hz.
                     let _rt = tauri::async_runtime::handle().inner().clone();
                     let _rt_guard = _rt.enter();
+                    #[cfg(windows)]
+                    let mut escape_was_down = unsafe {
+                        windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(0x1B) < 0
+                    };
                     while !stop_flag.load(Ordering::SeqCst) && state_level.is_recording() {
+                        // Observe instead of reserving Esc: the focused app still
+                        // receives it. Reuse the meter thread (50 ms resolution).
+                        #[cfg(windows)]
+                        if observe_escape {
+                            let down = unsafe {
+                                windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(0x1B) < 0
+                            };
+                            if down && !escape_was_down {
+                                if let Some(coordinator) = app_level.try_state::<TranscriptionCoordinator>() {
+                                    coordinator.notify_cancel();
+                                }
+                            }
+                            escape_was_down = down;
+                        }
                         let level = state_level.level();
                         let _ = app_level.emit("stt://dictation-level", serde_json::json!({ "level": level }));
                         std::thread::sleep(Duration::from_millis(50));
                     }
                 });
 
-                // The bare-key cancel (Esc) binds only while recording, so it
-                // cancels dictation yet passes through to other apps otherwise.
+                // Non-Esc cancel shortcuts retain their configured binding.
                 crate::stt::shortcuts::set_cancel_active(&self.app, true);
                 true
             }
@@ -1091,8 +1111,7 @@ impl DictationDriver for TempoDictationDriver {
         // coordinator thread and emits throughout.
         let _rt = tauri::async_runtime::handle().inner().clone();
         let _rt_guard = _rt.enter();
-        // Drop the dynamic cancel first: from here on Esc belongs to the
-        // focused application again, even if the stop path returns early.
+        // Release any dynamically bound non-Esc cancel shortcut.
         crate::stt::shortcuts::set_cancel_active(&self.app, false);
         self.level_stop.store(true, Ordering::SeqCst);
         let cfg = load_speech_config(&self.app);

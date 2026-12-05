@@ -2,7 +2,7 @@ import { onSttEvent } from './sttEvents';
 import { openCapture } from './screenshots';
 import { invoke } from '@tauri-apps/api/core';
 import { isTauri } from './platform';
-import { startDictation, stopDictation, cancelDictation } from './stt';
+import { startDictation, stopDictation } from './stt';
 export type ShortcutScope = 'app' | 'global';
 
 export interface ShortcutDef {
@@ -549,22 +549,6 @@ export function registerDefaultShortcuts(): void {
     },
   });
 
-  registerShortcut({
-    id: 'pill-contextual-esc',
-    keys: ['Escape'],
-    scope: 'global',
-    group: 'pill',
-    description: 'shortcutPillEsc',
-    run: () => {
-      if (isTauri()) {
-        void invoke('pill_hide').catch(() => {
-          void cancelDictation().catch(() => {});
-        });
-      } else if (typeof window !== 'undefined') {
-        window.dispatchEvent(new CustomEvent('pill://hide'));
-      }
-    },
-  });
 
   registerShortcut({
     id: 'pill-open-interview',
@@ -656,18 +640,6 @@ export function registerDefaultShortcuts(): void {
     },
   });
 
-  registerShortcut({
-    id: 'pill-move',
-    keys: ['Ctrl', 'Arrows'],
-    scope: 'global',
-    group: 'pill',
-    description: 'shortcutPillMove',
-    run: () => {
-      if (typeof window !== 'undefined') {
-        window.dispatchEvent(new CustomEvent('pill://move'));
-      }
-    },
-  });
 }
 
 /**

@@ -13,7 +13,7 @@ import {
   Users,
   Loader2,
 } from 'lucide-react';
-import { getCurrentWindow } from '@tauri-apps/api/window';
+import { getCurrentWindow, LogicalPosition } from '@tauri-apps/api/window';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { isTauri } from '../../../services/platform';
@@ -70,6 +70,33 @@ export const PillBar: React.FC<PillBarProps> = ({
   useEffect(() => {
     modeRef.current = mode;
   }, [mode]);
+
+  // DOM keyboard events only arrive at the focused webview. Never reserve
+  // Esc or editor navigation globally merely because this overlay is visible.
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.repeat) return;
+      if (event.key === 'Escape' && !event.ctrlKey && !event.altKey && !event.shiftKey && !event.metaKey) {
+        event.preventDefault();
+        if (isTauri()) void invoke('pill_hide').catch(console.error);
+        else window.dispatchEvent(new CustomEvent('pill://hide'));
+        return;
+      }
+      const target = event.target;
+      if (target instanceof Element && target.closest('input, textarea, select, [contenteditable="true"]')) return;
+      if (!event.ctrlKey || event.altKey || event.shiftKey || event.metaKey) return;
+      const dx = event.key === 'ArrowLeft' ? -20 : event.key === 'ArrowRight' ? 20 : 0;
+      const dy = event.key === 'ArrowUp' ? -20 : event.key === 'ArrowDown' ? 20 : 0;
+      if ((!dx && !dy) || !isTauri()) return;
+      event.preventDefault();
+      const win = getCurrentWindow();
+      void Promise.all([win.outerPosition(), win.scaleFactor()])
+        .then(([pos, scale]) => win.setPosition(new LogicalPosition(pos.x / scale + dx, pos.y / scale + dy)))
+        .catch(console.error);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   // Close opacity popover on outside click
   useEffect(() => {

@@ -8,7 +8,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Manager};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
 use crate::stt::ptt::{ShortcutActivation, TranscriptionCoordinator, DEFAULT_HOLD_THRESHOLD_MS};
@@ -189,6 +189,9 @@ pub fn accelerator_has_modifier(s: &str) -> bool {
 /// and only while recording is active.
 pub fn apply_bindings(app: &AppHandle, bindings: &SpeechBindings) -> Result<(), String> {
     let transcribe = parse_accelerator(&bindings.transcribe)?;
+    if transcribe == Shortcut::new(None, tauri_plugin_global_shortcut::Code::Escape) {
+        return Err("Escape cannot be an exclusive global dictation shortcut".into());
+    }
     let cancel_str = crate::stt::resolve_cancel_hotkey(&bindings.cancel);
     let cancel = parse_accelerator(&cancel_str)?;
 
@@ -350,6 +353,14 @@ pub fn set_cancel_active(app: &AppHandle, active: bool) {
             return;
         }
     };
+    // Esc must also reach the foreground application during dictation.
+    // The existing audio-meter loop observes it without RegisterHotKey.
+    if cancel == Some(Shortcut::new(None, tauri_plugin_global_shortcut::Code::Escape)) {
+        if let Ok(mut state) = REGISTRY.lock() {
+            state.cancel_bound = false;
+        }
+        return;
+    }
     if active {
         if let Some(sc) = cancel {
             if register_cancel(app, sc).is_err() {
@@ -390,7 +401,10 @@ pub fn validate(app: &AppHandle, accelerator: &str) -> Result<(), String> {
         ));
     }
 
-    // Probe registration with the OS
+    // Esc cancellation is observed non-exclusively, not OS-registered.
+    if shortcut == Shortcut::new(None, tauri_plugin_global_shortcut::Code::Escape) {
+        return Ok(()); // Non-exclusive cancel: never probe with RegisterHotKey.
+    }
     match app.global_shortcut().register(shortcut) {
         Ok(()) => {
             let _ = app.global_shortcut().unregister(shortcut);
@@ -438,32 +452,11 @@ fn handle_cancel_event(app: &AppHandle, is_pressed: bool) {
     if !is_pressed {
         return;
     }
-    let is_pill_visible = app
-        .get_webview_window(crate::interview::pill::PILL_LABEL)
-        .and_then(|w| w.is_visible().ok())
-        .unwrap_or(false);
-
-    match crate::interview::pill::decide_esc_action(is_pill_visible) {
-        crate::interview::pill::EscAction::HidePill => {
-            if let Some(win) = app.get_webview_window(crate::interview::pill::PILL_LABEL) {
-                let _ = win.hide();
-                let _ = app.emit("pill://visibility", false);
-            }
-        }
-        crate::interview::pill::EscAction::CancelDictation => {
-            let is_recording = if let Some(coordinator) = app.try_state::<TranscriptionCoordinator>() {
-                coordinator.is_recording()
-            } else if let Some(state) = app.try_state::<crate::stt::SttState>() {
-                state.capture_state.is_recording()
-            } else {
-                false
-            };
-
-            if is_recording {
-                if let Some(coordinator) = app.try_state::<TranscriptionCoordinator>() {
-                    coordinator.notify_cancel();
-                }
-            }
+    let is_recording = app.try_state::<TranscriptionCoordinator>()
+        .is_some_and(|coordinator| coordinator.is_recording());
+    if is_recording {
+        if let Some(coordinator) = app.try_state::<TranscriptionCoordinator>() {
+            coordinator.notify_cancel();
         }
     }
 }
