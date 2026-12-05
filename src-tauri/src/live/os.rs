@@ -285,7 +285,10 @@ pub fn is_chord_denylisted(keys: &[String]) -> bool {
     if keys.is_empty() {
         return false;
     }
-    let uppers: Vec<String> = keys.iter().map(|k| k.trim().to_uppercase()).collect();
+    // R03 follow-up: fold LCTRL/RCTRL/CONTROL through the shared normalizer
+    // so a variant spelling cannot bypass the denylist while executing
+    // identically (all map to VK 17). Covers all four cases below.
+    let uppers: Vec<String> = keys.iter().map(|k| normalize_key(k)).collect();
 
     // 1. Single WIN key
     if uppers.len() == 1
@@ -307,7 +310,7 @@ pub fn is_chord_denylisted(keys: &[String]) -> bool {
     }
 
     // 3. CTRL+SHIFT+ESC
-    let has_ctrl = uppers.iter().any(|k| k == "CTRL" || k == "CONTROL" || k.starts_with("CTRL+"));
+    let has_ctrl = uppers.iter().any(|k| k == "CTRL" || k.starts_with("CTRL+"));
     let has_shift = uppers.iter().any(|k| k == "SHIFT" || k.contains("+SHIFT"));
     let has_esc = uppers.iter().any(|k| k == "ESC" || k == "ESCAPE" || k.ends_with("+ESC"));
     if (has_ctrl && has_shift && has_esc) || uppers.iter().any(|k| k == "CTRL+SHIFT+ESC") {
@@ -1176,6 +1179,25 @@ mod tests {
         assert!(!is_chord_denylisted(&["CTRL".into(), "C".into()]));
         assert!(!is_chord_denylisted(&["CTRL".into(), "V".into()]));
         assert!(!is_chord_denylisted(&["ALT".into(), "TAB".into()]));
+    }
+
+    #[test]
+    fn test_chord_denylist_ctrl_variants() {
+        // Oracle finding: LCTRL/RCTRL execute identically to CTRL (VK 17)
+        // but bypassed the denylist. Separate-element chords are the only
+        // shape that reaches SendInput (compounds die as unknown_key).
+        for ctrl in ["LCTRL", "RCTRL", "CONTROL", "lctrl"] {
+            assert!(
+                is_chord_denylisted(&[ctrl.into(), "SHIFT".into(), "ESC".into()]),
+                "{ctrl}+SHIFT+ESC must be denylisted"
+            );
+            assert!(
+                is_chord_denylisted(&[ctrl.into(), "ALT".into(), "DEL".into()]),
+                "{ctrl}+ALT+DEL must be denylisted"
+            );
+        }
+        // Variant spelling must not allowlist ordinary chords either.
+        assert!(!is_chord_denylisted(&["LCTRL".into(), "C".into()]));
     }
 
     #[test]
