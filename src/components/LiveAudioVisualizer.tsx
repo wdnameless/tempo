@@ -7,7 +7,7 @@
 // second design system into an app that already has one. The animation itself is the part
 // worth copying, and it is ~60 lines.
 
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 
 export type VisualizerState = 'idle' | 'connecting' | 'listening' | 'thinking' | 'speaking' | 'reconnecting' | 'error';
 
@@ -42,11 +42,7 @@ export const LiveAudioVisualizer: React.FC<LiveAudioVisualizerProps> = ({
   height = 26,
 }) => {
   const [phase, setPhase] = useState(0);
-  const weights = useRef(barWeights(barCount));
-
-  useEffect(() => {
-    weights.current = barWeights(barCount);
-  }, [barCount]);
+  const weights = useMemo(() => barWeights(barCount), [barCount]);
 
   // `thinking` and `connecting` have no audio to follow, but a still panel looks
   // dead. A slow travelling wave says "working" without faking a voice signal.
@@ -70,7 +66,7 @@ export const LiveAudioVisualizer: React.FC<LiveAudioVisualizerProps> = ({
       style={{ height }}
       aria-hidden="true"
     >
-      {weights.current.map((weight, i) => {
+      {weights.map((weight, i) => {
         let scale: number;
         if (animated) {
           // Travelling wave; the 0.35 floor keeps every bar visible at the trough.

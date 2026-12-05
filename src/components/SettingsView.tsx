@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useTransition, useRef } from 'react';
+import React, { useState, useEffect, useTransition, useRef, useCallback } from 'react';
 import {
   Sparkles,
   Check,
@@ -419,6 +419,16 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
     const timer = setTimeout(() => setSaveStatus('idle'), 2200);
     return () => clearTimeout(timer);
   };
+  const getShortcutLabel = useCallback(
+    (sc: ShortcutDef): string => {
+      if (!sc.description) return sc.id;
+      // SAFETY: sc.description is a key of Translations
+      const dict = t as unknown as Record<string, string | undefined>;
+      return dict[sc.description] ?? sc.description;
+    },
+    [t],
+  );
+
   useEffect(() => {
     if (!recordingShortcutId) return;
 
@@ -461,13 +471,7 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
     };
     window.addEventListener('keydown', handleRecordKey, true);
     return () => window.removeEventListener('keydown', handleRecordKey, true);
-  }, [recordingShortcutId]);
-  const getShortcutLabel = (sc: ShortcutDef): string => {
-    if (!sc.description) return sc.id;
-    // SAFETY: sc.description is a key of Translations
-    const dict = t as unknown as Record<string, string | undefined>;
-    return dict[sc.description] ?? sc.description;
-  };
+  }, [recordingShortcutId, getShortcutLabel, t.shortcutConflict]);
 
   const handleToggleAutostart = async () => {
     if (!isTauri()) return;

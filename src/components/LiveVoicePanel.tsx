@@ -36,7 +36,7 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
   const [transcripts, setTranscripts] = useState<LiveTurn[]>(() =>
     loadLiveHistory().map((e) => ({ id: e.id, role: e.role, text: e.text, final: true, at: e.at })),
   );
-  const sessionRef = useRef<number>(Date.now());
+  const [sessionId] = useState(() => Date.now());
   const [micLevel, setMicLevel] = useState(0);
   const [agentLevel, setAgentLevel] = useState(0);
   const [micMuted, setMicMuted] = useState(false);
@@ -66,7 +66,7 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
     });
 
     const unsubTranscript = LiveVoice.subscribeTranscript((turn) => {
-      if (turn.final) appendLiveHistory(turn, sessionRef.current);
+      if (turn.final) appendLiveHistory(turn, sessionId);
       setTranscripts((prev) => {
         const idIdx = prev.findIndex((item) => item.id === turn.id);
         if (idIdx >= 0) {
@@ -120,7 +120,7 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
       }
       setCurrentScreen(null);
     };
-  }, [activeScreen]);
+  }, [activeScreen, sessionId]);
 
   // Settings screen and panel share one source: a change in either place is
   // reflected here without a remount.
@@ -136,11 +136,10 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
   // is enough for bars at 100 ms transitions and costs two cheap IPC reads per
   // tick; polling stops the moment the session leaves a live state, so the
   // panel is quiet at rest.
+  const live = status.state === 'listening' || status.state === 'speaking';
+
   useEffect(() => {
-    const live = status.state === 'listening' || status.state === 'speaking';
     if (!live) {
-      setMicLevel(0);
-      setAgentLevel(0);
       pushedVolumeRef.current = null;
       return;
     }
@@ -161,7 +160,7 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
       cancelled = true;
       window.clearInterval(id);
     };
-  }, [status.state, agentVolume]);
+  }, [live, agentVolume]);
 
   useEffect(() => {
     if (scrollRef.current) {
@@ -472,7 +471,7 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
         data-testid="live-orb-block"
         className="flex items-center justify-center gap-3 rounded-xl border border-[var(--border)] bg-[var(--surface)]/40 py-2.5 px-3"
       >
-        <AgentPresence level={agentLevel} state={status.state} size={56} />
+        <AgentPresence level={live ? agentLevel : 0} state={status.state} size={56} />
         <div className="flex flex-col gap-2 min-w-0 flex-1">
           <div className="flex flex-col gap-1">
             <label
@@ -511,7 +510,7 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
             >
               {getStateLabel()}
             </span>
-            <LiveAudioVisualizer level={micLevel} state={status.state} barCount={7} height={16} />
+            <LiveAudioVisualizer level={live ? micLevel : 0} state={status.state} barCount={7} height={16} />
           </div>
         </div>
       </div>

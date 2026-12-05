@@ -51,7 +51,9 @@ function stateColor(state: AgentPresenceState): [number, number, number] {
 export const AgentPresence: React.FC<AgentPresenceProps> = ({ level, state, size = 72 }) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const liveRef = useRef({ level, state });
-  liveRef.current = { level, state };
+  useEffect(() => {
+    liveRef.current = { level, state };
+  });
 
   useEffect(() => {
     const canvas = canvasRef.current;
