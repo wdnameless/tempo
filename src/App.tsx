@@ -37,6 +37,7 @@ import { DrawingsView } from './components/DrawingsView';
 import { StatsView } from './components/StatsView';
 import { RecordingsView } from './components/RecordingsView';
 import { AlarmCenter, type MissedAlarm } from './components/AlarmCenter';
+import { loadNotificationSettings } from './services/notificationSettings';
 import { listen } from '@tauri-apps/api/event';
 import { CommandPalette } from './components/CommandPalette';
 import { SectionTabs } from './components/SectionTabs';
@@ -442,6 +443,7 @@ function MainShell() {
   // Update check
   useEffect(() => {
     if (!isTauri()) return;
+    if (!loadNotificationSettings().updateAutoCheck) return;
     void detectPortable();
     void windowService.restoreSavedSize();
     void windowService.watchResize();

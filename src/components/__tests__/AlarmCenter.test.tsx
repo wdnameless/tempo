@@ -36,6 +36,8 @@ vi.mock('../../services/alarmEvents', () => ({
 import { soundService } from '../../services/sound';
 import { AlarmCenter } from '../AlarmCenter';
 import { getDefaultAlarmSound } from '../../services/alarmSound';
+import { resetSettingsCacheForTesting } from '../../services/settings';
+import { saveNotificationSettings } from '../../services/notificationSettings';
 
 const alarm: AlarmItem = {
   id: 'a1',
@@ -514,5 +516,51 @@ describe('AlarmCenter', () => {
 
     const nonFiredCalls = recordAlarmEventMock.mock.calls.filter((call) => call[2] !== 'fired');
     expect(nonFiredCalls).toHaveLength(0);
+  });
+
+  it('hides the missed digest when disabled in notification settings', async () => {
+    resetSettingsCacheForTesting();
+    await saveNotificationSettings({ missedDigestEnabled: false });
+    render(
+      <AlarmCenter
+        theme={theme}
+        firings={[]}
+        alarmVolume={0.8}
+        alarmEnabled
+        missed={[{ id: 'a9', label: 'X', time: '07:15', late_by_minutes: 30 }]}
+        onDismissMissed={() => {}}
+        hydrated
+      >
+        <div />
+      </AlarmCenter>,
+    );
+    expect(screen.queryByText('Пропущено сегодня: 1')).toBeNull();
+    resetSettingsCacheForTesting();
+  });
+
+  it('limits digest rows to the configured max', async () => {
+    resetSettingsCacheForTesting();
+    await saveNotificationSettings({ missedDigestMax: 1 });
+    render(
+      <AlarmCenter
+        theme={theme}
+        firings={[]}
+        alarmVolume={0.8}
+        alarmEnabled
+        missed={[
+          { id: 'a9', label: 'X', time: '07:15', late_by_minutes: 30 },
+          { id: 'a10', label: 'Y', time: '08:00', late_by_minutes: 10 },
+        ]}
+        onDismissMissed={() => {}}
+        hydrated
+      >
+        <div />
+      </AlarmCenter>,
+    );
+    expect(screen.getByText('Пропущено сегодня: 2')).toBeDefined();
+    expect(screen.getByText(/07:15/)).toBeDefined();
+    expect(screen.queryByText(/08:00/)).toBeNull();
+    expect(screen.getByText(/и ещё 1/)).toBeDefined();
+    resetSettingsCacheForTesting();
   });
 });

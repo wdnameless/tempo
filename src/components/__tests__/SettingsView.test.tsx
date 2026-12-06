@@ -565,6 +565,7 @@ describe('SettingsView Component', () => {
       'section-voice',
       'section-integrations',
       'section-shortcuts',
+      'section-notifications',
       'section-about',
     ];
     expect(tabs).toHaveLength(expectedSectionIds.length);

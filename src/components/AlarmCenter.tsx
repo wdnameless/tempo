@@ -10,6 +10,7 @@ import { onDataChanged } from '../services/appEvents';
 import { listAlarms, alarmToScheduledAlarm, toAlarm } from '../services/alarms';
 import { recordAlarmEvent } from '../services/alarmEvents';
 import { resolveAlarmSound } from '../services/alarmSound';
+import { loadNotificationSettings, subscribeNotificationSettings } from '../services/notificationSettings';
 /** "на 12 мин позже" — how far past its own time a missed alarm was noticed. */
 function formatLate(minutes: number): string {
   if (minutes < 60) return `на ${minutes} мин позже`;
@@ -81,6 +82,20 @@ export const AlarmCenter: React.FC<AlarmCenterProps> = ({
   const [isMuted, setIsMuted] = useState(false);
   const [doneChecked, setDoneChecked] = useState(false);
   const doneRecordedRef = useRef(false);
+  const [missedDigestEnabled, setMissedDigestEnabled] = useState(
+    () => loadNotificationSettings().missedDigestEnabled,
+  );
+  const [missedDigestMax, setMissedDigestMax] = useState(
+    () => loadNotificationSettings().missedDigestMax,
+  );
+  useEffect(
+    () =>
+      subscribeNotificationSettings((s) => {
+        setMissedDigestEnabled(s.missedDigestEnabled);
+        setMissedDigestMax(s.missedDigestMax);
+      }),
+    [],
+  );
 
   useEffect(() => {
     doneRecordedRef.current = false;
@@ -285,7 +300,7 @@ export const AlarmCenter: React.FC<AlarmCenterProps> = ({
       {/* An alarm that never rang is worse than one that did: the user believed
           something would remind them. The backend reports it, so it is said out
           loud rather than left in a list only the backend can see. */}
-      {missed.length > 0 && !ringing && (
+      {missedDigestEnabled && missed.length > 0 && !ringing && (
         <div
           className="fixed top-3 left-1/2 -translate-x-1/2 z-[65] max-w-[340px] w-[calc(100%-24px)] rounded-2xl border backdrop-blur-2xl px-3.5 py-2.5"
           style={{
@@ -300,14 +315,14 @@ export const AlarmCenter: React.FC<AlarmCenterProps> = ({
               <span className="text-[11px] font-semibold" style={{ color: theme.text }}>
                 Пропущено сегодня: {missed.length}
               </span>
-              {missed.slice(0, 3).map((alarm) => (
+              {missed.slice(0, missedDigestMax).map((alarm) => (
                 <span key={alarm.id} className="text-[10px] truncate" style={{ color: theme.subtext }}>
                   {alarm.time} · {alarm.label} · {formatLate(alarm.late_by_minutes)}
                 </span>
               ))}
-              {missed.length > 3 && (
+              {missed.length > missedDigestMax && (
                 <span className="text-[10px]" style={{ color: theme.subtext }}>
-                  и ещё {missed.length - 3}
+                  и ещё {missed.length - missedDigestMax}
                 </span>
               )}
             </div>

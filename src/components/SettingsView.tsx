@@ -19,7 +19,15 @@ import {
   FileJson,
   Mic,
   X,
+  Bell,
 } from 'lucide-react';
+import { Toggle } from './ui/Toggle';
+import { Slider } from './ui/Slider';
+import {
+  loadNotificationSettings,
+  saveNotificationSettings,
+  type NotificationSettings,
+} from '../services/notificationSettings';
 import {
   formatShortcutKeys,
   updateShortcutKeys,
@@ -100,7 +108,7 @@ export interface SettingsViewProps {
   [key: string]: unknown;
 }
 
-export type SettingsSection = 'general' | 'ai' | 'voice' | 'integrations' | 'shortcuts' | 'about';
+export type SettingsSection = 'general' | 'ai' | 'voice' | 'integrations' | 'shortcuts' | 'notifications' | 'about';
 
 
 /**
@@ -113,6 +121,7 @@ const SECTION_DEFS: Array<{ id: SettingsSection; labelKey: keyof Translations; i
   { id: 'voice', labelKey: 'settingsVoiceTab', icon: <Mic className="w-4 h-4" /> },
   { id: 'integrations', labelKey: 'settingsIntegrationsTab', icon: <Calendar className="w-4 h-4" /> },
   { id: 'shortcuts', labelKey: 'settingsShortcutsTab', icon: <Keyboard className="w-4 h-4" /> },
+  { id: 'notifications', labelKey: 'settingsNotificationsTab', icon: <Bell className="w-4 h-4" /> },
   { id: 'about', labelKey: 'settingsAboutTab', icon: <Info className="w-4 h-4" /> },
 ];
 
@@ -203,6 +212,7 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
 
   // General Settings state (loaded synchronously from cache)
   const [general, setGeneral] = useState<GeneralSettings>(() => loadGeneralSettings());
+  const [notif, setNotif] = useState<NotificationSettings>(() => loadNotificationSettings());
   const [models, setModels] = useState<ModelInfo[]>([]);
   // Integration status state
   const [calendarStatus, setCalendarStatus] = useState<IntegrationStatus>({
@@ -499,6 +509,12 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
     } catch {
       // ignore
     }
+  };
+
+  const handleSaveNotif = async (patch: Partial<NotificationSettings>) => {
+    const next = { ...notif, ...patch };
+    setNotif(next);
+    await saveNotificationSettings(patch);
   };
 
   const handleSaveGeneral = async (patch: Partial<GeneralSettings>) => {
@@ -1770,6 +1786,83 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
         {/* ========================================================================= */}
         {/* 5. ABOUT & ACCOUNT SECTION                                                */}
         {/* ========================================================================= */}
+            {activeSection === 'notifications' && (
+              <section id="section-notifications" role="tabpanel" aria-label={t.settingsNotificationsTab} className="space-y-7">
+                <div
+                  id="notifications-missed"
+                  className="p-5 rounded-xl border space-y-4 scroll-mt-4"
+                  style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
+                >
+                  <h2 className="text-sm font-semibold tracking-wide" style={{ color: 'var(--text-muted)' }}>
+                    {t.notifMissedTitle}
+                  </h2>
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="text-sm font-medium" style={{ color: 'var(--text)' }}>
+                      {t.notifMissedHint}
+                    </div>
+                    <Toggle checked={notif.missedDigestEnabled} onChange={(v) => void handleSaveNotif({ missedDigestEnabled: v })} />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium mb-1.5" style={{ color: 'var(--text-muted)' }}>
+                      {t.notifMissedMax}
+                    </label>
+                    <select
+                      aria-label={t.notifMissedMax}
+                      value={notif.missedDigestMax}
+                      disabled={!notif.missedDigestEnabled}
+                      onChange={(e) => void handleSaveNotif({ missedDigestMax: Number(e.target.value) })}
+                      className="w-full px-3 py-2 rounded-md border text-sm focus:outline-none disabled:opacity-40"
+                      style={{ backgroundColor: 'var(--elevated)', borderColor: 'var(--border)', color: 'var(--text)' }}
+                    >
+                      <option value={3}>3</option>
+                      <option value={5}>5</option>
+                      <option value={10}>10</option>
+                    </select>
+                  </div>
+                </div>
+                <div
+                  id="notifications-sound"
+                  className="p-5 rounded-xl border space-y-4 scroll-mt-4"
+                  style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
+                >
+                  <h2 className="text-sm font-semibold tracking-wide" style={{ color: 'var(--text-muted)' }}>
+                    {t.notifSoundTitle}
+                  </h2>
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="text-sm font-medium" style={{ color: 'var(--text)' }}>
+                      {t.notifSoundHint}
+                    </div>
+                    <Toggle checked={props.alarmEnabled ?? true} onChange={(v) => props.onAlarmAudioChange?.(props.alarmVolume ?? 0.8, v)} />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium mb-1.5" style={{ color: 'var(--text-muted)' }}>
+                      {t.notifVolume}
+                    </label>
+                    <Slider value={props.alarmVolume ?? 0.8} min={0} max={1} step={0.05} disabled={!(props.alarmEnabled ?? true)} onChange={(v) => props.onAlarmAudioChange?.(v, props.alarmEnabled ?? true)} />
+                  </div>
+                </div>
+                <div
+                  id="notifications-updates"
+                  className="p-5 rounded-xl border space-y-4 scroll-mt-4"
+                  style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
+                >
+                  <h2 className="text-sm font-semibold tracking-wide" style={{ color: 'var(--text-muted)' }}>
+                    {t.notifUpdatesTitle}
+                  </h2>
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex flex-col gap-0.5">
+                      <div className="text-sm font-medium" style={{ color: 'var(--text)' }}>
+                        {t.notifAutoCheck}
+                      </div>
+                      <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                        {t.notifAutoCheckHint}
+                      </div>
+                    </div>
+                    <Toggle checked={notif.updateAutoCheck} onChange={(v) => void handleSaveNotif({ updateAutoCheck: v })} />
+                  </div>
+                </div>
+              </section>
+            )}
         {activeSection === 'about' && (
           <section id="section-about" role="tabpanel" aria-label={t.settingsAboutTab} className="space-y-7">
             <div

@@ -504,6 +504,16 @@ export interface Translations {
   settingsUnlinked: string;
   settingsIntegrationsTab: string;
   settingsShortcutsTab: string;
+  settingsNotificationsTab: string;
+  notifMissedTitle: string;
+  notifMissedHint: string;
+  notifMissedMax: string;
+  notifSoundTitle: string;
+  notifSoundHint: string;
+  notifVolume: string;
+  notifUpdatesTitle: string;
+  notifAutoCheck: string;
+  notifAutoCheckHint: string;
   settingsAboutTab: string;
   navStats: string;
   navStt: string;
@@ -2018,6 +2028,16 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     settingsUnlinked: 'Не привязан',
     settingsIntegrationsTab: 'Интеграции',
     settingsShortcutsTab: 'Горячие клавиши',
+    settingsNotificationsTab: 'Уведомления',
+    notifMissedTitle: 'Пропущенные будильники',
+    notifMissedHint: 'Показывать карточку «Пропущено сегодня»',
+    notifMissedMax: 'Строк в карточке',
+    notifSoundTitle: 'Звук будильника',
+    notifSoundHint: 'Звонить со звуком (иначе только экран)',
+    notifVolume: 'Громкость',
+    notifUpdatesTitle: 'Обновления',
+    notifAutoCheck: 'Проверять автоматически при запуске',
+    notifAutoCheckHint: 'Без проверки не будет баннера о новой версии',
     settingsAboutTab: 'О программе и аккаунт',
     navStats: 'Статистика',
     navStt: 'STT',
@@ -3075,6 +3095,16 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     settingsShortcutsEmpty: 'No shortcuts currently registered.',
     settingsShortcutsHint: 'Loaded dynamically from the internal shortcuts registry',
     settingsShortcutsTab: 'Shortcuts',
+    settingsNotificationsTab: 'Notifications',
+    notifMissedTitle: 'Missed alarms',
+    notifMissedHint: 'Show the “Missed today” card',
+    notifMissedMax: 'Card rows',
+    notifSoundTitle: 'Alarm sound',
+    notifSoundHint: 'Ring with sound (otherwise screen only)',
+    notifVolume: 'Volume',
+    notifUpdatesTitle: 'Updates',
+    notifAutoCheck: 'Check automatically on startup',
+    notifAutoCheckHint: 'No check, no update banner',
     settingsSoundAlarm: 'Alarm',
     settingsSoundBell: 'Bell',
     settingsSoundChime: 'Chime',
