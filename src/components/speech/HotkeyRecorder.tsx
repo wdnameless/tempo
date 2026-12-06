@@ -9,6 +9,8 @@ export interface HotkeyRecorderProps {
   onChange: (hotkey: string) => void;
   placeholder?: string;
   disabled?: boolean;
+  /** Which binding is recorded: bare keys fail validation for 'transcribe', pass for 'cancel'. */
+  field?: 'transcribe' | 'cancel';
 }
 
 function parseAcceleratorToKeys(accel: string): string[] {
@@ -61,6 +63,7 @@ export const HotkeyRecorder: React.FC<HotkeyRecorderProps> = ({
   onChange,
   placeholder = 'Click to record hotkey',
   disabled = false,
+  field = 'transcribe',
 }) => {
   const t = I18nService.t();
   const [isRecording, setIsRecording] = useState(false);
@@ -165,7 +168,7 @@ export const HotkeyRecorder: React.FC<HotkeyRecorderProps> = ({
         const accelerator = keysToCommit.join('+');
         try {
           isCommittingRef.current = true;
-          await validateHotkey(accelerator);
+          await validateHotkey(accelerator, field);
           onChangeRef.current(accelerator);
           setError(null);
           await stopRecording();
@@ -191,7 +194,7 @@ export const HotkeyRecorder: React.FC<HotkeyRecorderProps> = ({
       window.removeEventListener('keyup', handleKeyUp, true);
       window.removeEventListener('blur', handleWindowBlur);
     };
-  }, [isRecording, stopRecording]);
+  }, [isRecording, stopRecording, field]);
 
   const displayKeys = isRecording
     ? currentKeys.length > 0

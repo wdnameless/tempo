@@ -110,6 +110,7 @@ export const PttSettings: React.FC<PttSettingsProps> = ({
             onChange={(hotkey) => onChange({ hotkey })}
             placeholder={t.settingsSpeechHotkeyPlaceholder}
             disabled={disabled}
+            field="transcribe"
           />
         </div>
       </div>
@@ -134,6 +135,7 @@ export const PttSettings: React.FC<PttSettingsProps> = ({
             onChange={(cancelHotkey) => onChange({ cancelHotkey })}
             placeholder={t.settingsSpeechCancelHotkeyPlaceholder}
             disabled={disabled}
+            field="cancel"
           />
         </div>
         <HotkeyStatusRow hotkey={config.hotkey} cancelHotkey={config.cancelHotkey} />

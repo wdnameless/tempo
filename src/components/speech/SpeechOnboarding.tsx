@@ -428,6 +428,7 @@ export const SpeechOnboarding: React.FC<SpeechOnboardingProps> = ({
                   value={config.hotkey}
                   onChange={(hotkey) => onChange({ hotkey })}
                   placeholder={t.settingsSpeechHotkeyPlaceholder || 'e.g. Ctrl+Shift+Space'}
+                  field="transcribe"
                 />
               </div>
             </div>

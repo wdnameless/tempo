@@ -642,11 +642,14 @@ export async function applySpeechConfig(patch: Partial<SpeechConfig>): Promise<S
 
 /**
  * Validates a hotkey combination against backend shortcut parser and register test.
+ * `field` selects which binding is validated: bare keys are rejected for
+ * 'transcribe' (they get intercepted by games) but allowed for 'cancel'.
  */
-export async function validateHotkey(accel: string): Promise<void> {
+export type HotkeyField = 'transcribe' | 'cancel';
+export async function validateHotkey(accel: string, field: HotkeyField = 'transcribe'): Promise<void> {
   if (!isTauri()) return;
   try {
-    await invoke('stt_validate_hotkey', { accelerator: accel });
+    await invoke('stt_validate_hotkey', { accelerator: accel, field });
   } catch (err) {
     throw mapSttError(err);
   }

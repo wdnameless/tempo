@@ -41,7 +41,7 @@ describe('HotkeyRecorder', () => {
     fireEvent.keyUp(window, { key: ' ', code: 'Space', ctrlKey: false });
 
     await waitFor(() => {
-      expect(stt.validateHotkey).toHaveBeenCalledWith('Ctrl+Space');
+      expect(stt.validateHotkey).toHaveBeenCalledWith('Ctrl+Space', 'transcribe');
       expect(onChange).toHaveBeenCalledWith('Ctrl+Space');
     });
   });
@@ -79,7 +79,7 @@ describe('HotkeyRecorder', () => {
     fireEvent.keyUp(window, { key: ' ', code: 'Space', altKey: false });
 
     await waitFor(() => {
-      expect(stt.validateHotkey).toHaveBeenCalledWith('Alt+Space');
+      expect(stt.validateHotkey).toHaveBeenCalledWith('Alt+Space', 'transcribe');
       expect(onChange).toHaveBeenCalledWith('Alt+Space');
     });
   });
@@ -97,12 +97,15 @@ describe('HotkeyRecorder', () => {
     fireEvent.keyUp(window, { key: ' ', code: 'Space', shiftKey: false });
 
     await waitFor(() => {
-      expect(stt.validateHotkey).toHaveBeenCalledWith('Shift+Space');
+      expect(stt.validateHotkey).toHaveBeenCalledWith('Shift+Space', 'transcribe');
       expect(onChange).toHaveBeenCalledWith('Shift+Space');
     });
   });
 
-  it('validates and saves single Space key', async () => {
+  it('bare PTT key fails validation with a readable message', async () => {
+    vi.mocked(stt.validateHotkey).mockRejectedValueOnce(
+      new Error('hotkey_invalid: transcribe needs a modifier, bare keys are intercepted by games')
+    );
     const onChange = vi.fn();
     render(<HotkeyRecorder value="" onChange={onChange} />);
 
@@ -113,8 +116,25 @@ describe('HotkeyRecorder', () => {
     fireEvent.keyUp(window, { key: ' ', code: 'Space' });
 
     await waitFor(() => {
-      expect(stt.validateHotkey).toHaveBeenCalledWith('Space');
-      expect(onChange).toHaveBeenCalledWith('Space');
+      expect(stt.validateHotkey).toHaveBeenCalledWith('Space', 'transcribe');
+      expect(screen.getByText(/needs a modifier/)).toBeDefined();
+    });
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it("passes field='cancel' when recording the cancel key", async () => {
+    const onChange = vi.fn();
+    render(<HotkeyRecorder value="" onChange={onChange} field="cancel" />);
+
+    const recorder = screen.getByTestId('hotkey-recorder');
+    fireEvent.click(recorder);
+
+    fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
+    fireEvent.keyUp(window, { key: 'Escape', code: 'Escape' });
+
+    await waitFor(() => {
+      expect(stt.validateHotkey).toHaveBeenCalledWith('Escape', 'cancel');
+      expect(onChange).toHaveBeenCalledWith('Escape');
     });
   });
 
@@ -132,7 +152,7 @@ describe('HotkeyRecorder', () => {
     fireEvent.keyUp(window, { key: ' ', code: 'Space', ctrlKey: true });
 
     await waitFor(() => {
-      expect(stt.validateHotkey).toHaveBeenCalledWith('Ctrl+Space');
+      expect(stt.validateHotkey).toHaveBeenCalledWith('Ctrl+Space', 'transcribe');
       expect(onChange).toHaveBeenCalledWith('Ctrl+Space');
     });
 

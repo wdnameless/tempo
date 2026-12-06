@@ -184,20 +184,27 @@ pub fn accelerator_has_modifier(s: &str) -> bool {
     })
 }
 
+/// Transcribe-path bare-key rule, shared by `apply_bindings` and
+/// `validate_transcribe`: a global dictation key without a modifier is stolen
+/// from every app, so it is rejected identically at record time and save time.
+/// Cancel keeps its own rules (bare `Escape` is observed, never registered).
+pub fn transcribe_needs_modifier(accelerator: &str) -> Result<(), String> {
+    if accelerator_has_modifier(accelerator) {
+        Ok(())
+    } else {
+        Err(format!(
+            "Transcribe shortcut '{accelerator}' needs a modifier: bare keys stay in-app only"
+        ))
+    }
+}
+
 /// Register speech global shortcuts with Tauri's shortcut plugin.
 ///
 /// Transcribe fires on both `Pressed` and `Released` so push-to-talk and
 /// hold-or-toggle can measure hold duration. Cancel fires on `Pressed` only,
 /// and only while recording is active.
 pub fn apply_bindings(app: &AppHandle, bindings: &SpeechBindings) -> Result<(), String> {
-    // A bare transcribe key is stolen from every app (games included): refuse
-    // anything without a modifier, not just Escape.
-    if !accelerator_has_modifier(&bindings.transcribe) {
-        return Err(format!(
-            "Transcribe shortcut '{}' needs a modifier: bare keys stay in-app only",
-            bindings.transcribe
-        ));
-    }
+    transcribe_needs_modifier(&bindings.transcribe)?;
     let transcribe = parse_accelerator(&bindings.transcribe)?;
     let cancel_str = crate::stt::resolve_cancel_hotkey(&bindings.cancel);
     let cancel = parse_accelerator(&cancel_str)?;
@@ -421,6 +428,14 @@ pub fn validate(app: &AppHandle, accelerator: &str) -> Result<(), String> {
             "Shortcut '{accelerator}' is already taken by the operating system or another application: {e}"
         )),
     }
+}
+
+/// Record-time check for a transcribe key: same bare-key verdict as save time,
+/// then the OS-availability probe from [`validate`]. Cancel keys keep using
+/// `validate` directly (bare `Escape` stays legal there).
+pub fn validate_transcribe(app: &AppHandle, accelerator: &str) -> Result<(), String> {
+    transcribe_needs_modifier(accelerator)?;
+    validate(app, accelerator)
 }
 
 fn bind_shortcut<F>(app: &AppHandle, shortcut: Shortcut, on_event: F) -> Result<(), String>
@@ -699,5 +714,15 @@ mod tests {
         assert!(accelerator_has_modifier(&def));
         let sc = parse_accelerator(&def).expect("default transcribe must parse");
         assert!(sc.matches(Modifiers::CONTROL | Modifiers::ALT | Modifiers::SHIFT, Code::KeyD));
+    }
+
+    #[test]
+    fn transcribe_gate_rejects_bare_accepts_modified() {
+        // Shared predicate behind both validate_transcribe (record) and
+        // apply_bindings (save): bare 'D' fails before any AppHandle is touched.
+        assert!(transcribe_needs_modifier("D").is_err());
+        assert!(transcribe_needs_modifier("Escape").is_err());
+        assert!(transcribe_needs_modifier("Ctrl+Alt+Shift+D").is_ok());
+        assert!(transcribe_needs_modifier("Ctrl+S").is_ok());
     }
 }

@@ -2009,14 +2009,37 @@ pub async fn stt_apply_speech_settings(
 }
 
 #[tauri::command]
-pub async fn stt_validate_hotkey(app: AppHandle, accelerator: String) -> Result<(), String> {
-    shortcuts::validate(&app, &accelerator).map_err(|e| {
+pub async fn stt_validate_hotkey(
+    app: AppHandle,
+    accelerator: String,
+    field: Option<String>,
+) -> Result<(), String> {
+    // Absent field means transcribe (frontend contract); unknown values are
+    // rejected rather than silently validated under the wrong rule.
+    let is_transcribe = validate_field_is_transcribe(field.as_deref())?;
+    let res = if is_transcribe {
+        shortcuts::validate_transcribe(&app, &accelerator)
+    } else {
+        shortcuts::validate(&app, &accelerator)
+    };
+    res.map_err(|e| {
         if e.contains("already taken") {
             format!("hotkey_taken: {e}")
         } else {
             format!("hotkey_invalid: {e}")
         }
     })
+}
+
+/// Pure routing for the hotkey recorder: absent field defaults to transcribe.
+fn validate_field_is_transcribe(field: Option<&str>) -> Result<bool, String> {
+    match field {
+        None | Some("transcribe") => Ok(true),
+        Some("cancel") => Ok(false),
+        Some(other) => Err(format!(
+            "hotkey_invalid: unknown field '{other}', expected 'transcribe' or 'cancel'"
+        )),
+    }
 }
 
 #[tauri::command]
@@ -2303,6 +2326,14 @@ mod tests {
     fn test_speech_config_cancel_hotkey_defaults_to_escape() {
         let cfg = SpeechConfig::default();
         assert_eq!(cfg.cancel_hotkey, "Escape");
+    }
+
+    #[test]
+    fn test_validate_hotkey_field_routing() {
+        assert_eq!(validate_field_is_transcribe(None), Ok(true));
+        assert_eq!(validate_field_is_transcribe(Some("transcribe")), Ok(true));
+        assert_eq!(validate_field_is_transcribe(Some("cancel")), Ok(false));
+        assert!(validate_field_is_transcribe(Some("bogus")).is_err());
     }
 
     #[test]
