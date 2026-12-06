@@ -1,10 +1,13 @@
 import React, { useEffect, useState } from 'react';
 import type { SpeechConfig, ShortcutActivation } from '../../services/speechSettings';
 import { I18nService } from '../../services/i18n';
+import { getPref, setPref } from '../../services/settings';
 import { Segmented } from '../ui/Segmented';
 import { Slider } from '../ui/Slider';
+import { Toggle } from '../ui/Toggle';
 import { HotkeyRecorder } from './HotkeyRecorder';
-import { hotkeyStatus, type HotkeyStatus } from '../../services/stt';
+import { hotkeyStatus, resumeShortcuts, suspendShortcuts, type HotkeyStatus } from '../../services/stt';
+export const GLOBAL_HOTKEYS_PREF_KEY = 'tempo_global_hotkeys_enabled';
 export interface PttSettingsProps {
   config: SpeechConfig;
   onChange: (patch: Partial<SpeechConfig>) => void;
@@ -67,6 +70,25 @@ export const PttSettings: React.FC<PttSettingsProps> = ({
           disabled={disabled}
         />
       </div>
+
+      {/* Global hotkeys kill-switch */}
+      <div
+        className="p-4 rounded-[10px] border space-y-2"
+        style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
+      >
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex flex-col gap-0.5">
+            <div className="text-sm font-medium" style={{ color: 'var(--text)' }}>
+              {t.settingsSpeechGlobalHotkeys}
+            </div>
+            <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
+              {t.settingsSpeechGlobalHotkeysHint}
+            </div>
+          </div>
+          <GlobalHotkeysToggle disabled={disabled} />
+        </div>
+      </div>
+
 
       {/* Dictation Hotkey */}
       <div
@@ -152,6 +174,47 @@ export const PttSettings: React.FC<PttSettingsProps> = ({
     </div>
   );
 };
+
+function GlobalHotkeysToggle({ disabled = false }: { disabled?: boolean }) {
+  const t = I18nService.t();
+  const [enabled, setEnabled] = useState(() => getPref<boolean>(GLOBAL_HOTKEYS_PREF_KEY, true));
+  const [suspended, setSuspended] = useState<boolean | null>(null);
+  useEffect(() => {
+    let alive = true;
+    void hotkeyStatus().then((s) => {
+      if (alive && s) {
+        setSuspended(s.suspended);
+        if (s.suspended) setEnabled(false);
+      }
+    });
+    return () => {
+      alive = false;
+    };
+  }, []);
+  const onToggle = async (next: boolean) => {
+    setEnabled(next);
+    await setPref(GLOBAL_HOTKEYS_PREF_KEY, next);
+    try {
+      if (next) await resumeShortcuts();
+      else await suspendShortcuts();
+    } catch {
+      // status row below surfaces the failure; toggle already persisted
+    }
+    void hotkeyStatus().then((s) => {
+      if (s) setSuspended(s.suspended);
+    });
+  };
+  return (
+    <div className="flex items-center gap-2" data-testid="global-hotkeys-toggle">
+      {suspended !== null && (
+        <span className="text-xs" style={{ color: 'var(--text-muted)' }}>
+          {suspended ? t.settingsSpeechHotkeySuspended : t.settingsSpeechHotkeyActive}
+        </span>
+      )}
+      <Toggle checked={enabled} onChange={(v) => void onToggle(v)} disabled={disabled} />
+    </div>
+  );
+}
 
 function HotkeyStatusRow({ hotkey, cancelHotkey }: { hotkey: string; cancelHotkey: string }) {
   const t = I18nService.t();

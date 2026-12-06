@@ -153,10 +153,9 @@ impl Default for SpeechConfig {
         Self {
             enabled: true,
             activation: ShortcutActivation::HoldOrToggle,
-            // Handy's default on Windows (`ctrl+space`). `Ctrl+S` collides with
-            // "save" in most editors, which is the worst possible neighbour for
-            // a dictation key.
-            hotkey: "Ctrl+Space".to_string(),
+            // Exotic triple-modifier chord: unreachable by accident in games and
+            // editors, far from `Ctrl+S` save and `Ctrl+Space` IME neighbours.
+            hotkey: DEFAULT_HOTKEY.to_string(),
             cancel_hotkey: "Escape".to_string(),
             hold_threshold_ms: 300,
             engine: "local".to_string(),
@@ -481,7 +480,15 @@ pub fn load_speech_config(app: &AppHandle) -> SpeechConfig {
             _ => ShortcutActivation::HoldOrToggle,
         };
 
-        let hotkey = pref_read_string(conn, "tempo_speech_hotkey", Some("alarmer_speech_hotkey"), DEFAULT_HOTKEY);
+        let stored_hotkey = pref_read_string(conn, "tempo_speech_hotkey", Some("alarmer_speech_hotkey"), DEFAULT_HOTKEY);
+        // Legacy bare-key configs predate the modifier rule: fall back to the
+        // default with a log line instead of failing startup.
+        let hotkey = if shortcuts::accelerator_has_modifier(&stored_hotkey) {
+            stored_hotkey
+        } else {
+            eprintln!("[stt] ignoring bare stored hotkey, falling back to default");
+            DEFAULT_HOTKEY.to_string()
+        };
         let cancel_hotkey = pref_read_cancel_hotkey(conn);
         let hold_threshold_ms: u64 = pref_read(conn, "tempo_speech_hold_threshold_ms", Some("alarmer_speech_hold_threshold_ms"), 300);
         let engine = pref_read_string(conn, "tempo_speech_engine", Some("alarmer_speech_engine"), "local");
@@ -604,9 +611,9 @@ pub fn load_speech_config(app: &AppHandle) -> SpeechConfig {
     .unwrap_or_default()
 }
 
-/// Handy's Windows default (`ctrl+space`). One constant so the config default,
-/// the preference fallback and the docs cannot drift apart.
-pub const DEFAULT_HOTKEY: &str = "Ctrl+Space";
+/// Exotic triple-modifier default. One constant so the config default, the
+/// preference fallback and the docs cannot drift apart again.
+pub const DEFAULT_HOTKEY: &str = "Ctrl+Alt+Shift+D";
 
 pub const OVERLAY_LABEL: &str = "tempo_stt_overlay";
 
@@ -1618,8 +1625,7 @@ pub async fn stt_prepare_overlay(app: AppHandle) -> Result<bool, String> {
     if app.get_webview_window(OVERLAY_LABEL).is_some() {
         return Ok(true);
     }
-    // Build inline, in the command body, exactly like `open_translate_popup`.
-    // Every other dispatch (setup, bare thread, run_on_main_thread, async spawn,
+    // Build inline, in the command body: every other dispatch (setup, bare thread,
     // spawn_blocking) produced a window whose WebView2 controller answered
     // FailedToReceiveMessage. The blocking pool was the last untested path.
     build_overlay_window(&app)?;

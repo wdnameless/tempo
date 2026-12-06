@@ -3,8 +3,6 @@ import ReactDOM from "react-dom/client";
 import { invoke } from "@tauri-apps/api/core";
 import App from "./App";
 import { MiniOverlay, useOverlayDismiss } from "./components/MiniOverlay";
-import { QuickPopup } from "./components/translate/QuickPopup";
-import { OcrOverlay } from "./components/translate/OcrOverlay";
 import { CaptureOverlay } from "./components/screenshot/CaptureOverlay";
 import { RecordingOverlay } from "./overlay/RecordingOverlay";
 import { PillRoot } from "./components/interview/pill/PillRoot";
@@ -13,16 +11,8 @@ import { isTauri } from "./services/platform";
 import { installSearchRegistry } from "./services/searchRegistry";
 import "./index.css";
 
-/** Routes the webview to the right root: main app, mini overlay, or quick translate popup. */
+/** Routes the webview to the right root: main app, mini overlay, or a capture/recording window. */
 function Root() {
-  const isTranslatePopup = window.location.search.includes('window=translate-popup');
-  if (isTranslatePopup) {
-    return <QuickPopup />;
-  }
-  const isTranslateOcr = window.location.search.includes('window=translate-ocr');
-  if (isTranslateOcr) {
-    return <OcrOverlay />;
-  }
   const isScreenshot = window.location.search.includes('window=screenshot');
   if (isScreenshot) {
     return <CaptureOverlay />;

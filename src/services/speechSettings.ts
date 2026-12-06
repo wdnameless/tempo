@@ -75,7 +75,7 @@ export type SpeechSettings = SpeechConfig;
 export const DEFAULT_SPEECH_CONFIG: SpeechConfig = {
   enabled: false,
   activation: 'hold_or_toggle',
-  hotkey: 'Ctrl+Space',
+  hotkey: 'Ctrl+Alt+Shift+D',
   cancelHotkey: 'Escape',
   holdThresholdMs: 300,
   engine: 'local',

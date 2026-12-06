@@ -3,6 +3,9 @@ import { openCapture } from './screenshots';
 import { invoke } from '@tauri-apps/api/core';
 import { isTauri } from './platform';
 import { startDictation, stopDictation } from './stt';
+// NOTE: every def here is window-local (single window keydown listener in
+// installShortcutLayer). 'global' is legacy naming for the same window scope —
+// prefer 'app' for new defs. OS-wide capture belongs to the backend only.
 export type ShortcutScope = 'app' | 'global';
 
 export interface ShortcutDef {
@@ -536,7 +539,7 @@ export function registerDefaultShortcuts(): void {
   registerShortcut({
     id: 'pill-toggle',
     keys: ['Ctrl', '\\'],
-    scope: 'global',
+    scope: 'app',
     group: 'pill',
     description: 'shortcutPillToggle',
     run: () => {
@@ -553,7 +556,7 @@ export function registerDefaultShortcuts(): void {
   registerShortcut({
     id: 'pill-open-interview',
     keys: ['Ctrl', 'Shift', 'D'],
-    scope: 'global',
+    scope: 'app',
     group: 'pill',
     description: 'shortcutPillOpenInterview',
     run: () => dispatchNavigate('interview'),
@@ -562,7 +565,7 @@ export function registerDefaultShortcuts(): void {
   registerShortcut({
     id: 'pill-toggle-loopback',
     keys: ['Ctrl', 'Shift', 'M'],
-    scope: 'global',
+    scope: 'app',
     group: 'pill',
     description: 'shortcutPillToggleLoopback',
     run: () => {
@@ -575,7 +578,7 @@ export function registerDefaultShortcuts(): void {
   registerShortcut({
     id: 'pill-toggle-dictation',
     keys: ['Ctrl', 'Shift', 'A'],
-    scope: 'global',
+    scope: 'app',
     group: 'pill',
     description: 'shortcutPillToggleDictation',
     run: () => {
@@ -590,7 +593,7 @@ export function registerDefaultShortcuts(): void {
   registerShortcut({
     id: 'pill-focus-input',
     keys: ['Ctrl', 'Shift', 'I'],
-    scope: 'global',
+    scope: 'app',
     group: 'pill',
     description: 'shortcutPillFocusInput',
     run: () => {
@@ -606,7 +609,7 @@ export function registerDefaultShortcuts(): void {
   registerShortcut({
     id: 'pill-code-mode',
     keys: ['Ctrl', 'Shift', 'K'],
-    scope: 'global',
+    scope: 'app',
     group: 'pill',
     description: 'shortcutPillCodeMode',
     run: () => {
@@ -619,7 +622,7 @@ export function registerDefaultShortcuts(): void {
   registerShortcut({
     id: 'pill-lang-switch',
     keys: ['Ctrl', 'Shift', 'L'],
-    scope: 'global',
+    scope: 'app',
     group: 'pill',
     description: 'shortcutPillLangSwitch',
     run: () => {
@@ -632,7 +635,7 @@ export function registerDefaultShortcuts(): void {
   registerShortcut({
     id: 'pill-screenshot',
     keys: ['Ctrl', 'Shift', 'S'],
-    scope: 'global',
+    scope: 'app',
     group: 'pill',
     description: 'shortcutPillScreenshot',
     run: () => {

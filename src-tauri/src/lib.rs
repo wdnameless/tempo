@@ -1,7 +1,7 @@
 use tauri::{
     menu::{Menu, MenuItem},
     tray::TrayIconBuilder,
-    Emitter, Listener, Manager,
+    Listener, Manager,
 };
 use scheduler::ScheduledAlarm;
 mod ai;
@@ -332,99 +332,6 @@ async fn toggle_mini_overlay(app: tauri::AppHandle, open: Option<bool>) -> Resul
     Ok(())
 }
 
-#[cfg(windows)]
-fn get_cursor_position_logical(app: &tauri::AppHandle) -> (f64, f64) {
-    use windows_sys::Win32::Foundation::POINT;
-    use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
-    let mut pt = POINT { x: 0, y: 0 };
-    let (phys_x, phys_y) = unsafe {
-        if GetCursorPos(&mut pt) != 0 {
-            (pt.x as f64, pt.y as f64)
-        } else {
-            return (100.0, 100.0);
-        }
-    };
-
-    let scale = app
-        .available_monitors()
-        .ok()
-        .and_then(|monitors| {
-            monitors.into_iter().find(|m| {
-                let pos = m.position();
-                let size = m.size();
-                let px = phys_x as i32;
-                let py = phys_y as i32;
-                px >= pos.x
-                    && px < pos.x + size.width as i32
-                    && py >= pos.y
-                    && py < pos.y + size.height as i32
-            })
-        })
-        .or_else(|| app.primary_monitor().ok().flatten())
-        .map(|m| m.scale_factor())
-        .filter(|&s| s > 0.0)
-        .unwrap_or(1.0);
-
-    (phys_x / scale, phys_y / scale)
-}
-
-#[cfg(not(windows))]
-fn get_cursor_position_logical(_app: &tauri::AppHandle) -> (f64, f64) {
-    (100.0, 100.0)
-}
-
-fn open_translate_popup(
-    app: &tauri::AppHandle,
-    text: Option<&str>,
-    error: Option<&str>,
-) -> Result<(), String> {
-    const LABEL: &str = "translate-popup";
-    let (mut x, mut y) = get_cursor_position_logical(app);
-    x += 10.0;
-    y += 10.0;
-
-    if let Some(win) = app.get_webview_window(LABEL) {
-        let _ = win.set_position(tauri::Position::Logical(tauri::LogicalPosition::new(x, y)));
-        let _ = win.show();
-        let _ = win.set_focus();
-        if let Some(t) = text {
-            let _ = win.emit("translate://set-text", t);
-        } else if let Some(err) = error {
-            let _ = win.emit("translate://set-error", err);
-        }
-        return Ok(());
-    }
-
-    let mut query = "window=translate-popup".to_string();
-    if let Some(t) = text {
-        query.push_str("&text=");
-        query.push_str(&percent_encoding::utf8_percent_encode(t, percent_encoding::NON_ALPHANUMERIC).to_string());
-    }
-    if let Some(err) = error {
-        query.push_str("&error=");
-        query.push_str(&percent_encoding::utf8_percent_encode(err, percent_encoding::NON_ALPHANUMERIC).to_string());
-    }
-    let url_query = format!("index.html?{query}");
-
-    apply_cdp_args(tauri::WebviewWindowBuilder::new(
-        app,
-        LABEL,
-        tauri::WebviewUrl::App(url_query.into()),
-    ))
-    .title("Tempo — Перевод")
-    .inner_size(440.0, 320.0)
-    .position(x, y)
-    .resizable(true)
-    .decorations(false)
-    .transparent(true)
-    .always_on_top(true)
-    .skip_taskbar(true)
-    .shadow(true)
-    .build()
-    .map_err(|e| format!("Failed to create translate popup: {e}"))?;
-
-    Ok(())
-}
 /// Builds the dictation overlay window: fullscreen (load-bearing on Windows —
 /// a small transparent window's webview answered FailedToReceiveMessage),
 /// hidden at build so first paint replaces the bare titled window instead of
@@ -530,9 +437,6 @@ fn build_fullscreen_overlay(
         .build()
         .map_err(|e| format!("Failed to create {label} overlay: {e}"))
 }
-fn open_ocr_overlay(app: &tauri::AppHandle) -> Result<(), String> {
-    open_fullscreen_overlay(app, "translate-ocr", "index.html?window=translate-ocr", "Tempo — OCR")
-}
 pub(crate) fn open_screenshot_overlay(app: &tauri::AppHandle) -> Result<(), String> {
     open_fullscreen_overlay(
         app,
@@ -565,23 +469,6 @@ fn resolve_translate_endpoint(app: &tauri::AppHandle) -> translate::Endpoint {
         model,
         api_key,
     }
-}
-fn resolve_translate_pair(app: &tauri::AppHandle) -> (String, String) {
-    let source = crate::storage::with_db(app, |conn| {
-        crate::storage::repo::pref_get(conn, "tempo_translate_source")
-    })
-    .ok()
-    .flatten()
-    .unwrap_or_else(|| "auto".to_string());
-
-    let target = crate::storage::with_db(app, |conn| {
-        crate::storage::repo::pref_get(conn, "tempo_translate_target")
-    })
-    .ok()
-    .flatten()
-    .unwrap_or_else(|| "ru".to_string());
-
-    (source, target)
 }
 
 #[tauri::command]
@@ -623,30 +510,6 @@ async fn translate_back(
         .map_err(|e| e.to_string())
 }
 
-#[derive(serde::Serialize)]
-struct SelectionResponse {
-    text: String,
-}
-
-#[tauri::command]
-async fn capture_selection() -> Result<SelectionResponse, String> {
-    tauri::async_runtime::spawn_blocking(translate::capture_selection)
-        .await
-        .map_err(|e| e.to_string())?
-        .map(|text| SelectionResponse { text })
-        .map_err(|e| e.to_string())
-}
-
-#[derive(serde::Serialize)]
-struct InjectResponse {
-    outcome: stt::dictation::InjectionOutcome,
-}
-
-#[tauri::command]
-async fn inject_translation(text: String) -> Result<InjectResponse, String> {
-    let outcome = stt::dictation::deliver_text(&text, &stt::dictation::PasteOptions::default());
-    Ok(InjectResponse { outcome })
-}
 
 #[tauri::command]
 async fn translate_key_set(id: String, key: String) -> Result<(), String> {
@@ -836,70 +699,6 @@ async fn glossary_lookup(
     let meaning = translate::reference::glossary_lookup(&csv_path, t_col, d_col, clean_term);
     Ok(GlossaryLookupResponse { meaning })
 }
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub struct OcrTranslateResponse {
-    pub text: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub translated_text: Option<String>,
-}
-
-#[tauri::command]
-async fn ocr_translate_region(
-    app: tauri::AppHandle,
-    x: f64,
-    y: f64,
-    w: f64,
-    h: f64,
-) -> Result<OcrTranslateResponse, String> {
-    if w <= 0.0 || h <= 0.0 {
-        return Err("ocr_empty: region dimensions must be positive".to_string());
-    }
-
-    let scale = if let Some(win) = app.get_webview_window("translate-ocr") {
-        win.scale_factor().unwrap_or(1.0)
-    } else {
-        1.0
-    };
-
-    let phys_x = (x * scale).round() as i32;
-    let phys_y = (y * scale).round() as i32;
-    let phys_w = (w * scale).round().max(1.0) as u32;
-    let phys_h = (h * scale).round().max(1.0) as u32;
-
-    let img_bytes = translate::ocr::capture_screen_region(phys_x, phys_y, phys_w, phys_h)
-        .map_err(|e| e.to_string())?;
-
-    let text = translate::ocr::ocr_region(&img_bytes)
-        .await
-        .map_err(|e| e.to_string())?;
-
-    let trimmed = text.trim();
-    if trimmed.is_empty() {
-        return Err("ocr_empty: no text detected in region".to_string());
-    }
-
-    let (source, target) = resolve_translate_pair(&app);
-
-    let endpoint = resolve_translate_endpoint(&app);
-    let req = translate::TranslateRequest {
-        text: trimmed.to_string(),
-        source,
-        target,
-    };
-
-    let translated_text = match translate::translate_text(req, &endpoint).await {
-        Ok(resp) => Some(resp.translated_text),
-        Err(e) => {
-            eprintln!("OCR translation error: {e}");
-            None
-        }
-    };
-
-    Ok(OcrTranslateResponse {
-        text: trimmed.to_string(),
-        translated_text,
-    })
-}
 
 #[tauri::command]
 async fn translate_summarize(
@@ -1060,197 +859,23 @@ async fn pick_document_file(app: tauri::AppHandle) -> Result<Option<String>, Str
     rx.await.map_err(|e| format!("dialog cancelled or failed: {e}"))
 }
 
-/// Registers process-wide shortcuts so the timer can be driven from any app.
-///
-/// These act on the backend timer directly. They used to emit events into the
-/// webview, which meant they did nothing at all unless the Timer sub-tab
-/// happened to be mounted.
+/// Global-hotkey kill-switch (R03). Absent pref means enabled.
+fn global_hotkeys_enabled(app: &tauri::AppHandle) -> bool {
+    crate::storage::with_db(app, |conn| crate::storage::repo::pref_get(conn, "tempo_global_hotkeys_enabled"))
+        .ok()
+        .flatten()
+        .map(|raw| {
+            let t = raw.trim_matches('"').trim().to_ascii_lowercase();
+            !matches!(t.as_str(), "false" | "0" | "off" | "no")
+        })
+        .unwrap_or(true)
+}
+
+/// Former home of process-wide shortcuts (timer, translate, OCR, screenshot,
+/// live). Removed per no-global-hotkeys: every action stays reachable in-app
+/// through its own IPC command, so this is a no-op kept for IPC compatibility.
 #[tauri::command]
-async fn register_shortcuts(app: tauri::AppHandle) -> Result<(), String> {
-    use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
-
-    let mut bound = 0usize;
-
-    let timer_bindings: Vec<(Shortcut, fn())> = vec![
-        (Shortcut::new(Some(Modifiers::ALT), Code::KeyS), || {
-            if timer::snapshot().running {
-                timer::pause();
-            } else {
-                timer::start();
-            }
-        }),
-        (Shortcut::new(Some(Modifiers::ALT), Code::KeyR), timer::reset),
-        (Shortcut::new(Some(Modifiers::ALT | Modifiers::SHIFT), Code::KeyU), || {
-            timer::shift_minutes(5)
-        }),
-        (Shortcut::new(Some(Modifiers::ALT | Modifiers::SHIFT), Code::KeyD), || {
-            timer::shift_minutes(-5)
-        }),
-    ];
-
-    for (shortcut, action) in timer_bindings {
-        match app.global_shortcut().on_shortcut(shortcut, move |app, _shortcut, press| {
-            if press.state() == ShortcutState::Pressed {
-                action();
-                let _ = app.emit("timer://changed", ());
-            }
-        }) {
-            Ok(()) => bound += 1,
-            Err(e) => eprintln!("shortcut unavailable: {e}"),
-        }
-    }
-
-    #[derive(Debug, serde::Deserialize, Default)]
-    struct TranslateHotkeysPref {
-        #[serde(default)]
-        translate: Option<String>,
-        #[serde(default)]
-        replace: Option<String>,
-        #[serde(default)]
-        ocr: Option<String>,
-    }
-
-    let hotkeys_pref: TranslateHotkeysPref = crate::storage::with_db(&app, |conn| {
-        crate::storage::repo::pref_get(conn, "tempo_translate_hotkeys")
-    })
-    .ok()
-    .flatten()
-    .and_then(|raw| serde_json::from_str(&raw).ok())
-    .unwrap_or_default();
-
-    let ctrl_q = hotkeys_pref
-        .translate
-        .as_deref()
-        .and_then(|s| crate::stt::shortcuts::parse_accelerator(s).ok())
-        .unwrap_or_else(|| Shortcut::new(Some(Modifiers::CONTROL), Code::KeyQ));
-
-    match app.global_shortcut().on_shortcut(ctrl_q, move |app, _shortcut, press| {
-        if press.state() == ShortcutState::Pressed {
-            let app = app.clone();
-            tauri::async_runtime::spawn(async move {
-                let res = tauri::async_runtime::spawn_blocking(translate::capture_selection).await;
-                match res {
-                    Ok(Ok(text)) => {
-                        let _ = open_translate_popup(&app, Some(&text), None);
-                    }
-                    Ok(Err(translate::SelectionError::Elevated)) => {
-                        let _ = open_translate_popup(&app, None, Some("elevated"));
-                    }
-                    Ok(Err(translate::SelectionError::NoChange)) => {
-                        let _ = open_translate_popup(&app, None, Some("no_selection"));
-                    }
-                    Err(_) => {}
-                }
-            });
-        }
-    }) {
-        Ok(()) => bound += 1,
-        Err(e) => eprintln!("shortcut unavailable: {e}"),
-    }
-
-    let ctrl_shift_t = hotkeys_pref
-        .replace
-        .as_deref()
-        .and_then(|s| crate::stt::shortcuts::parse_accelerator(s).ok())
-        .unwrap_or_else(|| Shortcut::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::KeyT));
-
-    match app.global_shortcut().on_shortcut(ctrl_shift_t, move |app, _shortcut, press| {
-        if press.state() == ShortcutState::Pressed {
-            let app = app.clone();
-            tauri::async_runtime::spawn(async move {
-                let res = tauri::async_runtime::spawn_blocking(translate::capture_selection).await;
-                let text = match res {
-                    Ok(Ok(t)) if !t.trim().is_empty() => t,
-                    _ => return,
-                };
-                let (source, target) = resolve_translate_pair(&app);
-                let endpoint = resolve_translate_endpoint(&app);
-                let req = translate::TranslateRequest {
-                    text,
-                    source,
-                    target,
-                };
-                if let Ok(resp) = translate::translate_text(req, &endpoint).await {
-                    let _ = stt::dictation::deliver_text(
-                        &resp.translated_text,
-                        &stt::dictation::PasteOptions::default(),
-                    );
-                }
-            });
-        }
-    }) {
-        Ok(()) => bound += 1,
-        Err(e) => eprintln!("shortcut unavailable: {e}"),
-    }
-
-    let ctrl_i = hotkeys_pref
-        .ocr
-        .as_deref()
-        .and_then(|s| crate::stt::shortcuts::parse_accelerator(s).ok())
-        .unwrap_or_else(|| Shortcut::new(Some(Modifiers::CONTROL), Code::KeyI));
-
-    match app.global_shortcut().on_shortcut(ctrl_i, move |app, _shortcut, press| {
-        if press.state() == ShortcutState::Pressed {
-            let app = app.clone();
-            tauri::async_runtime::spawn(async move {
-                let _ = open_ocr_overlay(&app);
-            });
-        }
-    }) {
-        Ok(()) => bound += 1,
-        Err(e) => eprintln!("shortcut unavailable: {e}"),
-    }
-    let screenshot_hotkey: Option<String> = crate::storage::with_db(&app, |conn| {
-        crate::storage::repo::pref_get(conn, "screenshot.hotkey")
-    })
-    .ok()
-    .flatten();
-    let screenshot_shortcut = screenshot_hotkey
-        .as_deref()
-        .and_then(|s| crate::stt::shortcuts::parse_accelerator(s).ok())
-        .unwrap_or_else(|| Shortcut::new(None, Code::PrintScreen));
-
-    match app
-        .global_shortcut()
-        .on_shortcut(screenshot_shortcut, move |app, _shortcut, press| {
-            if press.state() == ShortcutState::Pressed {
-                let app = app.clone();
-                tauri::async_runtime::spawn(async move {
-                    let _ = open_screenshot_overlay(&app);
-                });
-            }
-        }) {
-        Ok(()) => bound += 1,
-        Err(e) => eprintln!("shortcut unavailable: {e}"),
-    }
-
-    let live_shortcut = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::Space);
-    match app
-        .global_shortcut()
-        .on_shortcut(live_shortcut, move |app, _shortcut, press| {
-            if press.state() == ShortcutState::Pressed {
-                let app = app.clone();
-                tauri::async_runtime::spawn(async move {
-                    if let Some(mgr) = app.try_state::<crate::live::LiveManager>() {
-                        if mgr.is_active() {
-                            let _ = mgr.stop().await;
-                        } else {
-                            let _ = mgr.start().await;
-                        }
-                    }
-                });
-            }
-        }) {
-        Ok(()) => bound += 1,
-        Err(e) => eprintln!("live shortcut unavailable: {e}"),
-    }
-
-    let pill_bound = crate::interview::pill::register_pill_shortcuts(&app);
-    bound += pill_bound;
-
-    if bound == 0 {
-        return Err("no global shortcuts could be bound".to_string());
-    }
+async fn register_shortcuts(_app: tauri::AppHandle) -> Result<(), String> {
     Ok(())
 }
 /// Replaces the alarm schedule enforced by the backend.
@@ -1685,8 +1310,6 @@ pub fn run() {
             sync::sync_pending,
             translate_text,
             translate_back,
-            capture_selection,
-            inject_translation,
             translate_key_set,
             translate_key_has,
             translate_key_get,
@@ -1697,7 +1320,6 @@ pub fn run() {
             vk_login_close,
             define_term,
             glossary_lookup,
-            ocr_translate_region,
             translate_summarize,
             translate_rewrite,
             translate_document,
@@ -1791,7 +1413,8 @@ pub fn run() {
             let shot_i = MenuItem::with_id(app, "screenshot", "Снимок экрана", true, None::<&str>)?;
             let copy_i = MenuItem::with_id(app, "copy_last", "Скопировать последний текст", true, None::<&str>)?;
             let quit_i = MenuItem::with_id(app, "quit", "Выход", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&show_i, &hide_i, &shot_i, &copy_i, &quit_i])?;
+            let hotkeys_i = MenuItem::with_id(app, "hotkeys", "Горячие клавиши: вкл/выкл", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&show_i, &hide_i, &shot_i, &copy_i, &hotkeys_i, &quit_i])?;
 
             let default_icon = app.default_window_icon().cloned();
 
@@ -1831,6 +1454,13 @@ pub fn run() {
                         tauri::async_runtime::spawn(async move {
                             let _ = stt::stt_copy_last_text(app_handle).await;
                         });
+                    }
+                    "hotkeys" => {
+                        let enabled = global_hotkeys_enabled(app);
+                        let _ = crate::storage::with_db(app, |conn| {
+                            crate::storage::repo::pref_set(conn, "tempo_global_hotkeys_enabled", if enabled { "false" } else { "true" })
+                        });
+                        if enabled { stt::shortcuts::suspend(app); } else { stt::shortcuts::resume(app); }
                     }
                     "quit" => {
                         app.exit(0);
@@ -1881,13 +1511,6 @@ pub fn run() {
                 }
             }
 
-            // Timer control from any application, no window focus needed.
-            let handle = app.handle().clone();
-            tauri::async_runtime::spawn(async move {
-                if let Err(e) = register_shortcuts(handle).await {
-                    eprintln!("global shortcuts unavailable: {e}");
-                }
-            });
             let data_dir = stt::resolve_data_dir(app.handle());
             let stt_state = stt::SttState::new(data_dir);
             stt_state.models.set_app_handle(app.handle().clone());
@@ -1921,6 +1544,10 @@ pub fn run() {
                 if let Err(e) = stt::shortcuts::apply_bindings(app.handle(), &bindings) {
                     eprintln!("[stt] Failed to register speech shortcuts on startup: {e}");
                 }
+            }
+            // Kill-switch R03: user-disabled globals start suspended (no PTT bind).
+            if !global_hotkeys_enabled(app.handle()) {
+                stt::shortcuts::suspend(app.handle());
             }
 
             Ok(())

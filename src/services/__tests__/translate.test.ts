@@ -1,12 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  captureSelection,
   extractTranslateErrorCode,
-  getTranslateHotkeysPref,
   getTranslateSourcePref,
   getTranslateTargetPref,
-  injectTranslation,
-  setTranslateHotkeysPref,
   setTranslateSourcePref,
   setTranslateTargetPref,
   TRANSLATE_ERRORS,
@@ -76,49 +72,6 @@ describe('translate service', () => {
       expect(result.detected_language).toBe('en');
     });
   });
-
-  describe('captureSelection', () => {
-    it('rejects when outside Tauri', async () => {
-      mockTauri = false;
-      await expect(captureSelection()).rejects.toThrow('offline: tauri environment not available');
-      expect(invokeMock).not.toHaveBeenCalled();
-    });
-
-    it('invokes capture_selection and returns string when backend returns object', async () => {
-      invokeMock.mockResolvedValueOnce({ text: 'Selected fragment' });
-      const text = await captureSelection();
-      expect(invokeMock).toHaveBeenCalledWith('capture_selection');
-      expect(text).toBe('Selected fragment');
-    });
-
-    it('invokes capture_selection and handles raw string return', async () => {
-      invokeMock.mockResolvedValueOnce('Raw string selection');
-      const text = await captureSelection();
-      expect(text).toBe('Raw string selection');
-    });
-  });
-
-  describe('injectTranslation', () => {
-    it('rejects when outside Tauri', async () => {
-      mockTauri = false;
-      await expect(injectTranslation('test')).rejects.toThrow('offline: tauri environment not available');
-      expect(invokeMock).not.toHaveBeenCalled();
-    });
-
-    it('invokes inject_translation and returns outcome', async () => {
-      invokeMock.mockResolvedValueOnce({ outcome: 'inserted' });
-      const outcome = await injectTranslation('Hello');
-      expect(invokeMock).toHaveBeenCalledWith('inject_translation', { text: 'Hello' });
-      expect(outcome).toBe('inserted');
-    });
-
-    it('handles copied outcome fallback', async () => {
-      invokeMock.mockResolvedValueOnce({ outcome: 'copied' });
-      const outcome = await injectTranslation('Hello');
-      expect(outcome).toBe('copied');
-    });
-  });
-
   describe('error mapping and extraction', () => {
     it('extracts error codes and maps to i18n keys', () => {
       const cases: Array<[unknown, string, string]> = [
@@ -157,18 +110,6 @@ describe('translate service', () => {
 
       await setTranslateTargetPref('de');
       expect(getTranslateTargetPref()).toBe('de');
-    });
-
-    it('reads and writes hotkeys pref', async () => {
-      const defaults = getTranslateHotkeysPref();
-      expect(defaults.translate).toBe('Ctrl+Q');
-      expect(defaults.replace).toBe('Ctrl+Shift+T');
-
-      await setTranslateHotkeysPref({ translate: 'Ctrl+Shift+Q', replace: 'Alt+T' });
-      expect(getTranslateHotkeysPref()).toEqual({
-        translate: 'Ctrl+Shift+Q',
-        replace: 'Alt+T',
-      });
     });
   });
 });

@@ -26,7 +26,9 @@ pub struct SpeechBindings {
 impl Default for SpeechBindings {
     fn default() -> Self {
         Self {
-            transcribe: "Ctrl+S".to_string(),
+            // Exotic triple-modifier chord: unreachable by accident in games and
+            // editors, far from `Ctrl+S` save and `Ctrl+Space` IME neighbours.
+            transcribe: "Ctrl+Alt+Shift+D".to_string(),
             cancel: "Escape".to_string(),
         }
     }
@@ -188,10 +190,15 @@ pub fn accelerator_has_modifier(s: &str) -> bool {
 /// hold-or-toggle can measure hold duration. Cancel fires on `Pressed` only,
 /// and only while recording is active.
 pub fn apply_bindings(app: &AppHandle, bindings: &SpeechBindings) -> Result<(), String> {
-    let transcribe = parse_accelerator(&bindings.transcribe)?;
-    if transcribe == Shortcut::new(None, tauri_plugin_global_shortcut::Code::Escape) {
-        return Err("Escape cannot be an exclusive global dictation shortcut".into());
+    // A bare transcribe key is stolen from every app (games included): refuse
+    // anything without a modifier, not just Escape.
+    if !accelerator_has_modifier(&bindings.transcribe) {
+        return Err(format!(
+            "Transcribe shortcut '{}' needs a modifier: bare keys stay in-app only",
+            bindings.transcribe
+        ));
     }
+    let transcribe = parse_accelerator(&bindings.transcribe)?;
     let cancel_str = crate::stt::resolve_cancel_hotkey(&bindings.cancel);
     let cancel = parse_accelerator(&cancel_str)?;
 
@@ -665,24 +672,32 @@ mod tests {
     #[test]
     fn speech_bindings_defaults() {
         let default_bindings = SpeechBindings::default();
-        assert_eq!(default_bindings.transcribe, "Ctrl+S");
+        assert_eq!(default_bindings.transcribe, "Ctrl+Alt+Shift+D");
         assert_eq!(default_bindings.cancel, "Escape");
     }
 
     #[test]
     fn speech_bindings_cancel_resolves_empty_to_escape() {
         let empty_bindings = SpeechBindings {
-            transcribe: "Ctrl+S".to_string(),
+            transcribe: "Ctrl+Alt+Shift+D".to_string(),
             cancel: "".to_string(),
         };
         let resolved = crate::stt::resolve_cancel_hotkey(&empty_bindings.cancel);
         assert_eq!(resolved, "Escape");
 
         let explicit_bindings = SpeechBindings {
-            transcribe: "Ctrl+S".to_string(),
+            transcribe: "Ctrl+Alt+Shift+D".to_string(),
             cancel: "F8".to_string(),
         };
         let resolved_explicit = crate::stt::resolve_cancel_hotkey(&explicit_bindings.cancel);
         assert_eq!(resolved_explicit, "F8");
+    }
+
+    #[test]
+    fn speech_default_transcribe_is_exotic_chord() {
+        let def = SpeechBindings::default().transcribe;
+        assert!(accelerator_has_modifier(&def));
+        let sc = parse_accelerator(&def).expect("default transcribe must parse");
+        assert!(sc.matches(Modifiers::CONTROL | Modifiers::ALT | Modifiers::SHIFT, Code::KeyD));
     }
 }

@@ -236,6 +236,8 @@ export interface Translations {
   settingsSpeechHotkeyActive: string;
   settingsSpeechHotkeyBlocked: string;
   settingsSpeechHotkeySuspended: string;
+  settingsSpeechGlobalHotkeys: string;
+  settingsSpeechGlobalHotkeysHint: string;
   settingsSpeechCancelHotkey: string;
   settingsSpeechCancelHotkeyPlaceholder: string;
   settingsSpeechActivationMode: string;
@@ -1746,6 +1748,8 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     settingsSpeechHotkeyActive: 'активна',
     settingsSpeechHotkeyBlocked: 'не зарегистрирована (занята или ошибка)',
     settingsSpeechHotkeySuspended: 'Приостановлены на время записи клавиши',
+    settingsSpeechGlobalHotkeys: 'Глобальные горячие клавиши',
+    settingsSpeechGlobalHotkeysHint: 'Выключите, если игра перехватывает вашу PTT-клавишу.',
     settingsSpeechCancelHotkey: 'Клавиша отмены',
     settingsSpeechCancelHotkeyPlaceholder: 'напр. Escape',
     settingsSpeechActivationMode: 'Режим активации',
@@ -3103,6 +3107,8 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     settingsSpeechHotkeyActive: 'active',
     settingsSpeechHotkeyBlocked: 'not registered (busy or error)',
     settingsSpeechHotkeySuspended: 'Suspended while recording a hotkey',
+    settingsSpeechGlobalHotkeys: 'Global hotkeys',
+    settingsSpeechGlobalHotkeysHint: 'Turn off if a game uses your PTT key.',
     settingsSpeechCancelHotkey: 'Cancel Shortcut',
     settingsSpeechCancelHotkeyPlaceholder: 'e.g. Escape',
     settingsSpeechActivationMode: 'Activation Mode',

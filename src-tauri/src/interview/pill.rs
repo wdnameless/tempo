@@ -3,7 +3,6 @@
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
-use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
 pub const PILL_LABEL: &str = "interview-pill";
 pub const PILL_URL: &str = "index.html?window=interview-pill";
@@ -196,129 +195,10 @@ pub fn pill_get_shortcuts() -> Vec<PillShortcutDef> {
 // Shortcut Registration
 // ---------------------------------------------------------------------------
 
-fn bind_press<F>(app: &AppHandle, shortcut: Shortcut, action: F) -> bool
-where
-    F: Fn(&AppHandle) + Send + Sync + 'static,
-{
-    match app.global_shortcut().on_shortcut(shortcut, move |app, _sc, press| {
-        if press.state() == ShortcutState::Pressed {
-            action(app);
-        }
-    }) {
-        Ok(()) => true,
-        Err(e) => {
-            eprintln!("shortcut unavailable ({shortcut:?}): {e}");
-            false
-        }
-    }
-}
-
-/// Registers only explicit global actions. Esc and movement belong to the
-/// focused pill webview, never to Windows' exclusive hotkey registry.
-pub fn register_pill_shortcuts(app: &AppHandle) -> usize {
-    let mut bound = 0usize;
-
-    // 1. Ctrl+\ -> toggle pill overlay
-    let ctrl_backslash = Shortcut::new(Some(Modifiers::CONTROL), Code::Backslash);
-    if bind_press(app, ctrl_backslash, |app| {
-        let app = app.clone();
-        tauri::async_runtime::spawn(async move {
-            let _ = toggle_interview_pill(&app, None);
-        });
-    }) {
-        bound += 1;
-    }
-
-    // Context keys are handled by PillBar only while its webview has focus.
-
-    // 3. Ctrl+Shift+D -> open interview tab in main window
-    let ctrl_shift_d = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::KeyD);
-    if bind_press(app, ctrl_shift_d, |app| {
-        if let Some(main) = app.get_webview_window("main") {
-            let _ = main.unminimize();
-            let _ = main.show();
-            let _ = main.set_focus();
-        }
-        let _ = app.emit("open-interview-tab", ());
-        let _ = app.emit("interview://open-tab", ());
-    }) {
-        bound += 1;
-    }
-
-    // 4. Ctrl+Shift+M -> toggle loopback
-    let ctrl_shift_m = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::KeyM);
-    if bind_press(app, ctrl_shift_m, |app| {
-        let app2 = app.clone();
-        tauri::async_runtime::spawn(async move {
-            let _ = crate::interview::loopback::toggle_loopback(&app2).await;
-        });
-        let _ = app.emit("pill://loopback-toggle", ());
-    }) {
-        bound += 1;
-    }
-    // 5. Ctrl+Shift+A -> toggle mic dictation via existing STT path
-    let ctrl_shift_a = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::KeyA);
-    if bind_press(app, ctrl_shift_a, |app| {
-        let app = app.clone();
-        tauri::async_runtime::spawn(async move {
-            if let Some(coordinator) = app.try_state::<crate::stt::ptt::TranscriptionCoordinator>() {
-                if coordinator.is_recording() {
-                    coordinator.send_external(false);
-                } else {
-                    let _ = crate::stt::stt_start_dictation(app).await;
-                }
-            }
-        });
-    }) {
-        bound += 1;
-    }
-
-    // 6. Ctrl+Shift+I -> focus pill input (show + focus + emit)
-    let ctrl_shift_i = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::KeyI);
-    if bind_press(app, ctrl_shift_i, |app| {
-        let app = app.clone();
-        tauri::async_runtime::spawn(async move {
-            let _ = toggle_interview_pill(&app, Some(true));
-            if let Some(win) = app.get_webview_window(PILL_LABEL) {
-                let _ = win.show();
-                let _ = win.set_focus();
-            }
-            let _ = app.emit("pill://focus-input", ());
-        });
-    }) {
-        bound += 1;
-    }
-
-    // 7. Ctrl+Shift+K -> code mode
-    let ctrl_shift_k = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::KeyK);
-    if bind_press(app, ctrl_shift_k, |app| {
-        let _ = app.emit("pill://code-mode", ());
-    }) {
-        bound += 1;
-    }
-
-    // 8. Ctrl+Shift+L -> RU/EN switch (stub event for P2)
-    let ctrl_shift_l = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::KeyL);
-    if bind_press(app, ctrl_shift_l, |app| {
-        let _ = app.emit("pill://lang-switch", ());
-    }) {
-        bound += 1;
-    }
-
-    // 9. Ctrl+Shift+S -> screenshot context
-    let ctrl_shift_s = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::KeyS);
-    if bind_press(app, ctrl_shift_s, |app| {
-        let app = app.clone();
-        tauri::async_runtime::spawn(async move {
-            let _ = crate::open_screenshot_overlay(&app);
-        });
-    }) {
-        bound += 1;
-    }
-
-    // Movement is local to PillBar, so editors retain Ctrl+Arrow navigation.
-
-    bound
+/// No globals: every pill action is in-app (pill window buttons, IPC commands).
+/// Kept for compatibility; reports zero bindings so startup never fails on it.
+pub fn register_pill_shortcuts(_app: &AppHandle) -> usize {
+    0
 }
 
 #[cfg(test)]

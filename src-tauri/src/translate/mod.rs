@@ -1,11 +1,7 @@
-//! Translation module: core translation logic, language detection, and selection capture.
+//! Translation module: core translation logic, language detection, and AI helpers.
 
-pub mod selection;
-pub use selection::{capture_selection, SelectionError};
 pub mod reference;
 pub use reference::{commons_images, define, glossary_lookup, Definition, RefError, RefImage};
-pub mod ocr;
-pub use ocr::{ocr_region, OcrError};
 pub mod docs;
 pub use docs::{translate_document, DocError, JobHandle};
 pub mod aitext;

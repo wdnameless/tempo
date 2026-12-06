@@ -29,8 +29,8 @@ describe('speechSettings', () => {
     const settings = loadSpeechSettings();
     expect(settings).toEqual(DEFAULT_SPEECH_SETTINGS);
     expect(settings.enabled).toBe(false);
-    // Handy's Windows default; Ctrl+S collides with "save" in editors.
-    expect(settings.hotkey).toBe('Ctrl+Space');
+    // Parity with backend DEFAULT_HOTKEY (src-tauri/src/stt/mod.rs); bare Space combos get intercepted by games.
+    expect(settings.hotkey).toBe('Ctrl+Alt+Shift+D');
     expect(settings.dictationWave).toBe(true);
     expect(settings.dictationWaveBars).toBe(24);
     expect(settings.modelId).toBe(null);

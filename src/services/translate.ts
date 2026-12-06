@@ -26,14 +26,9 @@ export const TRANSLATE_ERRORS: Record<string, string> = {
 
 export const PREF_TRANSLATE_SOURCE = 'tempo_translate_source';
 export const PREF_TRANSLATE_TARGET = 'tempo_translate_target';
-export const PREF_TRANSLATE_HOTKEYS = 'tempo_translate_hotkeys';
 
 export const DEFAULT_TRANSLATE_SOURCE = 'auto';
 export const DEFAULT_TRANSLATE_TARGET = 'ru';
-export const DEFAULT_TRANSLATE_HOTKEYS = {
-  translate: 'Ctrl+Q',
-  replace: 'Ctrl+Shift+T',
-};
 
 export interface LanguageOption {
   code: string;
@@ -107,89 +102,6 @@ export async function translateText(text: string, pair: TranslatePair): Promise<
   });
 }
 
-/**
- * Captures selected text from the active OS window.
- */
-export async function captureSelection(): Promise<string> {
-  if (!isTauri()) {
-    throw new Error('offline: tauri environment not available');
-  }
-
-  const res = await invoke<{ text?: string } | string>('capture_selection');
-  if (typeof res === 'string') {
-    return res;
-  }
-  if (res && typeof res.text === 'string') {
-    return res.text;
-  }
-  return '';
-}
-
-/**
- * Injects translated text into the active OS window or falls back to clipboard.
- */
-export async function injectTranslation(text: string): Promise<'inserted' | 'copied'> {
-  if (!isTauri()) {
-    throw new Error('offline: tauri environment not available');
-  }
-
-  const res = await invoke<{ outcome?: 'inserted' | 'copied' } | 'inserted' | 'copied'>('inject_translation', {
-    text,
-  });
-  if (typeof res === 'string') {
-    return res === 'inserted' ? 'inserted' : 'copied';
-  }
-  if (res && res.outcome) {
-    return res.outcome === 'inserted' ? 'inserted' : 'copied';
-  }
-  return 'copied';
-}
-export interface OcrTranslateResponse {
-  text: string;
-  translated_text?: string;
-}
-
-export interface Rect {
-  x: number;
-  y: number;
-  w: number;
-  h: number;
-}
-
-/**
- * Normalizes two arbitrary points into a top-left origin Rect with positive width and height.
- */
-export function normalizeRect(
-  start: { x: number; y: number },
-  end: { x: number; y: number }
-): Rect {
-  const x = Math.min(start.x, end.x);
-  const y = Math.min(start.y, end.y);
-  const w = Math.abs(end.x - start.x);
-  const h = Math.abs(end.y - start.y);
-  return { x, y, w, h };
-}
-
-/**
- * Captures and OCR-translates a screen region.
- */
-export async function ocrTranslateRegion(region: Rect): Promise<OcrTranslateResponse> {
-  if (!isTauri()) {
-    throw new Error('offline: tauri environment not available');
-  }
-  if (region.w <= 0 || region.h <= 0) {
-    throw new Error('ocr_empty: region dimensions must be positive');
-  }
-
-  return await invoke<OcrTranslateResponse>('ocr_translate_region', {
-    x: region.x,
-    y: region.y,
-    w: region.w,
-    h: region.h,
-  });
-}
-
-
 export function getTranslateSourcePref(): string {
   return getPref<string>(PREF_TRANSLATE_SOURCE, DEFAULT_TRANSLATE_SOURCE);
 }
@@ -204,12 +116,4 @@ export function getTranslateTargetPref(): string {
 
 export async function setTranslateTargetPref(target: string): Promise<void> {
   await setPref(PREF_TRANSLATE_TARGET, target);
-}
-
-export function getTranslateHotkeysPref(): { translate: string; replace: string } {
-  return getPref(PREF_TRANSLATE_HOTKEYS, DEFAULT_TRANSLATE_HOTKEYS);
-}
-
-export async function setTranslateHotkeysPref(hotkeys: { translate: string; replace: string }): Promise<void> {
-  await setPref(PREF_TRANSLATE_HOTKEYS, hotkeys);
 }
