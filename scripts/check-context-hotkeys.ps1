@@ -17,7 +17,7 @@ if (-not (Get-Process tempo -ErrorAction SilentlyContinue)) { throw 'Start Tempo
 # Must stay FREE: every global removed by no-global-hotkeys (R01).
 $free = @(@('Escape', 0, 0x1B), @('Ctrl+Q', 2, 0x51), @('Ctrl+S', 2, 0x53), @('Ctrl+I', 2, 0x49), @('Alt+S', 1, 0x53), @('Alt+R', 1, 0x52), @('PrintScreen', 0, 0x2C), @('Ctrl+Alt+Space', 3, 0x20), @('Ctrl+Backslash', 2, 0xDC), @('Ctrl+Shift+D', 6, 0x44))
 # Must stay HELD while Tempo runs: the exotic PTT default (R02 control).
-$held = @(@('PTT-default Ctrl+Alt+Shift+D', 7, 0x44))
+$held = ,@('PTT-default Ctrl+Alt+Shift+D', 7, 0x44)
 $failed = 0
 $id = 9200
 foreach ($key in $free) {
