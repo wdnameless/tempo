@@ -1,7 +1,7 @@
 // src-tauri/src/stt/engine.rs
 // Manages local Whisper model inference with transcribe-cpp, lazy load, cancel token, and idle unloading.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
@@ -149,6 +149,68 @@ impl EngineManager {
         }
         if let Ok(mut cache) = self.accel_cache.write() {
             *cache = (new_accel.to_string(), new_gpu);
+        }
+    }
+
+    /// Cached-model predicate: same path, a transcribe-cpp-family engine
+    /// (`transcribecpp`/`whisper`), and an `Arc<Model>` actually present.
+    /// Pure so the reuse decision is unit-testable without a 751 MB model.
+    /// Returns the cached `Arc<Model>` without touching disk when the same
+    /// model is already loaded; otherwise loads once and caches it.
+    /// `model_unload_secs = 0` therefore keeps streaming off disk entirely.
+    pub async fn get_or_load_transcribe_cpp_model(
+        &self,
+        model_path: &Path,
+    ) -> Result<Arc<Model>, String> {
+        let mut state = self.inner.lock().await;
+        if cached_transcribecpp_model_matches(
+            state.loaded_model_path.as_deref(),
+            state.loaded_engine.as_deref(),
+            state.model.is_some(),
+            model_path,
+        ) {
+            state.last_used = Instant::now();
+            return Ok(Arc::clone(state.model.as_ref().expect("predicate checked Some")));
+        }
+
+        let path_str = model_path
+            .to_str()
+            .ok_or_else(|| "Invalid model path characters".to_string())?;
+        let (backend, device) = match state.accelerator.to_ascii_lowercase().as_str() {
+            "cpu" => (Backend::Cpu, None),
+            "gpu" => {
+                let dev = crate::stt::accel::resolve_gpu_device(state.gpu_device.as_deref());
+                (Backend::Auto, dev)
+            }
+            _ => (Backend::Auto, None),
+        };
+        let model = Model::load_with(path_str, &ModelOptions { backend, device })
+            .map_err(|e| format!("Failed to load transcribe-cpp model: {e}"))?;
+        let arc_model = Arc::new(model);
+        state.session = None;
+        state.onnx_model = None;
+        state.loaded_model_path = Some(model_path.to_path_buf());
+        state.loaded_engine = Some("transcribecpp".to_string());
+        state.model = Some(Arc::clone(&arc_model));
+        state.last_used = Instant::now();
+        Ok(arc_model)
+    }
+
+    /// Blocking wrapper for bare threads (`run_stream_worker`): drives
+    /// [`Self::get_or_load_transcribe_cpp_model`] on a fresh current-thread
+    /// runtime. MUST NOT be called from an async task — use the async fn.
+    pub fn get_cached_transcribe_cpp_model_blocking(
+        &self,
+        model_path: &Path,
+    ) -> Result<Arc<Model>, String> {
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.block_on(async move { self.get_or_load_transcribe_cpp_model(model_path).await })
+        } else {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|e| format!("Failed to build runtime: {e}"))?;
+            rt.block_on(async move { self.get_or_load_transcribe_cpp_model(model_path).await })
         }
     }
 
@@ -536,10 +598,6 @@ impl EngineManager {
     /// Checks if the model at `model_path` supports streaming speech-to-text.
     /// Returns `Ok(false)` for non-streaming models or invalid formats without failing.
     pub async fn stream_begin(&self, model_path: PathBuf, _opts: &RunOptions) -> Result<bool, String> {
-        let path_str = match model_path.to_str() {
-            Some(s) => s,
-            None => return Ok(false),
-        };
         if !model_path.is_file() {
             return Ok(false);
         }
@@ -554,18 +612,10 @@ impl EngineManager {
             }
         }
 
-        let (accel, gpu) = self.get_accelerator();
-        let (backend, device) = match accel.to_ascii_lowercase().as_str() {
-            "cpu" => (Backend::Cpu, None),
-            "gpu" => {
-                let dev = crate::stt::accel::resolve_gpu_device(gpu.as_deref());
-                (Backend::Auto, dev)
-            }
-            _ => (Backend::Auto, None),
-        };
-        let model_options = ModelOptions { backend, device };
-
-        match Model::load_with(path_str, &model_options) {
+        // Reuse (and populate) the cache instead of loading-and-discarding:
+        // the probe used to reload the full model only to throw it away, then
+        // the stream worker loaded it yet again.
+        match self.get_or_load_transcribe_cpp_model(&model_path).await {
             Ok(m) => Ok(m.capabilities().supports_streaming),
             Err(_) => Ok(false),
         }
@@ -581,6 +631,19 @@ impl EngineManager {
     pub async fn stream_finalize(&self) -> Option<String> {
         self.router.finalize()
     }
+}
+
+/// True when the cached model may serve `wanted`: same path, engine in the
+/// transcribe-cpp family, and an `Arc<Model>` present.
+pub fn cached_transcribecpp_model_matches(
+    loaded_path: Option<&Path>,
+    loaded_engine: Option<&str>,
+    has_model: bool,
+    wanted: &Path,
+) -> bool {
+    has_model
+        && loaded_path == Some(wanted)
+        && matches!(loaded_engine, Some("transcribecpp" | "whisper"))
 }
 
 /// Returns true if the engine should unload the model given its idle state and timeout setting.
@@ -707,6 +770,58 @@ mod tests {
             };
             state.last_used = last_used;
         }
+    }
+
+    #[test]
+    fn cached_model_matches_only_same_path_cpp_engine_with_model() {
+        let wanted = PathBuf::from("nemotron.gguf");
+        let loaded = Some(PathBuf::from("nemotron.gguf"));
+        assert!(cached_transcribecpp_model_matches(
+            loaded.as_deref(),
+            Some("transcribecpp"),
+            true,
+            &wanted
+        ));
+        assert!(cached_transcribecpp_model_matches(
+            loaded.as_deref(),
+            Some("whisper"),
+            true,
+            &wanted
+        ));
+        assert!(!cached_transcribecpp_model_matches(
+            loaded.as_deref(),
+            Some("gigaam"),
+            true,
+            &wanted
+        ));
+        assert!(!cached_transcribecpp_model_matches(
+            loaded.as_deref(),
+            Some("transcribecpp"),
+            false,
+            &wanted
+        ));
+        assert!(!cached_transcribecpp_model_matches(
+            Some(PathBuf::from("other.gguf").as_path()),
+            Some("transcribecpp"),
+            true,
+            &wanted
+        ));
+        assert!(!cached_transcribecpp_model_matches(
+            None,
+            None,
+            true,
+            &wanted
+        ));
+    }
+
+    #[tokio::test]
+    async fn get_or_load_transcribecpp_model_errors_on_missing_file() {
+        let engine = EngineManager::new();
+        let res = engine
+            .get_or_load_transcribe_cpp_model(&PathBuf::from("nonexistent-model.gguf"))
+            .await;
+        assert!(res.is_err(), "missing model must error, got ok");
+        assert!(!engine.is_loaded().await);
     }
 
     #[test]

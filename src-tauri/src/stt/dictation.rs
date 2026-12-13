@@ -78,6 +78,25 @@ impl Default for PasteOptions {
     }
 }
 
+/// Floor for the deferred clipboard-restore delay. The previous fixed 60 ms
+/// raced slow targets (Electron/browser/IDE): the old clipboard was back
+/// before anyone read `Ctrl+V`, so the *previous* saved text got pasted.
+pub fn clipboard_restore_delay_ms(configured_ms: u64) -> u64 {
+    configured_ms.max(350)
+}
+
+/// Restore only if nobody else touched the clipboard since we set the
+/// transcript (`seq_after_set` vs current `GetClipboardSequenceNumber`).
+pub fn should_restore_clipboard(seq_after_set: u32, seq_now: u32) -> bool {
+    seq_after_set == seq_now
+}
+
+#[cfg(windows)]
+fn clipboard_sequence_number() -> u32 {
+    use windows_sys::Win32::System::DataExchange::GetClipboardSequenceNumber;
+    unsafe { GetClipboardSequenceNumber() }
+}
+
 pub const VK_RETURN: u16 = 13;
 pub const VK_SHIFT: u16 = 16;
 pub const VK_CONTROL: u16 = 17;
@@ -556,7 +575,10 @@ pub fn inject_or_copy_text(text: &str) -> InjectionOutcome {
 ///    - `Direct`: types text via Unicode keystrokes (`KEYEVENTF_UNICODE`). If `behavior == Keep`,
 ///      also places text on clipboard. If typing fails, falls back to clipboard and returns `Copied`.
 ///    - `CtrlV` / `ShiftInsert`: places text on clipboard, waits `delay_before_ms`, sends chord,
-///      waits `delay_after_ms`, and if `behavior == Restore`, restores previous clipboard.
+///      then (Restore) spawns a detached thread that waits
+///      [`clipboard_restore_delay_ms`] and restores the previous clipboard only
+///      if its sequence number is unchanged — returning immediately so slow
+///      targets can actually read the paste.
 /// 4. If injection succeeded and `opts.auto_submit` is true, sends an Enter key after a short pause.
 /// 5. Returns `Inserted` on success or `Copied` if target is elevated or input delivery failed.
 pub fn deliver_text(text: &str, opts: &PasteOptions) -> InjectionOutcome {
@@ -580,6 +602,7 @@ pub fn deliver_text(text: &str, opts: &PasteOptions) -> InjectionOutcome {
             None
         };
 
+        let mut seq_after_set: Option<u32> = None;
         if is_direct {
             // If user requested Keep in Direct mode, also copy transcript to clipboard
             if opts.behavior == ClipboardBehavior::Keep {
@@ -587,6 +610,8 @@ pub fn deliver_text(text: &str, opts: &PasteOptions) -> InjectionOutcome {
             }
         } else if set_clipboard_text(&shaped).is_err() {
             return InjectionOutcome::Copied;
+        } else {
+            seq_after_set = Some(clipboard_sequence_number());
         }
 
         if opts.delay_before_ms > 0 {
@@ -607,17 +632,26 @@ pub fn deliver_text(text: &str, opts: &PasteOptions) -> InjectionOutcome {
             return InjectionOutcome::Copied;
         }
 
-        if opts.delay_after_ms > 0 {
-            std::thread::sleep(std::time::Duration::from_millis(opts.delay_after_ms));
-        }
-
-        if let Some(prev) = saved {
-            let _ = set_clipboard_text(&prev);
-        }
-
         if opts.auto_submit {
             std::thread::sleep(std::time::Duration::from_millis(50));
             let _ = send_enter();
+        }
+
+        if is_direct {
+            if opts.delay_after_ms > 0 {
+                std::thread::sleep(std::time::Duration::from_millis(opts.delay_after_ms));
+            }
+        } else if let Some(prev) = saved {
+            // Deferred restore: never block the caller and never overwrite a
+            // clipboard the user changed after our paste.
+            let seq = seq_after_set.unwrap_or(0);
+            let delay = clipboard_restore_delay_ms(opts.delay_after_ms);
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(delay));
+                if should_restore_clipboard(seq, clipboard_sequence_number()) {
+                    let _ = set_clipboard_text(&prev);
+                }
+            });
         }
 
         InjectionOutcome::Inserted
@@ -860,7 +894,17 @@ pub fn get_clipboard_text() -> Option<String> {
     const CF_UNICODETEXT: u32 = 13;
 
     unsafe {
-        if OpenClipboard(0 as HWND) == FALSE {
+        // Same 5x20ms retry as set_clipboard_text: another app may hold the
+        // clipboard open exactly when we read the saved text.
+        let mut opened = false;
+        for _ in 0..5 {
+            if OpenClipboard(0 as HWND) != FALSE {
+                opened = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        if !opened {
             return None;
         }
 
@@ -1062,6 +1106,21 @@ mod tests {
             decide_clipboard_action(false),
             InjectionDecision::LeaveOnClipboard
         );
+    }
+
+    #[test]
+    fn clipboard_restore_delay_floors_at_350ms() {
+        assert_eq!(clipboard_restore_delay_ms(0), 350);
+        assert_eq!(clipboard_restore_delay_ms(60), 350);
+        assert_eq!(clipboard_restore_delay_ms(350), 350);
+        assert_eq!(clipboard_restore_delay_ms(600), 600);
+    }
+
+    #[test]
+    fn should_restore_only_when_clipboard_sequence_unchanged() {
+        assert!(should_restore_clipboard(7, 7));
+        assert!(!should_restore_clipboard(7, 8));
+        assert!(!should_restore_clipboard(8, 7));
     }
 
     #[test]

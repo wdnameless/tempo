@@ -803,12 +803,18 @@ pub fn show_overlay(app: &AppHandle, state: &str) {
             // visible, and entirely below the work area. The pill is placed
             // inside the page by CSS (bottom centre), which is the whole point of
             // one fullscreen surface.
-            // `show()` ONLY. Focusing this window would steal the caret from
-            // whatever the user was typing in, and the paste that follows would
-            // land inside the overlay instead of their text field.
-            crate::force_overlay_frameless(&window);
-            let show_res = if OVERLAY_PAGE_READY.load(Ordering::SeqCst) {
-                window.show()
+            // `SW_SHOWNOACTIVATE` ONLY, and never `set_decorations` here:
+            // toggling decorations on every wake is what made DWM redraw the
+            // caption (white "Tempo STT" strip + focus flicker). The one-time
+            // Win32 style setup lives in `configure_overlay_window_win32`.
+            // Focusing this window would steal the caret from whatever the
+            // user was typing in, and the paste would land in the overlay.
+            let already_visible = window.is_visible().unwrap_or(false);
+            let show_res = if already_visible {
+                // e.g. recording -> transcribing: window is up, just re-emit.
+                Ok(())
+            } else if OVERLAY_PAGE_READY.load(Ordering::SeqCst) {
+                crate::show_overlay_no_activate(&window)
             } else {
                 // Page not painted yet: showing now flashes the bare titled
                 // window. The event below still fires, so the page wakes, paints
@@ -1003,13 +1009,9 @@ impl DictationDriver for TempoDictationDriver {
                     *lock = Some(Instant::now());
                 }
                 if cfg.overlay_enabled {
-                    // Capture the user's window before the overlay exists, then
-                    // give focus straight back: showing a fullscreen window on
-                    // this platform activates it, and a focused overlay is where
-                    // the dictation text would otherwise be pasted.
-                    let previous = foreground_window();
+                    // SW_SHOWNOACTIVATE never takes activation, so no
+                    // foreground capture/restore dance around the show.
                     show_overlay(&self.app, overlay_state);
-                    restore_foreground(previous);
                 }
                 if let Some(reason) = self.capture_state.fallback_reason() {
                     let _ = self.app.emit(
@@ -1209,9 +1211,7 @@ impl DictationDriver for TempoDictationDriver {
         let streamed_text = self.stream_router.finalize();
         self.capture_state.set_stream_router(None);
         if streamed_text.is_none() && cfg.overlay_enabled {
-            let previous = foreground_window();
             show_overlay(&self.app, "transcribing");
-            restore_foreground(previous);
         }
 
         tauri::async_runtime::spawn(async move {
@@ -1357,46 +1357,49 @@ impl DictationDriver for TempoDictationDriver {
             let outcome = dictation::deliver_text(&final_text, &paste_opts);
             let inserted = outcome == InjectionOutcome::Inserted;
 
-            // History recording
-            if cfg.history_enabled {
-                let data_dir = resolve_data_dir(&app_handle);
-                let audio_dir = data_dir.join("stt-audio");
-                let entry_id = uuid::Uuid::new_v4().to_string();
-                let wav_file = audio_dir.join(format!("{entry_id}.wav"));
-                let saved_path = if history::write_wav_file(&wav_file, &samples, 16000).is_ok() {
-                    Some(wav_file.to_string_lossy().to_string())
-                } else {
-                    None
-                };
-
-                let entry = HistoryEntry {
-                    id: entry_id,
-                    text: final_text.clone(),
-                    created_at: chrono::Utc::now().to_rfc3339(),
-                    duration_ms,
-                    model_id: cfg.model_id.clone(),
-                    language: cfg.language.clone(),
-                    audio_path: saved_path,
-                    saved: false,
-                    app_name: None,
-                };
-                let _ = history::insert(&app_handle, &entry);
-                let _ = history::prune(&app_handle, cfg.history_limit, cfg.retention_days);
-            }
-
             let result = TranscriptionResult {
-                text: final_text,
+                text: final_text.clone(),
                 duration_ms,
                 engine: cfg.engine.clone(),
                 outcome: Some(format!("{:?}", outcome).to_lowercase()),
                 inserted: Some(inserted),
             };
 
+            // Hide immediately: disk/SQLite history below must never keep the
+            // overlay animation alive.
             let _ = app_handle.emit("stt://dictation-stopped", &result);
             hide_overlay(&app_handle);
-
             if let Some(coord) = app_handle.try_state::<TranscriptionCoordinator>() {
                 coord.notify_processing_finished();
+            }
+
+            // History recording, detached: WAV write + SQLite on blocking pool.
+            if cfg.history_enabled {
+                let app_hist = app_handle.clone();
+                let entry_id = uuid::Uuid::new_v4().to_string();
+                let entry = HistoryEntry {
+                    id: entry_id.clone(),
+                    text: final_text,
+                    created_at: chrono::Utc::now().to_rfc3339(),
+                    duration_ms,
+                    model_id: cfg.model_id.clone(),
+                    language: cfg.language.clone(),
+                    audio_path: None,
+                    saved: false,
+                    app_name: None,
+                };
+                let history_limit = cfg.history_limit;
+                let retention_days = cfg.retention_days;
+                drop(tokio::task::spawn_blocking(move || {
+                    let audio_dir = resolve_data_dir(&app_hist).join("stt-audio");
+                    let wav_file = audio_dir.join(format!("{entry_id}.wav"));
+                    let mut entry = entry;
+                    if history::write_wav_file(&wav_file, &samples, 16000).is_ok() {
+                        entry.audio_path = Some(wav_file.to_string_lossy().to_string());
+                    }
+                    let _ = history::insert(&app_hist, &entry);
+                    let _ = history::prune(&app_hist, history_limit, retention_days);
+                }));
             }
         });
     }
@@ -1563,41 +1566,6 @@ pub async fn stt_cancel_dictation(app: AppHandle) -> Result<(), String> {
 /// The window is built on demand, so its React tree appears after
 /// `stt://overlay-show` has already been emitted. Without this the freshly built
 /// overlay painted nothing until the next dictation.
-/// Remembers the window that had focus, so it can be handed back after the
-/// overlay is shown.
-///
-/// `WS_EX_NOACTIVATE` alone did not stop this platform from activating the
-/// overlay window, and an activated overlay swallows the paste: the dictated
-/// text lands in the overlay instead of the field the user was typing in.
-#[cfg(windows)]
-fn foreground_window() -> isize {
-    use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
-    unsafe { GetForegroundWindow() as isize }
-}
-
-#[cfg(not(windows))]
-fn foreground_window() -> isize {
-    0
-}
-
-/// Puts activation back on `hwnd` (no-op when it is gone).
-#[cfg(windows)]
-fn restore_foreground(hwnd: isize) {
-    use windows_sys::Win32::Foundation::HWND;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{IsWindow, SetForegroundWindow};
-    if hwnd == 0 {
-        return;
-    }
-    unsafe {
-        let hwnd = hwnd as HWND;
-        if IsWindow(hwnd) != 0 {
-            SetForegroundWindow(hwnd);
-        }
-    }
-}
-
-#[cfg(not(windows))]
-fn restore_foreground(_hwnd: isize) {}
 
 #[tauri::command]
 pub async fn stt_overlay_state() -> Result<Option<String>, String> {
@@ -1614,8 +1582,7 @@ static OVERLAY_PAGE_READY: AtomicBool = AtomicBool::new(false);
 pub async fn stt_overlay_ready(app: AppHandle) -> Result<(), String> {
     OVERLAY_PAGE_READY.store(true, Ordering::SeqCst);
     if let Some(window) = app.get_webview_window(OVERLAY_LABEL) {
-        crate::force_overlay_frameless(&window);
-        let _ = window.show();
+        let _ = crate::show_overlay_no_activate(&window);
     }
     Ok(())
 }
