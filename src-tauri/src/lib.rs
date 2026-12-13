@@ -1331,6 +1331,8 @@ pub fn run() {
             screenshot::screenshot_save_png,
             live::live_start,
             live::live_stop,
+            live::live_send_text,
+            live::live_cancel_job,
             live::live_status,
             live::live_mic_level,
             live::live_agent_level,

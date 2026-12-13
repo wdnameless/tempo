@@ -8,9 +8,10 @@
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::sync::{mpsc, Arc, Mutex};
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum McpError {
@@ -42,9 +43,18 @@ pub struct McpTool {
 
 #[derive(Debug)]
 pub struct McpClient {
-    child: Child,
+    // Shared so a supervisor-side cancel can kill the process while its
+    // reader thread is parked on stdout: killing the child closes stdout,
+    // the reader sees EOF and exits, and the channel disconnects.
+    child: Arc<Mutex<Child>>,
     stdin: ChildStdin,
-    reader: BufReader<ChildStdout>,
+    // Lines of server stdout, fed by a dedicated reader thread. Every
+    // roundtrip waits with `recv_timeout` against a hard deadline, so
+    // initialize/tools/list/tools/call are ALL bounded by `call_timeout`
+    // — including against a server that never answers. (The previous
+    // blocking `read_line` had no deadline: a silent server parked the
+    // thread — and anyone waiting on the supervisor lock — forever.)
+    lines: mpsc::Receiver<String>,
     next_id: AtomicU64,
     call_timeout: Duration,
 }
@@ -71,10 +81,28 @@ impl McpClient {
             .stdout
             .take()
             .ok_or_else(|| McpError::Spawn("no stdout pipe".into()))?;
+        // Reader thread: owns stdout, forwards lines. Exits on EOF (child
+        // killed/exited — including via Drop) or when the receiver drops.
+        let (tx, rx) = mpsc::channel::<String>();
+        std::thread::spawn(move || {
+            let mut reader = BufReader::new(stdout);
+            let mut line = String::new();
+            loop {
+                line.clear();
+                match reader.read_line(&mut line) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {
+                        if tx.send(line.clone()).is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+        });
         let mut client = Self {
-            child,
+            child: Arc::new(Mutex::new(child)),
             stdin,
-            reader: BufReader::new(stdout),
+            lines: rx,
             next_id: AtomicU64::new(1),
             call_timeout,
         };
@@ -99,19 +127,20 @@ impl McpClient {
         writeln!(self.stdin, "{line}")
             .and_then(|_| self.stdin.flush())
             .map_err(|e| McpError::Io(format!("stdin write: {e}")))?;
-        // Blocking read with a deadline is handled by the caller wrapping in
-        // timeout; here we read lines until the matching id or EOF. Server
-        // notifications (no id) are skipped, never misattributed.
-        let mut line = String::new();
+        // Bounded wait: one deadline for the whole roundtrip, spent across
+        // skipped notifications. Server notifications (no/mismatched id)
+        // are skipped, never misattributed — but they cannot extend the
+        // deadline (a flooding server still times out).
+        let deadline = Instant::now() + self.call_timeout;
         loop {
-            line.clear();
-            let n = self
-                .reader
-                .read_line(&mut line)
-                .map_err(|e| McpError::Io(format!("stdout read: {e}")))?;
-            if n == 0 {
-                return Err(McpError::Protocol("server closed stdout".into()));
-            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            let line = match self.lines.recv_timeout(remaining) {
+                Ok(l) => l,
+                Err(mpsc::RecvTimeoutError::Timeout) => return Err(McpError::Timeout),
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err(McpError::Protocol("server closed stdout".into()))
+                }
+            };
             let trimmed = line.trim();
             if trimmed.is_empty() {
                 continue;
@@ -180,7 +209,6 @@ impl McpClient {
         name: &str,
         arguments: serde_json::Value,
     ) -> Result<serde_json::Value, McpError> {
-        let _deadline = self.call_timeout;
         let result = self.roundtrip(
             "tools/call",
             serde_json::json!({"name": name, "arguments": arguments}),
@@ -194,9 +222,26 @@ impl McpClient {
             .unwrap_or(serde_json::Value::Null))
     }
 
+    /// Shared handle to the child process, for supervisor-side termination
+    /// of a checked-out client whose blocking read is parked.
+    pub fn child_handle(&self) -> Arc<Mutex<Child>> {
+        Arc::clone(&self.child)
+    }
+
+    pub fn is_alive(&self) -> bool {
+        matches!(self.child.lock().unwrap().try_wait(), Ok(None))
+    }
+
+    /// Terminates the child. Safe to call from another thread while a
+    /// `roundtrip` read is parked: the read observes EOF and errors out.
+    pub fn terminate(&self) {
+        let mut child = self.child.lock().unwrap();
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
     pub fn close(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        self.terminate();
     }
 }
 
@@ -219,6 +264,12 @@ pub struct McpServerSpec {
 pub struct McpSupervisor {
     specs: HashMap<String, McpServerSpec>,
     clients: HashMap<String, McpClient>,
+    /// Child-process handles of clients currently checked out to a blocking
+    /// thread, keyed by CALLER-SUPPLIED call key (tool call id for calls,
+    /// discovery key for `tools/list`; legacy `checkout()` uses the server
+    /// name). Keying by call id isolates concurrent calls to the same
+    /// server: cancelling one kills only its own child, never a sibling's.
+    checked_out: HashMap<String, Arc<Mutex<Child>>>,
     call_timeout: Duration,
 }
 
@@ -227,8 +278,86 @@ impl McpSupervisor {
         Self {
             specs: HashMap::new(),
             clients: HashMap::new(),
+            checked_out: HashMap::new(),
             call_timeout,
         }
+    }
+
+    /// Configured server names (explicit user config only), sorted for a
+    /// deterministic discovery order.
+    pub fn server_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self.specs.keys().cloned().collect();
+        names.sort();
+        names
+    }
+
+    /// Kills the process checked out under `key` (a call id or discovery
+    /// key), waking its reader thread via stdout EOF. Returns `false`
+    /// when nothing is checked out under that key — then there is
+    /// nothing to stop. Only THAT call's child dies; sibling calls to
+    /// the same server keep their own processes.
+    pub fn kill_checked_out(&mut self, key: &str) -> bool {
+        match self.checked_out.remove(key) {
+            Some(handle) => {
+                let mut child = handle.lock().unwrap();
+                let _ = child.kill();
+                let _ = child.wait();
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Kills every checked-out child (session stop/interruption cleanup).
+    /// Brief by construction: no blocking stdio roundtrip holds this
+    /// supervisor's lock in the keyed call/discovery paths, so draining
+    /// the registry cannot deadlock against a parked reader.
+    pub fn kill_all_checked_out(&mut self) -> usize {
+        let handles: Vec<Arc<Mutex<Child>>> = self.checked_out.drain().map(|(_, h)| h).collect();
+        let n = handles.len();
+        for h in handles {
+            let mut child = h.lock().unwrap();
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        n
+    }
+
+    /// Clone of a server spec (brief lock in callers). `None` = not
+    /// configured by the user.
+    pub fn spec_clone(&self, server: &str) -> Option<McpServerSpec> {
+        self.specs.get(server).cloned()
+    }
+
+    /// Removes the pooled client for `server` if one is alive (brief
+    /// lock). Dead pooled clients are dropped (killed), never handed out.
+    pub fn take_pooled(&mut self, server: &str) -> Option<McpClient> {
+        let client = self.clients.remove(server)?;
+        if client.is_alive() {
+            Some(client)
+        } else {
+            drop(client);
+            None
+        }
+    }
+
+    /// Returns a client to the pool if the server is still configured
+    /// and the slot is free (brief lock). Otherwise the client drops
+    /// (its child is killed / respawns on next use).
+    pub fn return_pooled(&mut self, server: &str, client: McpClient) {
+        if self.specs.contains_key(server) && !self.clients.contains_key(server) {
+            self.clients.insert(server.to_string(), client);
+        }
+    }
+
+    /// Registers a checked-out child's handle under a call key (brief lock).
+    pub fn register_checkout(&mut self, key: &str, handle: Arc<Mutex<Child>>) {
+        self.checked_out.insert(key.to_string(), handle);
+    }
+
+    /// Removes a checked-out registration (brief lock).
+    pub fn unregister_checkout(&mut self, key: &str) {
+        self.checked_out.remove(key);
     }
 
     /// Current per-call timeout, so the dispatcher can bound the
@@ -283,11 +412,7 @@ impl McpSupervisor {
             self.spawn_client(name)?;
         }
         // Re-check liveness: a dead child respawns transparently on next call.
-        let alive = self
-            .clients
-            .get_mut(name)
-            .and_then(|c| c.child.try_wait().ok().flatten().is_none().then_some(()))
-            .is_some();
+        let alive = self.clients.get(name).is_some_and(|c| c.is_alive());
         if !alive {
             self.clients.remove(name);
             self.spawn_client(name)?;
@@ -314,15 +439,40 @@ impl McpSupervisor {
     /// voice loop; the client returns via [`Self::retire`].
     pub fn checkout(&mut self, server: &str) -> Result<McpClient, McpError> {
         self.ensure_client(server)?;
-        self.clients.remove(server).ok_or_else(|| {
+        let client = self.clients.remove(server).ok_or_else(|| {
             McpError::Protocol(format!("unknown server: {server}"))
-        })
+        })?;
+        self.checked_out.insert(server.to_string(), client.child_handle());
+        Ok(client)
+    }
+
+    /// Lists one server's tools via checkout/list/retire. On error the
+    /// client is dropped (killed), never retired: a desynced stream must
+    /// respawn on next use, same rule as a failed call.
+    pub fn discover_tools(&mut self, server: &str) -> Result<Vec<McpTool>, McpError> {
+        let mut client = self.checkout(server)?;
+        match client.list_tools() {
+            Ok(tools) => {
+                self.retire(server, client);
+                Ok(tools)
+            }
+            Err(e) => Err(e),
+        }
     }
 
     /// Returns a checked-out client — but only if it still belongs to a
     /// known server and no fresher client took its slot meanwhile (a
     /// concurrent `ensure_client` respawn wins; the stale one just drops).
     pub fn retire(&mut self, server: &str, client: McpClient) {
+        // Drop our checked-out handle registration (only if it is still
+        // this client's child — a fresher checkout may have replaced it).
+        let ours = self
+            .checked_out
+            .get(server)
+            .is_some_and(|h| Arc::ptr_eq(h, &client.child_handle()));
+        if ours {
+            self.checked_out.remove(server);
+        }
         if self.specs.contains_key(server) && !self.clients.contains_key(server) {
             self.clients.insert(server.to_string(), client);
         }
@@ -342,6 +492,147 @@ impl McpSupervisor {
         let client = self.ensure_client(server)?;
         client.list_tools()
     }
+}
+
+/// Acquires a client for one keyed operation WITHOUT holding the
+/// supervisor lock across spawn/initialize: the lock is taken only to
+/// read the spec and take a pooled client, released while the new
+/// client's bounded initialize runs, then taken briefly to register the
+/// kill handle. A silent/hanging server therefore blocks nobody else's
+/// supervisor access beyond `call_timeout`, and timeout/cancel can kill
+/// through the registry immediately.
+fn acquire_client(
+    pool: &Arc<Mutex<McpSupervisor>>,
+    key: &str,
+    server: &str,
+) -> Result<McpClient, McpError> {
+    let (spec, timeout, pooled) = {
+        let mut sup = pool.lock().unwrap();
+        let spec = sup
+            .spec_clone(server)
+            .ok_or_else(|| McpError::Protocol(format!("unknown server: {server}")))?;
+        let timeout = sup.call_timeout();
+        let pooled = sup.take_pooled(server);
+        (spec, timeout, pooled)
+    };
+    let client = match pooled {
+        Some(c) => c,
+        None => McpClient::spawn(&spec.program, &spec.args, timeout)?,
+    };
+    pool.lock().unwrap().register_checkout(key, client.child_handle());
+    Ok(client)
+}
+
+fn release_client(
+    pool: &Arc<Mutex<McpSupervisor>>,
+    key: &str,
+    server: &str,
+    client: Option<McpClient>,
+) {
+    let mut sup = pool.lock().unwrap();
+    sup.unregister_checkout(key);
+    if let Some(c) = client {
+        sup.return_pooled(server, c);
+    }
+}
+
+/// Keyed `tools/list`: bounded by the client's own roundtrip deadline.
+pub fn discover_with_key(
+    pool: &Arc<Mutex<McpSupervisor>>,
+    key: &str,
+    server: &str,
+) -> Result<Vec<McpTool>, McpError> {
+    let mut client = acquire_client(pool, key, server)?;
+    match client.list_tools() {
+        Ok(tools) => {
+            release_client(pool, key, server, Some(client));
+            Ok(tools)
+        }
+        Err(e) => {
+            // Drop outside the supervisor lock (kills child, reader EOFs).
+            drop(client);
+            release_client(pool, key, server, None);
+            Err(e)
+        }
+    }
+}
+
+/// Keyed `tools/call`: bounded by the client's own roundtrip deadline.
+/// Concurrent calls to the same server use distinct keys/clients, so
+/// killing one key never disturbs a sibling call.
+pub fn call_with_key(
+    pool: &Arc<Mutex<McpSupervisor>>,
+    key: &str,
+    server: &str,
+    tool: &str,
+    arguments: serde_json::Value,
+) -> Result<serde_json::Value, McpError> {
+    let mut client = acquire_client(pool, key, server)?;
+    match client.call_tool(tool, arguments) {
+        Ok(content) => {
+            release_client(pool, key, server, Some(client));
+            Ok(content)
+        }
+        Err(e) => {
+            drop(client);
+            release_client(pool, key, server, None);
+            Err(e)
+        }
+    }
+}
+
+/// Uppercases JSON-Schema `type` values to the Gemini declaration spelling
+/// (`object`→`OBJECT`, `string`→`STRING`, …) recursively. Unknown types
+/// pass through uppercased; every other key is preserved verbatim.
+fn gemini_schema(v: &serde_json::Value) -> serde_json::Value {
+    match v {
+        serde_json::Value::Object(map) => {
+            let mut out = serde_json::Map::with_capacity(map.len());
+            for (k, val) in map {
+                if k == "type" {
+                    if let Some(t) = val.as_str() {
+                        out.insert(k.clone(), serde_json::Value::String(t.to_uppercase()));
+                        continue;
+                    }
+                }
+                out.insert(k.clone(), gemini_schema(val));
+            }
+            serde_json::Value::Object(out)
+        }
+        serde_json::Value::Array(items) => {
+            serde_json::Value::Array(items.iter().map(gemini_schema).collect())
+        }
+        other => other.clone(),
+    }
+}
+
+/// Gemini function declaration for one discovered MCP tool:
+/// `mcp__<server>__<tool>`, server description bounded, schema converted.
+pub fn mcp_tool_declaration(server: &str, tool: &McpTool) -> serde_json::Value {
+    let description: String = if tool.description.trim().is_empty() {
+        format!("Инструмент MCP-сервера {server}: {}", tool.name)
+    } else {
+        tool.description.chars().take(500).collect()
+    };
+    let mut parameters = gemini_schema(&tool.input_schema);
+    if parameters.get("type").is_none() {
+        if let Some(obj) = parameters.as_object_mut() {
+            obj.insert("type".into(), serde_json::Value::String("OBJECT".into()));
+        }
+    }
+    if parameters.get("properties").is_none() {
+        if let Some(obj) = parameters.as_object_mut() {
+            obj.insert(
+                "properties".into(),
+                serde_json::Value::Object(serde_json::Map::new()),
+            );
+        }
+    }
+    serde_json::json!({
+        "name": format!("mcp__{server}__{}", tool.name),
+        "description": description,
+        "parameters": parameters,
+    })
 }
 
 #[cfg(test)]
@@ -486,6 +777,117 @@ for line in sys.stdin:
         sup2.retire("ghost", stray);
         assert!(!sup2.clients.contains_key("ghost"));
         assert!(!sup2.clients.contains_key("stub"));
+    }
+
+    #[test]
+    fn test_mcp_tool_declaration_converts_schema_types() {
+        let tool = McpTool {
+            name: "read_file".into(),
+            description: "reads".into(),
+            input_schema: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string"},
+                    "limit": {"type": "integer"},
+                    "tags": {"type": "array", "items": {"type": "string"}}
+                },
+                "required": ["path"]
+            }),
+        };
+        let d = mcp_tool_declaration("fs", &tool);
+        assert_eq!(d["name"], "mcp__fs__read_file");
+        assert_eq!(d["description"], "reads");
+        assert_eq!(d["parameters"]["type"], "OBJECT");
+        assert_eq!(d["parameters"]["properties"]["path"]["type"], "STRING");
+        assert_eq!(d["parameters"]["properties"]["limit"]["type"], "INTEGER");
+        assert_eq!(d["parameters"]["properties"]["tags"]["type"], "ARRAY");
+        assert_eq!(d["parameters"]["properties"]["tags"]["items"]["type"], "STRING");
+        assert_eq!(d["parameters"]["required"], serde_json::json!(["path"]));
+        // Missing schema pieces get safe defaults, never a bare declaration.
+        let bare = mcp_tool_declaration("s", &McpTool {
+            name: "t".into(),
+            description: String::new(),
+            input_schema: serde_json::json!({}),
+        });
+        assert_eq!(bare["parameters"]["type"], "OBJECT");
+        assert_eq!(bare["parameters"]["properties"], serde_json::json!({}));
+        assert!(bare["description"].as_str().unwrap().contains("MCP"));
+    }
+
+    #[test]
+    fn test_discover_tools_via_supervisor() {
+        let mut sup = stub_supervisor();
+        match sup.discover_tools("stub") {
+            Ok(tools) => {
+                assert_eq!(tools.len(), 1);
+                assert_eq!(tools[0].name, "echo");
+                // Roundtrip back through the declaration builder.
+                let d = mcp_tool_declaration("stub", &tools[0]);
+                assert_eq!(d["name"], "mcp__stub__echo");
+            }
+            Err(McpError::Spawn(_)) => return, // no python on box: skip
+            Err(e) => panic!("unexpected: {e}"),
+        }
+        // Unknown server is a bounded protocol error, not a panic.
+        assert!(matches!(
+            sup.discover_tools("ghost"),
+            Err(McpError::Protocol(_))
+        ));
+        assert!(!sup.kill_checked_out("ghost"));
+    }
+
+    /// Silent fixture: reads stdin forever, never answers (not even
+    /// `initialize`). Proves bounded reads without a real hanging server.
+    fn silent_supervisor() -> McpSupervisor {
+        let script = "import sys\nfor _ in sys.stdin:\n    pass\n";
+        let (prog, mut args) = if cfg!(windows) {
+            ("python".to_string(), vec!["-c".to_string(), script.to_string()])
+        } else {
+            ("python3".to_string(), vec!["-c".to_string(), script.to_string()])
+        };
+        let mut sup = McpSupervisor::new(Duration::from_secs(2));
+        sup.add_server(McpServerSpec { name: "silent".into(), program: prog, args: std::mem::take(&mut args) });
+        sup
+    }
+
+    #[test]
+    fn test_silent_server_times_out_bounded_and_unregisters() {
+        // No python on box: spawn fails fast, skip instead of failing.
+        let sup = Arc::new(Mutex::new(silent_supervisor()));
+        let started = std::time::Instant::now();
+        let res = call_with_key(&sup, "call-silent", "silent", "echo", serde_json::json!({}));
+        if matches!(res, Err(McpError::Spawn(_))) {
+            return; // no python on box: skip, don't fail
+        }
+        assert!(
+            matches!(res, Err(McpError::Timeout)),
+            "silent server must hit the bounded deadline, got: {res:?}"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "initialize against a silent server must be bounded, took {:?}",
+            started.elapsed()
+        );
+        // Registration cleaned up: nothing left to kill for that key.
+        assert!(!sup.lock().unwrap().kill_checked_out("call-silent"));
+    }
+
+    #[test]
+    fn test_kill_checked_out_does_not_kill_sibling() {
+        let Some(c1) = stub_client() else { return };
+        let Some(mut c2) = stub_client() else { return };
+        let mut sup = McpSupervisor::new(Duration::from_secs(5));
+        sup.register_checkout("k1", c1.child_handle());
+        sup.register_checkout("k2", c2.child_handle());
+        assert!(sup.kill_checked_out("k1"));
+        assert!(!c1.is_alive(), "killed call's child must be dead");
+        assert!(c2.is_alive(), "sibling call on same server must survive");
+        let out = c2
+            .call_tool("echo", serde_json::json!({"a": 1}))
+            .expect("sibling still answers after k1 kill");
+        assert!(out[0].get("text").and_then(|t| t.as_str()).unwrap().contains("\"a\": 1"));
+        assert!(sup.kill_checked_out("k2"));
+        assert!(!c2.is_alive());
     }
 
     #[test]

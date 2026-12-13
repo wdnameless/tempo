@@ -11,9 +11,16 @@ use super::hermes;
 use super::mcp;
 use super::session::{self, SessionConfig};
 use super::types::{
-    LiveError, LiveErrorCode, LiveSession, LiveSettings, LiveState, LiveStatus, OutboundMsg,
-    PendingOsAction, PendingTool, WorkerHandle,
+    bound_text, emit_job, LiveError, LiveErrorCode, LiveJobEvent, LiveJobKind, LiveJobRecord,
+    LiveJobStatus, LiveSession, LiveSettings, LiveState, LiveStatus, OutboundMsg, PendingOsAction,
+    PendingTool, WorkerHandle,
 };
+
+/// System instruction for the Live session (R02/R03): a proactive Russian
+/// operator that finds and verifies solutions itself, offers permitted
+/// alternatives on failure, and never bypasses the user's session grants
+/// or confirmations. Success claims require tool evidence.
+pub(crate) const LIVE_SYSTEM_INSTRUCTION: &str = "Ты — Tempo, голосовой управляющий ассистент на ПК пользователя. Ты сам ищешь решения и предлагаешь их пользователю: сначала проверь доступные инструменты и состояние (окна, приложения, статусы задач), выбери самый простой надёжный способ и выполни его в рамках разрешений этой сессии. Никогда не заявляй «готово» без доказательства: успех — только когда инструмент вернул ok:true или задача завершилась со статусом completed; где возможно, перепроверь результат повторным запросом состояния. Если способ не сработал или запрещён, честно сообщи причину из результата инструмента и предложи разрешённую альтернативу (другой инструмент, Hermes, MCP) — но никогда не обходи подтверждения пользователя, разрешение на управление ПК и просмотр экрана и подтверждения опасных действий: если нужен доступ, попроси пользователя выдать его. Отвечай кратко, чётко и естественно на русском языке.";
 use super::vision::{MonitorRect, VisionMode};
 
 pub struct LiveManager {
@@ -48,6 +55,21 @@ pub struct LiveManager {
     /// Slice D vision target: monitor id override for capture; `None` keeps
     /// the cursor-following default.
     pub(crate) vision_target: Arc<RwLock<Option<u32>>>,
+    /// Simultaneous-start guard: only one `start()` may be in flight
+    /// (discovery/connect are awaits where a second start could race).
+    pub(crate) starting: Arc<AtomicBool>,
+    /// Session generation, bumped by `stop()`. A `start()` in flight
+    /// captures the generation and refuses late activation if it changed
+    /// (stop-during-connect/discovery); a dying session loop likewise
+    /// refuses to clean up state belonging to a newer session.
+    pub(crate) generation: Arc<AtomicU64>,
+    /// Cancellable jobs by wire id (Hermes `run_id`, MCP tool call id).
+    /// See `types::LiveJobRecord`.
+    pub(crate) jobs: Arc<Mutex<HashMap<String, LiveJobRecord>>>,
+    /// MCP tool declarations discovered at `start()` from explicitly
+    /// configured servers, by declaration name (`mcp__server__tool`).
+    /// Merged into the tool list at (re)connect alongside extra tools.
+    pub(crate) mcp_tools: Arc<RwLock<HashMap<String, serde_json::Value>>>,
     /// Abort handle for the running session reader. `stop()` aborts it,
     /// which drops `out_rx` so the audio/vision/hermes pumps exit on
     /// their own within one tick. `None` when idle — idempotent via `take()`.
@@ -80,6 +102,10 @@ impl LiveManager {
             extra_tools: Arc::new(RwLock::new(HashMap::new())),
             mic_muted: Arc::new(AtomicBool::new(false)),
             vision_target: Arc::new(RwLock::new(None)),
+            starting: Arc::new(AtomicBool::new(false)),
+            generation: Arc::new(AtomicU64::new(0)),
+            jobs: Arc::new(Mutex::new(HashMap::new())),
+            mcp_tools: Arc::new(RwLock::new(HashMap::new())),
             session_task: Arc::new(Mutex::new(None)),
         }
     }
@@ -136,7 +162,183 @@ impl LiveManager {
         )
     }
 
+    /// Discovers tools of every explicitly configured MCP server, one
+    /// bounded attempt each (10 s): the blocking stdio `tools/list` runs
+    /// on `spawn_blocking` WITHOUT the supervisor lock held (keyed by the
+    /// discovery job id), and on timeout that key's child process is
+    /// killed so its reader thread exits. Results land in `mcp_tools`;
+    /// each server reports exactly one terminal `live://job` event
+    /// (completed/failed) with a bounded message. Discovery jobs are not
+    /// registered for cancellation: the timeout above is their stop
+    /// mechanism. Stops early when the session generation changed
+    /// (stop-during-discovery): a stopped start must not activate late.
+    pub(crate) async fn discover_mcp_tools(&self, generation: u64) {
+        self.mcp_tools.write().unwrap().clear();
+        let servers = self.mcp.lock().unwrap().server_names();
+        for server in servers {
+            if self.generation.load(Ordering::SeqCst) != generation {
+                break;
+            }
+            let job_id = format!("mcp-discover:{server}");
+            let label = format!("MCP: {server}");
+            // `__` in a server name would corrupt the `mcp__srv__tool`
+            // wire name the dispatcher parses back.
+            if server.contains("__") {
+                emit_job(&self.app, &LiveJobEvent {
+                    id: job_id,
+                    kind: LiveJobKind::Mcp,
+                    label,
+                    status: LiveJobStatus::Failed,
+                    message: Some("invalid_mcp_server_name".into()),
+                });
+                continue;
+            }
+            let pool = Arc::clone(&self.mcp);
+            let name = server.clone();
+            let key = job_id.clone();
+            let discovered = tokio::time::timeout(
+                Duration::from_secs(10),
+                tokio::task::spawn_blocking(move || mcp::discover_with_key(&pool, &key, &name)),
+            )
+            .await;
+            match discovered {
+                Ok(Ok(Ok(tools))) => {
+                    let mut map = self.mcp_tools.write().unwrap();
+                    for tool in &tools {
+                        let decl = mcp::mcp_tool_declaration(&server, tool);
+                        if let Some(n) = decl.get("name").and_then(|n| n.as_str()) {
+                            map.insert(n.to_string(), decl);
+                        }
+                    }
+                    drop(map);
+                    emit_job(&self.app, &LiveJobEvent {
+                        id: job_id,
+                        kind: LiveJobKind::Mcp,
+                        label,
+                        status: LiveJobStatus::Completed,
+                        message: None,
+                    });
+                }
+                Ok(Ok(Err(e))) => {
+                    emit_job(&self.app, &LiveJobEvent {
+                        id: job_id,
+                        kind: LiveJobKind::Mcp,
+                        label,
+                        status: LiveJobStatus::Failed,
+                        message: Some(bound_text(&e.to_string(), 160)),
+                    });
+                }
+                Ok(Err(_)) => {
+                    emit_job(&self.app, &LiveJobEvent {
+                        id: job_id,
+                        kind: LiveJobKind::Mcp,
+                        label,
+                        status: LiveJobStatus::Failed,
+                        message: Some("mcp_discovery_panicked".into()),
+                    });
+                }
+                Err(_) => {
+                    // Timeout: kill this discovery's child (keyed, brief
+                    // lock — discovery never holds the supervisor lock
+                    // across its blocking roundtrip).
+                    self.mcp.lock().unwrap().kill_checked_out(&job_id);
+                    emit_job(&self.app, &LiveJobEvent {
+                        id: job_id,
+                        kind: LiveJobKind::Mcp,
+                        label,
+                        status: LiveJobStatus::Failed,
+                        message: Some("mcp_discovery_timeout".into()),
+                    });
+                }
+            }
+        }
+    }
+
+    /// Cancels one tracked job by wire id (`live_cancel_job` IPC).
+    /// Hermes: remote stop at the gateway, then untrack. MCP: claim the
+    /// call's single terminal response FIRST (see `LiveJobRecord`), kill
+    /// only that call's checked-out child, abort its worker, decline any
+    /// staged confirm, and send the terminal `cancelled` ToolResponse
+    /// ourselves — an aborted worker would never answer and Gemini
+    /// would hang. Unknown or already-terminal ids are `unknown_job`.
+    pub async fn cancel_job(&self, id: &str) -> Result<(), String> {
+        let record = self
+            .jobs
+            .lock()
+            .await
+            .get(id)
+            .cloned()
+            .ok_or_else(|| "unknown_job".to_string())?;
+        match record.kind {
+            LiveJobKind::Hermes => {
+                let key = hermes::resolve_key().map_err(|_| "hermes_unavailable".to_string())?;
+                hermes::stop(&key, hermes::DEFAULT_BASE_URL, id)
+                    .await
+                    .map_err(|e| format!("hermes_stop_failed: {}", bound_text(&e.to_string(), 160)))?;
+                self.open_hermes_runs.lock().await.remove(id);
+                self.jobs.lock().await.remove(id);
+            }
+            LiveJobKind::Mcp => {
+                if !record.claim_response() {
+                    // Worker already claimed: it is sending the terminal
+                    // response itself. Do not abort it mid-send and do
+                    // not emit a second terminal event.
+                    return Ok(());
+                }
+                // Kill only this call's child (key = call id): stdout EOF
+                // wakes its reader thread; sibling calls keep theirs.
+                self.mcp.lock().unwrap().kill_checked_out(id);
+                // Removing the handle aborts the worker task (Drop). The
+                // claim above guarantees the aborted worker cannot also
+                // respond — exactly one terminal response is sent below.
+                self.workers.lock().await.remove(id);
+                if let Some(pending) = self.pending_os.lock().await.remove(id) {
+                    let _ = pending.tx.send(false);
+                }
+                // The terminal response Gemini is waiting for. Silent
+                // only when the session is already gone (nobody waits).
+                if let Some(tx) = self.outbound_tx.lock().await.clone() {
+                    let _ = tx
+                        .send(OutboundMsg::ToolResponse {
+                            id: id.to_string(),
+                            name: record.tool_name.clone(),
+                            result: serde_json::json!({ "ok": false, "error": "cancelled" }),
+                        })
+                        .await;
+                }
+                self.jobs.lock().await.remove(id);
+            }
+        }
+        emit_job(&self.app, &LiveJobEvent {
+            id: id.to_string(),
+            kind: record.kind,
+            label: record.label,
+            status: LiveJobStatus::Cancelled,
+            message: None,
+        });
+        Ok(())
+    }
+
     pub async fn start(&self) -> Result<LiveStatus, String> {
+        // Simultaneous-start guard (B1): discovery/connect contain awaits
+        // where a second start could otherwise race the first into
+        // double-activated sessions (leaked capture, overwritten tasks).
+        if self.starting.swap(true, Ordering::SeqCst) {
+            return Err("already_starting".into());
+        }
+        let res = self.start_inner().await;
+        self.starting.store(false, Ordering::SeqCst);
+        res
+    }
+
+    async fn start_inner(&self) -> Result<LiveStatus, String> {
+        // Generation captured for late-activation checks: if `stop()`
+        // runs during discovery/connect, this start must refuse to
+        // activate a session the user already stopped.
+        let my_generation = self.generation.load(Ordering::SeqCst);
+        if self.is_active() {
+            return Err("already_active".into());
+        }
         // 1. Refuse if dictation is recording
         if let Some(stt) = self.app.try_state::<crate::stt::SttState>() {
             if stt.capture_state.is_recording() {
@@ -175,6 +377,8 @@ impl LiveManager {
         // Reset session flags
         self.os_armed.store(false, Ordering::SeqCst);
         self.awaiting_arm.store(false, Ordering::SeqCst);
+        self.mic_muted.store(false, Ordering::SeqCst);
+        self.jobs.lock().await.clear();
         *self.last_error.write().unwrap() = None;
 
         let now_ms = SystemTime::now()
@@ -188,13 +392,23 @@ impl LiveManager {
         let session_cfg = SessionConfig {
             model: cfg_snap.model,
             voice: cfg_snap.voice,
-            system_instruction: "Ты — Tempo, голосовой персональный ассистент для управления ПК и приложением. Отвечай кратко, чётко и естественно на русском языке.".into(),
+            system_instruction: LIVE_SYSTEM_INSTRUCTION.into(),
             language_hint: cfg_snap.language,
         };
         // Tier 1 fleet follows settings: register the configured sidecars now
         // so the dispatcher can check out clients mid-turn. Spawns stay lazy
         // (first call), so a dead binary never blocks session start.
         self.mcp.lock().unwrap().sync_servers(&cfg_snap.mcp_servers);
+        // Discover tools of explicitly configured MCP servers before the
+        // first setup frame, so the model learns them at connect (and at
+        // every reconnect). Failures are bounded per server and surfaced
+        // as `live://job` failures; they never block session start.
+        self.discover_mcp_tools(my_generation).await;
+        if self.generation.load(Ordering::SeqCst) != my_generation {
+            // Stopped (or superseded) during discovery: never activate.
+            // State belongs to stop()/a newer session — do not touch it.
+            return Err("cancelled_by_stop".into());
+        }
 
         let tools = super::merged_tool_declarations(self);
 
@@ -202,10 +416,17 @@ impl LiveManager {
         let (ws_stream, _ack) = match session::connect(&api_key, &session_cfg, tools).await {
             Ok(res) => res,
             Err(err) => {
-                self.set_error(err);
+                if self.generation.load(Ordering::SeqCst) == my_generation {
+                    self.set_error(err);
+                }
                 return Err("connection_failed".into());
             }
         };
+        if self.generation.load(Ordering::SeqCst) != my_generation {
+            // Stopped during connect: drop the fresh socket, do not
+            // activate (no playback/capture/task for a dead session).
+            return Err("cancelled_by_stop".into());
+        }
 
         // Setup playback
         let playback = match Playback::new() {
@@ -236,6 +457,16 @@ impl LiveManager {
                 });
                 return Err("capture_failed".into());
             }
+        }
+
+        if self.generation.load(Ordering::SeqCst) != my_generation {
+            // Stopped during setup: tear down what this start acquired
+            // (watchers + capture) and refuse late activation.
+            self.capture.clear_audio_watchers();
+            if let Some(h) = self.capture_handle.lock().unwrap().take() {
+                let _ = h.stop();
+            }
+            return Err("cancelled_by_stop".into());
         }
 
         let (out_tx, out_rx) = mpsc::channel::<OutboundMsg>(64);
@@ -275,6 +506,11 @@ impl LiveManager {
             Arc::clone(&self.workers),
             Arc::clone(&self.vision_target),
             Arc::clone(&self.extra_tools),
+            Arc::clone(&self.jobs),
+            Arc::clone(&self.mcp_tools),
+            Arc::clone(&self.generation),
+            my_generation,
+            Arc::clone(&self.capture_handle),
         );
 
         *self.session_task.lock().await = Some(session_task);
@@ -283,6 +519,10 @@ impl LiveManager {
     }
 
     pub async fn stop(&self) -> Result<LiveStatus, String> {
+        // Invalidate any in-flight start and any dying session loop's
+        // cleanup FIRST: after this bump, a late start cannot activate
+        // and an old loop cannot clear a newer session's state.
+        self.generation.fetch_add(1, Ordering::SeqCst);
         // Abort the session reader first: dropping `out_rx` lets the
         // audio/vision/hermes pumps exit on their own within one tick.
         if let Some(task) = self.session_task.lock().await.take() {
@@ -326,8 +566,13 @@ impl LiveManager {
             let mut workers = self.workers.lock().await;
             workers.clear();
         }
+        // Kill checked-out MCP children (calls/discovery in flight on
+        // blocking threads): aborting the async worker alone does not
+        // stop a parked stdio read; the kill wakes it via stdout EOF.
+        self.mcp.lock().unwrap().kill_all_checked_out();
         self.os_armed.store(false, Ordering::SeqCst);
         self.awaiting_arm.store(false, Ordering::SeqCst);
+        self.jobs.lock().await.clear();
         // Host-binding state must not leak into the next session: a muted mic
         // with a lit UI mic (panel defaults to false) means the model hears
         // nothing while the user believes it does; a stale target captures the
@@ -344,3 +589,4 @@ impl LiveManager {
         Ok(self.status())
     }
 }
+

@@ -1,6 +1,6 @@
 import React, { useEffect, useState, useRef } from 'react';
-import { Square, Eye, Monitor, Settings, ShieldCheck, ShieldAlert, AlertCircle, Mic, MicOff, MousePointerClick } from 'lucide-react';
-import { LiveVoice, type LiveStatus, type LiveTurn, type LiveErrorCode } from '../services/liveVoice';
+import { Square, Eye, Monitor, Settings, ShieldCheck, ShieldAlert, AlertCircle, Mic, MicOff, MousePointerClick, X } from 'lucide-react';
+import { LiveVoice, type LiveStatus, type LiveTurn, type LiveErrorCode, type LiveJob, type LiveJobStatus } from '../services/liveVoice';
 import { setCurrentScreen } from '../services/liveTools';
 import { loadLiveSettings, saveLiveSettings, subscribeLiveSettings, LIVE_MODELS, LIVE_VOICES } from '../services/liveSettings';
 import { loadLiveHistory, appendLiveHistory, clearLiveHistory } from '../services/liveHistory';
@@ -12,6 +12,9 @@ export interface LiveVoicePanelProps {
   activeScreen?: string | null;
   onOpenSettings?: () => void;
   onClose?: () => void;
+  /** Drawer-owned start failure (IPC rejection before any session state). */
+  startError?: string | null;
+  onRetryStart?: () => void;
 }
 
 const DEFAULT_STATUS: LiveStatus = {
@@ -28,6 +31,8 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
   activeScreen,
   onOpenSettings,
   onClose,
+  startError,
+  onRetryStart,
 }) => {
   const t = I18nService.t();
   const [status, setStatus] = useState<LiveStatus>(() => LiveVoice.status() ?? DEFAULT_STATUS);
@@ -40,6 +45,9 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
   const [micLevel, setMicLevel] = useState(0);
   const [agentLevel, setAgentLevel] = useState(0);
   const [micMuted, setMicMuted] = useState(false);
+  const [jobs, setJobs] = useState<LiveJob[]>([]);
+  const [jobError, setJobError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [cursorFlash, setCursorFlash] = useState<{ x: number; y: number; action: string } | null>(null);
   const [agentVolume, setAgentVolume] = useState<number>(() => {
     try {
@@ -63,6 +71,11 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
 
     const unsubStatus = LiveVoice.subscribe((nextStatus) => {
       setStatus(nextStatus);
+      // Session ended (or errored): stale job rows belong to the dead session.
+      if (nextStatus.state === 'idle' || nextStatus.state === 'error') {
+        setJobs([]);
+        setJobError(null);
+      }
     });
 
     const unsubTranscript = LiveVoice.subscribeTranscript((turn) => {
@@ -100,6 +113,20 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
       });
     });
 
+    const unsubJobs =
+      typeof LiveVoice.subscribeJobs === 'function'
+        ? LiveVoice.subscribeJobs((job) => {
+            if (!job?.id || !job.status) return;
+            setJobs((prev) => {
+              const idx = prev.findIndex((j) => j.id === job.id);
+              if (idx < 0) return [...prev, job].slice(-5);
+              const next = [...prev];
+              next[idx] = job;
+              return next;
+            });
+          })
+        : () => {};
+
     // Slice D: flash the last GUI fallback target so the user sees what the
     // model clicked. Auto-clears after 1.5 s; no overlay redesign.
     const unsubCursor = LiveVoice.subscribeCursor((pos) => {
@@ -113,6 +140,7 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
     return () => {
       unsubStatus();
       unsubTranscript();
+      unsubJobs();
       unsubCursor();
       if (cursorTimerRef.current !== null) {
         window.clearTimeout(cursorTimerRef.current);
@@ -168,32 +196,95 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
     }
   }, [transcripts]);
 
+  const reportAction = (e: unknown) => setActionError(e instanceof Error ? e.message : String(e));
+
   const handleStop = async () => {
-    await LiveVoice.stop();
-    if (onClose) {
-      onClose();
+    try {
+      setActionError(null);
+      await LiveVoice.stop();
+      if (onClose) {
+        onClose();
+      }
+    } catch (e) {
+      reportAction(e);
     }
   };
 
-  const handleCycleVision = async () => {
-    const nextMode =
-      status.vision === 'off' ? 'once' : status.vision === 'once' ? 'continuous' : 'off';
-    await LiveVoice.setVision(nextMode);
+  // Once and continuous are separate controls: the backend sends one frame
+  // for `once` and then reports vision back to `off`.
+  const handleVisionOnce = async () => {
+    try {
+      setActionError(null);
+      await LiveVoice.setVision('once');
+    } catch (e) {
+      reportAction(e);
+    }
   };
 
+  const handleToggleContinuous = async () => {
+    try {
+      setActionError(null);
+      await LiveVoice.setVision(status.vision === 'continuous' ? 'off' : 'continuous');
+    } catch (e) {
+      reportAction(e);
+    }
+  };
+
+  // The grant can be given proactively from the toolbar — no need to wait
+  // for the model to ask (awaitingArm) after a failed unarmed call.
   const handleTogglePcControl = async () => {
-    if (status.osArmed) {
-      await LiveVoice.armOs(false);
+    try {
+      setActionError(null);
+      await LiveVoice.armOs(!status.osArmed);
+    } catch (e) {
+      reportAction(e);
     }
   };
 
   const handleArmOs = async () => {
-    await LiveVoice.armOs(true);
+    try {
+      setActionError(null);
+      await LiveVoice.armOs(true);
+    } catch (e) {
+      reportAction(e);
+    }
   };
 
   const handleToggleMute = async () => {
-    const next = await LiveVoice.setMicMuted(!micMuted);
-    setMicMuted(next);
+    try {
+      setActionError(null);
+      const next = await LiveVoice.setMicMuted(!micMuted);
+      setMicMuted(next);
+    } catch (e) {
+      reportAction(e);
+    }
+  };
+
+  const handleCancelJob = async (id: string) => {
+    setJobError(null);
+    if (typeof LiveVoice.cancelJob !== 'function') return;
+    try {
+      await LiveVoice.cancelJob(id);
+    } catch (e) {
+      setJobError(
+        t.liveJobCancelError.replace('{error}', e instanceof Error ? e.message : String(e)),
+      );
+    }
+  };
+
+  const getJobStatusLabel = (s: LiveJobStatus): string => {
+    switch (s) {
+      case 'running':
+        return t.liveJobRunning;
+      case 'completed':
+        return t.liveJobCompleted;
+      case 'failed':
+        return t.liveJobFailed;
+      case 'cancelled':
+        return t.liveJobCancelled;
+      default:
+        return s;
+    }
   };
   // Model/voice apply at connect: the backend snapshots settings in `start`,
   // so switching mid-call restarts the session to pick up the new config.
@@ -272,8 +363,8 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
       className="rounded-2xl border border-[var(--border)] bg-[var(--surface-glass)] backdrop-blur-xl p-3.5 space-y-3 shadow-xl flex flex-col"
     >
       {/* State line & actions toolbar: dot + single config line ({model-short} · {voice}) */}
-      <div className="flex items-center justify-between gap-2 border-b border-[var(--border)]/60 pb-2.5">
-        <div className="flex items-center gap-2 min-w-0 flex-1">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)]/60 pb-2.5">
+        <div className="flex items-center gap-2 min-w-0 flex-1 basis-40">
           <span
             data-testid="live-state-dot"
             className={`w-2.5 h-2.5 rounded-full shrink-0 ${
@@ -302,35 +393,48 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
           </div>
         </div>
 
-        {/* Toolbar buttons */}
-        <div className="flex items-center gap-1 shrink-0">
-          {/* Vision mode button */}
+        {/* Toolbar buttons: wraps inside the panel container so the stop
+            button stays reachable at drawer width (360 px). */}
+        <div data-testid="live-toolbar" className="flex flex-wrap items-center justify-end gap-1 shrink-0 max-w-full">
+          {/* Vision: one-shot frame and continuous are separate controls;
+              `once` returns to off after the frame is sent. */}
           <button
             type="button"
-            data-testid="live-vision-btn"
-            onClick={handleCycleVision}
-            title={`${t.liveVisionMode}: ${getVisionLabel()}`}
+            data-testid="live-vision-once-btn"
+            onClick={() => void handleVisionOnce()}
+            title={`${t.liveScreenPermission}: ${t.liveVisionOnceAction}`}
+            className="p-1.5 rounded-lg border text-xs transition-all cursor-pointer flex items-center gap-1 border-[var(--border)] text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--elevated)]"
+          >
+            <Eye className="w-3.5 h-3.5 shrink-0" />
+            <span className="text-[10px] font-medium">{t.liveVisionOnceAction}</span>
+          </button>
+          <button
+            type="button"
+            data-testid="live-vision-continuous-btn"
+            onClick={() => void handleToggleContinuous()}
+            aria-pressed={status.vision === 'continuous'}
+            title={`${t.liveScreenPermission}: ${t.liveVisionContinuousAction}`}
             className={`p-1.5 rounded-lg border text-xs transition-all cursor-pointer flex items-center gap-1 ${
-              status.vision !== 'off'
+              status.vision === 'continuous'
                 ? 'border-[var(--accent)] text-[var(--accent)] bg-[var(--accent-soft)]'
                 : 'border-[var(--border)] text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--elevated)]'
             }`}
           >
-            <Eye className="w-3.5 h-3.5" />
-            <span className="text-[10px] font-medium hidden sm:inline">{getVisionLabel()}</span>
+            <Eye className="w-3.5 h-3.5 shrink-0" />
+            <span className="text-[10px] font-medium">{t.liveVisionContinuousAction}</span>
           </button>
 
           {/* Computer-control toggle */}
           <button
             type="button"
             data-testid="live-arm-toggle-btn"
-            onClick={handleTogglePcControl}
-            disabled={!status.osArmed}
+            onClick={() => void handleTogglePcControl()}
+            aria-pressed={status.osArmed}
             title={status.osArmed ? t.livePcControlEnabled : t.livePcControlDisabled}
             className={`p-1.5 rounded-lg border text-xs transition-all cursor-pointer flex items-center gap-1 ${
               status.osArmed
-                ? 'border-emerald-500 text-emerald-500 bg-emerald-500/10 cursor-pointer'
-                : 'border-[var(--border)] text-[var(--text-muted)] opacity-60 cursor-default'
+                ? 'border-emerald-500 text-emerald-500 bg-emerald-500/10'
+                : 'border-[var(--border)] text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--elevated)]'
             }`}
           >
             {status.osArmed ? (
@@ -338,7 +442,7 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
             ) : (
               <ShieldAlert className="w-3.5 h-3.5" />
             )}
-            <span className="text-[10px] font-medium hidden sm:inline">
+            <span className="text-[10px] font-medium">
               {status.osArmed ? t.livePcControlOn : t.livePcControlOff}
             </span>
           </button>
@@ -356,7 +460,7 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
             }`}
           >
             {micMuted ? <MicOff className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
-            <span className="text-[10px] font-medium hidden sm:inline">
+            <span className="text-[10px] font-medium">
               {micMuted ? t.liveMicMutedLabel : t.liveMicLiveLabel}
             </span>
           </button>
@@ -369,7 +473,7 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
               title={`${cursorFlash.action} @ ${cursorFlash.x}, ${cursorFlash.y}`}
             >
               <MousePointerClick className="w-3.5 h-3.5" />
-              <span className="text-[10px] font-mono hidden sm:inline">
+              <span className="text-[10px] font-mono">
                 {cursorFlash.x},{cursorFlash.y}
               </span>
             </span>
@@ -380,23 +484,64 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
             type="button"
             data-testid="live-stop-btn"
             onClick={handleStop}
+            aria-label={t.liveStop}
             title={t.liveStop}
-            className="p-1.5 rounded-lg border border-[var(--danger-border)] bg-[var(--danger-soft)] text-[var(--danger)] hover:bg-[var(--danger)] hover:text-white transition-all cursor-pointer"
+            className="p-1.5 rounded-lg border border-[var(--danger-border)] bg-[var(--danger-soft)] text-[var(--danger)] hover:bg-[var(--danger)] hover:text-white transition-all cursor-pointer shrink-0"
           >
             <Square className="w-3.5 h-3.5" />
           </button>
         </div>
       </div>
 
+      {/* Session permissions at a glance: screen sharing mode + OS grant. */}
+      <div data-testid="live-permissions" className="text-[11px] text-[var(--text-muted)] flex flex-wrap gap-x-3 gap-y-0.5">
+        <span data-testid="live-permission-screen">
+          {t.liveScreenPermission}: {getVisionLabel()}
+        </span>
+        <span data-testid="live-permission-os">
+          {t.liveOsGrant}: {status.osArmed ? t.liveOsGrantGranted : t.liveOsGrantNotGranted}
+        </span>
+      </div>
+
+      {startError && (
+        <div
+          data-testid="live-start-error"
+          role="alert"
+          className="p-2.5 rounded-xl border border-[var(--danger-border)] bg-[var(--danger-soft)] text-xs text-[var(--danger)] space-y-2"
+        >
+          <p className="font-medium">{t.liveStartFailed.replace('{error}', startError)}</p>
+          {onRetryStart && (
+            <button
+              type="button"
+              data-testid="live-start-retry-btn"
+              onClick={onRetryStart}
+              className="px-2.5 py-1 rounded-lg text-xs font-semibold border border-[var(--danger-border)] hover:bg-[var(--danger)] hover:text-white transition-all cursor-pointer"
+            >
+              {t.liveRetry}
+            </button>
+          )}
+        </div>
+      )}
+
+      {actionError && (
+        <div
+          data-testid="live-action-error"
+          role="alert"
+          className="p-2.5 rounded-xl border border-[var(--danger-border)] bg-[var(--danger-soft)] text-xs text-[var(--danger)] font-medium"
+        >
+          {actionError}
+        </div>
+      )}
+
       {/* In-panel switcher: same source as Settings; switching mid-call restarts
           the session so the backend snapshot picks up the new config. */}
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         <select
           data-testid="live-model-select"
           aria-label={t.settingsVoiceModel}
           value={liveCfg.model}
           onChange={(e) => void switchConfig({ model: e.target.value })}
-          className="flex-1 min-w-0 text-[11px] font-mono bg-[var(--surface)] text-[var(--text)] border border-[var(--border)] rounded-lg px-2 py-1.5 cursor-pointer truncate"
+          className="flex-1 basis-40 min-w-0 text-[11px] font-mono bg-[var(--surface)] text-[var(--text)] border border-[var(--border)] rounded-lg px-2 py-1.5 cursor-pointer truncate"
         >
           {LIVE_MODELS.map((m) => (
             <option key={m} value={m}>
@@ -462,6 +607,63 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
               <Settings className="w-3.5 h-3.5" />
               <span>{t.liveOpenSettings}</span>
             </button>
+          )}
+        </div>
+      )}
+
+      {/* Background jobs (Hermes/MCP): progress from `live://job`, cancel while running. */}
+      {jobs.length > 0 && (
+        <div data-testid="live-jobs" className="space-y-1.5">
+          <div className="text-[10px] uppercase tracking-wider text-[var(--text-muted)]">{t.liveJobsTitle}</div>
+          <ul className="space-y-1">
+            {jobs.map((job) => (
+              <li
+                key={job.id}
+                data-testid={`live-job-${job.id}`}
+                data-status={job.status}
+                className="flex items-center gap-2 text-xs px-2.5 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface)]/60"
+              >
+                <span className="text-[9px] uppercase font-mono text-[var(--text-muted)] shrink-0">{job.kind}</span>
+                <span className="flex-1 min-w-0 truncate text-[var(--text)]">{job.label}</span>
+                <span className="text-[10px] text-[var(--text-muted)] shrink-0">{getJobStatusLabel(job.status)}</span>
+                {job.status === 'running' && (
+                  <button
+                    type="button"
+                    data-testid={`live-job-cancel-${job.id}`}
+                    onClick={() => void handleCancelJob(job.id)}
+                    title={t.liveJobCancel}
+                    className="p-1 rounded-md border border-[var(--danger-border)] text-[var(--danger)] hover:bg-[var(--danger)] hover:text-white transition-all cursor-pointer shrink-0"
+                  >
+                    <X className="w-3 h-3" />
+                    <span className="sr-only">{t.liveJobCancel}</span>
+                  </button>
+                )}
+              </li>
+            ))}
+          </ul>
+          {jobs
+            .filter(
+              (j) =>
+                j.message &&
+                (j.status === 'failed' || (j.status === 'completed' && j.kind === 'hermes')),
+            )
+            .map((j) => {
+              const msg = j.message ?? '';
+              const bounded = msg.length > 280 ? `${msg.slice(0, 280)}…` : msg;
+              return (
+                <p
+                  key={`msg-${j.id}`}
+                  data-testid={`live-job-message-${j.id}`}
+                  className={`text-[11px] break-words ${j.status === 'failed' ? 'text-[var(--danger)]' : 'text-[var(--text-muted)]'}`}
+                >
+                  {j.label}: {bounded}
+                </p>
+              );
+            })}
+          {jobError && (
+            <p data-testid="live-job-error" role="alert" className="text-[11px] text-[var(--danger)] font-medium">
+              {jobError}
+            </p>
           )}
         </div>
       )}

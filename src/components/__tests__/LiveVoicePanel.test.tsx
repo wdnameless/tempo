@@ -1,13 +1,14 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, act } from '@testing-library/react';
 import { LiveVoicePanel } from '../LiveVoicePanel';
-import { LiveVoice, type LiveStatus, type LiveTurn } from '../../services/liveVoice';
+import { LiveVoice, type LiveStatus, type LiveTurn, type LiveJob } from '../../services/liveVoice';
 import { resetSettingsCacheForTesting } from '../../services/settings';
 import * as liveTools from '../../services/liveTools';
 
 let emitLiveStatus: (s: LiveStatus) => void = () => {};
 let emitLiveTranscript: (t: LiveTurn) => void = () => {};
 let emitLiveCursor: (c: { x: number; y: number; action: string }) => void = () => {};
+let emitLiveJob: (j: LiveJob) => void = () => {};
 vi.mock('../../services/liveTools', () => ({
   setCurrentScreen: vi.fn(),
 }));
@@ -47,6 +48,13 @@ vi.mock('../../services/liveVoice', () => ({
         emitLiveCursor = () => {};
       };
     }),
+    subscribeJobs: vi.fn((cb: (j: LiveJob) => void) => {
+      emitLiveJob = cb;
+      return () => {
+        emitLiveJob = () => {};
+      };
+    }),
+    cancelJob: vi.fn(async () => {}),
   },
 }));
 
@@ -300,5 +308,178 @@ describe('LiveVoicePanel', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('toolbar wraps so the stop button remains reachable at drawer width', () => {
+    render(<LiveVoicePanel />);
+    const toolbar = screen.getByTestId('live-toolbar');
+    expect(toolbar.className).toContain('flex-wrap');
+    expect(toolbar.className).toContain('max-w-full');
+    const stop = screen.getByTestId('live-stop-btn');
+    expect(toolbar.contains(stop)).toBe(true);
+    // Labels are not viewport-hidden: the drawer is narrow even on a wide window.
+    expect(screen.getByTestId('live-vision-once-btn').textContent).toContain('Один кадр');
+  });
+
+  it('indicates screen permission mode and OS grant, updating with status', () => {
+    render(<LiveVoicePanel />);
+    const screenEl = screen.getByTestId('live-permission-screen');
+    const osEl = screen.getByTestId('live-permission-os');
+    expect(screenEl.textContent).toContain('Выключено');
+    expect(osEl.textContent).toContain('не разрешено');
+
+    act(() => {
+      emitLiveStatus({
+        state: 'listening',
+        model: 'gemini-3.1-flash-live-preview',
+        vision: 'continuous',
+        osArmed: true,
+        awaitingArm: false,
+        sinceMs: 100,
+        error: null,
+      });
+    });
+    expect(screenEl.textContent).toContain('Непрерывно');
+    expect(osEl.textContent).toContain('разрешено');
+    expect(osEl.textContent).not.toContain('не разрешено');
+  });
+
+  it('arm toggle grants proactively when not armed and revokes when armed', async () => {
+    render(<LiveVoicePanel />);
+    const toggle = screen.getByTestId('live-arm-toggle-btn') as HTMLButtonElement;
+    // Not armed, no awaitingArm prompt: the grant must still be clickable.
+    expect(toggle.disabled).toBe(false);
+    fireEvent.click(toggle);
+    expect(LiveVoice.armOs).toHaveBeenCalledWith(true);
+
+    act(() => {
+      emitLiveStatus({
+        state: 'listening',
+        model: 'gemini-3.1-flash-live-preview',
+        vision: 'off',
+        osArmed: true,
+        awaitingArm: false,
+        sinceMs: 100,
+        error: null,
+      });
+    });
+    fireEvent.click(screen.getByTestId('live-arm-toggle-btn'));
+    expect(LiveVoice.armOs).toHaveBeenCalledWith(false);
+  });
+
+  it('once and continuous are separate vision controls', async () => {
+    render(<LiveVoicePanel />);
+    fireEvent.click(screen.getByTestId('live-vision-once-btn'));
+    expect(LiveVoice.setVision).toHaveBeenCalledWith('once');
+    expect(LiveVoice.setVision).not.toHaveBeenCalledWith('continuous');
+
+    fireEvent.click(screen.getByTestId('live-vision-continuous-btn'));
+    expect(LiveVoice.setVision).toHaveBeenCalledWith('continuous');
+
+    // While continuous is reported active, the same control turns it off.
+    act(() => {
+      emitLiveStatus({
+        state: 'listening',
+        model: 'gemini-3.1-flash-live-preview',
+        vision: 'continuous',
+        osArmed: false,
+        awaitingArm: false,
+        sinceMs: 100,
+        error: null,
+      });
+    });
+    fireEvent.click(screen.getByTestId('live-vision-continuous-btn'));
+    expect(LiveVoice.setVision).toHaveBeenCalledWith('off');
+  });
+
+  it('shows running jobs, cancels them, and reflects the cancelled status', async () => {
+    render(<LiveVoicePanel />);
+    act(() => {
+      emitLiveJob({ id: 'j1', kind: 'hermes', label: 'Поиск в заметках', status: 'running' });
+    });
+    const row = screen.getByTestId('live-job-j1');
+    expect(row.getAttribute('data-status')).toBe('running');
+    expect(row.textContent).toContain('Поиск в заметках');
+
+    fireEvent.click(screen.getByTestId('live-job-cancel-j1'));
+    expect(LiveVoice.cancelJob).toHaveBeenCalledWith('j1');
+
+    act(() => {
+      emitLiveJob({ id: 'j1', kind: 'hermes', label: 'Поиск в заметках', status: 'cancelled' });
+    });
+    expect(screen.getByTestId('live-job-j1').getAttribute('data-status')).toBe('cancelled');
+    expect(screen.queryByTestId('live-job-cancel-j1')).toBeNull();
+  });
+
+  it('shows failed job messages and visible cancel errors', async () => {
+    vi.mocked(LiveVoice.cancelJob).mockRejectedValueOnce(new Error('unknown_job'));
+    render(<LiveVoicePanel />);
+    act(() => {
+      emitLiveJob({ id: 'j2', kind: 'mcp', label: 'fs', status: 'failed', message: 'spawn failed' });
+    });
+    expect(screen.getByTestId('live-job-message-j2').textContent).toContain('spawn failed');
+
+    act(() => {
+      emitLiveJob({ id: 'j3', kind: 'mcp', label: 'gh', status: 'running' });
+    });
+    fireEvent.click(screen.getByTestId('live-job-cancel-j3'));
+    // Cancel rejection is rendered, not swallowed.
+    expect(await screen.findByTestId('live-job-error')).toBeTruthy();
+    expect(screen.getByTestId('live-job-error').textContent).toContain('unknown_job');
+  });
+
+  it('shows a bounded completed Hermes job message (not completed MCP)', () => {
+    render(<LiveVoicePanel />);
+    act(() => {
+      emitLiveJob({
+        id: 'h1',
+        kind: 'hermes',
+        label: 'Hermes',
+        status: 'completed',
+        message: 'x'.repeat(500),
+      });
+      emitLiveJob({ id: 'm1', kind: 'mcp', label: 'mcp', status: 'completed', message: 'mcp result' });
+    });
+    const msg = screen.getByTestId('live-job-message-h1');
+    expect(msg.textContent).toContain('Hermes:');
+    expect(msg.textContent).toContain('…');
+    expect((msg.textContent ?? '').length).toBeLessThanOrEqual(300);
+    expect(screen.queryByTestId('live-job-message-m1')).toBeNull();
+  });
+
+  it('clears jobs when the session ends', () => {
+    render(<LiveVoicePanel />);
+    act(() => {
+      emitLiveJob({ id: 'j9', kind: 'hermes', label: 'work', status: 'running' });
+    });
+    expect(screen.getByTestId('live-job-j9')).toBeTruthy();
+    act(() => {
+      emitLiveStatus({
+        state: 'idle',
+        model: 'gemini-3.1-flash-live-preview',
+        vision: 'off',
+        osArmed: false,
+        awaitingArm: false,
+        sinceMs: null,
+        error: null,
+      });
+    });
+    expect(screen.queryByTestId('live-jobs')).toBeNull();
+  });
+
+  it('renders the drawer start failure with a retry button', () => {
+    const onRetryStart = vi.fn();
+    render(<LiveVoicePanel startError="no_key" onRetryStart={onRetryStart} />);
+    expect(screen.getByTestId('live-start-error').textContent).toContain('no_key');
+    fireEvent.click(screen.getByTestId('live-start-retry-btn'));
+    expect(onRetryStart).toHaveBeenCalledTimes(1);
+  });
+
+  it('surfaces vision action failures instead of swallowing them', async () => {
+    vi.mocked(LiveVoice.setVision).mockRejectedValueOnce(new Error('session_not_active'));
+    render(<LiveVoicePanel />);
+    fireEvent.click(screen.getByTestId('live-vision-once-btn'));
+    expect(await screen.findByTestId('live-action-error')).toBeTruthy();
+    expect(screen.getByTestId('live-action-error').textContent).toContain('session_not_active');
   });
 });

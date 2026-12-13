@@ -3,8 +3,10 @@
 // Folder transport for cross-device sync.
 // Exports outbox journal to files, reads peer files, copies media if flag is enabled.
 
+use std::collections::BTreeSet;
 use std::fs;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
+use crate::storage::assets::verify_path_inside_assets;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 
@@ -19,41 +21,83 @@ pub struct SyncBatchFile {
     pub device_id: String,
     pub timestamp: String,
     pub entries: Vec<JournalEntry>,
+    // Old journals did not distinguish metadata-only exports from missing files.
+    #[serde(default)]
+    pub media: Option<bool>,
 }
 
-/// Discovers referenced media files in payloads (e.g. recordings, audio, attachments).
-pub fn extract_media_references(entries: &[JournalEntry]) -> Vec<String> {
-    let mut files = Vec::new();
+// Only recordings carry transferable files. A note's `path` is a vault key.
+fn recording_path(entry: &mut JournalEntry, root: &Path, exporting: bool) -> Result<Option<PathBuf>, String> {
+    if entry.table_name != "recordings" {
+        return Ok(None);
+    }
+    let Some(payload) = &mut entry.payload else { return Ok(None) };
+    let mut row: serde_json::Value = serde_json::from_str(payload).map_err(|e| e.to_string())?;
+    let Some(raw) = row["file_path"].as_str().filter(|s| !s.is_empty()) else { return Ok(None) };
+    let path = Path::new(raw);
+    let rel = if exporting && path.is_absolute() {
+        path.strip_prefix(root).map_err(|_| "Recording outside local profile")?
+    } else {
+        path
+    };
+    if !rel.components().all(|c| matches!(c, Component::Normal(_)))
+        || !(rel.starts_with("assets") || rel.starts_with("recordings"))
+        || !matches!(rel.extension().and_then(|e| e.to_str()), Some("wav" | "mp4"))
+        || raw.contains(':') && !path.is_absolute()
+    {
+        return Err("Unsupported recording path; media unavailable".into());
+    }
+    let rel = rel.to_owned();
+    let local = root.join(&rel);
+    verify_path_inside_assets(root, &local)?;
+    row["file_path"] = if exporting {
+        rel.to_string_lossy().replace('\\', "/").into()
+    } else {
+        serde_json::to_value(local).map_err(|e| e.to_string())?
+    };
+    *payload = row.to_string();
+    Ok(Some(rel))
+}
+
+// Recordings have immutable UUID names. Never overwrite an original or expose
+// a partial destination to a retry, even if the two roots alias one another.
+fn copy_recording(from: &Path, to: &Path, rel: &Path) -> Result<bool, String> {
+    let source = from.join(rel);
+    let dest = to.join(rel);
+    verify_path_inside_assets(from, &source)?;
+    verify_path_inside_assets(to, &dest)?;
+    let transfer = || -> std::io::Result<bool> {
+        if dest.try_exists()? {
+            if dest.is_file() && fs::metadata(&dest)?.len() == fs::metadata(&source)?.len() {
+                return Ok(false);
+            }
+            return Err(std::io::Error::other("Existing recording has a different size"));
+        }
+        let mut input = fs::File::open(&source)?;
+        let parent = dest.parent().unwrap();
+        fs::create_dir_all(parent)?;
+        let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+        std::io::copy(&mut input, &mut tmp)?;
+        tmp.persist_noclobber(&dest)?;
+        Ok(true)
+    };
+    transfer().map_err(|e| format!("Recording {}: {e}", rel.display()))
+}
+
+fn media_paths(entries: &mut [JournalEntry], root: &Path, exporting: bool) -> Result<BTreeSet<PathBuf>, String> {
+    let mut paths = BTreeSet::new();
     for entry in entries {
-        if let Some(payload_str) = &entry.payload {
-            if let Ok(val) = serde_json::from_str::<serde_json::Value>(payload_str) {
-                // Check "file_path" in recordings or similar
-                if let Some(fp) = val.get("file_path").and_then(|v| v.as_str()) {
-                    if !fp.is_empty() {
-                        files.push(fp.to_string());
-                    }
-                }
-                // Check "path"
-                if let Some(fp) = val.get("path").and_then(|v| v.as_str()) {
-                    if !fp.is_empty() {
-                        files.push(fp.to_string());
-                    }
-                }
+        if let Some(rel) = recording_path(entry, root, exporting)? {
+            if entry.op == "delete" {
+                paths.remove(&rel);
+            } else {
+                paths.insert(rel);
             }
         }
     }
-    files.sort();
-    files.dedup();
-    files
+    Ok(paths)
 }
 
-/// Executes folder transport sync:
-/// 1. Exports pending journal entries to sync_dir/journal_<device_id>_<timestamp>.json
-/// 2. If media flag is on, copies referenced media files into sync_dir/media/
-/// 3. Reads peer files from sync_dir, skipping corrupt or half-written files with logging.
-/// 4. Merges peer entries into local DB.
-/// 5. If media flag is on, copies any peer media from sync_dir/media/ into local app_data_dir.
-/// 6. Marks exported entries as applied so they won't be re-sent.
 pub fn perform_folder_sync(
     conn: &Connection,
     sync_dir: &Path,
@@ -66,66 +110,44 @@ pub fn perform_folder_sync(
     let local_device_id = repo::pref_device_id(conn)?;
     let mut outcome = SyncOutcome::default();
 
-    // Step 1: Export local pending entries
-    let pending = journal::read_pending_entries(conn)?;
-    let mut max_exported_id = 0i64;
-
+    let media_dir = sync_dir.join("media");
+    let mut pending = journal::read_pending_entries(conn)?;
     if !pending.is_empty() {
-        max_exported_id = pending.iter().map(|e| e.id).max().unwrap_or(0);
-        let now_ts = chrono::Utc::now().to_rfc3339().replace(':', "-");
+        let max_id = pending.iter().map(|e| e.id).max().unwrap();
+        let paths = media_paths(&mut pending, app_data_dir, true)?;
+        if media_enabled {
+            for rel in paths {
+                outcome.media_copied += u32::from(copy_recording(app_data_dir, &media_dir, &rel)?);
+            }
+        }
+
+        // Publish only after all referenced files are available. An export
+        // failure leaves the outbox intact; unrelated peer failures do not resend it.
+        let timestamp = chrono::Utc::now().to_rfc3339().replace(':', "-");
+        let filename = format!("journal_{local_device_id}_{timestamp}.json");
         let batch = SyncBatchFile {
             version: 1,
             device_id: local_device_id.clone(),
-            timestamp: now_ts.clone(),
-            entries: pending.clone(),
+            timestamp,
+            entries: pending,
+            media: Some(media_enabled),
         };
-
-        let temp_filename = format!("tmp_{}_{}.json", local_device_id, now_ts);
-        let final_filename = format!("journal_{}_{}.json", local_device_id, now_ts);
-        let temp_path = sync_dir.join(temp_filename);
-        let final_path = sync_dir.join(final_filename);
-
-        let json_bytes = serde_json::to_vec_pretty(&batch)
-            .map_err(|e| format!("Failed to serialize sync batch: {e}"))?;
-
-        // Write to temporary file first, then atomic rename so peers never see half-written files
-        fs::write(&temp_path, &json_bytes)
-            .map_err(|e| format!("Failed to write sync temp file: {e}"))?;
-        fs::rename(&temp_path, &final_path)
-            .map_err(|e| format!("Failed to commit sync file: {e}"))?;
-
-        outcome.sent = pending.len() as u32;
-
-        // Step 2: Media export if flag enabled
-        if media_enabled {
-            let media_files = extract_media_references(&pending);
-            let target_media_dir = sync_dir.join("media");
-            let _ = fs::create_dir_all(&target_media_dir);
-
-            for rel_file in media_files {
-                let src_path = app_data_dir.join(&rel_file);
-                let dest_path = target_media_dir.join(&rel_file);
-                if src_path.exists() {
-                    if let Some(parent) = dest_path.parent() {
-                        let _ = fs::create_dir_all(parent);
-                    }
-                    if fs::copy(&src_path, &dest_path).is_ok() {
-                        outcome.media_copied += 1;
-                    }
-                }
-            }
-        }
+        let mut tmp = tempfile::NamedTempFile::new_in(sync_dir).map_err(|e| e.to_string())?;
+        serde_json::to_writer(&mut tmp, &batch).map_err(|e| e.to_string())?;
+        tmp.persist_noclobber(sync_dir.join(filename)).map_err(|e| e.to_string())?;
+        journal::mark_entries_applied(conn, max_id)?;
+        outcome.sent = batch.entries.len() as u32;
     }
 
-    // Step 3: Read peer files from sync_dir
+    let mut failures = Vec::new();
     let dir_entries = fs::read_dir(sync_dir)
         .map_err(|e| format!("Failed to read sync directory: {e}"))?;
 
     let mut peer_files: Vec<SyncBatchFile> = Vec::new();
 
-    for entry in dir_entries.flatten() {
-        let path = entry.path();
-        if path.is_file() {
+    for entry in dir_entries {
+        let path = entry.map_err(|e| e.to_string())?.path();
+        if !path.is_dir() {
             let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
             if fname.starts_with("journal_") && fname.ends_with(".json") {
                 // Read and parse
@@ -139,11 +161,11 @@ pub fn perform_folder_sync(
                         }
                         Err(e) => {
                             // File is corrupt or half-written: report and skip, never apply partially
-                            eprintln!("Skipping corrupt sync file {}: {e}", path.display());
+                            failures.push(format!("{fname}: {e}"));
                         }
                     },
                     Err(e) => {
-                        eprintln!("Failed to read sync file {}: {e}", path.display());
+                        failures.push(format!("{fname}: {e}"));
                     }
                 }
             }
@@ -153,48 +175,38 @@ pub fn perform_folder_sync(
     // Sort peer files by timestamp so changes apply chronologically
     peer_files.sort_by(|a, b| a.timestamp.cmp(&b.timestamp));
 
-    // Step 4: Merge peer entries
-    for batch in &peer_files {
+    for mut batch in peer_files {
         outcome.received += batch.entries.len() as u32;
+        let paths = match media_paths(&mut batch.entries, app_data_dir, false) {
+            Ok(paths) => paths,
+            Err(e) => {
+                failures.push(format!("{}: {e}", batch.timestamp));
+                continue;
+            }
+        };
+        if media_enabled && batch.media != Some(false) {
+            for rel in paths {
+                if batch.media.is_none() && !media_dir.join(&rel).exists() {
+                    continue;
+                }
+                match copy_recording(&media_dir, app_data_dir, &rel) {
+                    Ok(copied) => outcome.media_copied += u32::from(copied),
+                    Err(e) => failures.push(e),
+                }
+            }
+        }
         for entry in &batch.entries {
             match merge::apply_incoming_entry(conn, entry, &local_device_id) {
-                Ok((applied, is_conflict)) => {
-                    if applied {
-                        outcome.applied += 1;
-                    }
-                    if is_conflict {
-                        outcome.conflicts += 1;
-                    }
+                Ok((applied, conflict)) => {
+                    outcome.applied += u32::from(applied);
+                    outcome.conflicts += u32::from(conflict);
                 }
-                Err(e) => {
-                    eprintln!("Error applying entry for table {}: {e}", entry.table_name);
-                }
-            }
-        }
-
-        // Step 5: Copy incoming media if enabled
-        if media_enabled {
-            let media_files = extract_media_references(&batch.entries);
-            let peer_media_dir = sync_dir.join("media");
-            for rel_file in media_files {
-                let src_path = peer_media_dir.join(&rel_file);
-                let dest_path = app_data_dir.join(&rel_file);
-                if src_path.exists() && !dest_path.exists() {
-                    if let Some(parent) = dest_path.parent() {
-                        let _ = fs::create_dir_all(parent);
-                    }
-                    if fs::copy(&src_path, &dest_path).is_ok() {
-                        outcome.media_copied += 1;
-                    }
-                }
+                Err(e) => failures.push(format!("{} {}: {e}", entry.table_name, entry.row_id)),
             }
         }
     }
-
-    // Step 6: Mark exported entries as applied so next run doesn't re-send them
-    if max_exported_id > 0 {
-        journal::mark_entries_applied(conn, max_exported_id)?;
+    if !failures.is_empty() {
+        return Err(format!("Partial sync ({}): {}", failures.len(), failures[0]));
     }
-
     Ok(outcome)
 }

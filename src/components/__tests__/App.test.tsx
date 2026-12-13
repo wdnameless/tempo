@@ -244,4 +244,77 @@ describe('App Shell', () => {
     expect(LiveVoice.confirm).toHaveBeenCalledWith('c2', true);
     expect(screen.queryByTestId('os-confirm-overlay')).toBeNull();
   });
+
+  it('queues simultaneous os-confirms FIFO instead of overwriting the first', async () => {
+    const { LiveVoice } = await import('../../services/liveVoice');
+    render(<App />);
+    const cb = vi.mocked(LiveVoice.subscribeConfirm).mock.calls[0][0];
+    act(() => {
+      cb({ id: 'q1', kind: 'shell', command: 'first' });
+      cb({ id: 'q2', kind: 'shell', command: 'second' });
+    });
+    // Head of the queue is shown; the second request waits its turn.
+    expect(screen.getByTestId('confirm-os-command').textContent).toContain('first');
+
+    fireEvent.click(screen.getByTestId('confirm-os-approve-btn'));
+    await Promise.resolve();
+    expect(LiveVoice.confirm).toHaveBeenCalledWith('q1', true);
+    expect(screen.getByTestId('confirm-os-command').textContent).toContain('second');
+
+    fireEvent.click(screen.getByTestId('confirm-os-decline-btn'));
+    await Promise.resolve();
+    expect(LiveVoice.confirm).toHaveBeenCalledWith('q2', false);
+    expect(screen.queryByTestId('os-confirm-overlay')).toBeNull();
+  });
+
+  it('drops queued os-confirms on idle without approving any of them', async () => {
+    const { LiveVoice } = await import('../../services/liveVoice');
+    render(<App />);
+    const confirmCb = vi.mocked(LiveVoice.subscribeConfirm).mock.calls[0][0];
+    act(() => {
+      confirmCb({ id: 'i1', kind: 'shell', command: 'first' });
+      confirmCb({ id: 'i2', kind: 'shell', command: 'second' });
+    });
+    expect(screen.getByTestId('os-confirm-overlay')).toBeDefined();
+
+    // Every live-status subscriber (App queue + mounted card) sees idle.
+    const statusCbs = vi.mocked(LiveVoice.subscribe).mock.calls.map((c) => c[0]);
+    act(() => {
+      for (const scb of statusCbs) scb({ state: 'idle' } as never);
+    });
+    expect(screen.queryByTestId('os-confirm-overlay')).toBeNull();
+    expect(LiveVoice.confirm).not.toHaveBeenCalledWith(expect.anything(), true);
+  });
+
+  it('expires queued confirms 120 s after arrival, each declined exactly once', async () => {
+    const { LiveVoice } = await import('../../services/liveVoice');
+    vi.useFakeTimers();
+    try {
+      render(<App />);
+      const cb = vi.mocked(LiveVoice.subscribeConfirm).mock.calls[0][0];
+      act(() => {
+        cb({ id: 'e1', kind: 'shell', command: 'first' });
+        cb({ id: 'e2', kind: 'shell', command: 'second' });
+      });
+      expect(screen.getByTestId('confirm-os-command').textContent).toContain('first');
+
+      // Both arrived at t=0: at t=120 s the head expires and the queued
+      // second request is already stale, so it expires without showing.
+      act(() => {
+        vi.advanceTimersByTime(120_000);
+      });
+      // The replacement head's 0 ms expiry timer is armed by the effect
+      // flushed after the first expiry, so step once more to fire it.
+      act(() => {
+        vi.advanceTimersByTime(1);
+      });
+      expect(LiveVoice.confirm).toHaveBeenCalledWith('e1', false);
+      expect(LiveVoice.confirm).toHaveBeenCalledWith('e2', false);
+      expect(LiveVoice.confirm).not.toHaveBeenCalledWith(expect.anything(), true);
+      expect(vi.mocked(LiveVoice.confirm).mock.calls.filter((c) => c[0] === 'e2')).toHaveLength(1);
+      expect(screen.queryByTestId('os-confirm-overlay')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

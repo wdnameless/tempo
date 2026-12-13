@@ -3,7 +3,7 @@
 import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
 import * as coreApi from '@tauri-apps/api/core';
 import * as eventApi from '@tauri-apps/api/event';
-import { LiveVoice, type LiveStatus } from '../liveVoice';
+import { LiveVoice, type LiveStatus, type LiveJob } from '../liveVoice';
 
 vi.mock('@tauri-apps/api/core', () => ({
   invoke: vi.fn(async () => null),
@@ -144,6 +144,81 @@ describe('LiveVoice slice D host binding', () => {
     expect(invoke).toHaveBeenCalledWith('live_set_vision_target', { monitorId: 2 });
     await LiveVoice.setVisionTarget(null);
     expect(invoke).toHaveBeenCalledWith('live_set_vision_target', { monitorId: null });
+  });
+
+  it('cancelJob invokes live_cancel_job with the job id', async () => {
+    const invoke = vi.mocked(coreApi.invoke);
+    invoke.mockResolvedValueOnce(undefined);
+    await LiveVoice.cancelJob('job-7');
+    expect(invoke).toHaveBeenCalledWith('live_cancel_job', { id: 'job-7' });
+  });
+
+  it('subscribeJobs binds live://job and forwards payloads', async () => {
+    let jobListener: ((event: { payload: unknown }) => void) | null = null;
+    const unlistenFn = vi.fn();
+    vi.mocked(eventApi.listen).mockImplementationOnce(async (_eventName, handler) => {
+      jobListener = handler as (event: { payload: unknown }) => void;
+      return unlistenFn;
+    });
+    const received: LiveJob[] = [];
+    const unsub = LiveVoice.subscribeJobs((j) => received.push(j));
+    await Promise.resolve();
+    expect(eventApi.listen).toHaveBeenCalledWith('live://job', expect.any(Function));
+    const job: LiveJob = { id: 'j1', kind: 'mcp', label: 'fs search', status: 'running' };
+    jobListener!({ payload: job });
+    expect(received).toEqual([job]);
+    unsub();
+    expect(unlistenFn).toHaveBeenCalled();
+  });
+
+  it('start pushes persisted settings (incl. mcpServers) before live_start', async () => {
+    const invoke = vi.mocked(coreApi.invoke);
+    const order: string[] = [];
+    invoke.mockImplementation(async (cmd: string) => {
+      order.push(cmd);
+      if (cmd === 'live_start') {
+        return {
+          state: 'listening',
+          model: 'gemini-3.1-flash-live-preview',
+          vision: 'off',
+          osArmed: false,
+          awaitingArm: false,
+          sinceMs: null,
+          error: null,
+        };
+      }
+      return {};
+    });
+    const s = await LiveVoice.start();
+    expect(s.state).toBe('listening');
+    expect(order[0]).toBe('live_settings_set');
+    expect(order[order.length - 1]).toBe('live_start');
+    expect(order.filter((c) => c === 'db_pref_set')).toHaveLength(8);
+    const settingsCall = invoke.mock.calls.find((c) => c[0] === 'live_settings_set');
+    expect(settingsCall?.[1]).toEqual(
+      expect.objectContaining({ patch: expect.objectContaining({ mcpServers: [] }) }),
+    );
+  });
+
+  it('start propagates a locked-fleet rejection and never calls live_start', async () => {
+    const invoke = vi.mocked(coreApi.invoke);
+    invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === 'live_settings_set') throw 'mcp_fleet_locked_while_active';
+      if (cmd === 'live_start') {
+        return {
+          state: 'listening',
+          model: 'm',
+          vision: 'off',
+          osArmed: false,
+          awaitingArm: false,
+          sinceMs: null,
+          error: null,
+        };
+      }
+      return undefined;
+    });
+    await expect(LiveVoice.start()).rejects.toBe('mcp_fleet_locked_while_active');
+    expect(invoke.mock.calls.filter((c) => c[0] === 'live_start')).toHaveLength(0);
   });
 
   it('subscribeCursor binds live://cursor and forwards payloads', async () => {

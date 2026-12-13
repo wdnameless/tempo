@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   Clock,
   CalendarDays,
@@ -240,9 +240,29 @@ function MainShell() {
   });
   const [activeTab, setActiveTab] = useState<ScreenId>('dashboard');
   const [isAiOpen, setIsAiOpen] = useState(false);
-  // OS confirm lives at App level (not in the drawer): a voice session can
+  // OS confirms live at App level (not in the drawer): a voice session can
   // run with the drawer closed, and a card nobody sees is a 120 s hang.
-  const [osConfirmReq, setOsConfirmReq] = useState<LiveConfirmRequest | null>(null);
+  // FIFO queue: simultaneous requests are shown one at a time in arrival
+  // order — a later request never overwrites an earlier pending one.
+  const [osConfirmQueue, setOsConfirmQueue] = useState<Array<{ req: LiveConfirmRequest; at: number }>>([]);
+  const osConfirmReq = osConfirmQueue[0]?.req ?? null;
+  // Arrival stamps + decided ids live in refs so decisions stay correct
+  // regardless of which render captured the callback.
+  const confirmAtRef = useRef(new Map<string, number>());
+  const decidedRef = useRef(new Set<string>());
+  const decideOsConfirm = useCallback((req: LiveConfirmRequest, approved: boolean) => {
+    if (decidedRef.current.has(req.id)) return;
+    decidedRef.current.add(req.id);
+    const at = confirmAtRef.current.get(req.id);
+    confirmAtRef.current.delete(req.id);
+    // An approval landing after the 120 s window is stale: decline instead.
+    const effectiveApproved = approved && at !== undefined && Date.now() - at <= 120_000;
+    setOsConfirmQueue((prev) => prev.filter((e) => e.req.id !== req.id));
+    void LiveVoice.confirm(req.id, effectiveApproved);
+  }, []);
+  const osConfirmHeadId = osConfirmQueue[0]?.req.id;
+  const osConfirmHeadAt = osConfirmQueue[0]?.at;
+  const osConfirmHeadReq = osConfirmQueue[0]?.req;
   const [isPinned, setIsPinned] = useState(false);
   const [isCompact, setIsCompact] = useState(false);
 
@@ -339,7 +359,42 @@ function MainShell() {
 
   // OS confirm subscription lives here (not in the drawer): the voice
   // session outlives the drawer, and a card nobody sees is a 120 s hang.
-  useEffect(() => LiveVoice.subscribeConfirm((req) => setOsConfirmReq(req)), []);
+  useEffect(
+    () =>
+      LiveVoice.subscribeConfirm((req) => {
+        if (confirmAtRef.current.has(req.id) || decidedRef.current.has(req.id)) return;
+        const at = Date.now();
+        confirmAtRef.current.set(req.id, at);
+        setOsConfirmQueue((prev) => [...prev, { req, at }]);
+      }),
+    [],
+  );
+
+  // Real expiry timer for the queue head, armed from its original arrival:
+  // a request that waited in line expires unapproved 120 s after arrival
+  // (matching ConfirmOsCard), not 120 s after reaching the head.
+  useEffect(() => {
+    if (!osConfirmHeadReq || osConfirmHeadAt === undefined) return;
+    const remaining = 120_000 - (Date.now() - osConfirmHeadAt);
+    const timer = window.setTimeout(
+      () => decideOsConfirm(osConfirmHeadReq, false),
+      Math.max(remaining, 0),
+    );
+    return () => window.clearTimeout(timer);
+  }, [osConfirmHeadId, osConfirmHeadAt, osConfirmHeadReq, decideOsConfirm]);
+
+  // Session over: pending confirms are dropped, never silently approved.
+  useEffect(
+    () =>
+      LiveVoice.subscribe((s) => {
+        if (s.state === 'idle' || s.state === 'error') {
+          confirmAtRef.current.clear();
+          decidedRef.current.clear();
+          setOsConfirmQueue([]);
+        }
+      }),
+    [],
+  );
 
   // Listen to window shortcut events
   useEffect(() => {
@@ -801,17 +856,10 @@ function MainShell() {
             >
               <div className="pointer-events-auto w-full max-w-md">
                 <ConfirmOsCard
+                  key={osConfirmReq.id}
                   request={osConfirmReq}
-                  onApprove={() => {
-                    const id = osConfirmReq.id;
-                    setOsConfirmReq(null);
-                    void LiveVoice.confirm(id, true);
-                  }}
-                  onDecline={() => {
-                    const id = osConfirmReq.id;
-                    setOsConfirmReq(null);
-                    void LiveVoice.confirm(id, false);
-                  }}
+                  onApprove={() => decideOsConfirm(osConfirmReq, true)}
+                  onDecline={() => decideOsConfirm(osConfirmReq, false)}
                 />
               </div>
             </div>

@@ -11,11 +11,14 @@ use super::hermes;
 use super::mcp;
 use super::os::{self, classify_action, ActionClass, OsAction, WindowAction};
 use super::session::{FunctionCall, SessionConfig};
+use base64::Engine as _;
+
 use super::types::{
-    guard, route_tool_call, CancelScope, GuardClass, GuardVerdict, LiveSettings, LiveState,
+    bound_text, emit_job, guard, route_tool_call, CancelScope, GuardClass, GuardVerdict,
+    LiveJobEvent, LiveJobKind, LiveJobRecord, LiveJobStatus, LiveJobs, LiveSettings, LiveState,
     LiveStatus, OutboundMsg, PendingOsAction, PendingTool, WorkerHandle,
 };
-use super::vision::{MonitorRect, VisionMode};
+use super::vision::{capture_frame_throttled, MonitorRect, VisionMode};
 
 /// Abandons every `CancelScope::Abandon` pending entry and background
 /// worker: confirm cards resolve `false` (their waiters answer `declined`),
@@ -27,6 +30,7 @@ pub(crate) async fn sweep_abandoned(
     pending_os: &Arc<Mutex<HashMap<String, PendingOsAction>>>,
     pending_tools: &Arc<Mutex<HashMap<String, PendingTool>>>,
     workers: &Arc<Mutex<HashMap<String, WorkerHandle>>>,
+    mcp: &Arc<std::sync::Mutex<mcp::McpSupervisor>>,
 ) {
     let mut os = pending_os.lock().await;
     let doomed: Vec<String> = os
@@ -48,7 +52,19 @@ pub(crate) async fn sweep_abandoned(
     // Abort in-flight Abandon workers; Survive workers (Hermes) keep running
     // and the poller narrates them to completion.
     let mut pool = workers.lock().await;
+    let doomed_workers: Vec<String> = pool
+        .iter()
+        .filter(|(_, h)| h.cancel == CancelScope::Abandon)
+        .map(|(id, _)| id.clone())
+        .collect();
     pool.retain(|_, h| h.cancel != CancelScope::Abandon);
+    drop(pool);
+    // Aborting the async worker does not stop a blocking MCP stdio read:
+    // kill each abandoned call's own child (keyed by call id; non-MCP ids
+    // are absent from the registry and unaffected).
+    for id in &doomed_workers {
+        mcp.lock().unwrap().kill_checked_out(id);
+    }
 }
 
 /// Cancels exactly the named calls, honouring scope: Abandon entries drop
@@ -60,6 +76,7 @@ pub(crate) async fn sweep_cancelled(
     pending_tools: &Arc<Mutex<HashMap<String, PendingTool>>>,
     workers: &Arc<Mutex<HashMap<String, WorkerHandle>>>,
     ids: &[String],
+    mcp: &Arc<std::sync::Mutex<mcp::McpSupervisor>>,
 ) {
     let mut os = pending_os.lock().await;
     for id in ids {
@@ -80,10 +97,42 @@ pub(crate) async fn sweep_cancelled(
     }
     drop(tools);
     let mut pool = workers.lock().await;
+    let mut killed: Vec<String> = Vec::new();
     for id in ids {
         let abandon = pool.get(id).is_some_and(|h| h.cancel == CancelScope::Abandon);
         if abandon {
             pool.remove(id);
+            killed.push(id.clone());
+        }
+    }
+    drop(pool);
+    // Wake each cancelled call's blocked stdio read (its own child only).
+    for id in &killed {
+        mcp.lock().unwrap().kill_checked_out(id);
+    }
+}
+
+/// Grant decision for the model tool `os_look_at_screen`, pure so tests
+/// cover the real rule: the model may capture a frame ONLY while the
+/// user-set vision mode is Continuous. `once` from the user is a
+/// one-shot IPC (`live_set_vision`) that returns Off and grants the
+/// model nothing further. The model NEVER changes the vision mode —
+/// including `off`, which stays user-controlled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LookDecision {
+    Capture,
+    Deny(&'static str),
+}
+
+pub(crate) fn look_decision(user_mode: VisionMode, requested: VisionMode) -> LookDecision {
+    match requested {
+        VisionMode::Off => LookDecision::Deny("vision_mode_user_controlled"),
+        VisionMode::Once | VisionMode::Continuous => {
+            if user_mode == VisionMode::Continuous {
+                LookDecision::Capture
+            } else {
+                LookDecision::Deny("vision_not_granted")
+            }
         }
     }
 }
@@ -99,18 +148,38 @@ pub(crate) fn pending_os_blocks_tool(name: &str, has_pending: bool) -> bool {
         )
 }
 
-/// Answers one tool call on both channels: the model gets its ToolResponse,
+/// Answers one tool call on both channels: the model gets its ToolResponse
+/// (always carrying BOTH the call `id` and the tool `name` — Gemini pairs
+/// responses by id and the name keeps the transcript honest) and the UI
+/// gets `live://tool-done`.
 async fn respond_tool(
     outbound_tx: &mpsc::Sender<OutboundMsg>,
     app: &AppHandle,
     call_id: &str,
+    name: &str,
     result: serde_json::Value,
 ) {
     let ok = result.get("ok").and_then(|v| v.as_bool()).unwrap_or(true);
     let _ = outbound_tx
-        .send(OutboundMsg::ToolResponse { id: call_id.to_string(), result })
+        .send(OutboundMsg::ToolResponse {
+            id: call_id.to_string(),
+            name: name.to_string(),
+            result,
+        })
         .await;
     let _ = app.emit("live://tool-done", serde_json::json!({ "id": call_id, "ok": ok }));
+}
+
+/// Removes a staged confirm entry by id (no-op when the entry is already
+/// gone). Confirm workers call this after their 120 s wait resolves for
+/// ANY reason (approve/decline/timeout/channel drop): an entry left
+/// behind by a timeout would otherwise sit in `pending_os` forever and
+/// permanently block later GUI calls via `pending_os_blocks_tool`.
+async fn drop_pending_confirm(
+    pending_os: &Arc<Mutex<HashMap<String, PendingOsAction>>>,
+    call_id: &str,
+) {
+    pending_os.lock().await.remove(call_id);
 }
 
 /// Stages a confirm card: records the pending action (group + cancel scope
@@ -207,6 +276,8 @@ pub(crate) async fn handle_incoming_tool_calls(
     mcp: &Arc<std::sync::Mutex<mcp::McpSupervisor>>,
     workers: &Arc<Mutex<HashMap<String, WorkerHandle>>>,
     extra_tools: &Arc<RwLock<HashMap<String, serde_json::Value>>>,
+    vision_target: &Arc<RwLock<Option<u32>>>,
+    jobs: &Arc<Mutex<LiveJobs>>,
 ) {
     // so parallel calls share a unit (Slice C re-triggers the group once).
     let group_id = uuid::Uuid::new_v4().to_string();
@@ -219,7 +290,7 @@ pub(crate) async fn handle_incoming_tool_calls(
             let run_id = match args.get("run_id").and_then(|v| v.as_str()) {
                 Some(s) => s.to_string(),
                 None => {
-                    respond_tool(outbound_tx, app, &call_id, serde_json::json!({ "ok": false, "error": "missing run_id" })).await;
+                    respond_tool(outbound_tx, app, &call_id, &name, serde_json::json!({ "ok": false, "error": "missing run_id" })).await;
                     continue;
                 }
             };
@@ -239,7 +310,7 @@ pub(crate) async fn handle_incoming_tool_calls(
                 Err(e) => serde_json::json!({ "ok": false, "error": e.to_string() }),
             };
 
-            respond_tool(outbound_tx, app, &call_id, res).await;
+            respond_tool(outbound_tx, app, &call_id, &name, res).await;
             continue;
         }
 
@@ -257,7 +328,7 @@ pub(crate) async fn handle_incoming_tool_calls(
                         }
                     }
                     None => {
-                        respond_tool(outbound_tx, app, &call_id, serde_json::json!({ "ok": false, "error": "missing task" })).await;
+                        respond_tool(outbound_tx, app, &call_id, &name, serde_json::json!({ "ok": false, "error": "missing task" })).await;
                         continue;
                     }
                 }
@@ -265,11 +336,15 @@ pub(crate) async fn handle_incoming_tool_calls(
                 match args.get("input").and_then(|v| v.as_str()) {
                     Some(s) => s.to_string(),
                     None => {
-                        respond_tool(outbound_tx, app, &call_id, serde_json::json!({ "ok": false, "error": "missing input" })).await;
+                        respond_tool(outbound_tx, app, &call_id, &name, serde_json::json!({ "ok": false, "error": "missing input" })).await;
                         continue;
                     }
                 }
             };
+            // Bounded job label from the raw user task (before the operator
+            // profile is prepended): the UI shows it, prompts stay private
+            // to the confirm card and the gateway call.
+            let job_label = format!("Hermes: {}", bound_text(input.trim(), 60));
             // Operator profile rides every dispatch so Hermes always works
             // under the same rules (cli-anything preference, RU status lines).
             let input = hermes::compose_input(&input);
@@ -279,7 +354,14 @@ pub(crate) async fn handle_incoming_tool_calls(
                 guard(snap.access_level, snap.auto_approve, GuardClass::Hermes)
             };
             if verdict == GuardVerdict::Deny {
-                respond_tool(outbound_tx, app, &call_id, serde_json::json!({ "ok": false, "error": "access_denied_apps_only" })).await;
+                emit_job(app, &LiveJobEvent {
+                    id: call_id.clone(),
+                    kind: LiveJobKind::Hermes,
+                    label: job_label.clone(),
+                    status: LiveJobStatus::Failed,
+                    message: Some("access_denied_apps_only".into()),
+                });
+                respond_tool(outbound_tx, app, &call_id, &name, serde_json::json!({ "ok": false, "error": "access_denied_apps_only" })).await;
                 continue;
             }
             let rx = match verdict {
@@ -306,41 +388,95 @@ pub(crate) async fn handle_incoming_tool_calls(
             let out_tx = outbound_tx.clone();
             let app_h = app.clone();
             let c_id = call_id.clone();
+            let c_name = name.clone();
             let open_runs = Arc::clone(open_hermes_runs);
+            let pending_cleanup = Arc::clone(pending_os);
+            let jobs_cleanup = Arc::clone(jobs);
             spawn_tool_worker(workers, &call_id, &group_id, cancel, async move {
                 let timeout = tokio::time::timeout(Duration::from_secs(120), rx).await;
                 let approved = match timeout {
                     Ok(Ok(appr)) => appr,
                     _ => false,
                 };
+                // Timeout/decline/drop must not strand the staged entry.
+                drop_pending_confirm(&pending_cleanup, &c_id).await;
 
-                let res = if approved {
-                    match hermes::resolve_key() {
-                        Ok(key) => {
-                            match hermes::dispatch(&key, hermes::DEFAULT_BASE_URL, &input, session_id.as_deref()).await {
-                                Ok(run) => {
-                                    let run_id = run.run_id.clone();
-                                    open_runs.lock().await.insert(
-                                        run_id.clone(),
-                                        hermes::OpenRun {
-                                            run_id: run_id.clone(),
-                                            prompt: input.clone(),
-                                        },
-                                    );
-                                    serde_json::json!({ "ok": true, "run_id": run_id })
-                                }
-                                Err(e) => serde_json::json!({ "ok": false, "error": e.to_string() }),
+                if !approved {
+                    emit_job(&app_h, &LiveJobEvent {
+                        id: c_id.clone(),
+                        kind: LiveJobKind::Hermes,
+                        label: job_label,
+                        status: LiveJobStatus::Cancelled,
+                        message: Some("declined".into()),
+                    });
+                    let res = serde_json::json!({ "ok": false, "error": "declined" });
+                    respond_tool(&out_tx, &app_h, &c_id, &c_name, res).await;
+                    return;
+                }
+
+                // No prompt/result logging: prompts are user task text and
+                // results may echo gateway output. Failures surface as
+                // bounded job events + the tool response instead.
+                let res = match hermes::resolve_key() {
+                    Ok(key) => {
+                        match hermes::dispatch(&key, hermes::DEFAULT_BASE_URL, &input, session_id.as_deref()).await {
+                            Ok(run) => {
+                                let run_id = run.run_id.clone();
+                                open_runs.lock().await.insert(
+                                    run_id.clone(),
+                                    hermes::OpenRun {
+                                        run_id: run_id.clone(),
+                                        prompt: input.clone(),
+                                    },
+                                );
+                                jobs_cleanup.lock().await.insert(
+                                    run_id.clone(),
+                                    LiveJobRecord {
+                                        id: run_id.clone(),
+                                        kind: LiveJobKind::Hermes,
+                                        label: job_label.clone(),
+                                        server: None,
+                                        tool_name: c_name.clone(),
+                                        // Hermes tool response is sent by
+                                        // this worker right below; the claim
+                                        // is only contended on the MCP path.
+                                        responded: Arc::new(AtomicBool::new(true)),
+                                    },
+                                );
+                                emit_job(&app_h, &LiveJobEvent {
+                                    id: run_id.clone(),
+                                    kind: LiveJobKind::Hermes,
+                                    label: job_label,
+                                    status: LiveJobStatus::Running,
+                                    message: None,
+                                });
+                                serde_json::json!({ "ok": true, "run_id": run_id })
+                            }
+                            Err(e) => {
+                                emit_job(&app_h, &LiveJobEvent {
+                                    id: c_id.clone(),
+                                    kind: LiveJobKind::Hermes,
+                                    label: job_label,
+                                    status: LiveJobStatus::Failed,
+                                    message: Some(bound_text(&e.to_string(), 160)),
+                                });
+                                serde_json::json!({ "ok": false, "error": e.to_string() })
                             }
                         }
-                        Err(e) => serde_json::json!({ "ok": false, "error": e.to_string() }),
                     }
-                } else {
-                    serde_json::json!({ "ok": false, "error": "declined" })
+                    Err(e) => {
+                        emit_job(&app_h, &LiveJobEvent {
+                            id: c_id.clone(),
+                            kind: LiveJobKind::Hermes,
+                            label: job_label,
+                            status: LiveJobStatus::Failed,
+                            message: Some(bound_text(&e.to_string(), 160)),
+                        });
+                        serde_json::json!({ "ok": false, "error": e.to_string() })
+                    }
                 };
 
-                eprintln!("Hermes dispatch: prompt={input:?} result={res:?}");
-
-                respond_tool(&out_tx, &app_h, &c_id, res).await;
+                respond_tool(&out_tx, &app_h, &c_id, &c_name, res).await;
             })
             .await;
             continue;
@@ -349,8 +485,7 @@ pub(crate) async fn handle_incoming_tool_calls(
         if name == "os_list_windows" {
             let windows = os::list_open_windows();
             let res = serde_json::json!({ "ok": true, "windows": windows });
-            let _ = outbound_tx.send(OutboundMsg::ToolResponse { id: call_id.clone(), result: res }).await;
-            let _ = app.emit("live://tool-done", serde_json::json!({ "id": call_id, "ok": true }));
+            respond_tool(outbound_tx, app, &call_id, &name, res).await;
             continue;
         }
         if name.starts_with("mcp__") {
@@ -361,7 +496,14 @@ pub(crate) async fn handle_incoming_tool_calls(
             let (server, tool) = match parts.as_slice() {
                 [_, s, t] => (*s, *t),
                 _ => {
-                    respond_tool(outbound_tx, app, &call_id, serde_json::json!({ "ok": false, "error": "malformed_mcp_name" })).await;
+                    emit_job(app, &LiveJobEvent {
+                        id: call_id.clone(),
+                        kind: LiveJobKind::Mcp,
+                        label: bound_text(&name, 80),
+                        status: LiveJobStatus::Failed,
+                        message: Some("malformed_mcp_name".into()),
+                    });
+                    respond_tool(outbound_tx, app, &call_id, &name, serde_json::json!({ "ok": false, "error": "malformed_mcp_name" })).await;
                     continue;
                 }
             };
@@ -373,7 +515,14 @@ pub(crate) async fn handle_incoming_tool_calls(
                 guard(snap.access_level, snap.auto_approve, GuardClass::Mcp)
             };
             if verdict == GuardVerdict::Deny {
-                respond_tool(outbound_tx, app, &call_id, serde_json::json!({ "ok": false, "error": "mcp_denied" })).await;
+                emit_job(app, &LiveJobEvent {
+                    id: call_id.clone(),
+                    kind: LiveJobKind::Mcp,
+                    label: format!("mcp: {server}::{}", bound_text(tool, 40)),
+                    status: LiveJobStatus::Failed,
+                    message: Some("mcp_denied".into()),
+                });
+                respond_tool(outbound_tx, app, &call_id, &name, serde_json::json!({ "ok": false, "error": "mcp_denied" })).await;
                 continue;
             }
             // Confirm stages the card NOW (fast: insert + emit only) but the
@@ -398,55 +547,126 @@ pub(crate) async fn handle_incoming_tool_calls(
             };
             let timeout = mcp.lock().unwrap().call_timeout();
             let mcp_pool = Arc::clone(mcp);
-            let mcp_back = Arc::clone(mcp);
             let server_name = server.to_string();
-            let server_retire = server.to_string();
             let tool_name = tool.to_string();
             let args_clone = args.clone();
             let out_tx = outbound_tx.clone();
             let app_h = app.clone();
             let c_id = call_id.clone();
+            let c_name = name.clone();
+            let pending_cleanup = Arc::clone(pending_os);
+            let jobs_cleanup = Arc::clone(jobs);
+            let mcp_kill = Arc::clone(mcp);
+            let job_label = format!("mcp: {server}::{}", bound_text(tool, 40));
+            // Registered before the confirm wait so `live_cancel_job` can
+            // stop the call while the card is still on screen (cancellation
+            // before launch: the worker below then sees the claim taken /
+            // record gone and stays silent; the cancel owns the response).
+            jobs.lock().await.insert(
+                call_id.clone(),
+                LiveJobRecord {
+                    id: call_id.clone(),
+                    kind: LiveJobKind::Mcp,
+                    label: job_label.clone(),
+                    server: Some(server.to_string()),
+                    tool_name: name.clone(),
+                    responded: Arc::new(AtomicBool::new(false)),
+                },
+            );
+            emit_job(app, &LiveJobEvent {
+                id: call_id.clone(),
+                kind: LiveJobKind::Mcp,
+                label: job_label.clone(),
+                status: LiveJobStatus::Running,
+                message: None,
+            });
             spawn_tool_worker(workers, &call_id, &group_id, cancel, async move {
                 if let Some(rx) = rx_opt {
                     let timeout = tokio::time::timeout(Duration::from_secs(120), rx).await;
                     let approved = matches!(timeout, Ok(Ok(true)));
+                    // Timeout/decline/drop must not strand the staged entry.
+                    drop_pending_confirm(&pending_cleanup, &c_id).await;
                     if !approved {
-                        respond_tool(&out_tx, &app_h, &c_id, serde_json::json!({ "ok": false, "error": "declined" })).await;
+                        // Claim-gated: if a user cancel already claimed
+                        // (record may be gone or claim spent), it owns the
+                        // terminal response — stay silent here.
+                        let claimed = jobs_cleanup
+                            .lock()
+                            .await
+                            .remove(&c_id)
+                            .is_some_and(|rec| rec.claim_response());
+                        if claimed {
+                            emit_job(&app_h, &LiveJobEvent {
+                                id: c_id.clone(),
+                                kind: LiveJobKind::Mcp,
+                                label: job_label,
+                                status: LiveJobStatus::Cancelled,
+                                message: Some("declined".into()),
+                            });
+                            respond_tool(&out_tx, &app_h, &c_id, &c_name, serde_json::json!({ "ok": false, "error": "declined" })).await;
+                        }
                         return;
                     }
                 }
-                // Checkout (spawn + stdio handshake) runs on the blocking
-                // pool: a hanging MCP server must never park a tokio worker.
-                // A ready client checkouts in microseconds; a missing binary
-                // answers `mcp_unavailable` from inside the thread.
+                // Keyed call on the blocking pool: the supervisor lock is
+                // never held across spawn/call, the client's own roundtrip
+                // deadline bounds initialize+call, and registration under
+                // THIS call id lets cancel/timeout kill only this child.
+                // A missing binary answers `mcp_unavailable` from the thread.
+                let call_key = c_id.clone();
                 let call_res = tokio::task::spawn_blocking(move || {
-                    let mut client = match mcp_pool.lock().unwrap().checkout(&server_name) {
-                        Ok(c) => c,
+                    match mcp::call_with_key(&mcp_pool, &call_key, &server_name, &tool_name, args_clone) {
+                        Ok(content) => Ok(content),
                         Err(mcp::McpError::Protocol(e)) if e.starts_with("unknown server") => {
-                            return (Err(serde_json::json!({ "ok": false, "error": "mcp_not_configured", "server": server_name })), None);
+                            Err(serde_json::json!({ "ok": false, "error": "mcp_not_configured", "server": server_name }))
                         }
-                        Err(e) => {
-                            return (Err(serde_json::json!({ "ok": false, "error": format!("mcp_unavailable: {e}") })), None);
+                        Err(mcp::McpError::Timeout) => {
+                            Err(serde_json::json!({ "ok": false, "error": "mcp_timeout" }))
                         }
-                    };
-                    let res = client.call_tool(&tool_name, args_clone);
-                    (Ok(res), Some(client))
+                        Err(mcp::McpError::Spawn(e)) => {
+                            Err(serde_json::json!({ "ok": false, "error": format!("mcp_unavailable: {e}") }))
+                        }
+                        Err(e) => Err(serde_json::json!({ "ok": false, "error": format!("mcp_error: {e}") })),
+                    }
                 });
                 let res = match tokio::time::timeout(timeout, call_res).await {
-                    Ok(Ok((Ok(Ok(content)), Some(client)))) => {
-                        mcp_back.lock().unwrap().retire(&server_retire, client);
-                        serde_json::json!({ "ok": true, "content": content })
+                    Ok(Ok(Ok(content))) => serde_json::json!({ "ok": true, "content": content }),
+                    Ok(Ok(Err(early))) => early,
+                    Ok(Err(_)) => serde_json::json!({ "ok": false, "error": "mcp_call_failed" }),
+                    Err(_) => {
+                        // Async timeout fired first: kill THIS call's child
+                        // (client roundtrips are also internally bounded).
+                        // Sibling calls on the same server are untouched.
+                        mcp_kill.lock().unwrap().kill_checked_out(&c_id);
+                        serde_json::json!({ "ok": false, "error": "mcp_timeout" })
                     }
-                    Ok(Ok((Ok(Err(e)), _client))) => {
-                        // Failed client is dropped, not retired: a dead or
-                        // desynced child must respawn on next use; the
-                        // supervisor re-creates it lazily via ensure_client.
-                        serde_json::json!({ "ok": false, "error": format!("mcp_error: {e}") })
-                    }
-                    Ok(Ok((Err(early), _))) => early,
-                    _ => serde_json::json!({ "ok": false, "error": "mcp_timeout" }),
                 };
-                respond_tool(&out_tx, &app_h, &c_id, res).await;
+                // Exactly-one terminal response: claim via the record. If
+                // a user cancel claimed first (or already untracked the
+                // job), it owns the response + job event — stay silent.
+                let claimed = jobs_cleanup
+                    .lock()
+                    .await
+                    .remove(&c_id)
+                    .is_some_and(|rec| rec.claim_response());
+                if claimed {
+                    let ok = res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+                    emit_job(&app_h, &LiveJobEvent {
+                        id: c_id.clone(),
+                        kind: LiveJobKind::Mcp,
+                        label: job_label,
+                        status: if ok { LiveJobStatus::Completed } else { LiveJobStatus::Failed },
+                        message: if ok {
+                            None
+                        } else {
+                            Some(bound_text(
+                                res.get("error").and_then(|e| e.as_str()).unwrap_or("mcp_error"),
+                                160,
+                            ))
+                        },
+                    });
+                    respond_tool(&out_tx, &app_h, &c_id, &c_name, res).await;
+                }
             })
             .await;
             continue;
@@ -456,8 +676,7 @@ pub(crate) async fn handle_incoming_tool_calls(
             let mut allowed: Vec<String> = allowlist.keys().cloned().collect();
             allowed.sort();
             let res = serde_json::json!({ "ok": true, "apps": allowed });
-            let _ = outbound_tx.send(OutboundMsg::ToolResponse { id: call_id.clone(), result: res }).await;
-            let _ = app.emit("live://tool-done", serde_json::json!({ "id": call_id, "ok": true }));
+            respond_tool(outbound_tx, app, &call_id, &name, res).await;
             continue;
         }
         if name == "tempo_command" || name == "tempo_context" || extra_tools.read().unwrap().contains_key(&name) {
@@ -481,45 +700,93 @@ pub(crate) async fn handle_incoming_tool_calls(
             let out_tx = outbound_tx.clone();
             let app_h = app.clone();
             let c_id = call_id.clone();
+            let c_name = name.clone();
+            let pending_cleanup = Arc::clone(pending_tools);
             spawn_tool_worker(workers, &call_id, &group_id, cancel, async move {
-                if let Ok(res) = rx.await {
-                    respond_tool(&out_tx, &app_h, &c_id, res).await;
+                // Bounded wait (B3): a webview tool that never answers must
+                // not hang Gemini forever. On timeout, remove the pending
+                // entry and send a named error response — only if the
+                // entry was still ours to remove (a result that raced in
+                // via `live_tool_result` already owns the response).
+                // Channel-closed (sweep/stop dropped the sender) stays
+                // silent: the turn is over, nothing waits for an answer.
+                match tokio::time::timeout(Duration::from_secs(120), rx).await {
+                    Ok(Ok(res)) => {
+                        respond_tool(&out_tx, &app_h, &c_id, &c_name, res).await;
+                    }
+                    Ok(Err(_)) => {}
+                    Err(_) => {
+                        let still_pending = pending_cleanup.lock().await.remove(&c_id).is_some();
+                        if still_pending {
+                            let res = serde_json::json!({
+                                "ok": false,
+                                "error": "tool_timeout",
+                                "name": c_name.clone(),
+                            });
+                            respond_tool(&out_tx, &app_h, &c_id, &c_name, res).await;
+                        }
+                    }
                 }
             })
             .await;
         } else if name.starts_with("os_") {
+            // `os_look_at_screen` is handled here, NOT via parse/classify/
+            // execute. The pure `look_decision` is the grant rule: capture
+            // only while the USER mode is Continuous; the model never
+            // changes the mode (not even to off). Success means a real
+            // frame was captured AND sent.
+            if name == "os_look_at_screen" {
+                let requested = VisionMode::parse(
+                    args.get("mode").and_then(|v| v.as_str()).unwrap_or("once"),
+                );
+                let requested = match requested {
+                    Ok(m) => m,
+                    Err(e) => {
+                        respond_tool(outbound_tx, app, &call_id, &name, serde_json::json!({ "ok": false, "error": e })).await;
+                        continue;
+                    }
+                };
+                let user_mode = *vision_mode.read().unwrap();
+                match look_decision(user_mode, requested) {
+                    LookDecision::Deny(code) => {
+                        respond_tool(outbound_tx, app, &call_id, &name, serde_json::json!({ "ok": false, "error": code })).await;
+                    }
+                    LookDecision::Capture => {
+                        let target = *vision_target.read().unwrap();
+                        match capture_frame_throttled(target) {
+                            Ok(frame) => {
+                                *last_monitor.write().unwrap() = Some(frame.monitor);
+                                let b64 = base64::engine::general_purpose::STANDARD.encode(&frame.jpeg);
+                                if outbound_tx.send(OutboundMsg::Video(b64)).await.is_err() {
+                                    respond_tool(outbound_tx, app, &call_id, &name, serde_json::json!({ "ok": false, "error": "session_closed" })).await;
+                                } else {
+                                    // Success only now: a real frame is on
+                                    // the wire. Mode untouched (user-owned).
+                                    respond_tool(outbound_tx, app, &call_id, &name, serde_json::json!({ "ok": true })).await;
+                                }
+                            }
+                            Err(_) => {
+                                respond_tool(outbound_tx, app, &call_id, &name, serde_json::json!({ "ok": false, "error": "capture_failed" })).await;
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
             // R02: a pending confirm card blocks model-driven GUI tools.
             // Answer `confirm_pending` without executing or staging anything.
             if pending_os_blocks_tool(&name, !pending_os.lock().await.is_empty()) {
                 let res = serde_json::json!({ "ok": false, "error": "confirm_pending" });
-                let _ = outbound_tx
-                    .send(OutboundMsg::ToolResponse {
-                        id: call_id.clone(),
-                        result: res,
-                    })
-                    .await;
-                let _ = app.emit(
-                    "live://tool-done",
-                    serde_json::json!({ "id": call_id, "ok": false }),
-                );
+                respond_tool(outbound_tx, app, &call_id, &name, res).await;
                 continue;
             }
             // OS tool call executed in Rust
-            let action_res = parse_os_action(&name, &args, &vision_mode);
+            let action_res = parse_os_action(&name, &args, vision_mode);
             let action = match action_res {
                 Ok(a) => a,
                 Err(e) => {
                     let res = serde_json::json!({ "ok": false, "error": e });
-                    let _ = outbound_tx
-                        .send(OutboundMsg::ToolResponse {
-                            id: call_id.clone(),
-                            result: res,
-                        })
-                        .await;
-                    let _ = app.emit(
-                        "live://tool-done",
-                        serde_json::json!({ "id": call_id, "ok": false }),
-                    );
+                    respond_tool(outbound_tx, app, &call_id, &name, res).await;
                     continue;
                 }
             };
@@ -532,17 +799,7 @@ pub(crate) async fn handle_incoming_tool_calls(
                     let mon = *last_monitor.read().unwrap();
                     let exec_res = os::execute(action, app, mon.as_ref())
                         .unwrap_or_else(|e| serde_json::json!({ "ok": false, "error": e.message }));
-                    let ok = exec_res.get("ok").and_then(|v| v.as_bool()).unwrap_or(true);
-                    let _ = outbound_tx
-                        .send(OutboundMsg::ToolResponse {
-                            id: call_id.clone(),
-                            result: exec_res,
-                        })
-                        .await;
-                    let _ = app.emit(
-                        "live://tool-done",
-                        serde_json::json!({ "id": call_id, "ok": ok }),
-                    );
+                    respond_tool(outbound_tx, app, &call_id, &name, exec_res).await;
                 }
                 ActionClass::Armed => {
                     if !os_armed.load(Ordering::SeqCst) {
@@ -560,32 +817,13 @@ pub(crate) async fn handle_incoming_tool_calls(
                             },
                         );
                         let res = serde_json::json!({ "ok": false, "error": "os_not_armed" });
-                        let _ = outbound_tx
-                            .send(OutboundMsg::ToolResponse {
-                                id: call_id.clone(),
-                                result: res,
-                            })
-                            .await;
-                        let _ = app.emit(
-                            "live://tool-done",
-                            serde_json::json!({ "id": call_id, "ok": false }),
-                        );
+                        respond_tool(outbound_tx, app, &call_id, &name, res).await;
                     } else {
                         let mon = *last_monitor.read().unwrap();
                         let exec_res = os::execute(action, app, mon.as_ref()).unwrap_or_else(
                             |e| serde_json::json!({ "ok": false, "error": e.message }),
                         );
-                        let ok = exec_res.get("ok").and_then(|v| v.as_bool()).unwrap_or(true);
-                        let _ = outbound_tx
-                            .send(OutboundMsg::ToolResponse {
-                                id: call_id.clone(),
-                                result: exec_res,
-                            })
-                            .await;
-                        let _ = app.emit(
-                            "live://tool-done",
-                            serde_json::json!({ "id": call_id, "ok": ok }),
-                        );
+                        respond_tool(outbound_tx, app, &call_id, &name, exec_res).await;
                     }
                 }
                 ActionClass::Confirm => {
@@ -620,6 +858,8 @@ pub(crate) async fn handle_incoming_tool_calls(
                     let out_tx = outbound_tx.clone();
                     let app_h = app.clone();
                     let c_id = call_id.clone();
+                    let c_name = name.clone();
+                    let pending_cleanup = Arc::clone(pending_os);
                     let mon = *last_monitor.read().unwrap();
                     spawn_tool_worker(workers, &call_id, &group_id, cancel, async move {
                         let timeout = tokio::time::timeout(Duration::from_secs(120), rx).await;
@@ -627,6 +867,9 @@ pub(crate) async fn handle_incoming_tool_calls(
                             Ok(Ok(appr)) => appr,
                             _ => false, // 120 s elapsed or channel dropped -> decline
                         };
+                        // Timeout/decline/drop must not strand the staged
+                        // entry (it would block later GUI calls forever).
+                        drop_pending_confirm(&pending_cleanup, &c_id).await;
                         let res = if approved {
                             os::execute(action, &app_h, mon.as_ref()).unwrap_or_else(|e| {
                                 serde_json::json!({ "ok": false, "error": e.message })
@@ -634,7 +877,7 @@ pub(crate) async fn handle_incoming_tool_calls(
                         } else {
                             serde_json::json!({ "ok": false, "error": "declined" })
                         };
-                        respond_tool(&out_tx, &app_h, &c_id, res).await;
+                        respond_tool(&out_tx, &app_h, &c_id, &c_name, res).await;
                     })
                     .await;
                 }
@@ -643,7 +886,7 @@ pub(crate) async fn handle_incoming_tool_calls(
             // Unknown tool (model hallucination, typo, removed tool): answer
             // explicitly — Gemini waits for a ToolResponse per call_id, and
             // silence here hangs the turn forever.
-            respond_tool(outbound_tx, app, &call_id, serde_json::json!({ "ok": false, "error": "unknown_tool", "name": name })).await;
+            respond_tool(outbound_tx, app, &call_id, &name, serde_json::json!({ "ok": false, "error": "unknown_tool", "name": name.clone() })).await;
         }
     }
 }
@@ -667,7 +910,11 @@ pub(crate) fn parse_grid_coord(v: Option<&serde_json::Value>) -> Option<i32> {
 pub(crate) fn parse_os_action(
     name: &str,
     args: &serde_json::Value,
-    vision_mode: &Arc<RwLock<VisionMode>>,
+    // Deliberately unused: parsing must never mutate session state. The
+    // one arm that used to write here (`os_look_at_screen` setting the
+    // vision mode) was the model self-grant bug — look is intercepted in
+    // `handle_incoming_tool_calls` behind the user vision grant.
+    _vision_mode: &Arc<RwLock<VisionMode>>,
 ) -> Result<OsAction, String> {
     match name {
         "os_list_apps" => Err("handled_directly".into()),
@@ -686,6 +933,11 @@ pub(crate) fn parse_os_action(
                 .get("title")
                 .and_then(|v| v.as_str())
                 .ok_or("missing title")?;
+            // An empty query matches the first titled window downstream —
+            // refuse it here instead of acting on an arbitrary window.
+            if title.trim().is_empty() {
+                return Err("empty title".into());
+            }
             Ok(OsAction::FocusWindow {
                 title: title.to_string(),
             })
@@ -695,6 +947,9 @@ pub(crate) fn parse_os_action(
                 .get("title")
                 .and_then(|v| v.as_str())
                 .ok_or("missing title")?;
+            if title.trim().is_empty() {
+                return Err("empty title".into());
+            }
             let act_str = args
                 .get("action")
                 .and_then(|v| v.as_str())
@@ -786,7 +1041,8 @@ pub(crate) fn parse_os_action(
                 .and_then(|v| v.as_str())
                 .unwrap_or("once");
             let mode = VisionMode::parse(mode_str)?;
-            *vision_mode.write().unwrap() = mode;
+            // No state write here: the caller intercepts this tool behind
+            // the user vision grant and sends a real frame itself.
             Ok(OsAction::LookAtScreen { mode })
         }
         _ => Err("unknown_tool".into()),
@@ -810,6 +1066,57 @@ mod tests {
         assert_eq!(parse_grid_coord(Some(&serde_json::json!(null))), None);
         assert_eq!(parse_grid_coord(None), None);
         assert_eq!(parse_grid_coord(Some(&serde_json::json!(f64::NAN))), None);
+    }
+
+    #[test]
+    fn test_look_decision_requires_user_continuous_and_never_model_mode() {
+        use super::LookDecision::*;
+        // User Continuous: model capture allowed (once or continuous ask).
+        assert_eq!(look_decision(VisionMode::Continuous, VisionMode::Once), Capture);
+        assert_eq!(look_decision(VisionMode::Continuous, VisionMode::Continuous), Capture);
+        // User Off (incl. after a one-shot IPC returned Off): model gets
+        // nothing — no unlimited frames, no escalation to Continuous.
+        assert_eq!(look_decision(VisionMode::Off, VisionMode::Once), Deny("vision_not_granted"));
+        assert_eq!(look_decision(VisionMode::Off, VisionMode::Continuous), Deny("vision_not_granted"));
+        // Model can never change the mode in either direction.
+        assert_eq!(look_decision(VisionMode::Continuous, VisionMode::Off), Deny("vision_mode_user_controlled"));
+        assert_eq!(look_decision(VisionMode::Off, VisionMode::Off), Deny("vision_mode_user_controlled"));
+    }
+
+    #[test]
+    fn test_parse_look_at_screen_does_not_grant_vision() {
+        // Regression: parsing the model tool used to flip `vision_mode`
+        // (model self-grant) and execution reported success with no frame.
+        let mode = Arc::new(RwLock::new(VisionMode::Off));
+        let action = parse_os_action(
+            "os_look_at_screen",
+            &serde_json::json!({"mode": "continuous"}),
+            &mode,
+        )
+        .unwrap();
+        assert!(matches!(
+            action,
+            OsAction::LookAtScreen { mode: VisionMode::Continuous }
+        ));
+        assert_eq!(
+            *mode.read().unwrap(),
+            VisionMode::Off,
+            "parse must not turn vision on"
+        );
+        // Empty window queries are refused, never matched against the
+        // first titled window.
+        assert!(parse_os_action(
+            "os_focus_window",
+            &serde_json::json!({"title": "  "}),
+            &mode
+        )
+        .is_err());
+        assert!(parse_os_action(
+            "os_window_action",
+            &serde_json::json!({"title": "", "action": "minimize"}),
+            &mode
+        )
+        .is_err());
     }
 
     #[test]
@@ -906,7 +1213,8 @@ mod tests {
             PendingTool { group_id: "g".into(), cancel: CancelScope::Abandon, tx: tx_t },
         );
         let _keeps = seed_workers(&workers).await;
-        sweep_abandoned(&pending_os, &pending_tools, &workers).await;
+        let mcp = Arc::new(std::sync::Mutex::new(mcp::McpSupervisor::new(Duration::from_secs(5))));
+        sweep_abandoned(&pending_os, &pending_tools, &workers, &mcp).await;
         // Survivor stays pending; abandoned entries resolve `false`.
         assert!(pending_os.lock().await.contains_key("h"));
         assert!(!pending_os.lock().await.contains_key("o"));
@@ -922,7 +1230,8 @@ mod tests {
     async fn test_sweep_cancelled_honours_scope() {
         let (pending_os, pending_tools, workers, _rx_h, rx_o) = sweep_fixture().await;
         let _keeps = seed_workers(&workers).await;
-        sweep_cancelled(&pending_os, &pending_tools, &workers, &["h".to_string(), "o".to_string(), "hw".to_string(), "ow".to_string()]).await;
+        let mcp = Arc::new(std::sync::Mutex::new(mcp::McpSupervisor::new(Duration::from_secs(5))));
+        sweep_cancelled(&pending_os, &pending_tools, &workers, &["h".to_string(), "o".to_string(), "hw".to_string(), "ow".to_string()], &mcp).await;
         // The server cannot kill a Hermes run it only observed.
         assert!(pending_os.lock().await.contains_key("h"));
         assert!(!pending_os.lock().await.contains_key("o"));

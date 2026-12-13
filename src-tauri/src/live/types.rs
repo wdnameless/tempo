@@ -1,6 +1,9 @@
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Emitter};
 use tokio::sync::oneshot;
 
 use crate::live::audio::Playback;
@@ -310,12 +313,93 @@ impl Drop for WorkerHandle {
     }
 }
 
+/// Kind of a tracked background job surfaced to the UI (`live://job`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LiveJobKind {
+    Hermes,
+    Mcp,
+}
+
+/// Lifecycle status of a tracked job. `interrupted` Hermes runs map to
+/// `Cancelled` at the poller; there is no fifth wire value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LiveJobStatus {
+    Running,
+    Completed,
+    Failed,
+    Cancelled,
+}
+
+/// Wire payload of the `live://job` event (contract in
+/// `openspec/changes/finish-live-operator/interfaces.md`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveJobEvent {
+    pub id: String,
+    pub kind: LiveJobKind,
+    pub label: String,
+    pub status: LiveJobStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+/// Cancellable registry entry behind `live_cancel_job`. `id` is the wire id
+/// the UI passes back: the Hermes `run_id` for Hermes jobs, the Gemini tool
+/// call id for MCP jobs. `server` is the MCP server name (needed to kill a
+/// blocked stdio read); `None` for Hermes. `tool_name` is the Gemini tool
+/// name for the terminal-response guarantee (below).
+///
+/// Exactly-one terminal ToolResponse: `responded` is an atomic claim shared
+/// (via `Arc`, across record clones) by the worker and `cancel_job`. Whoever
+/// swaps it false→true owns sending the single terminal response for the
+/// call; the loser stays silent. Without it, aborting a worker on cancel
+/// could leave Gemini waiting forever for a response that never comes, or
+/// a racing worker+cancel pair could send two.
+#[derive(Debug, Clone)]
+pub struct LiveJobRecord {
+    pub id: String,
+    pub kind: LiveJobKind,
+    pub label: String,
+    pub server: Option<String>,
+    pub tool_name: String,
+    pub responded: std::sync::Arc<AtomicBool>,
+}
+
+impl LiveJobRecord {
+    /// Attempts to claim the single terminal ToolResponse for this call.
+    /// `true` = caller won and must send it; `false` = already claimed.
+    pub fn claim_response(&self) -> bool {
+        !self.responded.swap(true, Ordering::SeqCst)
+    }
+}
+
+pub type LiveJobs = HashMap<String, LiveJobRecord>;
+
+/// Bounds free text (labels, error summaries) before it reaches the UI or a
+/// job message: at most `max` chars, no newlines. Server/prompt text never
+/// travels unbounded.
+pub fn bound_text(s: &str, max: usize) -> String {
+    s.chars()
+        .take(max)
+        .map(|c| if c == '\n' || c == '\r' { ' ' } else { c })
+        .collect()
+}
+
+/// Emits one `live://job` event. Best-effort: a dead UI channel never fails
+/// the underlying job.
+pub fn emit_job(app: &AppHandle, event: &LiveJobEvent) {
+    let _ = app.emit("live://job", event.clone());
+}
+
 pub enum OutboundMsg {
     Audio(String),
     Video(String),
     Text(String),
     ToolResponse {
         id: String,
+        name: String,
         result: serde_json::Value,
     },
     /// Mid-call tool-list replace (`contextUpdate`, 3.8+). Older models
@@ -348,6 +432,10 @@ impl OutboundMsg {
                     }
                 }
             })),
+            // Explicit turnComplete (B6, matching the passing network
+            // probe): a Text turn is a complete user turn the model must
+            // answer now — without it the turn stays open in Gemini's
+            // buffer and can swallow the next utterance.
             OutboundMsg::Text(t) => Some(serde_json::json!({
                 "clientContent": {
                     "turns": [
@@ -355,14 +443,16 @@ impl OutboundMsg {
                             "role": "user",
                             "parts": [{ "text": t }]
                         }
-                    ]
+                    ],
+                    "turnComplete": true
                 }
             })),
-            OutboundMsg::ToolResponse { id, result } => Some(serde_json::json!({
+            OutboundMsg::ToolResponse { id, name, result } => Some(serde_json::json!({
                 "toolResponse": {
                     "functionResponses": [
                         {
                             "id": id,
+                            "name": name,
                             "response": {
                                 "output": result
                             }
@@ -389,6 +479,63 @@ impl OutboundMsg {
 mod tests {
     use super::*;
     use crate::live::vision::VisionMode;
+
+    #[test]
+    fn test_text_wire_frame_is_completed_turn() {
+        let wire = OutboundMsg::Text("привет".into()).to_json().expect("frame");
+        assert_eq!(wire["clientContent"]["turnComplete"], true);
+        assert_eq!(
+            wire["clientContent"]["turns"][0]["parts"][0]["text"],
+            "привет"
+        );
+    }
+
+    #[test]
+    fn test_tool_response_wire_includes_id_and_name() {
+        let msg = OutboundMsg::ToolResponse {
+            id: "call-1".into(),
+            name: "os_volume".into(),
+            result: serde_json::json!({ "ok": true }),
+        };
+        let wire = msg.to_json().expect("wire frame");
+        let fr = &wire["toolResponse"]["functionResponses"][0];
+        assert_eq!(fr["id"], "call-1");
+        assert_eq!(fr["name"], "os_volume");
+        assert_eq!(fr["response"]["output"]["ok"], true);
+    }
+
+    #[test]
+    fn test_live_job_event_serializes_exact_contract() {
+        let ev = LiveJobEvent {
+            id: "run-1".into(),
+            kind: LiveJobKind::Hermes,
+            label: "Hermes: задача".into(),
+            status: LiveJobStatus::Running,
+            message: None,
+        };
+        let v = serde_json::to_value(&ev).unwrap();
+        let o = v.as_object().unwrap();
+        assert_eq!(v["id"], "run-1");
+        assert_eq!(v["kind"], "hermes");
+        assert_eq!(v["status"], "running");
+        assert!(!o.contains_key("message"), "message omitted when None");
+        for k in ["id", "kind", "label", "status"] {
+            assert!(o.contains_key(k), "missing key {k}");
+        }
+        let ev = LiveJobEvent {
+            id: "c1".into(),
+            kind: LiveJobKind::Mcp,
+            label: "mcp: fs::read".into(),
+            status: LiveJobStatus::Failed,
+            message: Some("boom".into()),
+        };
+        let v = serde_json::to_value(&ev).unwrap();
+        assert_eq!(v["kind"], "mcp");
+        assert_eq!(v["status"], "failed");
+        assert_eq!(v["message"], "boom");
+        assert_eq!(bound_text("a\nb\r\nc", 10), "a b  c");
+        assert_eq!(bound_text("abcdef", 3), "abc");
+    }
 
     #[test]
     fn test_live_status_camel_case_serialization() {

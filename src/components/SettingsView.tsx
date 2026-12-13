@@ -20,6 +20,7 @@ import {
   Mic,
   X,
   Bell,
+  Plus,
 } from 'lucide-react';
 import { Toggle } from './ui/Toggle';
 import { Slider } from './ui/Slider';
@@ -263,7 +264,14 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
   const [googleKeySaved, setGoogleKeySaved] = useState(false);
   const [isCheckingGoogleKey, setIsCheckingGoogleKey] = useState(false);
   const [googleKeyCheckResult, setGoogleKeyCheckResult] = useState<{ ok: boolean; code?: string | null } | null>(null);
-  const [voiceHotkeyError, setVoiceHotkeyError] = useState<string | null>(null);
+  // MCP fleet draft: local until Save, then one validated `mcpServers` patch.
+  // Args are edited one per line so an arg containing spaces survives intact.
+  const [mcpDraft, setMcpDraft] = useState<{ name: string; program: string; argsText: string }[]>(() =>
+    loadLiveSettings().mcpServers.map((s) => ({ name: s.name, program: s.program, argsText: s.args.join('\n') })),
+  );
+  const [mcpError, setMcpError] = useState<string | null>(null);
+  const [mcpSaved, setMcpSaved] = useState(false);
+  const mcpSyncedSigRef = useRef<string>('');
 
   useEffect(() => {
     const unsub = subscribeLiveSettings((next) => {
@@ -271,6 +279,41 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
     });
     return () => unsub();
   }, []);
+
+  useEffect(() => {
+    const sig = JSON.stringify(liveSettings.mcpServers);
+    if (sig !== mcpSyncedSigRef.current) {
+      mcpSyncedSigRef.current = sig;
+      setMcpDraft(liveSettings.mcpServers.map((s) => ({ name: s.name, program: s.program, argsText: s.args.join('\n') })));
+    }
+  }, [liveSettings.mcpServers]);
+
+  const handleSaveMcpServers = async () => {
+    setMcpError(null);
+    setMcpSaved(false);
+    if (mcpDraft.some((r) => !r.name.trim() || !r.program.trim())) {
+      setMcpError(t.settingsVoiceMcpError.replace('{error}', t.settingsVoiceMcpName + ' / ' + t.settingsVoiceMcpProgram));
+      return;
+    }
+    try {
+      const updated = await saveLiveSettings({
+        mcpServers: mcpDraft.map((r) => ({
+          name: r.name.trim(),
+          program: r.program.trim(),
+          args: r.argsText
+            .split(/\r?\n/)
+            .map((l) => l.trim())
+            .filter((l) => l.length > 0),
+        })),
+      });
+      setLiveSettings(updated);
+      setMcpSaved(true);
+    } catch (err: unknown) {
+      setMcpError(
+        t.settingsVoiceMcpError.replace('{error}', err instanceof Error ? err.message : String(err)),
+      );
+    }
+  };
 
   const handleLiveModelChange = async (model: string) => {
     const updated = await saveLiveSettings({ model });
@@ -299,22 +342,6 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
 
   const handleLiveLanguageChange = async (language: string) => {
     const updated = await saveLiveSettings({ language });
-    setLiveSettings(updated);
-  };
-
-  const handleLiveHotkeyChange = async (hotkey: string) => {
-    try {
-      setVoiceHotkeyError(null);
-      const updated = await saveLiveSettings({ hotkey });
-      setLiveSettings(updated);
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
-      setVoiceHotkeyError(msg);
-    }
-  };
-
-  const handleLiveVisionChange = async (visionDefault: LiveSettings['visionDefault']) => {
-    const updated = await saveLiveSettings({ visionDefault });
     setLiveSettings(updated);
   };
 
@@ -1498,49 +1525,110 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
                 </select>
               </div>
 
-              {/* Vision default */}
-              <div className="space-y-2 pt-2 border-t border-[var(--border)]">
-                <label className="block text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
-                  {t.settingsVoiceVisionDefault}
-                </label>
-                <select
-                  data-testid="voice-vision-select"
-                  value={liveSettings.visionDefault}
-                  onChange={(e) => handleLiveVisionChange(e.target.value as LiveSettings['visionDefault'])}
-                  className="w-full px-3 py-2 rounded-md border text-sm cursor-pointer"
-                  style={{
-                    backgroundColor: 'var(--elevated)',
-                    borderColor: 'var(--border)',
-                    color: 'var(--text)',
-                  }}
-                >
-                  <option value="off">{t.settingsVoiceVisionOff}</option>
-                  <option value="once">{t.settingsVoiceVisionOnce}</option>
-                  <option value="continuous">{t.settingsVoiceVisionContinuous}</option>
-                </select>
-              </div>
+              {/* Screen visibility has no settings default: it is granted
+                  per session from the Live panel controls only. */}
+              <p data-testid="voice-vision-session-hint" className="text-[11px] pt-2 border-t border-[var(--border)]" style={{ color: 'var(--text-muted)' }}>
+                {t.settingsVoiceVisionSessionHint}
+              </p>
 
-              {/* Hotkey input */}
-              <div className="space-y-2 pt-2 border-t border-[var(--border)]">
+              {/* MCP servers: explicit user fleet, no defaults. Args are one
+                  per line so values containing spaces are preserved. */}
+              <div className="space-y-2 pt-2 border-t border-[var(--border)]" data-testid="voice-mcp-servers">
                 <label className="block text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
-                  {t.settingsVoiceHotkey}
+                  {t.settingsVoiceMcpServers}
                 </label>
-                <input
-                  data-testid="voice-hotkey-input"
-                  type="text"
-                  value={liveSettings.hotkey}
-                  onChange={(e) => handleLiveHotkeyChange(e.target.value)}
-                  placeholder="Ctrl+Alt+Space"
-                  className="w-full px-3 py-2 rounded-md border text-sm font-mono"
-                  style={{
-                    backgroundColor: 'var(--elevated)',
-                    borderColor: voiceHotkeyError ? 'var(--danger)' : 'var(--border)',
-                    color: 'var(--text)',
-                  }}
-                />
-                {voiceHotkeyError && (
-                  <p data-testid="voice-hotkey-error" className="text-xs text-[var(--danger)]">
-                    {voiceHotkeyError}
+                <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                  {t.settingsVoiceMcpHint}
+                </p>
+                {mcpDraft.map((row, i) => (
+                  <div key={i} className="flex flex-wrap items-center gap-2">
+                    <input
+                      data-testid={`voice-mcp-name-${i}`}
+                      aria-label={t.settingsVoiceMcpName}
+                      type="text"
+                      value={row.name}
+                      placeholder={t.settingsVoiceMcpName}
+                      onChange={(e) => {
+                        setMcpSaved(false);
+                        setMcpDraft((d) => d.map((r, j) => (j === i ? { ...r, name: e.target.value } : r)));
+                      }}
+                      className="w-28 min-w-0 px-2 py-1.5 rounded-md border text-sm"
+                      style={{ backgroundColor: 'var(--elevated)', borderColor: 'var(--border)', color: 'var(--text)' }}
+                    />
+                    <input
+                      data-testid={`voice-mcp-program-${i}`}
+                      aria-label={t.settingsVoiceMcpProgram}
+                      type="text"
+                      value={row.program}
+                      placeholder={t.settingsVoiceMcpProgram}
+                      onChange={(e) => {
+                        setMcpSaved(false);
+                        setMcpDraft((d) => d.map((r, j) => (j === i ? { ...r, program: e.target.value } : r)));
+                      }}
+                      className="flex-1 basis-40 min-w-0 px-2 py-1.5 rounded-md border text-sm font-mono"
+                      style={{ backgroundColor: 'var(--elevated)', borderColor: 'var(--border)', color: 'var(--text)' }}
+                    />
+                    <textarea
+                      data-testid={`voice-mcp-args-${i}`}
+                      aria-label={t.settingsVoiceMcpArgs}
+                      rows={2}
+                      value={row.argsText}
+                      placeholder={t.settingsVoiceMcpArgs}
+                      onChange={(e) => {
+                        setMcpSaved(false);
+                        setMcpDraft((d) => d.map((r, j) => (j === i ? { ...r, argsText: e.target.value } : r)));
+                      }}
+                      className="flex-1 basis-36 min-w-0 px-2 py-1.5 rounded-md border text-sm font-mono"
+                      style={{ backgroundColor: 'var(--elevated)', borderColor: 'var(--border)', color: 'var(--text)' }}
+                    />
+                    <button
+                      type="button"
+                      data-testid={`voice-mcp-remove-${i}`}
+                      aria-label={t.settingsVoiceMcpRemove}
+                      title={t.settingsVoiceMcpRemove}
+                      onClick={() => {
+                        setMcpSaved(false);
+                        setMcpDraft((d) => d.filter((_, j) => j !== i));
+                      }}
+                      className="p-1.5 rounded-md border cursor-pointer shrink-0"
+                      style={{ borderColor: 'var(--border)', color: 'var(--danger)' }}
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ))}
+                <div className="flex items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    data-testid="voice-mcp-add"
+                    onClick={() => {
+                      setMcpSaved(false);
+                      setMcpDraft((d) => [...d, { name: '', program: '', argsText: '' }]);
+                    }}
+                    className="px-3 py-1.5 rounded-md border text-xs font-medium cursor-pointer flex items-center gap-1"
+                    style={{ borderColor: 'var(--border)', color: 'var(--text)' }}
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    {t.settingsVoiceMcpAdd}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="voice-mcp-save"
+                    onClick={() => void handleSaveMcpServers()}
+                    className="px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer"
+                    style={{ backgroundColor: 'var(--accent)', color: 'var(--bg)' }}
+                  >
+                    {t.settingsVoiceMcpSave}
+                  </button>
+                  {mcpSaved && (
+                    <span data-testid="voice-mcp-saved" className="text-xs text-emerald-500 font-medium">
+                      {t.settingsVoiceMcpSaved}
+                    </span>
+                  )}
+                </div>
+                {mcpError && (
+                  <p data-testid="voice-mcp-error" role="alert" className="text-xs font-medium" style={{ color: 'var(--danger)' }}>
+                    {mcpError}
                   </p>
                 )}
               </div>

@@ -1464,8 +1464,17 @@ export interface Translations {
   settingsVoiceInterruptionServer: string;
   settingsVoiceInterruptionLocal: string;
   settingsVoiceLanguage: string;
-  settingsVoiceHotkey: string;
-  settingsVoiceVisionDefault: string;
+  settingsVoiceVisionSessionHint: string;
+  settingsVoiceMcpServers: string;
+  settingsVoiceMcpHint: string;
+  settingsVoiceMcpName: string;
+  settingsVoiceMcpProgram: string;
+  settingsVoiceMcpArgs: string;
+  settingsVoiceMcpAdd: string;
+  settingsVoiceMcpRemove: string;
+  settingsVoiceMcpSave: string;
+  settingsVoiceMcpSaved: string;
+  settingsVoiceMcpError: string;
   settingsVoiceGoogleKey: string;
   settingsVoiceGoogleKeyPlaceholder: string;
   settingsVoiceCheckKey: string;
@@ -1514,6 +1523,21 @@ export interface Translations {
   liveAllowPcControl: string;
   liveAwaitingArmPrompt: string;
   liveOpenSettings: string;
+  liveScreenPermission: string;
+  liveOsGrant: string;
+  liveOsGrantGranted: string;
+  liveOsGrantNotGranted: string;
+  liveVisionOnceAction: string;
+  liveVisionContinuousAction: string;
+  liveJobsTitle: string;
+  liveJobRunning: string;
+  liveJobCompleted: string;
+  liveJobFailed: string;
+  liveJobCancelled: string;
+  liveJobCancel: string;
+  liveJobCancelError: string;
+  liveRetry: string;
+  liveStartFailed: string;
   confirmOsShell: string;
   confirmOsWindowClose: string;
   confirmOsRecycleFile: string;
@@ -2977,8 +3001,17 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     settingsVoiceInterruptionServer: 'Сервер (сигнал API)',
     settingsVoiceInterruptionLocal: 'Локально (микрофон + сервер)',
     settingsVoiceLanguage: 'Язык',
-    settingsVoiceHotkey: 'Горячая клавиша',
-    settingsVoiceVisionDefault: 'Режим зрения по умолчанию',
+    settingsVoiceVisionSessionHint: 'Видимость экрана управляется только в самой сессии Live: кнопки «Один кадр» и «Непрерывно» в панели, разрешение на экран и управление ПК даёт пользователь на месте.',
+    settingsVoiceMcpServers: 'MCP-серверы',
+    settingsVoiceMcpHint: 'Явный список серверов для Live. Пусто — MCP не используется; серверы по умолчанию не запускаются.',
+    settingsVoiceMcpName: 'Имя',
+    settingsVoiceMcpProgram: 'Программа',
+    settingsVoiceMcpArgs: 'Аргументы (по одному на строку)',
+    settingsVoiceMcpAdd: 'Добавить сервер',
+    settingsVoiceMcpRemove: 'Удалить',
+    settingsVoiceMcpSave: 'Сохранить MCP-серверы',
+    settingsVoiceMcpSaved: 'MCP-серверы сохранены',
+    settingsVoiceMcpError: 'Не удалось сохранить MCP-серверы: {error}',
     settingsVoiceGoogleKey: 'Ключ Google API',
     settingsVoiceGoogleKeyPlaceholder: 'Вставьте ключ Gemini Live...',
     settingsVoiceCheckKey: 'Проверить ключ',
@@ -3020,6 +3053,21 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     liveAllowPcControl: 'Разрешить управление ПК',
     liveAwaitingArmPrompt: 'Модель запрашивает управление компьютером (клавиатура, мышь)',
     liveOpenSettings: 'Открыть настройки',
+    liveScreenPermission: 'Экран',
+    liveOsGrant: 'Управление ПК',
+    liveOsGrantGranted: 'разрешено',
+    liveOsGrantNotGranted: 'не разрешено',
+    liveVisionOnceAction: 'Один кадр',
+    liveVisionContinuousAction: 'Непрерывно',
+    liveJobsTitle: 'Задачи',
+    liveJobRunning: 'Выполняется',
+    liveJobCompleted: 'Готово',
+    liveJobFailed: 'Ошибка',
+    liveJobCancelled: 'Отменено',
+    liveJobCancel: 'Отменить',
+    liveJobCancelError: 'Не удалось отменить задачу: {error}',
+    liveRetry: 'Повторить',
+    liveStartFailed: 'Не удалось начать сессию: {error}',
     confirmOsShell: 'Выполнение команды оболочки',
     confirmOsWindowClose: 'Закрытие окна',
     confirmOsRecycleFile: 'Перемещение файла в корзину',
@@ -4482,8 +4530,17 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     settingsVoiceInterruptionServer: 'Server (API signal)',
     settingsVoiceInterruptionLocal: 'Local (mic + server)',
     settingsVoiceLanguage: 'Language',
-    settingsVoiceHotkey: 'Hotkey',
-    settingsVoiceVisionDefault: 'Default vision mode',
+    settingsVoiceVisionSessionHint: 'Screen visibility is controlled only inside the Live session: the panel\u2019s Once and Continuous buttons; the user grants screen and PC control in-session.',
+    settingsVoiceMcpServers: 'MCP servers',
+    settingsVoiceMcpHint: 'Explicit server list for Live. Empty means no MCP; no default servers are started.',
+    settingsVoiceMcpName: 'Name',
+    settingsVoiceMcpProgram: 'Program',
+    settingsVoiceMcpArgs: 'Args (one per line)',
+    settingsVoiceMcpAdd: 'Add server',
+    settingsVoiceMcpRemove: 'Remove',
+    settingsVoiceMcpSave: 'Save MCP servers',
+    settingsVoiceMcpSaved: 'MCP servers saved',
+    settingsVoiceMcpError: 'Could not save MCP servers: {error}',
     settingsVoiceGoogleKey: 'Google API key',
     settingsVoiceGoogleKeyPlaceholder: 'Paste Gemini Live API key...',
     settingsVoiceCheckKey: 'Check key',
@@ -4525,6 +4582,21 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     liveAllowPcControl: 'Allow PC control',
     liveAwaitingArmPrompt: 'Model requests computer control (keyboard, mouse)',
     liveOpenSettings: 'Open settings',
+    liveScreenPermission: 'Screen',
+    liveOsGrant: 'PC control',
+    liveOsGrantGranted: 'granted',
+    liveOsGrantNotGranted: 'not granted',
+    liveVisionOnceAction: 'Once',
+    liveVisionContinuousAction: 'Continuous',
+    liveJobsTitle: 'Jobs',
+    liveJobRunning: 'Running',
+    liveJobCompleted: 'Done',
+    liveJobFailed: 'Failed',
+    liveJobCancelled: 'Cancelled',
+    liveJobCancel: 'Cancel',
+    liveJobCancelError: 'Could not cancel job: {error}',
+    liveRetry: 'Retry',
+    liveStartFailed: 'Could not start session: {error}',
     confirmOsShell: 'Execute shell command',
     confirmOsWindowClose: 'Close window',
     confirmOsRecycleFile: 'Move file to recycle bin',

@@ -4,6 +4,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { isTauri } from './platform';
+import { pushLiveSettingsToBackend } from './liveSettings';
 
 export type LiveState = 'idle' | 'connecting' | 'listening' | 'thinking' | 'speaking' | 'reconnecting' | 'error';
 export type LiveErrorCode = 'no_key' | 'no_mic' | 'auth' | 'quota' | 'network' | 'protocol' | 'busy' | 'unknown';
@@ -37,6 +38,18 @@ export interface LiveToolCall {
   id: string;
   name: string;
   args: Record<string, unknown>;
+}
+
+/** Backend `live://job` payload: Hermes/MCP background work progress. */
+export type LiveJobKind = 'hermes' | 'mcp';
+export type LiveJobStatus = 'running' | 'completed' | 'failed' | 'cancelled';
+
+export interface LiveJob {
+  id: string;
+  kind: LiveJobKind;
+  label: string;
+  status: LiveJobStatus;
+  message?: string;
 }
 
 export interface LiveCursor {
@@ -98,6 +111,11 @@ export class LiveVoice {
   static async start(): Promise<LiveStatus> {
     // SAFETY: In browser dev mode without Tauri IPC, return default idle status
     if (!isTauri()) return DEV_IDLE_STATUS;
+    // Initialize the backend fleet/settings from persisted prefs before the
+    // session snapshots them. Any rejection (incl. mcp_fleet_locked_while_active)
+    // aborts the start: never swallow it and call live_start again on top of
+    // a session/fleet state the backend just refused to reconcile.
+    await pushLiveSettingsToBackend();
     const s = await invoke<LiveStatus>('live_start');
     cachedStatus = s;
     return s;
@@ -184,6 +202,12 @@ export class LiveVoice {
     await invoke('live_confirm', { id, approved });
   }
 
+  /** Cancels a tracked backend job (`live_cancel_job`); unknown ids reject. */
+  static async cancelJob(id: string): Promise<void> {
+    if (!isTauri()) return;
+    await invoke('live_cancel_job', { id });
+  }
+
   /** Slice D: register webview-hosted tool declarations mid-call. Returns accepted names. */
   static async toolsRegister(declarations: Array<Record<string, unknown>>): Promise<string[]> {
     if (!isTauri()) return [];
@@ -243,6 +267,10 @@ export class LiveVoice {
 
   static subscribeConfirm(cb: (c: LiveConfirmRequest) => void): () => void {
     return bindListener<LiveConfirmRequest>('live://confirm', cb);
+  }
+
+  static subscribeJobs(cb: (j: LiveJob) => void): () => void {
+    return bindListener<LiveJob>('live://job', cb);
   }
 
   static subscribeCursor(cb: (c: LiveCursor) => void): () => void {

@@ -364,18 +364,51 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({
 
 
 
+  // Start failures surface inside the Live panel (retry without leaving the
+  // tab); the in-flight promise dedupes rapid tab switches into one start.
+  const [liveStartError, setLiveStartError] = useState<string | null>(null);
+  const liveStartPromiseRef = useRef<Promise<boolean> | null>(null);
+  const ensureLiveStarted = useCallback(async (): Promise<boolean> => {
+    if (liveStartPromiseRef.current) return liveStartPromiseRef.current;
+    const state = LiveVoice.status()?.state;
+    if (state && state !== 'idle' && state !== 'error') return true;
+    const attempt = (async (): Promise<boolean> => {
+      try {
+        setLiveStartError(null);
+        await LiveVoice.start();
+        return true;
+      } catch (e) {
+        setLiveStartError(e instanceof Error ? e.message : String(e));
+        return false;
+      } finally {
+        liveStartPromiseRef.current = null;
+      }
+    })();
+    liveStartPromiseRef.current = attempt;
+    return attempt;
+  }, []);
+
   const selectAssistantTab = async (next: 'chat' | 'live') => {
     if (next === assistantTab) return;
     setAssistantTab(next);
     if (next === 'live') {
-      if (LiveVoice.status()?.state === 'idle') {
-        await LiveVoice.start();
-      }
-    } else if (LiveVoice.status()?.state !== 'idle') {
+      void ensureLiveStarted();
+    } else {
       // Leaving the tab ends the session: a microphone left open in a mode the
       // user is no longer looking at is exactly how "always listening" happens
-      // by accident.
-      await LiveVoice.stop();
+      // by accident. If a start is still in flight, let it settle first so
+      // stop cannot race ahead of the session it is meant to end.
+      if (liveStartPromiseRef.current) {
+        await liveStartPromiseRef.current;
+      }
+      const state = LiveVoice.status()?.state;
+      if (state && state !== 'idle') {
+        try {
+          await LiveVoice.stop();
+        } catch {
+          // Session may already be gone; leaving the tab must not throw.
+        }
+      }
     }
   };
 
@@ -1222,6 +1255,8 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({
           <LiveVoicePanel
             onOpenSettings={handleOpenAISettings}
             onClose={() => setAssistantTab('chat')}
+            startError={liveStartError}
+            onRetryStart={() => void ensureLiveStarted()}
           />
         </div>
       )}

@@ -24,6 +24,7 @@ test = false
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+tempfile = "3"
 # `macos-private-api` is required for `.transparent(true)`, which the mini
 # overlay and the main window both use. Without it the call does not exist on
 # macOS and the build fails there while succeeding on Windows and Linux.
@@ -97,8 +98,6 @@ uuid = { version = "1", features = ["v4"] }
 windows = { version = "0.62", features = ["Media_Ocr", "Graphics_Imaging", "Storage_Streams", "Foundation", "Foundation_Collections", "Win32_Media_Audio", "Win32_Media_Audio_Endpoints", "Win32_System_Com", "Win32_System_Com_StructuredStorage"] }
 windows-sys = { version = "0.59", features = ["Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_Security", "Win32_System_Threading", "Win32_Storage_FileSystem", "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_Shell", "Win32_System_Shutdown"] }
 percent-encoding = "2.3"
-[dev-dependencies]
-tempfile = "3"
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
 [profile.release]

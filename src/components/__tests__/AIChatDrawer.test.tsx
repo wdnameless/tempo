@@ -1,5 +1,6 @@
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { LiveVoice, type LiveStatus } from '../../services/liveVoice';
 import { AIChatDrawer, formatChatTimestamp } from '../AIChatDrawer';
 import { StoreService } from '../../services/store';
 import type { ChatMessage, DynamicUIConfig, AISettings, ThemeColors } from '../../types';
@@ -413,6 +414,20 @@ describe('AIChatDrawer mode tabs (chat / live)', () => {
     vi.clearAllMocks();
   });
 
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  const liveStatus = (state: LiveStatus['state']): LiveStatus => ({
+    state,
+    model: 'gemini-3.1-flash-live-preview',
+    vision: 'off',
+    osArmed: false,
+    awaitingArm: false,
+    sinceMs: null,
+    error: null,
+  });
+
   const renderDrawer = () =>
     render(
       <AIChatDrawer
@@ -447,6 +462,61 @@ describe('AIChatDrawer mode tabs (chat / live)', () => {
       expect(form?.className).toContain('hidden');
     });
     expect(screen.getByTestId('live-voice-panel')).toBeTruthy();
+  });
+
+  it('starts the session from a null status cache', async () => {
+    vi.spyOn(LiveVoice, 'status').mockReturnValue(null);
+    const startSpy = vi.spyOn(LiveVoice, 'start').mockResolvedValue(liveStatus('listening'));
+    renderDrawer();
+    fireEvent.click(screen.getByTestId('assistant-tab-live'));
+    await waitFor(() => expect(startSpy).toHaveBeenCalledTimes(1));
+  });
+
+  it('restarts from error state but not from an active session', async () => {
+    const statusSpy = vi.spyOn(LiveVoice, 'status').mockReturnValue(liveStatus('error'));
+    const startSpy = vi.spyOn(LiveVoice, 'start').mockResolvedValue(liveStatus('listening'));
+    renderDrawer();
+    fireEvent.click(screen.getByTestId('assistant-tab-live'));
+    await waitFor(() => expect(startSpy).toHaveBeenCalledTimes(1));
+
+    statusSpy.mockReturnValue(liveStatus('listening'));
+    fireEvent.click(screen.getByTestId('assistant-tab-chat'));
+    fireEvent.click(screen.getByTestId('assistant-tab-live'));
+    await waitFor(() => expect(screen.getByTestId('assistant-tab-live').getAttribute('aria-selected')).toBe('true'));
+    expect(startSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows a start failure in the panel and retries without leaving the tab', async () => {
+    vi.spyOn(LiveVoice, 'status').mockReturnValue(liveStatus('idle'));
+    const startSpy = vi
+      .spyOn(LiveVoice, 'start')
+      .mockRejectedValueOnce(new Error('no_key'))
+      .mockResolvedValue(liveStatus('listening'));
+    renderDrawer();
+    fireEvent.click(screen.getByTestId('assistant-tab-live'));
+
+    const err = await screen.findByTestId('live-start-error');
+    expect(err.textContent).toContain('no_key');
+    expect(screen.getByTestId('assistant-tab-live').getAttribute('aria-selected')).toBe('true');
+
+    fireEvent.click(screen.getByTestId('live-start-retry-btn'));
+    await waitFor(() => expect(screen.queryByTestId('live-start-error')).toBeNull());
+    expect(startSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not duplicate an in-flight start across rapid tab switches', async () => {
+    vi.spyOn(LiveVoice, 'status').mockReturnValue(liveStatus('idle'));
+    const deferred = Promise.withResolvers<LiveStatus>();
+    const startSpy = vi.spyOn(LiveVoice, 'start').mockImplementation(() => deferred.promise);
+    renderDrawer();
+    fireEvent.click(screen.getByTestId('assistant-tab-live'));
+    fireEvent.click(screen.getByTestId('assistant-tab-chat'));
+    fireEvent.click(screen.getByTestId('assistant-tab-live'));
+    expect(startSpy).toHaveBeenCalledTimes(1);
+
+    deferred.resolve(liveStatus('listening'));
+    await waitFor(() => expect(screen.getByTestId('assistant-tab-live').getAttribute('aria-selected')).toBe('true'));
+    expect(startSpy).toHaveBeenCalledTimes(1);
   });
 
   it('returns to chat when the live panel asks to close', async () => {

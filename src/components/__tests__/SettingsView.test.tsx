@@ -5,6 +5,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { SettingsView } from '../SettingsView';
 import { I18nService } from '../../services/i18n';
 import * as rolloverModule from '../../services/rollover';
+import { loadLiveSettings } from '../../services/liveSettings';
 
 const mockLoadGeneralSettings = vi.fn().mockReturnValue({
   timerMode: 'pomodoro',
@@ -692,6 +693,43 @@ describe('SettingsView Component', () => {
       expect(mediaSubItem.getAttribute('aria-current')).toBe('true');
       expect(timerSubItem.getAttribute('aria-current')).toBeNull();
     });
+  });
+
+  it('voice tab configures explicit MCP servers and shows no stale Live hotkey', async () => {
+    render(<SettingsView />);
+
+    fireEvent.click(screen.getByRole('tab', { name: t.settingsVoiceTab }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('voice-mcp-servers')).toBeTruthy();
+    });
+    expect(screen.queryByTestId('voice-hotkey-input')).toBeNull();
+    // No inactive vision-default select; in-session controls are described.
+    expect(screen.queryByTestId('voice-vision-select')).toBeNull();
+    expect(screen.getByTestId('voice-vision-session-hint')).toBeTruthy();
+
+    // Incomplete rows are rejected visibly, not silently dropped.
+    fireEvent.click(screen.getByTestId('voice-mcp-add'));
+    fireEvent.click(screen.getByTestId('voice-mcp-save'));
+    expect(await screen.findByTestId('voice-mcp-error')).toBeTruthy();
+
+    fireEvent.change(screen.getByTestId('voice-mcp-name-0'), { target: { value: 'fs' } });
+    fireEvent.change(screen.getByTestId('voice-mcp-program-0'), { target: { value: 'node' } });
+    // One arg per line: an arg containing spaces stays a single array entry.
+    fireEvent.change(screen.getByTestId('voice-mcp-args-0'), {
+      target: { value: 'server.js\n--root\nmy dir' },
+    });
+    fireEvent.click(screen.getByTestId('voice-mcp-save'));
+
+    expect(await screen.findByTestId('voice-mcp-saved')).toBeTruthy();
+    expect(loadLiveSettings().mcpServers).toEqual([
+      { name: 'fs', program: 'node', args: ['server.js', '--root', 'my dir'] },
+    ]);
+
+    fireEvent.click(screen.getByTestId('voice-mcp-remove-0'));
+    fireEvent.click(screen.getByTestId('voice-mcp-save'));
+    expect(await screen.findByTestId('voice-mcp-saved')).toBeTruthy();
+    expect(loadLiveSettings().mcpServers).toEqual([]);
   });
 
 });

@@ -13,18 +13,19 @@ pub mod types;
 pub mod vision;
 
 pub use commands::{
-    default_tool_declarations, live_agent_level, live_arm_os, live_check_key, live_confirm,
-    live_inject_context, live_mic_level, live_send_text, live_set_key, live_set_mic_muted,
-    live_set_vision, live_set_vision_target, live_set_volume, live_settings_get,
-    live_settings_set, live_start, live_status, live_stop, live_tool_result,
-    live_tools_register, live_tools_unregister, merged_tool_declarations, push_tool_update,
-    validate_declarations,
+    default_tool_declarations, live_agent_level, live_arm_os, live_cancel_job, live_check_key,
+    live_confirm, live_inject_context, live_mic_level, live_send_text, live_set_key,
+    live_set_mic_muted, live_set_vision, live_set_vision_target, live_set_volume,
+    live_settings_get, live_settings_set, live_start, live_status, live_stop, live_tool_result,
+    live_tools_register, live_tools_unregister, merge_tool_declarations,
+    merged_tool_declarations, push_tool_update, validate_declarations,
 };
 #[doc(hidden)]
 pub use commands::*;
 pub use manager::LiveManager;
 pub use types::{
-    guard, route_tool_call, AccessLevel, CancelScope, GuardClass, GuardVerdict, InterruptionMode,
-    KeyCheck, LiveError, LiveErrorCode, LiveSession, LiveSettings, LiveState, LiveStatus,
-    OutboundMsg, PendingOsAction, PendingTool, Tier, WorkerHandle,
+    bound_text, emit_job, guard, route_tool_call, AccessLevel, CancelScope, GuardClass,
+    GuardVerdict, InterruptionMode, KeyCheck, LiveError, LiveErrorCode, LiveJobEvent,
+    LiveJobKind, LiveJobRecord, LiveJobStatus, LiveJobs, LiveSession, LiveSettings, LiveState,
+    LiveStatus, OutboundMsg, PendingOsAction, PendingTool, Tier, WorkerHandle,
 };

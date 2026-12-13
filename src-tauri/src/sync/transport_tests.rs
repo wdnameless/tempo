@@ -53,19 +53,18 @@ mod tests {
             "updated_at": "2026-09-20T12:05:00Z"
         })).unwrap();
 
-        // In the sync folder, create a corrupt / half-written file
-        let corrupt_path = sync_dir.join("journal_corrupt_device_123.json");
-        fs::write(&corrupt_path, b"{\"version\": 1, \"device_id\": \"corrupt\", \"entries\": [HALF WRITTEN").unwrap();
-
-        // Perform sync from A
         let outcome_a = perform_folder_sync(&conn_a, &sync_dir, &app_data_a, false).unwrap();
-        assert_eq!(outcome_a.sent, 1, "A exported 1 entry");
+        assert_eq!(outcome_a.sent, 1);
 
-        // Perform sync from B: B should export B1 AND import A1 (and skip corrupt file)
-        let outcome_b = perform_folder_sync(&conn_b, &sync_dir, &app_data_b, false).unwrap();
-        assert_eq!(outcome_b.sent, 1, "B exported 1 entry");
-        assert_eq!(outcome_b.received, 1, "B received A's entry");
-        assert_eq!(outcome_b.applied, 1, "B applied A's entry");
+        // A broken peer must not block valid peers or look like a clean sync.
+        let corrupt_path = sync_dir.join("journal_corrupt_device_123.json");
+        fs::write(&corrupt_path, b"{").unwrap();
+        let err = perform_folder_sync(&conn_b, &sync_dir, &app_data_b, false).unwrap_err();
+        assert!(err.contains("journal_corrupt_device_123.json"));
+        fs::remove_file(corrupt_path).unwrap();
+        let retry = perform_folder_sync(&conn_b, &sync_dir, &app_data_b, false).unwrap();
+        assert_eq!(retry.sent, 0);
+        assert_eq!(retry.received, 1);
 
         // Verify B now has task-A1
         let row_on_b = repo::get(&conn_b, "tasks", "task-A1").unwrap();
@@ -141,6 +140,75 @@ mod tests {
         let dest_audio_b = app_data_b.join(audio_rel2);
         assert!(dest_audio_b.exists(), "Media file must be transferred to device B");
         assert_eq!(fs::read(&dest_audio_b).unwrap(), b"FAKE_AUDIO_DATA_67890");
+    }
+
+    #[test]
+    fn absolute_recordings_survive_failed_export_retry_and_repeated_import() {
+        let tmp = tempdir().unwrap();
+        let shared = tmp.path().join("shared");
+        let a = tmp.path().join("a");
+        let b = tmp.path().join("b");
+        let sender = setup_mem_db();
+        let receiver = setup_mem_db();
+        let files = [("audio", "assets/audio/voice.wav"), ("screen", "assets/screen/demo.mp4")];
+        for (kind, rel) in files {
+            let path = a.join(rel);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, kind).unwrap();
+            repo::insert(&sender, "recordings", &json!({
+                "id": kind, "kind": kind, "title": kind, "file_path": path, "duration_sec": 1.0
+            })).unwrap();
+        }
+        fs::create_dir_all(&shared).unwrap();
+        let blocked = shared.join("media");
+        fs::write(&blocked, b"not a directory").unwrap();
+        set_sync_transport(&sender, "folder", shared.to_str()).unwrap();
+        set_sync_media(&sender, true).unwrap();
+        assert!(sync_now_internal(&sender, &a).is_err());
+        let status = crate::sync::get_sync_status(&sender).unwrap();
+        assert_eq!(status.pending, 2);
+        assert!(status.last_sync.is_none());
+        assert_eq!(fs::read_dir(&shared).unwrap().count(), 1);
+        fs::remove_file(blocked).unwrap();
+
+        assert_eq!(sync_now_internal(&sender, &a).unwrap().media_copied, 2);
+        for expected in [2, 0] {
+            let result = perform_folder_sync(&receiver, &shared, &b, true).unwrap();
+            assert_eq!(result.media_copied, expected);
+            for (kind, rel) in files {
+                assert_eq!(fs::read(a.join(rel)).unwrap(), kind.as_bytes());
+                assert_eq!(fs::read(b.join(rel)).unwrap(), kind.as_bytes());
+                let row = repo::get(&receiver, "recordings", kind).unwrap().unwrap();
+                assert_eq!(row["file_path"], json!(b.join(rel)));
+            }
+        }
+    }
+
+    #[test]
+    fn metadata_only_rebases_recordings_without_copying_note_paths() {
+        let tmp = tempdir().unwrap();
+        let shared = tmp.path().join("shared");
+        let a = tmp.path().join("a");
+        let b = tmp.path().join("b");
+        let sender = setup_mem_db();
+        let receiver = setup_mem_db();
+        let rel = "assets/audio/voice.wav";
+        repo::insert(&sender, "recordings", &json!({
+            "id": "r", "kind": "audio", "title": "voice", "file_path": a.join(rel), "duration_sec": 1.0
+        })).unwrap();
+        perform_folder_sync(&sender, &shared, &a, false).unwrap();
+        perform_folder_sync(&receiver, &shared, &b, true).unwrap();
+        let row = repo::get(&receiver, "recordings", "r").unwrap().unwrap();
+        assert_eq!(row["file_path"], json!(b.join(rel)));
+        assert!(!b.join(rel).exists());
+
+        fs::create_dir_all(&a).unwrap();
+        fs::write(a.join("note.md"), b"local").unwrap();
+        repo::insert(&sender, "notes", &json!({
+            "id": "n", "title": "note", "body_md": "test", "path": "note.md"
+        })).unwrap();
+        perform_folder_sync(&sender, &shared, &a, true).unwrap();
+        assert!(!shared.join("media/note.md").exists());
     }
 
     #[test]

@@ -297,7 +297,7 @@ pub fn default_tool_declarations() -> Vec<serde_json::Value> {
         },
         {
             "name": "os_look_at_screen",
-            "description": "Посмотреть на экран. once — один кадр сейчас, continuous — обновлять раз в секунду, off — прекратить.",
+            "description": "Посмотреть на экран. Кадр можно отправить только пока пользователь сам включил непрерывный просмотр экрана (иначе vision_not_granted): once — отправить один реальный кадр сейчас. Режим просмотра меняет только пользователь, ты его не переключаешь.",
             "parameters": {
                 "type": "OBJECT",
                 "properties": {
@@ -314,19 +314,39 @@ pub fn default_tool_declarations() -> Vec<serde_json::Value> {
     .cloned()
     .unwrap_or_default()
 }
-/// Default declarations plus webview-registered extras, extras sorted by
-/// name for a stable frame across pushes.
-pub fn merged_tool_declarations(manager: &LiveManager) -> Vec<serde_json::Value> {
+/// Default declarations plus webview-registered extras and discovered MCP
+/// tools, each group sorted by name for a stable frame across pushes.
+/// Duplicate names keep the first declaration (defaults win over extras,
+/// extras win over MCP — MCP wire names are namespaced, so collisions can
+/// only come from a hand-registered extra shadowing a builtin).
+pub fn merge_tool_declarations(
+    extra: &std::collections::HashMap<String, serde_json::Value>,
+    mcp_tools: &std::collections::HashMap<String, serde_json::Value>,
+) -> Vec<serde_json::Value> {
     let mut tools = default_tool_declarations();
-    let extra = manager.extra_tools.read().unwrap();
-    let mut names: Vec<&String> = extra.keys().collect();
-    names.sort();
-    for name in names {
-        if let Some(decl) = extra.get(name) {
-            tools.push(decl.clone());
+    let have = |tools: &Vec<serde_json::Value>, name: &str| {
+        tools.iter().any(|t| t.get("name").and_then(|n| n.as_str()) == Some(name))
+    };
+    for map in [extra, mcp_tools] {
+        let mut names: Vec<&String> = map.keys().collect();
+        names.sort();
+        for name in names {
+            if !have(&tools, name) {
+                if let Some(decl) = map.get(name) {
+                    tools.push(decl.clone());
+                }
+            }
         }
     }
     tools
+}
+
+/// Merged declarations from the manager's live registries (extras + MCP).
+pub fn merged_tool_declarations(manager: &LiveManager) -> Vec<serde_json::Value> {
+    merge_tool_declarations(
+        &manager.extra_tools.read().unwrap(),
+        &manager.mcp_tools.read().unwrap(),
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -424,22 +444,66 @@ pub async fn live_set_vision(
 ) -> Result<LiveStatus, String> {
     let parsed_mode = VisionMode::parse(&mode)?;
 
-    *manager.vision_mode.write().unwrap() = parsed_mode;
-
-    if parsed_mode == VisionMode::Once || parsed_mode == VisionMode::Continuous {
-        let target = *manager.vision_target.read().unwrap();
-        if let Ok(frame) = capture_frame_throttled(target) {
-            *manager.last_monitor.write().unwrap() = Some(frame.monitor);
+    // This USER command is the only vision mode setter. There is no
+    // separate permission bool: the user-set mode itself is the grant.
+    // The model tool `os_look_at_screen` may capture only while the user
+    // mode is Continuous (see dispatch::look_decision) and never writes
+    // the mode. A user `once` sends exactly one frame through this IPC
+    // call and returns Off; the captured monitor geometry is retained
+    // ONLY so a subsequent click can map onto that frame — it grants the
+    // model no further frames.
+    match parsed_mode {
+        VisionMode::Off => {
+            *manager.vision_mode.write().unwrap() = VisionMode::Off;
+            // Vision off: the model no longer has a picture, so a click
+            // must not resolve against a stale frame's geometry. Clearing
+            // the monitor makes `os::execute` answer `vision_required`.
+            *manager.last_monitor.write().unwrap() = None;
+        }
+        VisionMode::Once => {
+            // Exactly one real frame via this call, then back to Off.
+            // Inactive session or a failed send is an error, never a
+            // silent success (a frame nobody received grants nothing).
+            let target = *manager.vision_target.read().unwrap();
+            let frame = match capture_frame_throttled(target) {
+                Ok(f) => f,
+                Err(_) => {
+                    *manager.vision_mode.write().unwrap() = VisionMode::Off;
+                    manager.emit_state();
+                    return Err("capture_failed".into());
+                }
+            };
+            let tx = manager.outbound_tx.lock().await.clone();
+            let Some(tx) = tx else {
+                *manager.vision_mode.write().unwrap() = VisionMode::Off;
+                manager.emit_state();
+                return Err("session_not_active".into());
+            };
             let b64 = base64::engine::general_purpose::STANDARD.encode(&frame.jpeg);
-            if let Some(tx) = manager.outbound_tx.lock().await.as_ref() {
-                let _ = tx.send(OutboundMsg::Video(b64)).await;
+            if tx.send(OutboundMsg::Video(b64)).await.is_err() {
+                *manager.vision_mode.write().unwrap() = VisionMode::Off;
+                manager.emit_state();
+                return Err("session_not_active".into());
+            }
+            // Success: exactly one frame is on the wire. Retain geometry
+            // for click mapping only; mode returns to Off.
+            *manager.last_monitor.write().unwrap() = Some(frame.monitor);
+            *manager.vision_mode.write().unwrap() = VisionMode::Off;
+        }
+        VisionMode::Continuous => {
+            *manager.vision_mode.write().unwrap() = VisionMode::Continuous;
+            // One immediate frame if a session is live; the pump keeps
+            // sending ~1/s afterwards and retries capture each tick, so
+            // a transient failure here is not fatal to the mode.
+            let target = *manager.vision_target.read().unwrap();
+            if let Ok(frame) = capture_frame_throttled(target) {
+                *manager.last_monitor.write().unwrap() = Some(frame.monitor);
+                let b64 = base64::engine::general_purpose::STANDARD.encode(&frame.jpeg);
+                if let Some(tx) = manager.outbound_tx.lock().await.as_ref() {
+                    let _ = tx.send(OutboundMsg::Video(b64)).await;
+                }
             }
         }
-    } else {
-        // Vision off means the model no longer has a picture of this screen, so a
-        // click must not resolve against the geometry of a frame it cannot see.
-        // Clearing the monitor makes `os::execute` answer `vision_required`.
-        *manager.last_monitor.write().unwrap() = None;
     }
 
     manager.emit_state();
@@ -574,6 +638,14 @@ pub async fn live_confirm(
     }
 }
 
+/// Cancels one tracked job (Hermes run or MCP call) by the id carried in
+/// `live://job` events. Only tracked jobs can be cancelled; anything else
+/// is `unknown_job`.
+#[tauri::command]
+pub async fn live_cancel_job(id: String, manager: State<'_, LiveManager>) -> Result<(), String> {
+    manager.cancel_job(&id).await
+}
+
 #[tauri::command]
 pub fn live_settings_get(manager: State<'_, LiveManager>) -> LiveSettings {
     manager.settings.read().unwrap().clone()
@@ -642,6 +714,9 @@ pub fn live_settings_set(
         current.mcp_servers = serde_json::from_value(servers.clone())
             .map_err(|e| format!("invalid mcp_servers: {e}"))?;
         manager.mcp.lock().unwrap().sync_servers(&current.mcp_servers);
+        // Stale discovered declarations must not outlive the fleet edit;
+        // the next `start()` re-discovers from the new explicit config.
+        manager.mcp_tools.write().unwrap().clear();
     }
     if let Some(aa) = patch
         .get("autoApprove")
@@ -732,6 +807,38 @@ mod tests {
             .and_then(|p| p.as_object())
             .expect("properties");
         assert!(props.contains_key("task"));
+    }
+
+    #[test]
+    fn test_merge_tool_declarations_includes_mcp_and_dedupes() {
+        let extra = std::collections::HashMap::from([(
+            "notes_search".to_string(),
+            serde_json::json!({"name": "notes_search", "description": "x"}),
+        )]);
+        let mcp_tools = std::collections::HashMap::from([
+            (
+                "mcp__fs__read".to_string(),
+                serde_json::json!({"name": "mcp__fs__read", "description": "y"}),
+            ),
+            // Shadow attempt: a duplicate of a builtin must not replace it.
+            (
+                "os_volume".to_string(),
+                serde_json::json!({"name": "os_volume", "description": "shadow"}),
+            ),
+        ]);
+        let merged = merge_tool_declarations(&extra, &mcp_tools);
+        let names: Vec<&str> = merged
+            .iter()
+            .filter_map(|t| t.get("name").and_then(|n| n.as_str()))
+            .collect();
+        assert!(names.contains(&"notes_search"));
+        assert!(names.contains(&"mcp__fs__read"));
+        assert!(names.contains(&"os_volume"));
+        assert_eq!(names.iter().filter(|n| **n == "os_volume").count(), 1);
+        // Sorted groups: extra (notes_search) precedes MCP (mcp__fs__read).
+        let extra_pos = names.iter().position(|n| *n == "notes_search").unwrap();
+        let mcp_pos = names.iter().position(|n| *n == "mcp__fs__read").unwrap();
+        assert!(extra_pos < mcp_pos);
     }
 
     #[test]

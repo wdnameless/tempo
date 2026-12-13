@@ -239,6 +239,13 @@ pub fn classify_action(action: &OsAction, fg_info: Option<&ForegroundWindowInfo>
         | OsAction::MoveMouse { .. }
         | OsAction::Scroll { .. } => ActionClass::Armed,
 
+        // PC mutations require the explicit session arm (`live_arm_os`):
+        // the model may not launch, focus, resize, change volume or lock
+        // the workstation before the user grants computer control in this
+        // session. Read-only listings never reach this classifier.
+        // `LookAtScreen` is intercepted in dispatch behind the vision
+        // grant; classifying it Armed is defense in depth (its execute
+        // arm cannot send frames and refuses).
         OsAction::LaunchApp { .. }
         | OsAction::FocusWindow { .. }
         | OsAction::WindowAction {
@@ -247,7 +254,7 @@ pub fn classify_action(action: &OsAction, fg_info: Option<&ForegroundWindowInfo>
         }
         | OsAction::Volume { .. }
         | OsAction::LockScreen
-        | OsAction::LookAtScreen { .. } => ActionClass::Safe,
+        | OsAction::LookAtScreen { .. } => ActionClass::Armed,
     }
 }
 
@@ -478,7 +485,17 @@ pub fn execute(
             match target_hwnd {
                 Some(hwnd) => {
                     focus_window_native(hwnd);
-                    Ok(serde_json::json!({ "ok": true }))
+                    // The OS can refuse SetForegroundWindow (focus-stealing
+                    // rules): verify the target actually became foreground
+                    // instead of reporting success unconditionally.
+                    let fg = unsafe {
+                        windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow()
+                    };
+                    if fg == hwnd {
+                        Ok(serde_json::json!({ "ok": true }))
+                    } else {
+                        Ok(serde_json::json!({ "ok": false, "error": "focus_refused" }))
+                    }
                 }
                 None => Ok(serde_json::json!({ "ok": false, "error": "window_not_found" })),
             }
@@ -711,7 +728,12 @@ pub fn execute(
             }))
         }
 
-        OsAction::LookAtScreen { .. } => Ok(serde_json::json!({ "ok": true })),
+        // Frame capture/send lives in dispatch (needs the outbound channel
+        // and the user vision grant); this arm has neither, so it must
+        // refuse rather than claim a look that never happened.
+        OsAction::LookAtScreen { .. } => {
+            Ok(serde_json::json!({ "ok": false, "error": "vision_required" }))
+        }
     }
 }
 
@@ -751,6 +773,11 @@ pub fn list_open_windows() -> Vec<String> {
 }
 
 fn find_window_by_title(title_query: &str) -> Option<Hwnd> {
+    // An empty query substring-matches EVERY title (first window wins).
+    // That is acting on an arbitrary window; refuse before enumerating.
+    if title_query.trim().is_empty() {
+        return None;
+    }
     struct Search {
         query: String,
         found_hwnd: Option<Hwnd>,
@@ -1241,6 +1268,39 @@ mod tests {
                 "{ctrl}+J in a terminal must confirm"
             );
         }
+    }
+
+    #[test]
+    fn test_mutations_require_session_arm() {
+        // Every PC mutation is Armed (no execution before the user's
+        // explicit `live_arm_os`); dangerous ones stay Confirm.
+        for action in [
+            OsAction::LaunchApp { name: "x".into() },
+            OsAction::FocusWindow { title: "x".into() },
+            OsAction::WindowAction { title: "x".into(), action: WindowAction::Minimize },
+            OsAction::WindowAction { title: "x".into(), action: WindowAction::Maximize },
+            OsAction::Volume { delta: 10 },
+            OsAction::LockScreen,
+            OsAction::LookAtScreen { mode: VisionMode::Continuous },
+            OsAction::Click { x: 1, y: 1, button: Button::Left },
+            OsAction::Scroll { dx: 0, dy: 1 },
+        ] {
+            assert_eq!(
+                classify_action(&action, None),
+                ActionClass::Armed,
+                "{action:?} must require the session arm"
+            );
+        }
+        assert_eq!(
+            classify_action(
+                &OsAction::WindowAction { title: "x".into(), action: WindowAction::Close },
+                None
+            ),
+            ActionClass::Confirm
+        );
+        // Empty queries never resolve to a window.
+        assert!(find_window_by_title("").is_none());
+        assert!(find_window_by_title("   ").is_none());
     }
 
     #[test]

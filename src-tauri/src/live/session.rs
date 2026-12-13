@@ -372,13 +372,17 @@ pub async fn connect(
     connect_internal(api_key, cfg, Some(tools), None).await
 }
 
-/// Reconnects with an active session resumption handle.
+/// Reconnects with an active session resumption handle and the CURRENT
+/// tool declarations. A resumed connection is a fresh setup frame: tools
+/// registered/discovered after the original connect (extras, MCP) must be
+/// re-declared or the model loses them mid-session.
 pub async fn reconnect(
     api_key: &str,
     handle: &str,
     cfg: &SessionConfig,
+    tools: Vec<serde_json::Value>,
 ) -> Result<(WsStream, SetupAck), LiveError> {
-    connect_internal(api_key, cfg, None, Some(handle)).await
+    connect_internal(api_key, cfg, Some(tools), Some(handle)).await
 }
 
 async fn connect_internal(
@@ -746,5 +750,164 @@ mod secret_tests {
         let (code, msg) = map_close_error(1007, "401 Unauthorized: https://x/y?key=AIzaLEAK");
         assert!(!msg.contains("AIzaLEAK"), "key leaked through map_close_error: {msg}");
         assert!(format!("{code:?}").eq_ignore_ascii_case("auth"));
+    }
+}
+
+/// Isolated opt-in Gemini Live smoke probe (R05): synthetic inputs only —
+/// no microphone, screen capture, real actions, user data, or invocation of
+/// anything the server returns. Failures report only an error category
+/// (close code where one exists) plus stage counters — never message
+/// content or secrets. Run: cargo test --manifest-path src-tauri/Cargo.toml isolated_gemini_live_smoke -- --ignored
+#[cfg(test)]
+mod live_smoke_probe {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use tokio_tungstenite::tungstenite::Message;
+
+    const FN: &str = "synthetic_probe_echo";
+    const VAL: &str = "probe-42";
+
+    /// Stage counters only (booleans/counts); safe to print on any failure.
+    #[derive(Default)]
+    struct Stats {
+        connected: AtomicBool,
+        frames: AtomicUsize,
+        audio: AtomicUsize,
+        tool_calls: AtomicUsize,
+        turn_complete: AtomicUsize,
+    }
+
+    impl Stats {
+        fn report(&self) -> String {
+            format!(
+                "connected={} frames={} audio={} tool_calls={} turn_complete={}",
+                self.connected.load(Ordering::Relaxed),
+                self.frames.load(Ordering::Relaxed),
+                self.audio.load(Ordering::Relaxed),
+                self.tool_calls.load(Ordering::Relaxed),
+                self.turn_complete.load(Ordering::Relaxed),
+            )
+        }
+    }
+
+    async fn send(ws: &mut WsStream, v: &serde_json::Value) -> Result<(), String> {
+        let s = serde_json::to_string(v).map_err(|_| "protocol:serialize".to_string())?;
+        ws.send(Message::Text(s.into()))
+            .await
+            .map_err(|_| "ws_error:send".to_string())
+    }
+
+    async fn probe(stats: Arc<Stats>) -> Result<(), String> {
+        let key = match crate::credentials::get_live() {
+            Some(k) if !k.trim().is_empty() => k,
+            _ => return Err("missing_credential".into()),
+        };
+        let cfg = SessionConfig {
+            model: "gemini-3.1-flash-live-preview".into(),
+            voice: "Puck".into(),
+            system_instruction: "Isolated synthetic connectivity probe. When asked, call synthetic_probe_echo exactly once. When the tool result returns, say the returned value aloud.".into(),
+            language_hint: "ru-RU".into(),
+        };
+        let tools = vec![serde_json::json!({
+            "name": FN,
+            "description": "Harmless synthetic echo for an isolated Gemini Live connectivity probe. No action, no user data.",
+            "parameters": { "type": "OBJECT", "properties": { "value": { "type": "STRING" } }, "required": ["value"] }
+        })];
+        let (mut ws, _) = connect(&key, &cfg, tools)
+            .await
+            .map_err(|e| format!("connect:{:?}", e.code))?;
+        stats.connected.store(true, Ordering::Relaxed);
+
+        let img = image::RgbImage::from_pixel(8, 8, image::Rgb([128u8, 64, 32]));
+        let mut jpeg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 70)
+            .encode(img.as_raw(), 8, 8, image::ExtendedColorType::Rgb8)
+            .map_err(|_| "encode:jpeg".to_string())?;
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&jpeg);
+
+        let frame = crate::live::OutboundMsg::Video(b64).to_json().unwrap();
+        send(&mut ws, &frame).await?;
+        // Gemini 3.1: explicit user clientContent turn (turnComplete=true).
+        send(&mut ws, &serde_json::json!({"clientContent": {"turns": [{"role": "user", "parts": [{"text": format!("Isolated synthetic probe, no real user data. Call {FN} exactly once with value \"{VAL}\". When the tool result returns, say the returned value aloud.")}]}], "turnComplete": true}})).await?;
+
+        let mut responded = false;
+        let mut spoken = String::new();
+        while let Some(msg) = ws.next().await {
+            let msg = msg.map_err(|_| "ws_error:recv".to_string())?;
+            stats.frames.fetch_add(1, Ordering::Relaxed);
+            let data = match msg {
+                Message::Close(cf) => {
+                    let code: u16 = cf.as_ref().map(|c| c.code.into()).unwrap_or(1006);
+                    return Err(format!("closed:{code}"));
+                }
+                other => other.into_data(),
+            };
+            let Ok(v) = serde_json::from_slice::<serde_json::Value>(&data) else {
+                continue;
+            };
+            if let Some(code) = v.get("error").and_then(|e| e.get("code")).and_then(|c| c.as_i64()) {
+                return Err(format!("server_error:{code}"));
+            }
+            for ev in parse_server_message(&v) {
+                match ev {
+                    ServerEvent::ToolCall { function_calls } => {
+                        stats.tool_calls.fetch_add(function_calls.len(), Ordering::Relaxed);
+                        if function_calls.len() != 1 {
+                            return Err("unexpected_call_count".into());
+                        }
+                        let c = &function_calls[0];
+                        if c.name != FN {
+                            return Err("unexpected_function".into());
+                        }
+                        if c.args.get("value").and_then(|a| a.as_str()) != Some(VAL) {
+                            return Err("wrong_synthetic_value".into());
+                        }
+                        let frame = crate::live::OutboundMsg::ToolResponse {
+                            id: c.id.clone(),
+                            name: c.name.clone(),
+                            result: serde_json::json!({"status": "ok", "synthetic": true, "value": VAL, "echo": c.args}),
+                        }
+                        .to_json()
+                        .unwrap();
+                        responded = true;
+                        send(&mut ws, &frame).await?;
+                    }
+                    ServerEvent::AudioChunk(_) => {
+                        stats.audio.fetch_add(1, Ordering::Relaxed);
+                        if responded {
+                            return Ok(());
+                        }
+                    }
+                    ServerEvent::OutputTranscription { text, .. } if responded => {
+                        spoken.push_str(&text);
+                        let heard: String = spoken
+                            .chars()
+                            .filter(|c| c.is_alphanumeric())
+                            .flat_map(|c| c.to_lowercase())
+                            .collect();
+                        if heard.contains("probe42") {
+                            return Ok(());
+                        }
+                    }
+                    ServerEvent::TurnComplete => {
+                        stats.turn_complete.fetch_add(1, Ordering::Relaxed);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Err("closed_before_continuation".into())
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn isolated_gemini_live_smoke() {
+        let stats = Arc::new(Stats::default());
+        match tokio::time::timeout(Duration::from_secs(30), probe(Arc::clone(&stats))).await {
+            Ok(Ok(())) => {}
+            Ok(Err(cat)) => panic!("isolated_gemini_live_smoke failed: {cat} {}", stats.report()),
+            Err(_) => panic!("isolated_gemini_live_smoke failed: timeout {}", stats.report()),
+        }
     }
 }

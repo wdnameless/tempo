@@ -5,12 +5,19 @@ import { invoke } from '@tauri-apps/api/core';
 import { getPref, setPref, subscribePrefs } from './settings';
 import { isTauri } from './platform';
 
+/** One user-configured MCP sidecar. No defaults: empty fleet = no servers. */
+export interface McpServerConfig {
+  name: string;
+  program: string;
+  args: string[];
+}
+
 export interface LiveSettings {
   model: string; // 'gemini-3.1-flash-live-preview'
   voice: string; // 'Puck'
   language: string; // 'ru-RU'
-  hotkey: string; // accelerator, default 'Ctrl+Alt+Space'
-  visionDefault: 'off' | 'once' | 'continuous';
+  /** Explicit user-configured MCP servers, sent to the backend as `mcpServers`. */
+  mcpServers: McpServerConfig[];
   /** Agent playback gain, 0 = mute, 1 = unity, max 1.5. */
   agentVolume: number;
   /** What the agent may touch: ask (confirm Hermes), apps (allow-list only), full. */
@@ -25,8 +32,7 @@ export const DEFAULT_LIVE_SETTINGS: LiveSettings = {
   model: 'gemini-3.1-flash-live-preview',
   voice: 'Puck',
   language: 'ru-RU',
-  hotkey: 'Ctrl+Alt+Space',
-  visionDefault: 'off',
+  mcpServers: [],
   agentVolume: 1,
   accessLevel: 'ask',
   endpointingMs: 800,
@@ -37,8 +43,7 @@ const FIELD_TO_PREF: Record<keyof LiveSettings, string> = {
   model: 'tempo_live_model',
   voice: 'tempo_live_voice',
   language: 'tempo_live_language',
-  hotkey: 'tempo_live_hotkey',
-  visionDefault: 'tempo_live_vision_default',
+  mcpServers: 'tempo_live_mcp_servers',
   agentVolume: 'tempo_live_agent_volume',
   accessLevel: 'tempo_live_access_level',
   endpointingMs: 'tempo_live_endpointing_ms',
@@ -63,11 +68,22 @@ function parseString(val: unknown, fallback: string): string {
   return fallback;
 }
 
-function parseVisionDefault(val: unknown, fallback: LiveSettings['visionDefault']): LiveSettings['visionDefault'] {
-  if (val === 'off' || val === 'once' || val === 'continuous') {
-    return val;
+/** Drops incomplete entries and duplicate names; never invents a server. */
+export function parseMcpServers(val: unknown, fallback: McpServerConfig[]): McpServerConfig[] {
+  if (!Array.isArray(val)) return fallback;
+  const seen = new Set<string>();
+  const out: McpServerConfig[] = [];
+  for (const entry of val) {
+    if (!entry || typeof entry !== 'object') continue;
+    const e = entry as Record<string, unknown>;
+    const name = typeof e.name === 'string' ? e.name.trim() : '';
+    const program = typeof e.program === 'string' ? e.program.trim() : '';
+    if (!name || !program || seen.has(name)) continue;
+    seen.add(name);
+    const args = Array.isArray(e.args) ? e.args.filter((a): a is string => typeof a === 'string') : [];
+    out.push({ name, program, args });
   }
-  return fallback;
+  return out;
 }
 
 function parseAccessLevel(val: unknown, fallback: LiveSettings['accessLevel']): LiveSettings['accessLevel'] {
@@ -100,10 +116,9 @@ export function loadLiveSettings(): LiveSettings {
       getPref(FIELD_TO_PREF.language, DEFAULT_LIVE_SETTINGS.language),
       DEFAULT_LIVE_SETTINGS.language,
     ),
-    hotkey: parseString(getPref(FIELD_TO_PREF.hotkey, DEFAULT_LIVE_SETTINGS.hotkey), DEFAULT_LIVE_SETTINGS.hotkey),
-    visionDefault: parseVisionDefault(
-      getPref(FIELD_TO_PREF.visionDefault, DEFAULT_LIVE_SETTINGS.visionDefault),
-      DEFAULT_LIVE_SETTINGS.visionDefault,
+    mcpServers: parseMcpServers(
+      getPref(FIELD_TO_PREF.mcpServers, DEFAULT_LIVE_SETTINGS.mcpServers),
+      DEFAULT_LIVE_SETTINGS.mcpServers,
     ),
     agentVolume: parseVolume(
       getPref(FIELD_TO_PREF.agentVolume, DEFAULT_LIVE_SETTINGS.agentVolume),
@@ -130,11 +145,10 @@ export async function saveLiveSettings(patch: Partial<LiveSettings>): Promise<Li
     model: patch.model !== undefined ? parseString(patch.model, current.model) : current.model,
     voice: patch.voice !== undefined ? parseString(patch.voice, current.voice) : current.voice,
     language: patch.language !== undefined ? parseString(patch.language, current.language) : current.language,
-    hotkey: patch.hotkey !== undefined ? parseString(patch.hotkey, current.hotkey) : current.hotkey,
-    visionDefault:
-      patch.visionDefault !== undefined
-        ? parseVisionDefault(patch.visionDefault, current.visionDefault)
-        : current.visionDefault,
+    mcpServers:
+      patch.mcpServers !== undefined
+        ? parseMcpServers(patch.mcpServers, current.mcpServers)
+        : current.mcpServers,
     agentVolume:
       patch.agentVolume !== undefined ? parseVolume(patch.agentVolume, current.agentVolume) : current.agentVolume,
     accessLevel:
@@ -149,27 +163,65 @@ export async function saveLiveSettings(patch: Partial<LiveSettings>): Promise<Li
         : current.interruptionMode,
   };
 
+  // Backend owns `volume` (not `agentVolume`) and rejects `mcpServers` while
+  // a session is active. Forward only normalized patch fields, and persist
+  // only after a successful save — never local prefs the backend refused.
+  const backendPatch: Partial<LiveSettings> = {};
+  if (patch.model !== undefined) backendPatch.model = merged.model;
+  if (patch.voice !== undefined) backendPatch.voice = merged.voice;
+  if (patch.language !== undefined) backendPatch.language = merged.language;
+  if (patch.mcpServers !== undefined) backendPatch.mcpServers = merged.mcpServers;
+  if (patch.agentVolume !== undefined) backendPatch.agentVolume = merged.agentVolume;
+  if (patch.accessLevel !== undefined) backendPatch.accessLevel = merged.accessLevel;
+  if (patch.endpointingMs !== undefined) backendPatch.endpointingMs = merged.endpointingMs;
+  if (patch.interruptionMode !== undefined) backendPatch.interruptionMode = merged.interruptionMode;
+
   let result = merged;
+  let invokeFailed = false;
   if (isTauri()) {
     try {
-      result = await invoke<LiveSettings>('live_settings_set', { patch });
-    } catch {
-      // In tests or offline dev, fallback to local merged settings
+      const back = await invoke<Record<string, unknown>>('live_settings_set', { patch: backendPatch });
+      if (back && typeof back === 'object') {
+        result = {
+          model: parseString(back.model, merged.model),
+          voice: parseString(back.voice, merged.voice),
+          language: parseString(back.language, merged.language),
+          mcpServers: parseMcpServers(back.mcpServers, merged.mcpServers),
+          // Backend ignores agentVolume patches; gain goes via live_set_volume.
+          agentVolume:
+            patch.agentVolume !== undefined
+              ? merged.agentVolume
+              : parseVolume(back.volume ?? back.agentVolume, merged.agentVolume),
+          accessLevel: parseAccessLevel(back.accessLevel, merged.accessLevel),
+          endpointingMs: parseEndpointingMs(back.endpointingMs, merged.endpointingMs),
+          interruptionMode: parseInterruptionMode(back.interruptionMode, merged.interruptionMode),
+        };
+      }
+    } catch (err) {
+      invokeFailed = true;
+      if (patch.mcpServers !== undefined) throw err;
     }
   }
 
-  await Promise.all([
-    setPref(FIELD_TO_PREF.model, result.model),
-    setPref(FIELD_TO_PREF.voice, result.voice),
-    setPref(FIELD_TO_PREF.language, result.language),
-    setPref(FIELD_TO_PREF.hotkey, result.hotkey),
-    setPref(FIELD_TO_PREF.visionDefault, result.visionDefault),
-    setPref(FIELD_TO_PREF.agentVolume, result.agentVolume),
-    setPref(FIELD_TO_PREF.accessLevel, result.accessLevel),
-  ]);
-
+  if (!invokeFailed) {
+    await Promise.all([
+      setPref(FIELD_TO_PREF.model, result.model),
+      setPref(FIELD_TO_PREF.voice, result.voice),
+      setPref(FIELD_TO_PREF.language, result.language),
+      setPref(FIELD_TO_PREF.mcpServers, result.mcpServers),
+      setPref(FIELD_TO_PREF.agentVolume, result.agentVolume),
+      setPref(FIELD_TO_PREF.accessLevel, result.accessLevel),
+      setPref(FIELD_TO_PREF.endpointingMs, result.endpointingMs),
+      setPref(FIELD_TO_PREF.interruptionMode, result.interruptionMode),
+    ]);
+  }
 
   return result;
+}
+
+/** Pushes persisted settings (incl. the MCP fleet) to the backend. Called on Live start. */
+export async function pushLiveSettingsToBackend(): Promise<LiveSettings> {
+  return saveLiveSettings(loadLiveSettings());
 }
 
 export function subscribeLiveSettings(cb: (s: LiveSettings) => void): () => void {
