@@ -7,6 +7,7 @@ pub mod hermes;
 pub mod manager;
 pub mod mcp;
 pub mod os;
+pub mod paseo;
 pub mod session;
 pub mod session_loop;
 pub mod types;

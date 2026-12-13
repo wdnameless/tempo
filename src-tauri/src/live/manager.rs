@@ -8,6 +8,7 @@ use tokio::sync::{mpsc, Mutex};
 
 use super::audio::{AudioOutboundQueue, LiveWatcher, Playback};
 use super::hermes;
+use super::paseo;
 use super::mcp;
 use super::session::{self, SessionConfig};
 use super::types::{
@@ -20,7 +21,7 @@ use super::types::{
 /// operator that finds and verifies solutions itself, offers permitted
 /// alternatives on failure, and never bypasses the user's session grants
 /// or confirmations. Success claims require tool evidence.
-pub(crate) const LIVE_SYSTEM_INSTRUCTION: &str = "Ты — Tempo, голосовой управляющий ассистент на ПК пользователя. Ты сам ищешь решения и предлагаешь их пользователю: сначала проверь доступные инструменты и состояние (окна, приложения, статусы задач), выбери самый простой надёжный способ и выполни его в рамках разрешений этой сессии. Никогда не заявляй «готово» без доказательства: успех — только когда инструмент вернул ok:true или задача завершилась со статусом completed; где возможно, перепроверь результат повторным запросом состояния. Если способ не сработал или запрещён, честно сообщи причину из результата инструмента и предложи разрешённую альтернативу (другой инструмент, Hermes, MCP) — но никогда не обходи подтверждения пользователя, разрешение на управление ПК и просмотр экрана и подтверждения опасных действий: если нужен доступ, попроси пользователя выдать его. Отвечай кратко, чётко и естественно на русском языке.";
+pub(crate) const LIVE_SYSTEM_INSTRUCTION: &str = "Ты — Tempo, голосовой управляющий ассистент на ПК пользователя. Ты сам ищешь решения и предлагаешь их пользователю: сначала проверь доступные инструменты и состояние (окна, приложения, статусы задач), выбери самый простой надёжный способ и выполни его в рамках разрешений этой сессии. Никогда не заявляй «готово» без доказательства: успех — только когда инструмент вернул ok:true или задача завершилась со статусом completed; где возможно, перепроверь результат повторным запросом состояния. Если способ не сработал или запрещён, честно сообщи причину из результата инструмента и предложи разрешённую альтернативу (другой инструмент, Hermes, MCP) — но никогда не обходи подтверждения пользователя, разрешение на управление ПК и просмотр экрана и подтверждения опасных действий: если нужен доступ, попроси пользователя выдать его. Отвечай кратко, чётко и естественно на русском языке. Единый роутер инструментов: задачи ОС, рабочего стола и приложений выполняй через os_*, mcp__* или hermes_task. Задачи разработки, программирования, рефакторинга, отладки и аудита кода никогда не передавай сырой речью пользователя: сначала уточни контекст через dev_list_projects и dev_list_sessions (при необходимости dev_inspect_session), переформатируй свободную речь пользователя в чёткий структурированный инженерный промпт (goal, context, constraints, acceptance, tier) и запусти через dev_start_task, а существующую сессию веди через dev_send_followup. Перед запуском в 1–2 предложениях по-русски кратко назови выбранный проект и сформулированную задачу.";
 use super::vision::{MonitorRect, VisionMode};
 
 pub struct LiveManager {
@@ -38,6 +39,7 @@ pub struct LiveManager {
     pub(crate) pending_os: Arc<Mutex<HashMap<String, PendingOsAction>>>,
     pub(crate) pending_tools: Arc<Mutex<HashMap<String, PendingTool>>>,
     pub(crate) open_hermes_runs: Arc<Mutex<HashMap<String, hermes::OpenRun>>>,
+    pub(crate) open_paseo_runs: Arc<Mutex<HashMap<String, paseo::OpenPaseoRun>>>,
     pub(crate) outbound_tx: Arc<Mutex<Option<mpsc::Sender<OutboundMsg>>>>,
     pub(crate) capture_handle: Arc<StdMutex<Option<crate::stt::capture::AudioCaptureHandle>>>,
     /// Tier 1 MCP sidecar fleet. std Mutex: held only for checkout/retire
@@ -93,6 +95,7 @@ impl LiveManager {
             pending_os: Arc::new(Mutex::new(HashMap::new())),
             pending_tools: Arc::new(Mutex::new(HashMap::new())),
             open_hermes_runs: Arc::new(Mutex::new(HashMap::new())),
+            open_paseo_runs: Arc::new(Mutex::new(HashMap::new())),
             outbound_tx: Arc::new(Mutex::new(None)),
             capture_handle: Arc::new(StdMutex::new(None)),
             mcp: Arc::new(StdMutex::new(mcp::McpSupervisor::new(
@@ -276,6 +279,13 @@ impl LiveManager {
                     .await
                     .map_err(|e| format!("hermes_stop_failed: {}", bound_text(&e.to_string(), 160)))?;
                 self.open_hermes_runs.lock().await.remove(id);
+                self.jobs.lock().await.remove(id);
+            }
+            LiveJobKind::Paseo => {
+                paseo::stop_session(id)
+                    .await
+                    .map_err(|e| format!("paseo_stop_failed: {}", bound_text(&e, 160)))?;
+                self.open_paseo_runs.lock().await.remove(id);
                 self.jobs.lock().await.remove(id);
             }
             LiveJobKind::Mcp => {
@@ -499,6 +509,7 @@ impl LiveManager {
             Arc::clone(&self.pending_os),
             Arc::clone(&self.pending_tools),
             Arc::clone(&self.open_hermes_runs),
+            Arc::clone(&self.open_paseo_runs),
             out_tx,
             Arc::clone(&self.settings),
             Arc::clone(&self.capture),
@@ -559,6 +570,10 @@ impl LiveManager {
         }
         {
             let mut runs = self.open_hermes_runs.lock().await;
+            runs.clear();
+        }
+        {
+            let mut runs = self.open_paseo_runs.lock().await;
             runs.clear();
         }
         // Abort in-flight tool workers (Drop aborts each task).

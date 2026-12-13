@@ -8,6 +8,7 @@ use tauri::{AppHandle, Emitter};
 use tokio::sync::{mpsc, oneshot, Mutex};
 
 use super::hermes;
+use super::paseo;
 use super::mcp;
 use super::os::{self, classify_action, ActionClass, OsAction, WindowAction};
 use super::session::{FunctionCall, SessionConfig};
@@ -170,6 +171,11 @@ async fn respond_tool(
     let _ = app.emit("live://tool-done", serde_json::json!({ "id": call_id, "ok": ok }));
 }
 
+fn dev_guard_verdict(settings: &Arc<RwLock<LiveSettings>>, class: GuardClass) -> GuardVerdict {
+    let snap = settings.read().unwrap();
+    guard(snap.access_level, snap.auto_approve, class)
+}
+
 /// Removes a staged confirm entry by id (no-op when the entry is already
 /// gone). Confirm workers call this after their 120 s wait resolves for
 /// ANY reason (approve/decline/timeout/channel drop): an entry left
@@ -267,6 +273,7 @@ pub(crate) async fn handle_incoming_tool_calls(
     pending_tools: &Arc<Mutex<HashMap<String, PendingTool>>>,
     pending_os: &Arc<Mutex<HashMap<String, PendingOsAction>>>,
     open_hermes_runs: &Arc<Mutex<HashMap<String, hermes::OpenRun>>>,
+    open_paseo_runs: &Arc<Mutex<HashMap<String, paseo::OpenPaseoRun>>>,
     os_armed: &Arc<AtomicBool>,
     awaiting_arm: &Arc<AtomicBool>,
     vision_mode: &Arc<RwLock<VisionMode>>,
@@ -476,6 +483,313 @@ pub(crate) async fn handle_incoming_tool_calls(
                     }
                 };
 
+                respond_tool(&out_tx, &app_h, &c_id, &c_name, res).await;
+            })
+            .await;
+            continue;
+        }
+
+        if matches!(
+            name.as_str(),
+            "dev_list_projects" | "dev_list_sessions" | "dev_inspect_session"
+        ) {
+            // Read-only dev tools: DevSafe always allows (still goes
+            // through the single guard decision point).
+            if dev_guard_verdict(settings, GuardClass::DevSafe) != GuardVerdict::Allow {
+                respond_tool(outbound_tx, app, &call_id, &name, serde_json::json!({ "ok": false, "error": "access_denied" })).await;
+                continue;
+            }
+            let res = match name.as_str() {
+                "dev_list_projects" => match paseo::list_projects().await {
+                    Ok(v) => serde_json::json!({ "ok": true, "projects": v }),
+                    Err(e) => serde_json::json!({ "ok": false, "error": e }),
+                },
+                "dev_list_sessions" => {
+                    let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(10) as usize;
+                    match paseo::list_sessions(limit).await {
+                        Ok(v) => serde_json::json!({ "ok": true, "sessions": v }),
+                        Err(e) => serde_json::json!({ "ok": false, "error": e }),
+                    }
+                }
+                _ => match args
+                    .get("session_id")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    None => serde_json::json!({ "ok": false, "error": "missing session_id" }),
+                    Some(id) => match paseo::inspect_session(id).await {
+                        Ok(d) => {
+                            let mut val = serde_json::json!({ "ok": true, "session": d });
+                            if args.get("include_logs").and_then(|v| v.as_bool()).unwrap_or(false) {
+                                val["logs"] = serde_json::json!(
+                                    paseo::session_logs_tail(id, 1500).await.unwrap_or_default()
+                                );
+                            }
+                            val
+                        }
+                        Err(e) => serde_json::json!({ "ok": false, "error": e }),
+                    },
+                },
+            };
+            respond_tool(outbound_tx, app, &call_id, &name, res).await;
+            continue;
+        }
+
+        if name == "dev_start_task" {
+            let tier_raw = args.get("tier").and_then(|v| v.as_str()).unwrap_or("").trim();
+            let req = paseo::DevTaskRequest {
+                project_path: args.get("project_path").and_then(|v| v.as_str()).unwrap_or("").trim().to_string(),
+                title: args.get("title").and_then(|v| v.as_str()).unwrap_or("").trim().to_string(),
+                tier: if matches!(tier_raw, "T0" | "T1" | "T2" | "T3") { tier_raw.to_string() } else { "T1".to_string() },
+                goal: args.get("goal").and_then(|v| v.as_str()).unwrap_or("").trim().to_string(),
+                context: args.get("context").and_then(|v| v.as_str()).map(|s| s.to_string()),
+                constraints: args.get("constraints").and_then(|v| v.as_str()).map(|s| s.to_string()),
+                acceptance: args.get("acceptance").and_then(|v| v.as_str()).map(|s| s.to_string()),
+                use_worktree: args.get("use_worktree").and_then(|v| v.as_bool()).unwrap_or(false),
+                provider: args.get("provider").and_then(|v| v.as_str()).map(|s| s.to_string()),
+            };
+            let missing = [
+                ("project_path", &req.project_path),
+                ("title", &req.title),
+                ("goal", &req.goal),
+            ]
+            .into_iter()
+            .find(|(_, v)| v.is_empty())
+            .map(|(n, _)| n);
+            if let Some(f) = missing {
+                respond_tool(outbound_tx, app, &call_id, &name, serde_json::json!({ "ok": false, "error": format!("missing {f}") })).await;
+                continue;
+            }
+            let job_label = format!("OMP: {}", bound_text(req.title.trim(), 60));
+            let verdict = dev_guard_verdict(settings, GuardClass::DevWrite);
+            if verdict == GuardVerdict::Deny {
+                emit_job(app, &LiveJobEvent {
+                    id: call_id.clone(), kind: LiveJobKind::Paseo, label: job_label.clone(),
+                    status: LiveJobStatus::Failed, message: Some("access_denied_apps_only".into()),
+                });
+                respond_tool(outbound_tx, app, &call_id, &name, serde_json::json!({ "ok": false, "error": "access_denied_apps_only" })).await;
+                continue;
+            }
+            let preview = paseo::format_confirm_preview(&req);
+            let rx = match verdict {
+                GuardVerdict::Deny => unreachable!("denied above"),
+                GuardVerdict::Allow => {
+                    let (tx, rx) = oneshot::channel();
+                    let _ = tx.send(true);
+                    rx
+                }
+                GuardVerdict::Confirm => {
+                    stage_confirm(app, pending_os, OsAction::Shell { command: preview.clone() }, &call_id, &group_id, cancel, "dev_task", preview).await
+                }
+            };
+            let out_tx = outbound_tx.clone();
+            let app_h = app.clone();
+            let c_id = call_id.clone();
+            let c_name = name.clone();
+            let pending_cleanup = Arc::clone(pending_os);
+            let open_runs = Arc::clone(open_paseo_runs);
+            let jobs_cleanup = Arc::clone(jobs);
+            spawn_tool_worker(workers, &call_id, &group_id, cancel, async move {
+                let approved = matches!(tokio::time::timeout(Duration::from_secs(120), rx).await, Ok(Ok(true)));
+                drop_pending_confirm(&pending_cleanup, &c_id).await;
+                if !approved {
+                    emit_job(&app_h, &LiveJobEvent {
+                        id: c_id.clone(), kind: LiveJobKind::Paseo, label: job_label,
+                        status: LiveJobStatus::Cancelled, message: Some("declined".into()),
+                    });
+                    respond_tool(&out_tx, &app_h, &c_id, &c_name, serde_json::json!({ "ok": false, "error": "declined" })).await;
+                    return;
+                }
+                let res = match paseo::start_dev_task(&req).await {
+                    Ok(started) => {
+                        let agent_id = started.agent_id.clone();
+                        let title = started.title.clone().unwrap_or_else(|| req.title.clone());
+                        let project_path = started.cwd.clone().unwrap_or_else(|| req.project_path.clone());
+                        open_runs.lock().await.insert(agent_id.clone(), paseo::OpenPaseoRun {
+                            agent_id: agent_id.clone(), title: title.clone(), project_path: project_path.clone(),
+                        });
+                        jobs_cleanup.lock().await.insert(agent_id.clone(), LiveJobRecord {
+                            id: agent_id.clone(), kind: LiveJobKind::Paseo,
+                            label: job_label.clone(), server: None, tool_name: c_name.clone(),
+                            responded: Arc::new(AtomicBool::new(true)),
+                        });
+                        emit_job(&app_h, &LiveJobEvent {
+                            id: agent_id.clone(), kind: LiveJobKind::Paseo, label: job_label,
+                            status: LiveJobStatus::Running, message: None,
+                        });
+                        serde_json::json!({ "ok": true, "agent_id": agent_id, "status": started.status, "title": title, "project_path": project_path })
+                    }
+                    Err(e) => {
+                        emit_job(&app_h, &LiveJobEvent {
+                            id: c_id.clone(), kind: LiveJobKind::Paseo, label: job_label,
+                            status: LiveJobStatus::Failed, message: Some(bound_text(&e, 160)),
+                        });
+                        serde_json::json!({ "ok": false, "error": e })
+                    }
+                };
+                respond_tool(&out_tx, &app_h, &c_id, &c_name, res).await;
+            })
+            .await;
+            continue;
+        }
+
+        if name == "dev_send_followup" {
+            let session_id = args.get("session_id").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+            let message = args.get("message").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+            let behavior_raw = args.get("behavior").and_then(|v| v.as_str()).unwrap_or("steer").trim();
+            if session_id.is_empty() || message.is_empty() {
+                respond_tool(outbound_tx, app, &call_id, &name, serde_json::json!({ "ok": false, "error": "missing session_id or message" })).await;
+                continue;
+            }
+            if !matches!(behavior_raw, "steer" | "queue" | "interrupt") {
+                respond_tool(outbound_tx, app, &call_id, &name, serde_json::json!({ "ok": false, "error": "invalid_behavior" })).await;
+                continue;
+            }
+            let behavior = behavior_raw.to_string();
+            let job_label = format!("OMP: {}", bound_text(&message, 60));
+            let verdict = dev_guard_verdict(settings, GuardClass::DevWrite);
+            if verdict == GuardVerdict::Deny {
+                emit_job(app, &LiveJobEvent {
+                    id: call_id.clone(), kind: LiveJobKind::Paseo, label: job_label.clone(),
+                    status: LiveJobStatus::Failed, message: Some("access_denied_apps_only".into()),
+                });
+                respond_tool(outbound_tx, app, &call_id, &name, serde_json::json!({ "ok": false, "error": "access_denied_apps_only" })).await;
+                continue;
+            }
+            let preview: String = format!("Сессия: {session_id}\nПоведение: {behavior}\n\n{message}").chars().take(1800).collect();
+            let rx = match verdict {
+                GuardVerdict::Deny => unreachable!("denied above"),
+                GuardVerdict::Allow => {
+                    let (tx, rx) = oneshot::channel();
+                    let _ = tx.send(true);
+                    rx
+                }
+                GuardVerdict::Confirm => {
+                    stage_confirm(app, pending_os, OsAction::Shell { command: preview.clone() }, &call_id, &group_id, cancel, "dev_followup", preview).await
+                }
+            };
+            let out_tx = outbound_tx.clone();
+            let app_h = app.clone();
+            let c_id = call_id.clone();
+            let c_name = name.clone();
+            let pending_cleanup = Arc::clone(pending_os);
+            let open_runs = Arc::clone(open_paseo_runs);
+            let jobs_cleanup = Arc::clone(jobs);
+            spawn_tool_worker(workers, &call_id, &group_id, cancel, async move {
+                let approved = matches!(tokio::time::timeout(Duration::from_secs(120), rx).await, Ok(Ok(true)));
+                drop_pending_confirm(&pending_cleanup, &c_id).await;
+                if !approved {
+                    emit_job(&app_h, &LiveJobEvent {
+                        id: c_id.clone(), kind: LiveJobKind::Paseo, label: job_label,
+                        status: LiveJobStatus::Cancelled, message: Some("declined".into()),
+                    });
+                    respond_tool(&out_tx, &app_h, &c_id, &c_name, serde_json::json!({ "ok": false, "error": "declined" })).await;
+                    return;
+                }
+                let res = match paseo::send_followup(&session_id, &message, &behavior).await {
+                    Ok(v) => {
+                        let title = {
+                            let mut runs = open_runs.lock().await;
+                            runs.entry(session_id.clone())
+                                .or_insert_with(|| paseo::OpenPaseoRun {
+                                    agent_id: session_id.clone(),
+                                    title: bound_text(&message, 80),
+                                    project_path: String::new(),
+                                })
+                                .title
+                                .clone()
+                        };
+                        jobs_cleanup.lock().await.insert(session_id.clone(), LiveJobRecord {
+                            id: session_id.clone(), kind: LiveJobKind::Paseo,
+                            label: format!("OMP: {}", bound_text(&title, 60)), server: None,
+                            tool_name: c_name.clone(), responded: Arc::new(AtomicBool::new(true)),
+                        });
+                        emit_job(&app_h, &LiveJobEvent {
+                            id: session_id.clone(), kind: LiveJobKind::Paseo, label: job_label,
+                            status: LiveJobStatus::Running, message: None,
+                        });
+                        serde_json::json!({ "ok": true, "agent_id": session_id, "session_id": session_id, "result": v })
+                    }
+                    Err(e) => {
+                        emit_job(&app_h, &LiveJobEvent {
+                            id: c_id.clone(), kind: LiveJobKind::Paseo, label: job_label,
+                            status: LiveJobStatus::Failed, message: Some(bound_text(&e, 160)),
+                        });
+                        serde_json::json!({ "ok": false, "error": e })
+                    }
+                };
+                respond_tool(&out_tx, &app_h, &c_id, &c_name, res).await;
+            })
+            .await;
+            continue;
+        }
+
+        if name == "dev_stop_session" {
+            let session_id = args.get("session_id").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+            if session_id.is_empty() {
+                respond_tool(outbound_tx, app, &call_id, &name, serde_json::json!({ "ok": false, "error": "missing session_id" })).await;
+                continue;
+            }
+            let job_label = format!("OMP: {}", bound_text(&session_id, 40));
+            let verdict = dev_guard_verdict(settings, GuardClass::DevWrite);
+            if verdict == GuardVerdict::Deny {
+                emit_job(app, &LiveJobEvent {
+                    id: call_id.clone(), kind: LiveJobKind::Paseo, label: job_label.clone(),
+                    status: LiveJobStatus::Failed, message: Some("access_denied_apps_only".into()),
+                });
+                respond_tool(outbound_tx, app, &call_id, &name, serde_json::json!({ "ok": false, "error": "access_denied_apps_only" })).await;
+                continue;
+            }
+            let rx = match verdict {
+                GuardVerdict::Deny => unreachable!("denied above"),
+                GuardVerdict::Allow => {
+                    let (tx, rx) = oneshot::channel();
+                    let _ = tx.send(true);
+                    rx
+                }
+                GuardVerdict::Confirm => {
+                    let cmd = format!("Остановить сессию разработки: {session_id}");
+                    stage_confirm(app, pending_os, OsAction::Shell { command: cmd.clone() }, &call_id, &group_id, cancel, "dev_stop", cmd).await
+                }
+            };
+            let out_tx = outbound_tx.clone();
+            let app_h = app.clone();
+            let c_id = call_id.clone();
+            let c_name = name.clone();
+            let pending_cleanup = Arc::clone(pending_os);
+            let open_runs = Arc::clone(open_paseo_runs);
+            let jobs_cleanup = Arc::clone(jobs);
+            spawn_tool_worker(workers, &call_id, &group_id, cancel, async move {
+                let approved = matches!(tokio::time::timeout(Duration::from_secs(120), rx).await, Ok(Ok(true)));
+                drop_pending_confirm(&pending_cleanup, &c_id).await;
+                if !approved {
+                    emit_job(&app_h, &LiveJobEvent {
+                        id: c_id.clone(), kind: LiveJobKind::Paseo, label: job_label,
+                        status: LiveJobStatus::Cancelled, message: Some("declined".into()),
+                    });
+                    respond_tool(&out_tx, &app_h, &c_id, &c_name, serde_json::json!({ "ok": false, "error": "declined" })).await;
+                    return;
+                }
+                let res = match paseo::stop_session(&session_id).await {
+                    Ok(()) => {
+                        open_runs.lock().await.remove(&session_id);
+                        let label = jobs_cleanup.lock().await.remove(&session_id)
+                            .map(|r| r.label).unwrap_or_else(|| job_label.clone());
+                        emit_job(&app_h, &LiveJobEvent {
+                            id: session_id.clone(), kind: LiveJobKind::Paseo, label,
+                            status: LiveJobStatus::Cancelled, message: None,
+                        });
+                        serde_json::json!({ "ok": true, "session_id": session_id })
+                    }
+                    Err(e) => {
+                        emit_job(&app_h, &LiveJobEvent {
+                            id: c_id.clone(), kind: LiveJobKind::Paseo, label: job_label,
+                            status: LiveJobStatus::Failed, message: Some(bound_text(&e, 160)),
+                        });
+                        serde_json::json!({ "ok": false, "error": e })
+                    }
+                };
                 respond_tool(&out_tx, &app_h, &c_id, &c_name, res).await;
             })
             .await;

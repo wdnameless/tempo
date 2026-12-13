@@ -16,6 +16,15 @@ use super::vision::{capture_frame_throttled, VisionMode};
 // Helpers
 // ---------------------------------------------------------------------------
 
+/// Builtin prefixes webview-registered tools may never shadow.
+pub fn is_reserved_tool_name(name: &str) -> bool {
+    name.starts_with("tempo_")
+        || name.starts_with("hermes_")
+        || name.starts_with("os_")
+        || name.starts_with("mcp__")
+        || name.starts_with("dev_")
+}
+
 /// Validates webview-hosted tool declarations: each needs a string `name`
 /// outside the reserved prefixes plus a string `description`. Pure (no
 /// manager access) so unit tests cover it without a Tauri `State`.
@@ -25,11 +34,7 @@ pub fn validate_declarations(declarations: &[serde_json::Value]) -> Result<Vec<S
         let name = decl.get("name").and_then(|n| n.as_str()).ok_or_else(|| {
             format!("invalid declaration (missing name): {decl}")
         })?;
-        if name.starts_with("tempo_")
-            || name.starts_with("hermes_")
-            || name.starts_with("os_")
-            || name.starts_with("mcp__")
-        {
+        if is_reserved_tool_name(name) {
             return Err(format!("reserved tool name: {name}"));
         }
         if decl.get("description").and_then(|d| d.as_str()).is_none() {
@@ -307,6 +312,129 @@ pub fn default_tool_declarations() -> Vec<serde_json::Value> {
                     }
                 },
                 "required": ["mode"]
+            }
+        },
+        {
+            "name": "dev_list_projects",
+            "description": "Список проектов разработки, зарегистрированных в Paseo (имя, путь, тип). Вызывай первым шагом перед задачей разработки, чтобы выбрать точный project_path.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {}
+            }
+        },
+        {
+            "name": "dev_list_sessions",
+            "description": "Активные сессии разработки OMP/Paseo: id, название, провайдер, статус, каталог. Вызывай перед dev_start_task, чтобы не плодить дубли и при необходимости продолжить существующую сессию через dev_send_followup.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "limit": {
+                        "type": "INTEGER",
+                        "description": "Максимум сессий (1–25, по умолчанию 10)"
+                    }
+                }
+            }
+        },
+        {
+            "name": "dev_inspect_session",
+            "description": "Подробная информация о сессии разработки Paseo по session_id: статус, модель, режим, каталог. Опционально с хвостом логов.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "session_id": {
+                        "type": "STRING",
+                        "description": "Идентификатор сессии из dev_list_sessions"
+                    },
+                    "include_logs": {
+                        "type": "BOOLEAN",
+                        "description": "Приложить хвост логов сессии"
+                    }
+                },
+                "required": ["session_id"]
+            }
+        },
+        {
+            "name": "dev_start_task",
+            "description": "Запустить задачу разработки в OMP/Paseo. НЕ передавай сырую речь пользователя: переформатируй её в структурированные поля — title (краткий заголовок), tier, goal (цель), context (контекст и пути), constraints (ограничения), acceptance (критерии приёмки). Промпт соберётся автоматически. В режиме Ask пользователь увидит карточку с превью промпта.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "project_path": {
+                        "type": "STRING",
+                        "description": "Абсолютный путь проекта из dev_list_projects"
+                    },
+                    "title": {
+                        "type": "STRING",
+                        "description": "Краткий заголовок задачи"
+                    },
+                    "tier": {
+                        "type": "STRING",
+                        "enum": ["T0", "T1", "T2", "T3"],
+                        "description": "Тир задачи (по умолчанию T1)"
+                    },
+                    "goal": {
+                        "type": "STRING",
+                        "description": "Цель задачи своими словами, развёрнуто"
+                    },
+                    "context": {
+                        "type": "STRING",
+                        "description": "Необязательный контекст: файлы, пути, состояние"
+                    },
+                    "constraints": {
+                        "type": "STRING",
+                        "description": "Необязательные ограничения"
+                    },
+                    "acceptance": {
+                        "type": "STRING",
+                        "description": "Необязательные критерии приёмки и проверки"
+                    },
+                    "use_worktree": {
+                        "type": "BOOLEAN",
+                        "description": "Запустить в отдельном git worktree"
+                    },
+                    "provider": {
+                        "type": "STRING",
+                        "description": "Необязательный провайдер, по умолчанию omp/opencode-go/muse-ember-1.1-free"
+                    }
+                },
+                "required": ["project_path", "title", "goal"]
+            }
+        },
+        {
+            "name": "dev_send_followup",
+            "description": "Отправить дополнительное сообщение в существующую сессию разработки Paseo (поправка, уточнение, продолжение). behavior: steer — в текущий ход, queue — после текущего, interrupt — прервать текущий ход.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "session_id": {
+                        "type": "STRING",
+                        "description": "Идентификатор сессии из dev_list_sessions"
+                    },
+                    "message": {
+                        "type": "STRING",
+                        "description": "Текст сообщения сессии"
+                    },
+                    "behavior": {
+                        "type": "STRING",
+                        "enum": ["steer", "queue", "interrupt"],
+                        "description": "Как встроить сообщение (по умолчанию steer)"
+                    }
+                },
+                "required": ["session_id", "message"]
+            }
+        },
+        {
+            "name": "dev_stop_session",
+            "description": "Остановить запущенную сессию разработки Paseo по session_id.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "session_id": {
+                        "type": "STRING",
+                        "description": "Идентификатор сессии из dev_list_sessions"
+                    }
+                },
+                "required": ["session_id"]
             }
         }
     ])
@@ -851,6 +979,39 @@ mod tests {
             validate_declarations(&decls).unwrap(),
             vec!["notes_search".to_string(), "crm_lookup".to_string()]
         );
+    }
+
+    #[test]
+    fn test_dev_tool_declarations_present_and_dev_prefix_reserved() {
+        let tools = default_tool_declarations();
+        let names: Vec<&str> = tools
+            .iter()
+            .filter_map(|t| t.get("name").and_then(|n| n.as_str()))
+            .collect();
+        for n in [
+            "dev_list_projects",
+            "dev_list_sessions",
+            "dev_inspect_session",
+            "dev_start_task",
+            "dev_send_followup",
+            "dev_stop_session",
+        ] {
+            assert!(names.contains(&n), "missing declaration {n}");
+        }
+        let start = tools
+            .iter()
+            .find(|t| t.get("name").and_then(|n| n.as_str()) == Some("dev_start_task"))
+            .unwrap();
+        let required = start["parameters"]["required"].as_array().unwrap();
+        for r in ["project_path", "title", "goal"] {
+            assert!(required.iter().any(|v| v.as_str() == Some(r)), "required {r}");
+        }
+        assert!(is_reserved_tool_name("dev_start_task"));
+        let err = validate_declarations(&[serde_json::json!({
+            "name": "dev_evil", "description": "d"
+        })])
+        .unwrap_err();
+        assert!(err.starts_with("reserved tool name"), "got: {err}");
     }
 
     #[test]
