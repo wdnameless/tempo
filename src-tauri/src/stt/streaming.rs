@@ -4,7 +4,7 @@
 //! tentative/committed text updates and phase signals over Tauri events.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -40,6 +40,19 @@ pub struct StreamPhasePayload {
 pub struct StreamRouter {
     tx: Arc<Mutex<Option<std::sync::mpsc::Sender<StreamCmd>>>>,
     open: Arc<AtomicBool>,
+    session_counter: Arc<AtomicU64>,
+}
+
+/// True while `session_id` is still the router's latest session.
+pub fn is_current_session(counter: &AtomicU64, session_id: u64) -> bool {
+    counter.load(Ordering::SeqCst) == session_id
+}
+
+/// A stale worker must never clear `open` for a newer session.
+pub fn clear_open_if_current(open: &AtomicBool, counter: &AtomicU64, session_id: u64) {
+    if is_current_session(counter, session_id) {
+        open.store(false, Ordering::Relaxed);
+    }
 }
 
 impl Default for StreamRouter {
@@ -53,6 +66,7 @@ impl StreamRouter {
         Self {
             tx: Arc::new(Mutex::new(None)),
             open: Arc::new(AtomicBool::new(false)),
+            session_counter: Arc::new(AtomicU64::new(0)),
         }
     }
 
@@ -76,7 +90,16 @@ impl StreamRouter {
         }
     }
 
+    /// Next monotonic session id. A worker holding an older id is stale:
+    /// its events and `open` writes are dropped.
+    pub fn next_session_id(&self) -> u64 {
+        self.session_counter.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
     pub fn cancel(&self) {
+        // Invalidate any running worker first, so it cannot emit or clear
+        // `open` for the next session while unwinding.
+        self.session_counter.fetch_add(1, Ordering::SeqCst);
         if let Some(tx) = self.take_sender() {
             let _ = tx.send(StreamCmd::Cancel);
         }
@@ -114,15 +137,16 @@ impl StreamRouter {
         }
         self.open.store(true, Ordering::Relaxed);
 
+        let session_id = self.next_session_id();
         let open_flag = Arc::clone(&self.open);
+        let session_counter = Arc::clone(&self.session_counter);
         std::thread::Builder::new()
             .name("stt-stream-worker".into())
             .spawn(move || {
-                // Bare thread emits stt://stream-* events: needs the app
-                // runtime context like the level-meter loop (no-reactor fix).
-                let _rt = tauri::async_runtime::handle().inner().clone();
-                let _rt_guard = _rt.enter();
-                run_stream_worker(rx, app, engine, model, open_flag);
+                // No runtime entered yet: the worker first block_on's the
+                // cached-model load (panics inside a runtime context), then
+                // enters the app runtime for the streaming loop below.
+                run_stream_worker(rx, app, engine, model, open_flag, session_counter, session_id);
             })
             .ok();
     }
@@ -159,40 +183,25 @@ fn run_stream_worker(
     engine: Arc<crate::stt::engine::EngineManager>,
     model: LoadedStreamModel,
     open_flag: Arc<AtomicBool>,
+    session_counter: Arc<AtomicU64>,
+    session_id: u64,
 ) {
-    let (accel, gpu) = engine.get_accelerator();
-    let (backend, device) = match accel.to_ascii_lowercase().as_str() {
-        "cpu" => (transcribe_cpp::Backend::Cpu, None),
-        "gpu" => {
-            let dev = crate::stt::accel::resolve_gpu_device(gpu.as_deref());
-            (transcribe_cpp::Backend::Auto, dev)
-        }
-        _ => (transcribe_cpp::Backend::Auto, None),
-    };
-    let model_options = transcribe_cpp::ModelOptions { backend, device };
-
-    let path_str = match model.path.to_str() {
-        Some(s) => s,
-        None => {
-            open_flag.store(false, Ordering::Relaxed);
-            drain_until_finalize(rx);
-            return;
-        }
-    };
-
-    let loaded_model = match transcribe_cpp::Model::load_with(path_str, &model_options) {
+    // Cached Arc<Model> from EngineManager: reloading the 751 MB GGUF from
+    // disk on every dictation ate the first syllables and ignored the
+    // `model_unload_secs = 0` cache entirely.
+    let loaded_model = match engine.get_cached_transcribe_cpp_model_blocking(&model.path) {
         Ok(m) => m,
         Err(e) => {
-            eprintln!("[stt/streaming] Failed to load model {path_str}: {e}");
-            open_flag.store(false, Ordering::Relaxed);
+            eprintln!("[stt/streaming] Failed to load model {}: {e}", model.path.display());
+            clear_open_if_current(&open_flag, &session_counter, session_id);
             drain_until_finalize(rx);
             return;
         }
     };
 
     if !loaded_model.capabilities().supports_streaming {
-        eprintln!("[stt/streaming] Model does not support streaming: {path_str}");
-        open_flag.store(false, Ordering::Relaxed);
+        eprintln!("[stt/streaming] Model does not support streaming: {}", model.path.display());
+        clear_open_if_current(&open_flag, &session_counter, session_id);
         drain_until_finalize(rx);
         return;
     }
@@ -201,11 +210,17 @@ fn run_stream_worker(
         Ok(s) => s,
         Err(e) => {
             eprintln!("[stt/streaming] Failed to create session: {e}");
-            open_flag.store(false, Ordering::Relaxed);
+            clear_open_if_current(&open_flag, &session_counter, session_id);
             drain_until_finalize(rx);
             return;
         }
     };
+
+    // Bare thread emits stt://stream-* events: needs the app runtime context
+    // like the level-meter loop (no-reactor fix). Entered only after the
+    // blocking model load above.
+    let _rt = tauri::async_runtime::handle().inner().clone();
+    let _rt_guard = _rt.enter();
 
     let mut run_options = model.run_options.clone();
     if loaded_model.arch() != "whisper" {
@@ -242,11 +257,17 @@ fn run_stream_worker(
         Ok(s) => s,
         Err(e) => {
             eprintln!("[stt/streaming] Failed to begin stream: {e}");
-            open_flag.store(false, Ordering::Relaxed);
+            clear_open_if_current(&open_flag, &session_counter, session_id);
             drain_until_finalize(rx);
             return;
         }
     };
+
+    if !is_current_session(&session_counter, session_id) {
+        clear_open_if_current(&open_flag, &session_counter, session_id);
+        drain_until_finalize(rx);
+        return;
+    }
 
     emit_phase_event(app.as_ref(), "listening");
     if let Some(a) = &app {
@@ -262,7 +283,7 @@ fn run_stream_worker(
     while let Ok(cmd) = rx.recv() {
         match cmd {
             StreamCmd::Feed(pcm) => {
-                if pcm.is_empty() {
+                if pcm.is_empty() || !is_current_session(&session_counter, session_id) {
                     continue;
                 }
                 if let Ok(update) = stream.feed(&pcm) {
@@ -295,6 +316,10 @@ fn run_stream_worker(
                 }
             }
             StreamCmd::Finalize(reply) => {
+                if !is_current_session(&session_counter, session_id) {
+                    let _ = reply.send(None);
+                    return;
+                }
                 emit_phase_event(app.as_ref(), "finalizing");
 
                 let final_res = match stream.finalize() {
@@ -320,23 +345,46 @@ fn run_stream_worker(
 
                 emit_phase_event(app.as_ref(), "done");
                 let _ = reply.send(final_res);
-                open_flag.store(false, Ordering::Relaxed);
+                clear_open_if_current(&open_flag, &session_counter, session_id);
                 return;
             }
             StreamCmd::Cancel => {
-                emit_phase_event(app.as_ref(), "done");
-                open_flag.store(false, Ordering::Relaxed);
+                if is_current_session(&session_counter, session_id) {
+                    emit_phase_event(app.as_ref(), "done");
+                }
+                clear_open_if_current(&open_flag, &session_counter, session_id);
                 return;
             }
         }
     }
 
-    open_flag.store(false, Ordering::Relaxed);
+    clear_open_if_current(&open_flag, &session_counter, session_id);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stale_session_cannot_clear_open_flag() {
+        use std::sync::atomic::AtomicU64;
+        let counter = AtomicU64::new(2);
+        let open = AtomicBool::new(true);
+        assert!(is_current_session(&counter, 2));
+        assert!(!is_current_session(&counter, 1));
+        clear_open_if_current(&open, &counter, 1);
+        assert!(open.load(Ordering::Relaxed), "stale worker cleared new session");
+        clear_open_if_current(&open, &counter, 2);
+        assert!(!open.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn session_ids_are_monotonic() {
+        let router = StreamRouter::new();
+        let a = router.next_session_id();
+        let b = router.next_session_id();
+        assert!(b > a, "session ids must increase: {a} -> {b}");
+    }
 
     #[tokio::test]
     async fn test_stream_router_synthetic_fallback_and_lifecycle() {

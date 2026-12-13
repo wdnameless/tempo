@@ -347,8 +347,98 @@ pub fn open_stt_overlay(app: &tauri::AppHandle) -> Result<(), String> {
         "index.html?window=stt-overlay",
         "Tempo STT",
     )?;
-    make_overlay_non_activating(app);
+    if let Some(window) = app.get_webview_window(stt::OVERLAY_LABEL) {
+        configure_overlay_window_win32(&window);
+    }
     Ok(())
+}
+
+/// Pure style transform: strip every caption/border bit, ensure `WS_POPUP`.
+fn frameless_overlay_style(style: i32) -> i32 {
+    // WS_CAPTION | WS_THICKFRAME | WS_BORDER | WS_DLGFRAME | WS_SYSMENU |
+    // WS_MINIMIZEBOX | WS_MAXIMIZEBOX
+    const STRIP: i32 = 0x00C0_0000 | 0x0004_0000 | 0x0080_0000 | 0x0040_0000
+        | 0x0008_0000 | 0x0002_0000 | 0x0001_0000;
+    (style & !STRIP) | i32::MIN // WS_POPUP
+}
+
+/// Pure exstyle transform: `WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST`.
+fn overlay_exstyle(style: i32) -> i32 {
+    style | 0x0800_0000 | 0x0080 | 0x0008
+}
+
+/// One-time Win32 setup for the STT overlay at creation: kill the caption /
+/// border bits (the white "Tempo STT" strip is DWM redrawing them on every
+/// `set_decorations` toggle), mark it non-activating tool-window topmost,
+/// then `SWP_FRAMECHANGED` so DWM applies the new frame exactly once.
+/// DWM rounding attributes are skipped: the `Win32_Graphics_Dwm` feature is
+/// not enabled in `windows-sys` and Cargo.toml is out of scope.
+#[cfg(windows)]
+pub fn configure_overlay_window_win32(window: &tauri::WebviewWindow) {
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, GWL_STYLE, HWND_TOPMOST,
+        SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    };
+    let Ok(hwnd) = window.hwnd() else { return };
+    let hwnd = hwnd.0 as HWND;
+    unsafe {
+        let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as i32;
+        let next = frameless_overlay_style(style);
+        if next != style {
+            SetWindowLongPtrW(hwnd, GWL_STYLE, next as isize);
+        }
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as i32;
+        let next_ex = overlay_exstyle(ex);
+        if next_ex != ex {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next_ex as isize);
+        }
+        let _ = SetWindowPos(
+            hwnd,
+            HWND_TOPMOST,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+        );
+    }
+}
+
+#[cfg(not(windows))]
+pub fn configure_overlay_window_win32(_window: &tauri::WebviewWindow) {}
+
+/// Reveal without activation: `SW_SHOWNOACTIVATE` + `SetWindowPos` with
+/// `SWP_NOACTIVATE | SWP_SHOWWINDOW`. Never steals focus, never triggers a
+/// DWM caption redraw — safe to call on every state change.
+pub fn show_overlay_no_activate(window: &tauri::WebviewWindow) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::HWND;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            SetWindowPos, ShowWindow, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+            SWP_SHOWWINDOW, SW_SHOWNOACTIVATE,
+        };
+        let hwnd = window.hwnd().map_err(|e| e.to_string())?;
+        let hwnd = hwnd.0 as HWND;
+        unsafe {
+            ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            let _ = SetWindowPos(
+                hwnd,
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        window.show().map_err(|e| e.to_string())
+    }
 }
 
 /// Re-asserts the frameless state on every wake.
@@ -362,38 +452,6 @@ pub fn force_overlay_frameless(window: &tauri::WebviewWindow) {
     let _ = window.set_always_on_top(true);
 }
 
-/// Marks the overlay as a tool window that never takes activation.
-///
-/// Without this the overlay becomes the foreground window the moment it appears,
-/// so the dictated text is pasted into the overlay instead of the field the user
-/// was typing in — the "auto-paste does nothing" report. Handy's overlay is a
-/// non-activating panel for exactly this reason.
-fn make_overlay_non_activating(app: &tauri::AppHandle) {
-    #[cfg(windows)]
-    {
-        use windows_sys::Win32::Foundation::HWND;
-        use windows_sys::Win32::UI::WindowsAndMessaging::{
-            GetWindowLongPtrW, SetWindowLongPtrW, GWL_EXSTYLE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-        };
-
-        let Some(window) = app.get_webview_window(stt::OVERLAY_LABEL) else {
-            return;
-        };
-        let Ok(hwnd) = window.hwnd() else { return };
-        let hwnd = hwnd.0 as HWND;
-        unsafe {
-            let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-            let next = style | (WS_EX_NOACTIVATE as isize) | (WS_EX_TOOLWINDOW as isize);
-            if next != style {
-                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next);
-            }
-        }
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = app;
-    }
-}
 
 fn open_fullscreen_overlay(
     app: &tauri::AppHandle,
@@ -1620,6 +1678,33 @@ mod portable_resolver_tests {
         assert!(has_portable_marker_in(&exe_dir));
         let root_dot = resolve_data_root_dir(&exe_dir, &os_dir, has_portable_marker_in(&exe_dir));
         assert_eq!(root_dot, exe_dir.join("data"));
+    }
+}
+
+#[cfg(test)]
+mod overlay_style_tests {
+    use super::*;
+
+    #[test]
+    fn frameless_overlay_style_strips_caption_and_ensures_popup() {
+        // WS_CAPTION|WS_THICKFRAME|WS_BORDER|WS_DLGFRAME|WS_SYSMENU|
+        // WS_MINIMIZEBOX|WS_MAXIMIZEBOX set, WS_POPUP clear.
+        let dirty: i32 = 0x00C0_0000 | 0x0004_0000 | 0x0080_0000 | 0x0040_0000
+            | 0x0008_0000 | 0x0002_0000 | 0x0001_0000;
+        let cleaned = frameless_overlay_style(dirty);
+        assert_eq!(cleaned & dirty, 0, "caption bits must be stripped: {cleaned:#x}");
+        assert!(cleaned & 0x8000_0000u32 as i32 != 0, "WS_POPUP must be set");
+        // Idempotent.
+        assert_eq!(frameless_overlay_style(cleaned), cleaned);
+    }
+
+    #[test]
+    fn overlay_exstyle_adds_noactivate_toolwindow_topmost() {
+        let next = overlay_exstyle(0);
+        assert!(next & 0x0800_0000 != 0, "WS_EX_NOACTIVATE");
+        assert!(next & 0x0080 != 0, "WS_EX_TOOLWINDOW");
+        assert!(next & 0x0000_0008 != 0, "WS_EX_TOPMOST");
+        assert_eq!(overlay_exstyle(next), next);
     }
 }
 
