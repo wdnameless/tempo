@@ -9,6 +9,9 @@ body,
   margin: 0;
   padding: 0;
   background: transparent !important;
+  border: none !important;
+  outline: none !important;
+  box-shadow: none !important;
   overflow: hidden;
   user-select: none;
   -webkit-user-select: none;
@@ -31,7 +34,10 @@ body,
   padding: 12px;
   pointer-events: none;
   box-sizing: border-box;
-  background: transparent;
+  background: transparent !important;
+  border: none !important;
+  outline: none !important;
+  box-shadow: none !important;
 }
 
 .overlay-card {
@@ -42,7 +48,7 @@ body,
   gap: 8px;
   max-width: 480px;
   width: auto;
-  transition: all 180ms ease-out;
+  transition: opacity 80ms ease-out, transform 80ms ease-out;
 }
 
 /* Live transcript panel: shown only in streaming state */
@@ -178,18 +184,19 @@ body,
 }
 
 @keyframes overlay-idle {
-  0%, 100% { height: 6px; }
-  50% { height: 10px; }
+  0%, 100% { transform: scaleY(0.27); }
+  50% { transform: scaleY(0.45); }
 }
 
 .overlay-bar {
   width: 3px;
-  min-height: 3px;
+  height: 22px;
+  transform: scaleY(0.18);
+  transform-origin: center;
+  will-change: transform, opacity;
   border-radius: 9999px;
   background-color: var(--text);
   opacity: 0.9;
-  /* Short and linear: height follows the meter, it does not ease behind it. */
-  transition: height 55ms linear;
 }
 
 /* Timer */
@@ -325,7 +332,9 @@ body,
   width: 232px;
   transition:
     width 460ms cubic-bezier(0.22, 1, 0.36, 1),
-    border-radius 460ms cubic-bezier(0.22, 1, 0.36, 1);
+    border-radius 460ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 80ms ease-out,
+    transform 80ms ease-out;
 }
 
 .overlay-card[data-open='true'] {

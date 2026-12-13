@@ -122,8 +122,17 @@ describe('RecordingOverlay', () => {
 
     const barsAfter = screen.getAllByTestId('overlay-wave-bar');
     expect(barsAfter).toHaveLength(12);
-    // Every bar renders a real height, never a collapsed row.
-    expect(barsAfter.every((b) => b.style.height !== '' && b.style.height !== '0px')).toBe(true);
+    // R03: bars are updated via DOM refs (transform/opacity), not React state
+    // or layout-triggering height.
+    expect(
+      barsAfter.every(
+        (b) =>
+          /^scaleY\([\d.]+\)$/.test(b.style.transform) &&
+          b.style.opacity !== '' &&
+          b.style.height === '',
+      ),
+    ).toBe(true);
+    expect(barsAfter.every((b) => b.dataset.idle === 'true' || b.dataset.idle === 'false')).toBe(true);
   });
 
   it('renders live panel with committed and tentative text only in streaming state', async () => {

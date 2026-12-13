@@ -407,6 +407,30 @@ describe('DictationIndicator', () => {
     });
   });
 
+  it('hides immediately on dictation-stopped (no 200ms exit linger)', async () => {
+    vi.mocked(stt.dictationState).mockResolvedValue({
+      recording: true,
+      level: 0.5,
+      since: Date.now() - 2000,
+    });
+
+    render(<DictationIndicator pollIntervalMs={50} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('dictation-indicator')).toBeDefined();
+    });
+
+    act(() => {
+      eventHandler?.({
+        type: 'dictation-stopped',
+        result: { text: 'hi', duration_ms: 100, engine: 'local' },
+      });
+    });
+
+    // Synchronous: gone in the same tick, not after a fade timer.
+    expect(screen.queryByTestId('dictation-indicator')).toBeNull();
+  });
+
   it('also disappears on an error', async () => {
     const startTime = Date.now() - 2000;
     vi.mocked(stt.dictationState).mockResolvedValue({

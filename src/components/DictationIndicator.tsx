@@ -217,19 +217,10 @@ export const DictationIndicator: React.FC<DictationIndicatorProps> = ({
           window.clearTimeout(exitTimerRef.current);
           exitTimerRef.current = null;
         }
-        if (prefersReducedMotion) {
-          setIsProcessing(false);
-          setState({ recording: false, level: 0, since: null });
-          setIsExiting(false);
-        } else {
-          setIsExiting(true);
-          exitTimerRef.current = window.setTimeout(() => {
-            setIsProcessing(false);
-            setState({ recording: false, level: 0, since: null });
-            setIsExiting(false);
-            exitTimerRef.current = null;
-          }, 200);
-        }
+        // Immediate hide (R03): no lingering exit fade after dictation ends.
+        setIsProcessing(false);
+        setState({ recording: false, level: 0, since: null });
+        setIsExiting(false);
         if (e.type === 'dictation-stopped') {
           onStop?.();
         }

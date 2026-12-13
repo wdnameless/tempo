@@ -48,13 +48,23 @@ export const RecordingOverlay: React.FC<RecordingOverlayProps> = ({
   const [phase, setPhase] = useState<string>('listening');
   const [streamText, setStreamText] = useState<StreamTextPayload>(initialStreamText);
   const [elapsed, setElapsed] = useState(0);
-  const [levels, setLevels] = useState<number[]>(() => Array(WAVE_BARS).fill(0));
   // Handy parity: capture starts arming; `recording-ready` (first hardware
   // chunk) flips it live. A stuck arming pill means no mic samples, not VAD.
   const [captureReady, setCaptureReady] = useState(true);
-  const smoothedLevelsRef = useRef<number[]>(Array(WAVE_BARS).fill(0));
+  // Waveform bars are driven imperatively (transform/opacity) from rAF so a
+  // 60fps animation never re-renders React. R03.
+  const barRefs = useRef<(HTMLDivElement | null)[]>([]);
   /** Latest microphone amplitude, 0..1. Drives the travelling wave. */
   const amplitudeRef = useRef(0);
+  const resetBars = () => {
+    amplitudeRef.current = 0;
+    for (const el of barRefs.current) {
+      if (!el) continue;
+      el.style.transform = 'scaleY(0.18)';
+      el.style.opacity = '0.45';
+      el.dataset.idle = 'true';
+    }
+  };
   const textEndRef = useRef<HTMLDivElement | null>(null);
 
   // Auto-scroll live panel to newest text
@@ -97,7 +107,7 @@ export const RecordingOverlay: React.FC<RecordingOverlayProps> = ({
       phase += 0.28;
 
       const mid = (WAVE_BARS - 1) / 2;
-      const next = Array.from({ length: WAVE_BARS }, (_, i) => {
+      for (let i = 0; i < WAVE_BARS; i++) {
         // The *shape* is the wave and is always visible; the microphone only
         // scales it. Deriving the shape from the level alone produced a row of
         // identical sticks at low input, which is exactly the "clunky" look this
@@ -109,11 +119,14 @@ export const RecordingOverlay: React.FC<RecordingOverlayProps> = ({
           0.15 * Math.sin(phase * 0.47 + i * 2.1);
         const energy = 0.22 + Math.min(1, smoothed * 6) * 0.78;
         const value = Math.max(0.06, Math.min(1, Math.abs(shape) * edge * energy));
-        return value;
-      });
+        const el = barRefs.current[i];
+        if (el) {
+          el.style.transform = `scaleY(${value})`;
+          el.style.opacity = String(0.45 + 0.55 * value);
+          el.dataset.idle = value < 0.02 ? 'true' : 'false';
+        }
+      }
 
-      smoothedLevelsRef.current = next;
-      setLevels(next);
       frame = requestAnimationFrame(tick);
     };
 
@@ -138,8 +151,7 @@ export const RecordingOverlay: React.FC<RecordingOverlayProps> = ({
         setElapsed(0);
         setPhase('listening');
         setCaptureReady(false);
-        smoothedLevelsRef.current = Array(WAVE_BARS).fill(0);
-        setLevels(Array(WAVE_BARS).fill(0));
+        resetBars();
         setStreamText({ committed: '', tentative: '' });
       };
 
@@ -153,8 +165,7 @@ export const RecordingOverlay: React.FC<RecordingOverlayProps> = ({
         setIsVisible(false);
         setElapsed(0);
         setCaptureReady(false);
-        smoothedLevelsRef.current = Array(WAVE_BARS).fill(0);
-        setLevels(Array(WAVE_BARS).fill(0));
+        resetBars();
       };
 
       const textHandler = (payload: StreamTextPayload) => {
@@ -359,18 +370,17 @@ export const RecordingOverlay: React.FC<RecordingOverlayProps> = ({
                 style={captureReady ? undefined : { opacity: 0.35 }}
                 title={captureReady ? undefined : 'Подключаем микрофон…'}
               >
-                {levels.map((v, i) => (
+                {Array.from({ length: WAVE_BARS }, (_, i) => (
                   <div
                     key={i}
+                    ref={(el) => {
+                      barRefs.current[i] = el;
+                    }}
                     data-testid="overlay-wave-bar"
                     data-index={i}
-                    data-idle={v < 0.02 ? 'true' : 'false'}
+                    data-idle="true"
                     className="overlay-bar"
-                    style={{
-                      // 3..22px inside a 22px track: subtle, like the reference.
-                      height: `${Math.max(3, Math.min(22, Math.round(3 + Math.pow(v, 0.7) * 19)))}px`,
-                      opacity: 0.45 + 0.55 * v,
-                    }}
+                    style={{ transform: 'scaleY(0.18)', opacity: 0.45 }}
                   />
                 ))}
               </div>
