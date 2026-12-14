@@ -2053,6 +2053,35 @@ export class AICompilerService {
       };
     }
 
+    // Deterministic navigation fallback ("открой панель STT", "перейди в заметки", "open settings", ...)
+    // NOTE: JS `\b` only works on ASCII, so use `(?:^|\s)...(?:\s|$)` for Cyrillic verbs.
+    if (/(?:^|\s)(?:открой|открыть|перейди|перейти|переключи(?:сь)?|покажи|зайди|open|show|go\s+to|switch\s+to)(?:\s|$)/i.test(lower)) {
+      const navRules: Array<{ screenId: ScreenId; pattern: RegExp; label: string }> = [
+        { screenId: 'stt', pattern: /(?:\bstt\b|стт|диктовк|распознаван|панел[ьи]\s+речи|\bspeech\b|voice\s+to\s+text)/i, label: 'STT / Диктовка' },
+        { screenId: 'live', pattern: /(?:\blive\b|лайв|голосов(?:ой|ого)\s+оператор|live-?оператор)/i, label: 'Live' },
+        { screenId: 'settings', pattern: /(?:настройк|параметр|\bsettings?\b)/i, label: 'Настройки' },
+        { screenId: 'alarms', pattern: /(?:будильник|\balarms?\b)/i, label: 'Будильники' },
+        { screenId: 'notes', pattern: /(?:заметк|\bnotes?\b)/i, label: 'Заметки' },
+        { screenId: 'drawings', pattern: /(?:рисунк|холст|\bdrawings?\b|\bcanvas\b)/i, label: 'Рисунки' },
+        { screenId: 'recordings', pattern: /(?:запис[ией]|\brecordings?\b)/i, label: 'Записи' },
+        { screenId: 'player', pattern: /(?:плеер|музык|\bplayer\b)/i, label: 'Плеер' },
+        { screenId: 'stats', pattern: /(?:статистик|аналитик|\bstats?\b)/i, label: 'Статистика' },
+        { screenId: 'translate', pattern: /(?:переводчик|\btranslat(?:e|or)\b)/i, label: 'Переводчик' },
+        { screenId: 'interview', pattern: /(?:интервью|собеседован|\binterview\b)/i, label: 'Интервью' },
+        { screenId: 'dashboard', pattern: /(?:дашборд|главн(?:ый|ую|ая)|таймер|помодоро|\bdashboard\b|\btimer\b|\bpomodoro\b)/i, label: 'Дашборд' },
+      ];
+      for (const rule of navRules) {
+        if (rule.pattern.test(lower)) {
+          return {
+            action: 'navigate_to_screen',
+            confirmClass: 'safe',
+            screenId: rule.screenId,
+            explanation: `Открываю «${rule.label}».`,
+          };
+        }
+      }
+    }
+
     // Query about stats / workout advice / streak (TrainerFlow) / triggers / advice
     if (
       lower.includes('совет') ||

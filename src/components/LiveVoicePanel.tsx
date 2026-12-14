@@ -1,6 +1,14 @@
 import React, { useEffect, useState, useRef } from 'react';
 import { Square, Eye, Monitor, Settings, ShieldCheck, ShieldAlert, AlertCircle, Mic, MicOff, MousePointerClick, X } from 'lucide-react';
-import { LiveVoice, type LiveStatus, type LiveTurn, type LiveErrorCode, type LiveJob, type LiveJobStatus } from '../services/liveVoice';
+import {
+  LiveVoice,
+  type LiveStatus,
+  type LiveTurn,
+  type LiveErrorCode,
+  type LiveJob,
+  type LiveJobStatus,
+  type LiveMonitorInfo,
+} from '../services/liveVoice';
 import { setCurrentScreen } from '../services/liveTools';
 import { loadLiveSettings, saveLiveSettings, subscribeLiveSettings, LIVE_VOICES } from '../services/liveSettings';
 import { LiveModelPicker } from './LiveModelPicker';
@@ -61,6 +69,34 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
     const s = loadLiveSettings();
     return { model: s.model, voice: s.voice };
   });
+  const [monitors, setMonitors] = useState<LiveMonitorInfo[]>([]);
+  const [selectedMonitor, setSelectedMonitor] = useState<string>('auto');
+
+  useEffect(() => {
+    let active = true;
+    if (typeof LiveVoice.listMonitors !== 'function') return undefined;
+    void LiveVoice.listMonitors()
+      .then((list) => {
+        if (active && Array.isArray(list)) setMonitors(list);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleSelectMonitor = async (raw: string) => {
+    setSelectedMonitor(raw);
+    const monitorId = raw === 'auto' ? null : Number(raw);
+    try {
+      setActionError(null);
+      if (typeof LiveVoice.setVisionTarget === 'function') {
+        await LiveVoice.setVisionTarget(Number.isFinite(monitorId) ? monitorId : null);
+      }
+    } catch (e) {
+      reportAction(e);
+    }
+  };
   // The backend defaults to unity gain on a cold start while the panel shows
   // the persisted value — pushing it once per live entry closes the desync the
   // oracle caught (gap 1), without spamming IPC on every render.
@@ -568,6 +604,23 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
             </option>
           ))}
         </select>
+        {monitors.length > 0 && (
+          <select
+            data-testid="live-monitor-select"
+            aria-label={t.liveMonitorSelectLabel}
+            title={t.liveMonitorSelectLabel}
+            value={selectedMonitor}
+            onChange={(e) => void handleSelectMonitor(e.target.value)}
+            className="max-w-44 shrink-0 text-[11px] bg-[var(--surface)] text-[var(--text)] border border-[var(--border)] rounded-lg px-2 py-1.5 cursor-pointer truncate"
+          >
+            <option value="auto">{t.liveMonitorAuto}</option>
+            {monitors.map((m, idx) => (
+              <option key={m.id} value={String(m.id)}>
+                {`${idx + 1}. ${m.name} (${m.width}×${m.height}${m.isPrimary ? `, ${t.liveMonitorPrimary}` : ''})`}
+              </option>
+            ))}
+          </select>
+        )}
       </div>
       {status.awaitingArm && !status.osArmed && (
         <div

@@ -23,6 +23,17 @@ export interface LiveModelOption {
   displayName?: string;
 }
 
+/** One attached display returned by `live_list_monitors`. */
+export interface LiveMonitorInfo {
+  id: number;
+  name: string;
+  width: number;
+  height: number;
+  x: number;
+  y: number;
+  isPrimary: boolean;
+}
+
 export interface LiveStatus {
   state: LiveState;
   model: string;
@@ -297,6 +308,12 @@ export class LiveVoice {
   static async setMicMuted(muted: boolean): Promise<boolean> {
     if (!isTauri()) return false;
     return invoke<boolean>('live_set_mic_muted', { muted });
+  }
+
+  /** Lists attached displays for the Live screen-share monitor picker. */
+  static async listMonitors(): Promise<LiveMonitorInfo[]> {
+    if (!isTauri()) return [];
+    return invoke<LiveMonitorInfo[]>('live_list_monitors');
   }
 
   /** Slice D: switch the vision target monitor; null restores cursor-following. */

@@ -34,6 +34,11 @@ vi.mock('../../services/liveVoice', () => ({
       { id: 'gemini-3.1-flash-live-preview', displayName: 'Gemini 3.1 Flash Live' },
       { id: 'gemini-3.8-live', displayName: 'gemini-3.8-live' },
     ]),
+    listMonitors: vi.fn(async () => [
+      { id: 1, name: 'DISPLAY1', width: 1920, height: 1080, x: 0, y: 0, isPrimary: true },
+      { id: 2, name: 'DISPLAY2', width: 2560, height: 1440, x: 1920, y: 0, isPrimary: false },
+    ]),
+    setVisionTarget: vi.fn(async () => {}),
     setMicMuted: vi.fn(async (muted: boolean) => muted),
     subscribe: vi.fn((cb: (s: LiveStatus) => void) => {
       emitLiveStatus = cb;
@@ -501,5 +506,15 @@ describe('LiveVoicePanel', () => {
     fireEvent.click(screen.getByTestId('live-vision-once-btn'));
     expect(await screen.findByTestId('live-action-error')).toBeTruthy();
     expect(screen.getByTestId('live-action-error').textContent).toContain('session_not_active');
+  });
+
+  it('lists monitors and switches vision target when a display is picked', async () => {
+    render(<LiveVoicePanel />);
+    const select = (await screen.findByTestId('live-monitor-select')) as HTMLSelectElement;
+    expect(select.options.length).toBe(3); // auto + 2 monitors
+    fireEvent.change(select, { target: { value: '2' } });
+    expect(LiveVoice.setVisionTarget).toHaveBeenCalledWith(2);
+    fireEvent.change(select, { target: { value: 'auto' } });
+    expect(LiveVoice.setVisionTarget).toHaveBeenCalledWith(null);
   });
 });

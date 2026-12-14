@@ -41,6 +41,49 @@ pub struct MonitorRect {
     pub scale: f32,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct MonitorInfo {
+    pub id: u32,
+    pub name: String,
+    pub width: u32,
+    pub height: u32,
+    pub x: i32,
+    pub y: i32,
+    pub is_primary: bool,
+}
+
+/// Enumerates all attached displays so the user (or agent) can pick a specific
+/// monitor for screen sharing instead of only following the cursor.
+pub fn list_monitors() -> Result<Vec<MonitorInfo>, String> {
+    let monitors = xcap::Monitor::all().map_err(|e| format!("Failed to list monitors: {e}"))?;
+    let mut out = Vec::with_capacity(monitors.len());
+    for (idx, m) in monitors.into_iter().enumerate() {
+        let id = m.id().unwrap_or(idx as u32);
+        let name = m
+            .name()
+            .ok()
+            .map(|n| n.trim().to_string())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| format!("Monitor {}", idx + 1));
+        let width = m.width().unwrap_or(0);
+        let height = m.height().unwrap_or(0);
+        let x = m.x().unwrap_or(0);
+        let y = m.y().unwrap_or(0);
+        let is_primary = m.is_primary().unwrap_or(idx == 0);
+        out.push(MonitorInfo {
+            id,
+            name,
+            width,
+            height,
+            x,
+            y,
+            is_primary,
+        });
+    }
+    Ok(out)
+}
+
 #[derive(Debug, Clone)]
 pub struct Frame {
     pub jpeg: Vec<u8>,

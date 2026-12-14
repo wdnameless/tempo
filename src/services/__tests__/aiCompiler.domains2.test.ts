@@ -732,5 +732,30 @@ describe('AICompilerService Domain Tools Wave 2 & KB Router', () => {
       expect(systemPromptArg).toContain('Справочный раздел базы знаний:');
       expect(systemPromptArg).toContain('[[Название заметки]]');
     });
+
+    it('compiles local navigation commands like "открой панель STT" deterministically', async () => {
+      const plan = AICompilerService.compileLocalIntent('открой панель STT');
+      expect(plan.action).toBe('navigate_to_screen');
+      if (plan.action === 'navigate_to_screen') {
+        expect(plan.screenId).toBe('stt');
+      }
+
+      const dispatched: string[] = [];
+      const handler = (e: Event) => dispatched.push((e as CustomEvent<string>).detail);
+      window.addEventListener('tempo:navigate', handler);
+      try {
+        const outcome = await AICompilerService.executeAction(plan);
+        expect(outcome.error).toBeUndefined();
+        expect(dispatched).toEqual(['stt']);
+      } finally {
+        window.removeEventListener('tempo:navigate', handler);
+      }
+
+      const notesPlan = AICompilerService.compileLocalIntent('перейди в заметки');
+      expect(notesPlan.action).toBe('navigate_to_screen');
+      if (notesPlan.action === 'navigate_to_screen') {
+        expect(notesPlan.screenId).toBe('notes');
+      }
+    });
   });
 });

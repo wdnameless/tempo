@@ -1533,6 +1533,10 @@ export interface Translations {
   /** Compact toggle label: "ПК: вкл" / "PC: on". */
   livePcControlOn: string;
   livePcControlOff: string;
+  /** Monitor picker labels for Live screen sharing. */
+  liveMonitorSelectLabel: string;
+  liveMonitorAuto: string;
+  liveMonitorPrimary: string;
   /** Mic mute toggle labels in the Live panel toolbar. */
   liveMicMutedLabel: string;
   liveMicLiveLabel: string;
@@ -3103,6 +3107,9 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     livePcControlDisabled: 'Управление ПК запрещено',
     livePcControlOn: 'ПК: вкл',
     livePcControlOff: 'ПК: выкл',
+    liveMonitorSelectLabel: 'Монитор для демонстрации',
+    liveMonitorAuto: 'Авто (под курсором)',
+    liveMonitorPrimary: 'основной',
     liveMicMutedLabel: 'Мут',
     liveMicLiveLabel: 'Мик',
     liveEmptyHint: 'Нажмите «Запустить Live» выше и говорите',
@@ -4666,6 +4673,9 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     livePcControlDisabled: 'PC control forbidden',
     livePcControlOn: 'PC: on',
     livePcControlOff: 'PC: off',
+    liveMonitorSelectLabel: 'Display to share',
+    liveMonitorAuto: 'Auto (under cursor)',
+    liveMonitorPrimary: 'primary',
     liveMicMutedLabel: 'Muted',
     liveMicLiveLabel: 'Mic',
     liveEmptyHint: 'Press Start Live above and speak',

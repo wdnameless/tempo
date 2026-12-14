@@ -1589,6 +1589,7 @@ pub fn run() {
             live::live_tools_unregister,
             live::live_inject_context,
             live::live_set_mic_muted,
+            live::live_list_monitors,
             live::live_set_vision_target,
             interview::interview_create_session,
             interview::interview_append_turn,
