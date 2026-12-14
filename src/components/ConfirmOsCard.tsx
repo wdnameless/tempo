@@ -1,5 +1,5 @@
 import React, { useEffect, useRef } from 'react';
-import { Terminal, XSquare, Trash2, ShieldAlert } from 'lucide-react';
+import { Terminal, XSquare, Trash2, ShieldAlert, Code2 } from 'lucide-react';
 import { LiveConfirmRequest, LiveVoice } from '../services/liveVoice';
 import { I18nService } from '../services/i18n';
 
@@ -58,7 +58,14 @@ export const ConfirmOsCard: React.FC<ConfirmOsCardProps> = ({
     return () => unsub();
   }, []);
 
-  const getKindDetails = () => {
+  const getKindDetails = (): {
+    title: string;
+    badge: string;
+    icon: React.ReactNode;
+    isDestructive: boolean;
+    isDev?: boolean;
+    approveLabel?: string;
+  } => {
     switch (request.kind) {
       case 'shell':
         return {
@@ -80,6 +87,33 @@ export const ConfirmOsCard: React.FC<ConfirmOsCardProps> = ({
           badge: 'Recycle',
           icon: <Trash2 className="w-4 h-4 text-[var(--danger)]" />,
           isDestructive: true,
+        };
+      case 'dev_task':
+        return {
+          title: t.confirmDevTask,
+          badge: 'OMP',
+          icon: <Code2 className="w-4 h-4 text-[var(--accent)]" />,
+          isDestructive: false,
+          isDev: true,
+          approveLabel: t.confirmDevApprove,
+        };
+      case 'dev_followup':
+        return {
+          title: t.confirmDevFollowup,
+          badge: 'OMP',
+          icon: <Terminal className="w-4 h-4 text-[var(--accent)]" />,
+          isDestructive: false,
+          isDev: true,
+          approveLabel: t.confirmDevSend,
+        };
+      case 'dev_stop':
+        return {
+          title: t.confirmDevStop,
+          badge: 'OMP',
+          icon: <Terminal className="w-4 h-4 text-[var(--accent)]" />,
+          isDestructive: false,
+          isDev: true,
+          approveLabel: t.confirmOsApprove,
         };
       default:
         return {
@@ -103,23 +137,37 @@ export const ConfirmOsCard: React.FC<ConfirmOsCardProps> = ({
           {details.icon}
           <div
             data-testid="confirm-os-kind"
-            className="text-xs font-semibold tracking-wide uppercase text-[var(--danger)]"
+            className={`text-xs font-semibold tracking-wide uppercase ${details.isDestructive ? 'text-[var(--danger)]' : 'text-[var(--accent)]'}`}
           >
             {details.title}
           </div>
         </div>
-        <span className="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded bg-[var(--danger-soft)] text-[var(--danger)] border border-[var(--danger-border)]">
+        <span
+          className={`text-[10px] font-mono uppercase px-1.5 py-0.5 rounded border ${
+            details.isDestructive
+              ? 'bg-[var(--danger-soft)] text-[var(--danger)] border-[var(--danger-border)]'
+              : 'bg-[var(--accent-soft)] text-[var(--accent)] border-[var(--border)]'
+          }`}
+        >
           {details.badge}
         </span>
       </div>
 
       <div className="space-y-1">
         <div className="text-[11px] text-[var(--text-muted)] font-medium">
-          {request.kind === 'recycle-file' ? 'Файл:' : 'Команда:'}
+          {details.isDev
+            ? t.confirmDevPromptLabel
+            : request.kind === 'recycle-file'
+              ? 'Файл:'
+              : 'Команда:'}
         </div>
         <pre
           data-testid="confirm-os-command"
-          className="bg-[var(--surface)] text-[var(--text)] font-mono text-xs p-2.5 rounded-xl border border-[var(--border)] overflow-x-auto whitespace-pre-wrap break-all select-text"
+          className={`bg-[var(--surface)] text-[var(--text)] font-mono text-xs p-2.5 rounded-xl border border-[var(--border)] select-text ${
+            details.isDev
+              ? 'max-h-60 overflow-y-auto whitespace-pre-wrap break-words'
+              : 'overflow-x-auto whitespace-pre-wrap break-all'
+          }`}
         >
           {request.command}
         </pre>
@@ -130,9 +178,13 @@ export const ConfirmOsCard: React.FC<ConfirmOsCardProps> = ({
           type="button"
           data-testid="confirm-os-approve-btn"
           onClick={handleApprove}
-          className="flex-1 py-1.5 px-3 rounded-xl text-xs font-medium transition-all cursor-pointer bg-[var(--danger)] hover:opacity-90 text-white"
+          className={`flex-1 py-1.5 px-3 rounded-xl text-xs font-medium transition-all cursor-pointer hover:opacity-90 ${
+            details.isDestructive
+              ? 'bg-[var(--danger)] text-white'
+              : 'bg-[var(--accent)] text-[var(--accent-fg)]'
+          }`}
         >
-          {t.confirmOsApprove}
+          {details.approveLabel ?? t.confirmOsApprove}
         </button>
         <button
           type="button"

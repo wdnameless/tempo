@@ -164,7 +164,7 @@ describe('LiveVoice slice D host binding', () => {
     const unsub = LiveVoice.subscribeJobs((j) => received.push(j));
     await Promise.resolve();
     expect(eventApi.listen).toHaveBeenCalledWith('live://job', expect.any(Function));
-    const job: LiveJob = { id: 'j1', kind: 'mcp', label: 'fs search', status: 'running' };
+    const job: LiveJob = { id: 'j1', kind: 'paseo', label: 'OMP dev task', status: 'running' };
     jobListener!({ payload: job });
     expect(received).toEqual([job]);
     unsub();

@@ -611,7 +611,7 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
         </div>
       )}
 
-      {/* Background jobs (Hermes/MCP): progress from `live://job`, cancel while running. */}
+      {/* Background jobs (Hermes/MCP/Paseo): progress from `live://job`, cancel while running. */}
       {jobs.length > 0 && (
         <div data-testid="live-jobs" className="space-y-1.5">
           <div className="text-[10px] uppercase tracking-wider text-[var(--text-muted)]">{t.liveJobsTitle}</div>
@@ -623,7 +623,9 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
                 data-status={job.status}
                 className="flex items-center gap-2 text-xs px-2.5 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface)]/60"
               >
-                <span className="text-[9px] uppercase font-mono text-[var(--text-muted)] shrink-0">{job.kind}</span>
+                <span className="text-[9px] uppercase font-mono text-[var(--text-muted)] shrink-0">
+                  {job.kind === 'paseo' ? t.liveJobKindPaseo : job.kind}
+                </span>
                 <span className="flex-1 min-w-0 truncate text-[var(--text)]">{job.label}</span>
                 <span className="text-[10px] text-[var(--text-muted)] shrink-0">{getJobStatusLabel(job.status)}</span>
                 {job.status === 'running' && (

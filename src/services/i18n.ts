@@ -1543,6 +1543,13 @@ export interface Translations {
   confirmOsRecycleFile: string;
   confirmOsApprove: string;
   confirmOsDecline: string;
+  confirmDevTask: string;
+  confirmDevFollowup: string;
+  confirmDevStop: string;
+  confirmDevApprove: string;
+  confirmDevSend: string;
+  confirmDevPromptLabel: string;
+  liveJobKindPaseo: string;
   liveConfirmTitle: string;
 }
 
@@ -3073,6 +3080,13 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     confirmOsRecycleFile: 'Перемещение файла в корзину',
     confirmOsApprove: 'Разрешить',
     confirmOsDecline: 'Отклонить',
+    confirmDevTask: 'Задача разработки · OMP',
+    confirmDevFollowup: 'Уточнение в OMP-сессию',
+    confirmDevStop: 'Остановка OMP-сессии',
+    confirmDevApprove: 'Запустить',
+    confirmDevSend: 'Отправить',
+    confirmDevPromptLabel: 'Сформированный промпт:',
+    liveJobKindPaseo: 'OMP / Paseo',
     liveConfirmTitle: 'Подтверждение голосового действия',
   },
 
@@ -4602,6 +4616,13 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     confirmOsRecycleFile: 'Move file to recycle bin',
     confirmOsApprove: 'Approve',
     confirmOsDecline: 'Decline',
+    confirmDevTask: 'Dev Task · OMP',
+    confirmDevFollowup: 'OMP Session Follow-up',
+    confirmDevStop: 'Stop OMP Session',
+    confirmDevApprove: 'Launch',
+    confirmDevSend: 'Send',
+    confirmDevPromptLabel: 'Structured prompt:',
+    liveJobKindPaseo: 'OMP / Paseo',
     liveConfirmTitle: 'Confirm voice action',
   },
 };

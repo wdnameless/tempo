@@ -105,4 +105,51 @@ describe('ConfirmOsCard', () => {
     expect(onDecline).toHaveBeenCalledTimes(1);
     expect(onApprove).not.toHaveBeenCalled();
   });
+
+  it('renders dev_task structured prompt with accent styling and approve label', () => {
+    const onApprove = vi.fn();
+    const onDecline = vi.fn();
+    const prompt = '# Цель\nРеализовать фичу\n\n## Ограничения\nНе трогать App.tsx';
+
+    render(
+      <ConfirmOsCard
+        request={{ id: 'dev-1', kind: 'dev_task', command: prompt }}
+        onApprove={onApprove}
+        onDecline={onDecline}
+      />,
+    );
+
+    expect(screen.getByTestId('confirm-os-kind').textContent).toContain('Задача разработки');
+    expect(screen.getByTestId('confirm-os-card').textContent).toContain('OMP');
+    expect(screen.getByTestId('confirm-os-card').textContent).toContain('Сформированный промпт:');
+    const cmdEl = screen.getByTestId('confirm-os-command');
+    expect(cmdEl.textContent).toBe(prompt);
+    expect(cmdEl.className).toContain('max-h-60');
+    expect(cmdEl.className).toContain('overflow-y-auto');
+
+    const approveBtn = screen.getByTestId('confirm-os-approve-btn');
+    expect(approveBtn.textContent).toContain('Запустить');
+    fireEvent.click(approveBtn);
+    expect(onApprove).toHaveBeenCalledTimes(1);
+    expect(onDecline).not.toHaveBeenCalled();
+  });
+
+  it('renders dev_followup send label and declines without approving', () => {
+    const onApprove = vi.fn();
+    const onDecline = vi.fn();
+
+    render(
+      <ConfirmOsCard
+        request={{ id: 'dev-2', kind: 'dev_followup', command: 'Уточнение промпта' }}
+        onApprove={onApprove}
+        onDecline={onDecline}
+      />,
+    );
+
+    expect(screen.getByTestId('confirm-os-kind').textContent).toContain('Уточнение в OMP-сессию');
+    expect(screen.getByTestId('confirm-os-approve-btn').textContent).toContain('Отправить');
+    fireEvent.click(screen.getByTestId('confirm-os-decline-btn'));
+    expect(onDecline).toHaveBeenCalledTimes(1);
+    expect(onApprove).not.toHaveBeenCalled();
+  });
 });
