@@ -356,6 +356,116 @@ pub async fn stop_with_timeout(
     Ok(())
 }
 
+/// Locates the `hermes` CLI binary on Windows (`%LOCALAPPDATA%\hermes\bin\hermes.exe`,
+/// `%USERPROFILE%\.local\bin\hermes.exe`, or `PATH`).
+pub fn discover_hermes_cli() -> Option<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Ok(local) = std::env::var("LOCALAPPDATA") {
+        candidates.push(PathBuf::from(local).join("hermes").join("bin").join("hermes.exe"));
+    }
+    if let Ok(home) = std::env::var("USERPROFILE") {
+        candidates.push(PathBuf::from(home).join(".local").join("bin").join("hermes.exe"));
+    }
+    for c in candidates {
+        if c.is_file() {
+            return Some(c);
+        }
+    }
+    if let Some(path_var) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            for name in ["hermes.exe", "hermes.cmd", "hermes"] {
+                let p = dir.join(name);
+                if p.is_file() {
+                    return Some(p);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Runs `hermes` CLI directly (with `CREATE_NO_WINDOW`, optional `cwd`,
+/// optional stdin payload, and bounded timeout + output).
+pub async fn run_cli(
+    args: &[String],
+    cwd: Option<&str>,
+    stdin_text: Option<String>,
+    timeout: Duration,
+) -> Result<serde_json::Value, String> {
+    let bin = discover_hermes_cli().ok_or_else(|| "hermes_cli_not_found".to_string())?;
+    let args_owned = args.to_vec();
+    let cwd_owned = cwd.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+
+    let blocked = tokio::task::spawn_blocking(move || {
+        use std::io::Write;
+        let mut cmd = std::process::Command::new(&bin);
+        cmd.args(&args_owned)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        if stdin_text.is_some() {
+            cmd.stdin(std::process::Stdio::piped());
+        } else {
+            cmd.stdin(std::process::Stdio::null());
+        }
+        if let Some(dir) = cwd_owned {
+            cmd.current_dir(dir);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("hermes_cli_spawn_failed: {e}"))?;
+        if let Some(payload) = stdin_text {
+            if let Some(mut stdin) = child.stdin.take() {
+                let _ = stdin.write_all(payload.as_bytes());
+            }
+        }
+        child
+            .wait_with_output()
+            .map_err(|e| format!("hermes_cli_wait_failed: {e}"))
+    });
+
+    let output = match tokio::time::timeout(timeout, blocked).await {
+        Err(_) => return Err("hermes_cli_timeout".into()),
+        Ok(Err(_)) => return Err("hermes_cli_panicked".into()),
+        Ok(Ok(Err(e))) => return Err(e),
+        Ok(Ok(Ok(o))) => o,
+    };
+
+    let stdout = super::types::bound_text(&String::from_utf8_lossy(&output.stdout), 8000);
+    let stderr = super::types::bound_text(&String::from_utf8_lossy(&output.stderr), 4000);
+    Ok(serde_json::json!({
+        "ok": output.status.success(),
+        "exitCode": output.status.code().unwrap_or(-1),
+        "stdout": stdout,
+        "stderr": stderr,
+    }))
+}
+
+/// Runs a oneshot Hermes task directly via `hermes chat --query-file - --oneshot --quiet`
+/// (fallback when the HTTP gateway is unavailable or rejects a request).
+pub async fn dispatch_cli_oneshot(
+    prompt: &str,
+    cwd: Option<&str>,
+) -> Result<serde_json::Value, String> {
+    let mut args = vec![
+        "chat".to_string(),
+        "--query-file".to_string(),
+        "-".to_string(),
+        "--oneshot".to_string(),
+        "--quiet".to_string(),
+    ];
+    if let Some(dir) = cwd.map(str::trim).filter(|s| !s.is_empty()) {
+        args.push("--in".to_string());
+        args.push(dir.to_string());
+    }
+    run_cli(&args, cwd, Some(prompt.to_string()), Duration::from_secs(180)).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

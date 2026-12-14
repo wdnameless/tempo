@@ -284,7 +284,7 @@ impl PaseoCli {
         })
     }
 
-    async fn run(&self, args: &[String]) -> Result<String, String> {
+    pub async fn run(&self, args: &[String]) -> Result<String, String> {
         // ponytail: tokio's "process" feature is not enabled in this graph
         // (Cargo.toml is locked for this track), so the child runs on
         // spawn_blocking and tokio::time::timeout bounds the caller; on
@@ -326,10 +326,37 @@ impl PaseoCli {
 
 #[cfg(windows)]
 fn bundled_cmd_path() -> Option<PathBuf> {
-    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))?;
-    let shim = PathBuf::from(home).join(".local/bin/paseo.cmd");
-    let contents = std::fs::read_to_string(shim).ok()?;
-    parse_paseo_cmd_bundled_path(&contents)
+    if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
+        let shim = PathBuf::from(home).join(".local/bin/paseo.cmd");
+        if let Ok(contents) = std::fs::read_to_string(shim) {
+            if let Some(path) = parse_paseo_cmd_bundled_path(&contents) {
+                if path.is_file() {
+                    return Some(path);
+                }
+            }
+        }
+    }
+    let mut fallbacks = vec![PathBuf::from(r"D:\progg\Paseo\resources\bin\paseo.cmd")];
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        fallbacks.push(
+            PathBuf::from(local)
+                .join("Programs")
+                .join("Paseo")
+                .join("resources")
+                .join("bin")
+                .join("paseo.cmd"),
+        );
+    }
+    fallbacks.into_iter().find(|p| p.is_file())
+}
+
+/// Runs arbitrary Paseo CLI arguments directly via the discovered launcher.
+pub async fn run_cli_args(args: &[String]) -> Result<String, String> {
+    if args.is_empty() {
+        return Err("missing_paseo_args".into());
+    }
+    let raw = PaseoCli::discover().run(args).await?;
+    Ok(bound_text(&raw, 8000))
 }
 
 pub async fn list_projects() -> Result<Vec<PaseoProject>, String> {

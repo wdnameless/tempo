@@ -268,7 +268,12 @@ pub fn route_tool_call(name: &str) -> (Tier, CancelScope) {
         }
         _ => {}
     }
-    if name == "hermes_dispatch" || name == "hermes_task" || name == "hermes_status" {
+    if name == "hermes_dispatch"
+        || name == "hermes_task"
+        || name == "hermes_status"
+        || name == "hermes_cli"
+        || name == "paseo_cli"
+    {
         return (Tier::Internal, CancelScope::Survive);
     }
     if let Some(rest) = name.strip_prefix("mcp__") {

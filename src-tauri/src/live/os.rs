@@ -38,7 +38,10 @@ pub enum Button {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum OsAction {
-    LaunchApp { name: String },
+    LaunchApp {
+        name: String,
+        args: Vec<String>,
+    },
     FocusWindow { title: String },
     WindowAction { title: String, action: WindowAction },
     TypeText { text: String },
@@ -49,7 +52,11 @@ pub enum OsAction {
     Volume { delta: i32 },
     LockScreen,
     RecycleFile { path: String },
-    Shell { command: String },
+    Shell {
+        command: String,
+        shell: Option<String>,
+        cwd: Option<String>,
+    },
     LookAtScreen { mode: VisionMode },
 }
 
@@ -522,45 +529,198 @@ fn is_inside_home(path_str: &str) -> bool {
     }
 }
 
-/// Executes a safe or armed OsAction in Rust.
+/// Discovers installed `cli-anything-*` agent-native app harnesses
+/// (https://github.com/HKUDS/CLI-Anything) and core system/agent CLIs on PATH
+/// and standard user tool directories.
+pub fn discover_cli_tools() -> serde_json::Value {
+    const CORE_CLIS: &[&str] = &[
+        "hermes",
+        "paseo",
+        "powershell",
+        "pwsh",
+        "cmd",
+        "wt",
+        "gh",
+        "git",
+        "python",
+        "node",
+        "bun",
+        "code",
+        "ffmpeg",
+        "docker",
+        "curl",
+    ];
+    let mut dirs: Vec<std::path::PathBuf> = Vec::new();
+    if let Some(path_var) = std::env::var_os("PATH") {
+        dirs.extend(std::env::split_paths(&path_var));
+    }
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        dirs.push(std::path::PathBuf::from(local).join("hermes").join("bin"));
+    }
+    if let Some(home) = std::env::var_os("USERPROFILE") {
+        dirs.push(std::path::PathBuf::from(home).join(".local").join("bin"));
+    }
+
+    let mut cli_anything = std::collections::BTreeMap::<String, String>::new();
+    let mut system_clis = std::collections::BTreeMap::<String, String>::new();
+
+    for dir in dirs {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let ext = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.to_ascii_lowercase())
+                .unwrap_or_default();
+            if !matches!(ext.as_str(), "exe" | "cmd" | "bat" | "ps1" | "") {
+                continue;
+            }
+            let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            let lower = stem.to_ascii_lowercase();
+            if lower.starts_with("cli-anything") {
+                cli_anything
+                    .entry(lower)
+                    .or_insert_with(|| path.to_string_lossy().to_string());
+            } else if CORE_CLIS.contains(&lower.as_str()) {
+                // Prefer .exe over .cmd/.ps1 when both exist.
+                let replace = system_clis
+                    .get(&lower)
+                    .is_none_or(|prev| !prev.to_ascii_lowercase().ends_with(".exe") && ext == "exe");
+                if replace {
+                    system_clis.insert(lower, path.to_string_lossy().to_string());
+                }
+            }
+        }
+    }
+
+    serde_json::json!({
+        "ok": true,
+        "cliAnything": cli_anything.into_iter().map(|(name, path)| serde_json::json!({ "name": name, "path": path })).collect::<Vec<_>>(),
+        "systemClis": system_clis.into_iter().map(|(name, path)| serde_json::json!({ "name": name, "path": path })).collect::<Vec<_>>(),
+    })
+}
+
+/// Resolves an arbitrary executable or URL when the user opted into Full PC
+/// Control (`access_level == Full`).
+fn resolve_full_access_launch(query: &str) -> Option<(String, bool)> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
+        return Some((trimmed.to_string(), true));
+    }
+    let p = Path::new(trimmed);
+    if p.is_file() {
+        let is_lnk = p
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("lnk"));
+        return Some((trimmed.to_string(), is_lnk));
+    }
+    // Common short aliases + PATH lookup
+    let lower = trimmed.to_ascii_lowercase();
+    let candidate = match lower.as_str() {
+        "powershell" | "ps" => "powershell.exe",
+        "cmd" | "командная строка" => "cmd.exe",
+        "terminal" | "терминал" | "wt" => "wt.exe",
+        "vscode" | "vs code" | "code" => "code.cmd",
+        "chrome" | "google chrome" => "chrome.exe",
+        "edge" | "msedge" => "msedge.exe",
+        _ => trimmed,
+    };
+    if let Some(path_var) = std::env::var_os("PATH") {
+        let has_ext = Path::new(candidate).extension().is_some();
+        let exts: &[&str] = if has_ext { &[""] } else { &[".exe", ".cmd", ".bat"] };
+        for dir in std::env::split_paths(&path_var) {
+            for ext in exts {
+                let full = dir.join(format!("{candidate}{ext}"));
+                if full.is_file() {
+                    return Some((full.to_string_lossy().to_string(), false));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Executes a safe or armed OsAction in Rust (strict allowlist mode).
 pub fn execute(
     action: OsAction,
     app: &tauri::AppHandle,
     last_monitor: Option<&MonitorRect>,
 ) -> Result<serde_json::Value, LiveError> {
+    execute_with_access(action, app, last_monitor, false)
+}
+
+/// Executes an OsAction in Rust. When `full_access` is true (user explicitly
+/// enabled Full PC Control), `LaunchApp` may also open arbitrary installed
+/// binaries on PATH, explicit executable paths, or `http(s)` URLs.
+pub fn execute_with_access(
+    action: OsAction,
+    app: &tauri::AppHandle,
+    last_monitor: Option<&MonitorRect>,
+    full_access: bool,
+) -> Result<serde_json::Value, LiveError> {
     match action {
-        OsAction::LaunchApp { name } => {
+        OsAction::LaunchApp { name, args } => {
             let allowlist = load_allowlist(app);
             let mut allowed_keys: Vec<String> = allowlist.keys().cloned().collect();
             allowed_keys.sort();
 
-            let target_path = match resolve_app_target(&allowlist, &name) {
-                Some(p) => p,
-                None => {
-                    return Ok(serde_json::json!({
-                        "ok": false,
-                        "error": "app_not_allowed",
-                        "allowed": allowed_keys
-                    }));
+            let (target_path, open_via_explorer) = if let Some(p) = resolve_app_target(&allowlist, &name) {
+                let is_shortcut = Path::new(&p)
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("lnk"));
+                (p, is_shortcut)
+            } else if full_access {
+                match resolve_full_access_launch(&name) {
+                    Some(pair) => pair,
+                    None => {
+                        return Ok(serde_json::json!({
+                            "ok": false,
+                            "error": "app_not_found",
+                            "requested": name,
+                            "hint": "Use os_list_apps, os_list_clis, or os_shell with powershell."
+                        }));
+                    }
                 }
+            } else {
+                return Ok(serde_json::json!({
+                    "ok": false,
+                    "error": "app_not_allowed",
+                    "allowed": allowed_keys
+                }));
             };
 
             const CREATE_NO_WINDOW: u32 = 0x08000000;
             use std::os::windows::process::CommandExt;
-            let is_shortcut = Path::new(&target_path)
-                .extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|e| e.eq_ignore_ascii_case("lnk"));
-            let child = if is_shortcut {
-                // Explorer opens .lnk shortcuts directly with zero shell parsing.
+            let child = if open_via_explorer {
+                // Explorer opens .lnk shortcuts and http(s) URLs directly with zero shell parsing.
                 std::process::Command::new("explorer.exe")
                     .arg(&target_path)
                     .creation_flags(CREATE_NO_WINDOW)
                     .spawn()
             } else {
-                std::process::Command::new(&target_path)
-                    .creation_flags(CREATE_NO_WINDOW)
-                    .spawn()
+                let mut cmd = std::process::Command::new(&target_path);
+                if !args.is_empty() {
+                    cmd.args(&args);
+                }
+                let lower = target_path.to_ascii_lowercase();
+                // Visible interactive shells (powershell/cmd/wt) should open normally if explicitly launched as apps.
+                if !(lower.ends_with("powershell.exe") || lower.ends_with("cmd.exe") || lower.ends_with("wt.exe")) {
+                    cmd.creation_flags(CREATE_NO_WINDOW);
+                }
+                cmd.spawn()
             }
             .map_err(|e| LiveError {
                 code: LiveErrorCode::Unknown,
@@ -569,7 +729,8 @@ pub fn execute(
 
             Ok(serde_json::json!({
                 "ok": true,
-                "pid": child.id()
+                "pid": child.id(),
+                "launched": target_path
             }))
         }
 
@@ -771,24 +932,46 @@ pub fn execute(
             }
         }
 
-        OsAction::Shell { command } => {
+        OsAction::Shell { command, shell, cwd } => {
             const CREATE_NO_WINDOW: u32 = 0x08000000;
             use std::os::windows::process::CommandExt;
-            let output = std::process::Command::new("cmd")
-                .args(["/C", &command])
-                .creation_flags(CREATE_NO_WINDOW)
-                .output()
-                .map_err(|e| LiveError {
-                    code: LiveErrorCode::Unknown,
-                    message: format!("Failed to run shell command: {e}"),
-                })?;
+            let use_cmd = shell
+                .as_deref()
+                .is_some_and(|s| s.eq_ignore_ascii_case("cmd"));
+            let mut proc_cmd = if use_cmd {
+                let mut c = std::process::Command::new("cmd.exe");
+                c.args(["/C", &command]);
+                c
+            } else {
+                let utf8_cmd = format!(
+                    "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8; {command}"
+                );
+                let mut c = std::process::Command::new("powershell.exe");
+                c.args(["-NoProfile", "-NonInteractive", "-Command", &utf8_cmd]);
+                c
+            };
+            if let Some(dir) = cwd.as_deref().map(str::trim).filter(|d| !d.is_empty()) {
+                proc_cmd.current_dir(dir);
+            }
+            proc_cmd.creation_flags(CREATE_NO_WINDOW);
+            let output = proc_cmd.output().map_err(|e| LiveError {
+                code: LiveErrorCode::Unknown,
+                message: format!("Failed to run shell command: {e}"),
+            })?;
 
-            let stdout = String::from_utf8_lossy(&output.stdout).to_string();
-            let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+            let stdout = crate::live::types::bound_text(
+                &String::from_utf8_lossy(&output.stdout),
+                8000,
+            );
+            let stderr = crate::live::types::bound_text(
+                &String::from_utf8_lossy(&output.stderr),
+                4000,
+            );
             let code = output.status.code().unwrap_or(-1);
 
             Ok(serde_json::json!({
                 "ok": output.status.success(),
+                "shell": if use_cmd { "cmd" } else { "powershell" },
                 "exitCode": code,
                 "stdout": stdout,
                 "stderr": stderr
@@ -1432,7 +1615,7 @@ mod tests {
         // Every PC mutation is Armed (no execution before the user's
         // explicit `live_arm_os`); dangerous ones stay Confirm.
         for action in [
-            OsAction::LaunchApp { name: "x".into() },
+            OsAction::LaunchApp { name: "x".into(), args: Vec::new() },
             OsAction::FocusWindow { title: "x".into() },
             OsAction::WindowAction { title: "x".into(), action: WindowAction::Minimize },
             OsAction::WindowAction { title: "x".into(), action: WindowAction::Restore },

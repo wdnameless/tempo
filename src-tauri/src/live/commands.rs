@@ -20,9 +20,11 @@ use super::vision::{capture_frame_throttled, VisionMode};
 pub fn is_reserved_tool_name(name: &str) -> bool {
     name.starts_with("tempo_")
         || name.starts_with("hermes_")
+        || name.starts_with("paseo_")
         || name.starts_with("os_")
         || name.starts_with("mcp__")
         || name.starts_with("dev_")
+        || name.starts_with("web_")
 }
 
 /// Validates webview-hosted tool declarations: each needs a string `name`
@@ -131,8 +133,82 @@ pub fn default_tool_declarations() -> Vec<serde_json::Value> {
             }
         },
         {
+            "name": "hermes_cli",
+            "description": "Выполнить прямую CLI-команду агента Hermes (hermes.exe), например [\"chat\", \"-q\", \"...\", \"--oneshot\", \"--quiet\"], [\"worktree\", \"status\"], [\"gateway\", \"status\"]. Используй для прямого управления сессиями и CLI Hermes.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "args": {
+                        "type": "ARRAY",
+                        "items": { "type": "STRING" },
+                        "description": "Аргументы CLI для hermes.exe"
+                    },
+                    "cwd": {
+                        "type": "STRING",
+                        "description": "Необязательный рабочий каталог"
+                    },
+                    "stdin": {
+                        "type": "STRING",
+                        "description": "Необязательный текст в stdin (удобно с --query-file -)"
+                    }
+                },
+                "required": ["args"]
+            }
+        },
+        {
+            "name": "paseo_cli",
+            "description": "Выполнить прямую CLI-команду Paseo (paseo), например [\"project\", \"ls\", \"--json\"], [\"ls\", \"--json\"], [\"inspect\", \"<id>\", \"--json\"], [\"logs\", \"<id>\"]. Используй для прямого управления сессиями и командами Paseo CLI.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "args": {
+                        "type": "ARRAY",
+                        "items": { "type": "STRING" },
+                        "description": "Аргументы CLI для paseo"
+                    }
+                },
+                "required": ["args"]
+            }
+        },
+        {
+            "name": "web_search",
+            "description": "Поиск в интернете в реальном времени (Google Search grounding) для фактчекинга, актуальных новостей, версий библиотек, документации и свежих данных. Всегда вызывай при вопросах о текущих событиях, репозиториях, ценах, погоде и фактах.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "query": {
+                        "type": "STRING",
+                        "description": "Поисковый запрос"
+                    }
+                },
+                "required": ["query"]
+            }
+        },
+        {
+            "name": "web_fetch",
+            "description": "Загрузить и прочитать текстовое содержимое публичной веб-страницы (http/https), например README на GitHub или документацию.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "url": {
+                        "type": "STRING",
+                        "description": "URL страницы (http:// или https://)"
+                    }
+                },
+                "required": ["url"]
+            }
+        },
+        {
+            "name": "os_list_clis",
+            "description": "Список установленных CLI-инструментов на ПК: агентские обёртки CLI-Anything (cli-anything-*) и системные CLI (hermes, paseo, powershell, cmd, git, gh, python, node, bun, ffmpeg, code). Вызывай первым шагом, чтобы работать с приложениями через CLI.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {}
+            }
+        },
+        {
             "name": "os_list_apps",
-            "description": "Разрешённые к запуску приложения. Вызывай перед os_launch_app, если не уверен в имени.",
+            "description": "Доступные приложения (apps.json и ярлыки меню Пуск). В режиме полного доступа os_launch_app также может запускать произвольные программы из PATH, абсолютные пути и http(s) ссылки.",
             "parameters": {
                 "type": "OBJECT",
                 "properties": {}
@@ -140,13 +216,18 @@ pub fn default_tool_declarations() -> Vec<serde_json::Value> {
         },
         {
             "name": "os_launch_app",
-            "description": "Запустить приложение из разрешённого списка.",
+            "description": "Запустить приложение (из os_list_apps, ярлыка меню Пуск, а в режиме полного доступа — любой исполняемый файл из PATH, путь к .exe/.lnk, powershell/cmd/wt или http(s) URL).",
             "parameters": {
                 "type": "OBJECT",
                 "properties": {
                     "name": {
                         "type": "STRING",
-                        "description": "Имя из os_list_apps"
+                        "description": "Имя приложения, исполняемого файла, путь или URL"
+                    },
+                    "args": {
+                        "type": "ARRAY",
+                        "items": { "type": "STRING" },
+                        "description": "Необязательные аргументы запуска"
                     }
                 },
                 "required": ["name"]
@@ -291,11 +372,23 @@ pub fn default_tool_declarations() -> Vec<serde_json::Value> {
         },
         {
             "name": "os_shell",
-            "description": "Выполнить команду оболочки. Всегда показывается пользователю на подтверждение; без него не выполняется.",
+            "description": "Выполнить команду в PowerShell (по умолчанию) или CMD — в том числе запуск cli-anything-*, системных утилит, диагностики, скриптов и CLI-приложений. В режиме «Полный доступ» (Управление ПК: Разрешено) выполняется напрямую без блокировки; в режиме Ask показывается карточка подтверждения.",
             "parameters": {
                 "type": "OBJECT",
                 "properties": {
-                    "command": { "type": "STRING" }
+                    "command": {
+                        "type": "STRING",
+                        "description": "Команда для выполнения"
+                    },
+                    "shell": {
+                        "type": "STRING",
+                        "enum": ["powershell", "cmd"],
+                        "description": "Оболочка (по умолчанию powershell)"
+                    },
+                    "cwd": {
+                        "type": "STRING",
+                        "description": "Необязательный рабочий каталог"
+                    }
                 },
                 "required": ["command"]
             }
@@ -747,6 +840,13 @@ pub fn live_set_mic_muted(muted: bool, manager: State<'_, LiveManager>) -> bool 
     muted
 }
 
+/// Lists all attached monitors so the Live panel can let the user pick which
+/// display to share (instead of only toggling cursor-following).
+#[tauri::command]
+pub fn live_list_monitors() -> Result<Vec<super::vision::MonitorInfo>, String> {
+    super::vision::list_monitors()
+}
+
 /// Switches the vision target monitor mid-call. `None` (or omitted id)
 /// restores cursor-following. The next frame (manual or pump) uses it; the
 /// stale cached frame is dropped so the model never sees the old screen.
@@ -757,6 +857,17 @@ pub async fn live_set_vision_target(
 ) -> Result<(), String> {
     *manager.vision_target.write().unwrap() = monitor_id;
     crate::live::vision::drop_cached_frame();
+    // If continuous screen sharing is already live, send one fresh frame from
+    // the newly selected monitor right away so Gemini sees the switch instantly.
+    if *manager.vision_mode.read().unwrap() == VisionMode::Continuous {
+        if let Ok(frame) = capture_frame_throttled(monitor_id) {
+            *manager.last_monitor.write().unwrap() = Some(frame.monitor);
+            let b64 = base64::engine::general_purpose::STANDARD.encode(&frame.jpeg);
+            if let Some(tx) = manager.outbound_tx.lock().await.as_ref() {
+                let _ = tx.send(OutboundMsg::Video(b64)).await;
+            }
+        }
+    }
     manager.emit_state();
     Ok(())
 }

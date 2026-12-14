@@ -12,12 +12,13 @@ use super::paseo;
 use super::mcp;
 use super::os::{self, classify_action, ActionClass, OsAction, WindowAction};
 use super::session::{FunctionCall, SessionConfig};
+use super::web;
 use base64::Engine as _;
 
 use super::types::{
-    bound_text, emit_job, guard, route_tool_call, CancelScope, GuardClass, GuardVerdict,
-    LiveJobEvent, LiveJobKind, LiveJobRecord, LiveJobStatus, LiveJobs, LiveSettings, LiveState,
-    LiveStatus, OutboundMsg, PendingOsAction, PendingTool, WorkerHandle,
+    bound_text, emit_job, guard, route_tool_call, AccessLevel, CancelScope, GuardClass,
+    GuardVerdict, LiveJobEvent, LiveJobKind, LiveJobRecord, LiveJobStatus, LiveJobs, LiveSettings,
+    LiveState, LiveStatus, OutboundMsg, PendingOsAction, PendingTool, WorkerHandle,
 };
 use super::vision::{capture_frame_throttled, MonitorRect, VisionMode};
 
@@ -293,6 +294,185 @@ pub(crate) async fn handle_incoming_tool_calls(
         let name = call.name.clone();
         let args = call.args.clone();
         let (_tier, cancel) = route_tool_call(&name);
+        if name == "web_search" {
+            let query = match args.get("query").and_then(|v| v.as_str()).map(str::trim) {
+                Some(q) if !q.is_empty() => q.to_string(),
+                _ => {
+                    respond_tool(outbound_tx, app, &call_id, &name, serde_json::json!({ "ok": false, "error": "missing_query" })).await;
+                    continue;
+                }
+            };
+            let out_tx = outbound_tx.clone();
+            let app_h = app.clone();
+            let c_id = call_id.clone();
+            let c_name = name.clone();
+            spawn_tool_worker(workers, &call_id, &group_id, cancel, async move {
+                let res = match web::search_web(&query).await {
+                    Ok(r) => serde_json::json!({
+                        "ok": true,
+                        "answer": r.answer,
+                        "sources": r.sources,
+                        "provider": r.provider,
+                    }),
+                    Err(e) => serde_json::json!({ "ok": false, "error": e }),
+                };
+                respond_tool(&out_tx, &app_h, &c_id, &c_name, res).await;
+            })
+            .await;
+            continue;
+        }
+        if name == "web_fetch" {
+            let url = match args.get("url").and_then(|v| v.as_str()).map(str::trim) {
+                Some(u) if !u.is_empty() => u.to_string(),
+                _ => {
+                    respond_tool(outbound_tx, app, &call_id, &name, serde_json::json!({ "ok": false, "error": "missing_url" })).await;
+                    continue;
+                }
+            };
+            let out_tx = outbound_tx.clone();
+            let app_h = app.clone();
+            let c_id = call_id.clone();
+            let c_name = name.clone();
+            spawn_tool_worker(workers, &call_id, &group_id, cancel, async move {
+                let res = match web::fetch_url(&url).await {
+                    Ok(v) => v,
+                    Err(e) => serde_json::json!({ "ok": false, "error": e }),
+                };
+                respond_tool(&out_tx, &app_h, &c_id, &c_name, res).await;
+            })
+            .await;
+            continue;
+        }
+        if name == "hermes_cli" {
+            let cli_args: Vec<String> = args
+                .get("args")
+                .and_then(|v| v.as_array())
+                .map(|arr| arr.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
+                .unwrap_or_default();
+            if cli_args.is_empty() {
+                respond_tool(outbound_tx, app, &call_id, &name, serde_json::json!({ "ok": false, "error": "missing_args" })).await;
+                continue;
+            }
+            let cwd = args.get("cwd").and_then(|v| v.as_str()).map(|s| s.to_string());
+            let stdin_text = args.get("stdin").and_then(|v| v.as_str()).map(|s| s.to_string());
+            let verdict = {
+                let snap = settings.read().unwrap();
+                guard(snap.access_level, snap.auto_approve, GuardClass::Hermes)
+            };
+            if verdict == GuardVerdict::Deny {
+                respond_tool(outbound_tx, app, &call_id, &name, serde_json::json!({ "ok": false, "error": "access_denied_apps_only" })).await;
+                continue;
+            }
+            let cmd_preview = format!("hermes {}", cli_args.join(" "));
+            let rx = match verdict {
+                GuardVerdict::Deny => unreachable!(),
+                GuardVerdict::Allow => {
+                    let (tx, rx) = oneshot::channel();
+                    let _ = tx.send(true);
+                    rx
+                }
+                GuardVerdict::Confirm => {
+                    stage_confirm(
+                        app,
+                        pending_os,
+                        OsAction::Shell { command: cmd_preview.clone(), shell: None, cwd: cwd.clone() },
+                        &call_id,
+                        &group_id,
+                        cancel,
+                        "shell",
+                        cmd_preview.clone(),
+                    )
+                    .await
+                }
+            };
+            let out_tx = outbound_tx.clone();
+            let app_h = app.clone();
+            let c_id = call_id.clone();
+            let c_name = name.clone();
+            let pending_cleanup = Arc::clone(pending_os);
+            spawn_tool_worker(workers, &call_id, &group_id, cancel, async move {
+                let approved = matches!(tokio::time::timeout(Duration::from_secs(120), rx).await, Ok(Ok(true)));
+                drop_pending_confirm(&pending_cleanup, &c_id).await;
+                let res = if approved {
+                    match hermes::run_cli(&cli_args, cwd.as_deref(), stdin_text, Duration::from_secs(120)).await {
+                        Ok(v) => v,
+                        Err(e) => serde_json::json!({ "ok": false, "error": e }),
+                    }
+                } else {
+                    serde_json::json!({ "ok": false, "error": "declined" })
+                };
+                respond_tool(&out_tx, &app_h, &c_id, &c_name, res).await;
+            })
+            .await;
+            continue;
+        }
+        if name == "paseo_cli" {
+            let cli_args: Vec<String> = args
+                .get("args")
+                .and_then(|v| v.as_array())
+                .map(|arr| arr.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
+                .unwrap_or_default();
+            if cli_args.is_empty() {
+                respond_tool(outbound_tx, app, &call_id, &name, serde_json::json!({ "ok": false, "error": "missing_args" })).await;
+                continue;
+            }
+            let is_readonly = matches!(
+                cli_args.first().map(String::as_str),
+                Some("ls" | "project" | "inspect" | "logs" | "host")
+            );
+            let verdict = if is_readonly {
+                GuardVerdict::Allow
+            } else {
+                let snap = settings.read().unwrap();
+                guard(snap.access_level, snap.auto_approve, GuardClass::Hermes)
+            };
+            if verdict == GuardVerdict::Deny {
+                respond_tool(outbound_tx, app, &call_id, &name, serde_json::json!({ "ok": false, "error": "access_denied_apps_only" })).await;
+                continue;
+            }
+            let cmd_preview = format!("paseo {}", cli_args.join(" "));
+            let rx = match verdict {
+                GuardVerdict::Deny => unreachable!(),
+                GuardVerdict::Allow => {
+                    let (tx, rx) = oneshot::channel();
+                    let _ = tx.send(true);
+                    rx
+                }
+                GuardVerdict::Confirm => {
+                    stage_confirm(
+                        app,
+                        pending_os,
+                        OsAction::Shell { command: cmd_preview.clone(), shell: None, cwd: None },
+                        &call_id,
+                        &group_id,
+                        cancel,
+                        "dev_task",
+                        cmd_preview.clone(),
+                    )
+                    .await
+                }
+            };
+            let out_tx = outbound_tx.clone();
+            let app_h = app.clone();
+            let c_id = call_id.clone();
+            let c_name = name.clone();
+            let pending_cleanup = Arc::clone(pending_os);
+            spawn_tool_worker(workers, &call_id, &group_id, cancel, async move {
+                let approved = matches!(tokio::time::timeout(Duration::from_secs(120), rx).await, Ok(Ok(true)));
+                drop_pending_confirm(&pending_cleanup, &c_id).await;
+                let res = if approved {
+                    match paseo::run_cli_args(&cli_args).await {
+                        Ok(output) => serde_json::json!({ "ok": true, "output": output }),
+                        Err(e) => serde_json::json!({ "ok": false, "error": e }),
+                    }
+                } else {
+                    serde_json::json!({ "ok": false, "error": "declined" })
+                };
+                respond_tool(&out_tx, &app_h, &c_id, &c_name, res).await;
+            })
+            .await;
+            continue;
+        }
         if name == "hermes_status" {
             let run_id = match args.get("run_id").and_then(|v| v.as_str()) {
                 Some(s) => s.to_string(),
@@ -382,7 +562,7 @@ pub(crate) async fn handle_incoming_tool_calls(
                     stage_confirm(
                         app,
                         pending_os,
-                        OsAction::Shell { command: input.clone() },
+                        OsAction::Shell { command: input.clone(), shell: None, cwd: None },
                         &call_id,
                         &group_id,
                         cancel,
@@ -421,65 +601,89 @@ pub(crate) async fn handle_incoming_tool_calls(
                     return;
                 }
 
-                // No prompt/result logging: prompts are user task text and
-                // results may echo gateway output. Failures surface as
-                // bounded job events + the tool response instead.
-                let res = match hermes::resolve_key() {
+                // Prefer HTTP gateway for async run_id + SSE progress; if the
+                // gateway is unavailable or rejects, automatically fall back to
+                // direct `hermes.exe chat --query-file - --oneshot --quiet`.
+                let gateway_attempt = match hermes::resolve_key() {
                     Ok(key) => {
-                        match hermes::dispatch(&key, hermes::DEFAULT_BASE_URL, &input, session_id.as_deref()).await {
-                            Ok(run) => {
-                                let run_id = run.run_id.clone();
-                                open_runs.lock().await.insert(
-                                    run_id.clone(),
-                                    hermes::OpenRun {
-                                        run_id: run_id.clone(),
-                                        prompt: input.clone(),
-                                    },
-                                );
-                                jobs_cleanup.lock().await.insert(
-                                    run_id.clone(),
-                                    LiveJobRecord {
-                                        id: run_id.clone(),
-                                        kind: LiveJobKind::Hermes,
-                                        label: job_label.clone(),
-                                        server: None,
-                                        tool_name: c_name.clone(),
-                                        // Hermes tool response is sent by
-                                        // this worker right below; the claim
-                                        // is only contended on the MCP path.
-                                        responded: Arc::new(AtomicBool::new(true)),
-                                    },
-                                );
+                        hermes::dispatch(&key, hermes::DEFAULT_BASE_URL, &input, session_id.as_deref())
+                            .await
+                            .map_err(|e| e.to_string())
+                    }
+                    Err(e) => Err(e.to_string()),
+                };
+                let res = match gateway_attempt {
+                    Ok(run) => {
+                        let run_id = run.run_id.clone();
+                        open_runs.lock().await.insert(
+                            run_id.clone(),
+                            hermes::OpenRun {
+                                run_id: run_id.clone(),
+                                prompt: input.clone(),
+                            },
+                        );
+                        jobs_cleanup.lock().await.insert(
+                            run_id.clone(),
+                            LiveJobRecord {
+                                id: run_id.clone(),
+                                kind: LiveJobKind::Hermes,
+                                label: job_label.clone(),
+                                server: None,
+                                tool_name: c_name.clone(),
+                                responded: Arc::new(AtomicBool::new(true)),
+                            },
+                        );
+                        emit_job(&app_h, &LiveJobEvent {
+                            id: run_id.clone(),
+                            kind: LiveJobKind::Hermes,
+                            label: job_label,
+                            status: LiveJobStatus::Running,
+                            message: None,
+                        });
+                        serde_json::json!({ "ok": true, "run_id": run_id, "via": "gateway" })
+                    }
+                    Err(gateway_err) => {
+                        emit_job(&app_h, &LiveJobEvent {
+                            id: c_id.clone(),
+                            kind: LiveJobKind::Hermes,
+                            label: job_label.clone(),
+                            status: LiveJobStatus::Running,
+                            message: Some("CLI fallback".into()),
+                        });
+                        match hermes::dispatch_cli_oneshot(&input, None).await {
+                            Ok(cli_res) => {
+                                let ok = cli_res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
                                 emit_job(&app_h, &LiveJobEvent {
-                                    id: run_id.clone(),
+                                    id: c_id.clone(),
                                     kind: LiveJobKind::Hermes,
                                     label: job_label,
-                                    status: LiveJobStatus::Running,
-                                    message: None,
+                                    status: if ok { LiveJobStatus::Completed } else { LiveJobStatus::Failed },
+                                    message: if ok {
+                                        None
+                                    } else {
+                                        cli_res.get("stderr").and_then(|v| v.as_str()).map(|s| bound_text(s, 160))
+                                    },
                                 });
-                                serde_json::json!({ "ok": true, "run_id": run_id })
+                                serde_json::json!({
+                                    "ok": ok,
+                                    "via": "hermes_cli",
+                                    "output": cli_res.get("stdout").cloned().unwrap_or(serde_json::Value::Null),
+                                    "stderr": cli_res.get("stderr").cloned().unwrap_or(serde_json::Value::Null),
+                                    "gatewayError": gateway_err,
+                                })
                             }
-                            Err(e) => {
+                            Err(cli_err) => {
+                                let combined = format!("{gateway_err}; cli: {cli_err}");
                                 emit_job(&app_h, &LiveJobEvent {
                                     id: c_id.clone(),
                                     kind: LiveJobKind::Hermes,
                                     label: job_label,
                                     status: LiveJobStatus::Failed,
-                                    message: Some(bound_text(&e.to_string(), 160)),
+                                    message: Some(bound_text(&combined, 160)),
                                 });
-                                serde_json::json!({ "ok": false, "error": e.to_string() })
+                                serde_json::json!({ "ok": false, "error": combined })
                             }
                         }
-                    }
-                    Err(e) => {
-                        emit_job(&app_h, &LiveJobEvent {
-                            id: c_id.clone(),
-                            kind: LiveJobKind::Hermes,
-                            label: job_label,
-                            status: LiveJobStatus::Failed,
-                            message: Some(bound_text(&e.to_string(), 160)),
-                        });
-                        serde_json::json!({ "ok": false, "error": e.to_string() })
                     }
                 };
 
@@ -580,7 +784,7 @@ pub(crate) async fn handle_incoming_tool_calls(
                     rx
                 }
                 GuardVerdict::Confirm => {
-                    stage_confirm(app, pending_os, OsAction::Shell { command: preview.clone() }, &call_id, &group_id, cancel, "dev_task", preview).await
+                    stage_confirm(app, pending_os, OsAction::Shell { command: preview.clone(), shell: None, cwd: None }, &call_id, &group_id, cancel, "dev_task", preview).await
                 }
             };
             let out_tx = outbound_tx.clone();
@@ -666,7 +870,7 @@ pub(crate) async fn handle_incoming_tool_calls(
                     rx
                 }
                 GuardVerdict::Confirm => {
-                    stage_confirm(app, pending_os, OsAction::Shell { command: preview.clone() }, &call_id, &group_id, cancel, "dev_followup", preview).await
+                    stage_confirm(app, pending_os, OsAction::Shell { command: preview.clone(), shell: None, cwd: None }, &call_id, &group_id, cancel, "dev_followup", preview).await
                 }
             };
             let out_tx = outbound_tx.clone();
@@ -750,7 +954,7 @@ pub(crate) async fn handle_incoming_tool_calls(
                 }
                 GuardVerdict::Confirm => {
                     let cmd = format!("Остановить сессию разработки: {session_id}");
-                    stage_confirm(app, pending_os, OsAction::Shell { command: cmd.clone() }, &call_id, &group_id, cancel, "dev_stop", cmd).await
+                    stage_confirm(app, pending_os, OsAction::Shell { command: cmd.clone(), shell: None, cwd: None }, &call_id, &group_id, cancel, "dev_stop", cmd).await
                 }
             };
             let out_tx = outbound_tx.clone();
@@ -849,7 +1053,7 @@ pub(crate) async fn handle_incoming_tool_calls(
                     stage_confirm(
                         app,
                         pending_os,
-                        OsAction::Shell { command: format!("mcp: {server}::{tool}") },
+                        OsAction::Shell { command: format!("mcp: {server}::{tool}"), shell: None, cwd: None },
                         &call_id,
                         &group_id,
                         cancel,
@@ -985,6 +1189,11 @@ pub(crate) async fn handle_incoming_tool_calls(
             .await;
             continue;
         }
+        if name == "os_list_clis" {
+            let res = os::discover_cli_tools();
+            respond_tool(outbound_tx, app, &call_id, &name, res).await;
+            continue;
+        }
         if name == "os_list_apps" {
             let allowlist = os::load_allowlist(app);
             let mut allowed: Vec<String> = allowlist.keys().cloned().collect();
@@ -1107,11 +1316,19 @@ pub(crate) async fn handle_incoming_tool_calls(
 
             let fg = os::get_foreground_window_info();
             let class = classify_action(&action, fg.as_ref());
+            let full_access = settings.read().unwrap().access_level == AccessLevel::Full;
+
+            // In Full PC Control mode (user explicitly enabled PC control + full
+            // access), allow `os_shell` to run directly on a bounded 30s worker
+            // instead of blocking every PowerShell/CLI-Anything command on a card.
+            let direct_shell = matches!(action, OsAction::Shell { .. })
+                && full_access
+                && os_armed.load(Ordering::SeqCst);
 
             match class {
                 ActionClass::Safe => {
                     let mon = *last_monitor.read().unwrap();
-                    let exec_res = os::execute(action, app, mon.as_ref())
+                    let exec_res = os::execute_with_access(action, app, mon.as_ref(), full_access)
                         .unwrap_or_else(|e| serde_json::json!({ "ok": false, "error": e.message }));
                     respond_tool(outbound_tx, app, &call_id, &name, exec_res).await;
                 }
@@ -1134,11 +1351,34 @@ pub(crate) async fn handle_incoming_tool_calls(
                         respond_tool(outbound_tx, app, &call_id, &name, res).await;
                     } else {
                         let mon = *last_monitor.read().unwrap();
-                        let exec_res = os::execute(action, app, mon.as_ref()).unwrap_or_else(
-                            |e| serde_json::json!({ "ok": false, "error": e.message }),
-                        );
+                        let exec_res =
+                            os::execute_with_access(action, app, mon.as_ref(), full_access)
+                                .unwrap_or_else(|e| {
+                                    serde_json::json!({ "ok": false, "error": e.message })
+                                });
                         respond_tool(outbound_tx, app, &call_id, &name, exec_res).await;
                     }
+                }
+                ActionClass::Confirm if direct_shell => {
+                    let out_tx = outbound_tx.clone();
+                    let app_h = app.clone();
+                    let c_id = call_id.clone();
+                    let c_name = name.clone();
+                    let mon = *last_monitor.read().unwrap();
+                    spawn_tool_worker(workers, &call_id, &group_id, cancel, async move {
+                        let app_bg = app_h.clone();
+                        let exec_task = tokio::task::spawn_blocking(move || {
+                            os::execute_with_access(action, &app_bg, mon.as_ref(), true)
+                        });
+                        let res = match tokio::time::timeout(Duration::from_secs(30), exec_task).await {
+                            Ok(Ok(Ok(v))) => v,
+                            Ok(Ok(Err(e))) => serde_json::json!({ "ok": false, "error": e.message }),
+                            Ok(Err(_)) => serde_json::json!({ "ok": false, "error": "shell_task_panicked" }),
+                            Err(_) => serde_json::json!({ "ok": false, "error": "shell_timeout_30s" }),
+                        };
+                        respond_tool(&out_tx, &app_h, &c_id, &c_name, res).await;
+                    })
+                    .await;
                 }
                 ActionClass::Confirm => {
                     let kind_str = match &action {
@@ -1151,7 +1391,7 @@ pub(crate) async fn handle_incoming_tool_calls(
                         _ => "shell",
                     };
                     let cmd_str = match &action {
-                        OsAction::Shell { command } => command.clone(),
+                        OsAction::Shell { command, .. } => command.clone(),
                         OsAction::WindowAction { title, .. } => title.clone(),
                         OsAction::RecycleFile { path } => path.clone(),
                         OsAction::TypeText { text } => text.clone(),
@@ -1185,9 +1425,16 @@ pub(crate) async fn handle_incoming_tool_calls(
                         // entry (it would block later GUI calls forever).
                         drop_pending_confirm(&pending_cleanup, &c_id).await;
                         let res = if approved {
-                            os::execute(action, &app_h, mon.as_ref()).unwrap_or_else(|e| {
-                                serde_json::json!({ "ok": false, "error": e.message })
-                            })
+                            let app_bg = app_h.clone();
+                            let exec_task = tokio::task::spawn_blocking(move || {
+                                os::execute_with_access(action, &app_bg, mon.as_ref(), full_access)
+                            });
+                            match tokio::time::timeout(Duration::from_secs(30), exec_task).await {
+                                Ok(Ok(Ok(v))) => v,
+                                Ok(Ok(Err(e))) => serde_json::json!({ "ok": false, "error": e.message }),
+                                Ok(Err(_)) => serde_json::json!({ "ok": false, "error": "exec_task_panicked" }),
+                                Err(_) => serde_json::json!({ "ok": false, "error": "exec_timeout_30s" }),
+                            }
                         } else {
                             serde_json::json!({ "ok": false, "error": "declined" })
                         };
@@ -1231,14 +1478,20 @@ pub(crate) fn parse_os_action(
     _vision_mode: &Arc<RwLock<VisionMode>>,
 ) -> Result<OsAction, String> {
     match name {
-        "os_list_apps" => Err("handled_directly".into()),
+        "os_list_apps" | "os_list_clis" => Err("handled_directly".into()),
         "os_launch_app" => {
             let app_name = args
                 .get("name")
                 .and_then(|v| v.as_str())
                 .ok_or("missing name")?;
+            let launch_args = args
+                .get("args")
+                .and_then(|v| v.as_array())
+                .map(|arr| arr.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect())
+                .unwrap_or_default();
             Ok(OsAction::LaunchApp {
                 name: app_name.to_string(),
+                args: launch_args,
             })
         }
         "os_list_windows" => Err("handled_directly".into()),
@@ -1346,8 +1599,18 @@ pub(crate) fn parse_os_action(
                 .get("command")
                 .and_then(|v| v.as_str())
                 .ok_or("missing command")?;
+            let shell = args
+                .get("shell")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
+            let cwd = args
+                .get("cwd")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
             Ok(OsAction::Shell {
                 command: command.to_string(),
+                shell,
+                cwd,
             })
         }
         "os_look_at_screen" => {
@@ -1506,7 +1769,7 @@ mod tests {
         pending_os.lock().await.insert(
             "h".into(),
             PendingOsAction {
-                action: OsAction::Shell { command: "hermes: x".into() },
+                action: OsAction::Shell { command: "hermes: x".into(), shell: None, cwd: None },
                 tool_call_id: "h".into(),
                 created_at: Instant::now(),
                 group_id: "g".into(),
@@ -1518,7 +1781,7 @@ mod tests {
         pending_os.lock().await.insert(
             "o".into(),
             PendingOsAction {
-                action: OsAction::Shell { command: "rm x".into() },
+                action: OsAction::Shell { command: "rm x".into(), shell: None, cwd: None },
                 tool_call_id: "o".into(),
                 created_at: Instant::now(),
                 group_id: "g".into(),
