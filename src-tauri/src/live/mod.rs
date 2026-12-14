@@ -3,6 +3,8 @@
 pub mod audio;
 pub mod commands;
 pub mod dispatch;
+pub mod fs_tools;
+pub mod git_tools;
 pub mod hermes;
 pub mod manager;
 pub mod mcp;

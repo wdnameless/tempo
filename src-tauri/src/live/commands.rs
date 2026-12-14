@@ -22,6 +22,8 @@ pub fn is_reserved_tool_name(name: &str) -> bool {
         || name.starts_with("hermes_")
         || name.starts_with("paseo_")
         || name.starts_with("os_")
+        || name.starts_with("fs_")
+        || name.starts_with("git_")
         || name.starts_with("mcp__")
         || name.starts_with("dev_")
         || name.starts_with("web_")
@@ -59,7 +61,7 @@ pub async fn push_tool_update(manager: &LiveManager) {
 }
 
 pub fn default_tool_declarations() -> Vec<serde_json::Value> {
-    serde_json::json!([
+    let mut tools = serde_json::json!([
         {
             "name": "hermes_dispatch",
             "description": "Передать задачу автономному агенту Hermes на этой рабочей станции. Подходит для сложных многошаговых действий, поиска, разработки и управления системой.",
@@ -197,7 +199,192 @@ pub fn default_tool_declarations() -> Vec<serde_json::Value> {
                 },
                 "required": ["url"]
             }
+        }
+    ])
+    .as_array()
+    .cloned()
+    .unwrap_or_default();
+
+    tools.extend(fs_and_git_tool_declarations());
+    tools.extend(os_and_dev_tool_declarations());
+    tools
+}
+
+fn fs_and_git_tool_declarations() -> Vec<serde_json::Value> {
+    serde_json::json!([
+        {
+            "name": "fs_read_file",
+            "description": "Прочитать текстовый файл с нумерацией строк (поддерживает диапазон start_line..end_line). Используй для анализа кода, конфигов и логов.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "path": { "type": "STRING", "description": "Абсолютный путь к файлу" },
+                    "start_line": { "type": "INTEGER", "description": "Начальная строка (с 1)" },
+                    "end_line": { "type": "INTEGER", "description": "Конечная строка (включительно)" }
+                },
+                "required": ["path"]
+            }
         },
+        {
+            "name": "fs_write_file",
+            "description": "Создать или перезаписать (либо дописать при append=true) текстовый файл. Автоматически создаёт родительские каталоги.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "path": { "type": "STRING", "description": "Абсолютный путь к файлу" },
+                    "content": { "type": "STRING", "description": "Содержимое файла" },
+                    "append": { "type": "BOOLEAN", "description": "Дописать в конец вместо перезаписи" }
+                },
+                "required": ["path", "content"]
+            }
+        },
+        {
+            "name": "fs_edit_file",
+            "description": "Точечно заменить точный фрагмент target на replacement внутри текстового файла.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "path": { "type": "STRING", "description": "Абсолютный путь к файлу" },
+                    "target": { "type": "STRING", "description": "Точный существующий текст для замены" },
+                    "replacement": { "type": "STRING", "description": "Новый текст" }
+                },
+                "required": ["path", "target", "replacement"]
+            }
+        },
+        {
+            "name": "fs_list_dir",
+            "description": "Получить дерево файлов и папок каталога (пропускает .git, node_modules, target, dist).",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "path": { "type": "STRING", "description": "Абсолютный путь к каталогу" },
+                    "max_depth": { "type": "INTEGER", "description": "Глубина обхода 1..4 (по умолчанию 2)" }
+                },
+                "required": ["path"]
+            }
+        },
+        {
+            "name": "fs_search_files",
+            "description": "Рекурсивный поиск текста/символов по файлам проекта (возвращает путь, номер строки и фрагмент).",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "root": { "type": "STRING", "description": "Корневой каталог поиска" },
+                    "query": { "type": "STRING", "description": "Подстрока для поиска (регистр не важен)" },
+                    "extension": { "type": "STRING", "description": "Необязательный фильтр расширения (например rs, ts, tsx)" }
+                },
+                "required": ["root", "query"]
+            }
+        },
+        {
+            "name": "fs_file_info",
+            "description": "Проверить существование файла/папки, размер и дату изменения.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "path": { "type": "STRING", "description": "Путь к файлу или каталогу" }
+                },
+                "required": ["path"]
+            }
+        },
+        {
+            "name": "git_status",
+            "description": "Показать статус git-репозитория (ветка, изменённые и неотслеживаемые файлы).",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "repo_path": { "type": "STRING", "description": "Путь к локальному репозиторию" }
+                },
+                "required": ["repo_path"]
+            }
+        },
+        {
+            "name": "git_diff",
+            "description": "Показать diff изменений в git-репозитории (рабочее дерево или staged).",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "repo_path": { "type": "STRING", "description": "Путь к локальному репозиторию" },
+                    "staged": { "type": "BOOLEAN", "description": "Показать staged (--cached) diff" },
+                    "path": { "type": "STRING", "description": "Необязательный путь к конкретному файлу" }
+                },
+                "required": ["repo_path"]
+            }
+        },
+        {
+            "name": "git_log",
+            "description": "Показать последние коммиты git-репозитория.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "repo_path": { "type": "STRING", "description": "Путь к локальному репозиторию" },
+                    "limit": { "type": "INTEGER", "description": "Количество коммитов 1..50 (по умолчанию 15)" }
+                },
+                "required": ["repo_path"]
+            }
+        },
+        {
+            "name": "git_branches",
+            "description": "Показать локальные и удалённые ветки git-репозитория.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "repo_path": { "type": "STRING", "description": "Путь к локальному репозиторию" }
+                },
+                "required": ["repo_path"]
+            }
+        },
+        {
+            "name": "git_clone",
+            "description": "Клонировать git-репозиторий (GitHub URL или путь) в указанную локальную папку для анализа и работы.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "url": { "type": "STRING", "description": "URL репозитория (https://... или git@...)" },
+                    "dest_path": { "type": "STRING", "description": "Целевая локальная папка" },
+                    "depth": { "type": "INTEGER", "description": "Необязательная глубина shallow clone (например 1)" }
+                },
+                "required": ["url", "dest_path"]
+            }
+        },
+        {
+            "name": "git_checkout",
+            "description": "Переключить или создать ветку в локальном git-репозитории.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "repo_path": { "type": "STRING", "description": "Путь к репозиторию" },
+                    "branch": { "type": "STRING", "description": "Имя ветки" },
+                    "create": { "type": "BOOLEAN", "description": "Создать новую ветку (-b)" }
+                },
+                "required": ["repo_path", "branch"]
+            }
+        },
+        {
+            "name": "git_commit",
+            "description": "Добавить изменения и сделать коммит в локальном git-репозитории.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "repo_path": { "type": "STRING", "description": "Путь к репозиторию" },
+                    "message": { "type": "STRING", "description": "Сообщение коммита" },
+                    "paths": {
+                        "type": "ARRAY",
+                        "items": { "type": "STRING" },
+                        "description": "Необязательный список файлов для git add (иначе -A)"
+                    }
+                },
+                "required": ["repo_path", "message"]
+            }
+        }
+    ])
+    .as_array()
+    .cloned()
+    .unwrap_or_default()
+}
+
+fn os_and_dev_tool_declarations() -> Vec<serde_json::Value> {
+    serde_json::json!([
         {
             "name": "os_list_clis",
             "description": "Список установленных CLI-инструментов на ПК: агентские обёртки CLI-Anything (cli-anything-*) и системные CLI (hermes, paseo, powershell, cmd, git, gh, python, node, bun, ffmpeg, code). Вызывай первым шагом, чтобы работать с приложениями через CLI.",
@@ -577,9 +764,10 @@ pub fn merged_tool_declarations(manager: &LiveManager) -> Vec<serde_json::Value>
 #[tauri::command]
 pub async fn live_start(
     _app: AppHandle,
+    resume_context: Option<String>,
     manager: State<'_, LiveManager>,
 ) -> Result<LiveStatus, String> {
-    manager.start().await
+    manager.start_with_context(resume_context).await
 }
 
 #[tauri::command]

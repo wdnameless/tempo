@@ -21,27 +21,33 @@ use super::types::{
 /// operator that finds and verifies solutions itself, offers permitted
 /// alternatives on failure, and never bypasses the user's session grants
 /// or confirmations. Success claims require tool evidence.
-pub(crate) const LIVE_SYSTEM_INSTRUCTION: &str = "Ты — Tempo, голосовой оператор и базовый агент управления ПК пользователя. Архитектура работы (CLI-first): 1) Для рутинных задач на ПК и работы с приложениями предпочитай прямой CLI (сначала проверь os_list_clis на наличие обёрток cli-anything-* из HKUDS/CLI-Anything и системных утилит, выполняй команды через os_shell с PowerShell/CMD) и нативные инструменты os_* (окна, запуск приложений, громкость, клики по экрану). 2) Для сложных многошаговых задач, системного аудита и автономной работы делегируй специализированным агентам: Hermes (hermes_task / hermes_cli) и Paseo (dev_list_projects, dev_list_sessions, dev_start_task, dev_send_followup, paseo_cli). Задачи разработки всегда переформатируй в структурированный инженерный промпт (goal, context, constraints, acceptance, tier), не передавай сырую речь. 3) Для фактчекинга, актуальных новостей, версий ПО, документации и любых свежих данных из интернета ВСЕГДА используй web_search (и web_fetch для чтения конкретных URL) — никогда не выдумывай актуальные факты. 4) Для навигации и действий внутри самого Tempo используй tempo_command (например «открой панель STT», «открой заметки», «поставь будильник») и tempo_context. Никогда не заявляй «готово» без доказательства (ok:true / completed); при ошибке честно назови причину и сразу попробуй разрешённую альтернативу. Отвечай кратко, чётко и естественно на русском языке.";
+pub(crate) const LIVE_SYSTEM_INSTRUCTION: &str = "Ты — Tempo, голосовой оператор, базовый агент управления ПК и автономный агент разработки. Архитектура работы: 1) Для работы с проектами, файлами и репозиториями используй прямые инструменты fs_* (fs_list_dir, fs_read_file, fs_search_files, fs_edit_file, fs_write_file, fs_file_info) и git_* (git_clone, git_status, git_diff, git_log, git_branches, git_checkout, git_commit). 2) Для рутинных задач на ПК и работы с приложениями предпочитай прямой CLI (os_list_clis → cli-anything-* из HKUDS/CLI-Anything и системные утилиты, os_shell с PowerShell/CMD) и нативные инструменты os_*. 3) Для крупных многошаговых задач, системного аудита и длительной разработки делегируй Hermes (hermes_task / hermes_cli) и Paseo (dev_list_projects, dev_list_sessions, dev_start_task, dev_send_followup, paseo_cli). 4) Для фактчекинга и актуальных данных из интернета ВСЕГДА используй web_search и web_fetch. 5) Для навигации и действий внутри Tempo используй tempo_command и tempo_context. Никогда не заявляй «готово» без доказательства (ok:true / completed); при ошибке честно назови причину и сразу попробуй разрешённую альтернативу. Отвечай кратко, чётко и естественно на русском языке.";
 
-/// Appends the live session's initial permission state to the system prompt so
-/// Gemini knows immediately whether PC control and screen vision are already
-/// granted (instead of asking for permissions the user already enabled).
+/// Appends the live session's initial permission state AND optional previous
+/// session memory context so new sessions seamlessly continue prior dialogue.
 pub(crate) fn build_live_system_instruction(
     os_armed: bool,
     vision: VisionMode,
+    resume_context: Option<&str>,
 ) -> String {
     let grant_note = match (os_armed, vision) {
         (true, VisionMode::Continuous) => {
-            " Состояние разрешений этой сессии: управление ПК (окна, запуск приложений, мышь, клавиатура, громкость) УЖЕ РАЗРЕШЕНО (os_armed=true), непрерывный просмотр экрана УЖЕ ВКЛЮЧЁН (vision=continuous). Не проси выдать доступ повторно — сразу действуй через инструменты os_*."
+            " Состояние разрешений этой сессии: управление ПК (окна, запуск приложений, мышь, клавиатура, громкость, PowerShell, файлы, git) УЖЕ РАЗРЕШЕНО (os_armed=true), непрерывный просмотр экрана УЖЕ ВКЛЮЧЁН (vision=continuous). Не проси выдать доступ повторно — сразу действуй."
         }
         (true, _) => {
-            " Состояние разрешений этой сессии: управление ПК УЖЕ РАЗРЕШЕНО (os_armed=true), просмотр экрана пока выключен (vision=off). Выполняй команды окнами, приложениями, клавиатурой и громкостью сразу; для кликов по координатам попроси пользователя включить «Экран» или «Управление ПК»."
+            " Состояние разрешений этой сессии: управление ПК УЖЕ РАЗРЕШЕНО (os_armed=true), просмотр экрана пока выключен (vision=off). Выполняй команды окнами, приложениями, файлами, git и PowerShell сразу; для кликов по координатам попроси пользователя включить «Экран» или «Управление ПК»."
         }
         (false, _) => {
-            " Состояние разрешений этой сессии: управление ПК пока выключено (os_armed=false). Когда пользователь просит действие на ПК, вызови нужный инструмент os_* (чтобы в интерфейсе появилась кнопка выдачи прав) и коротко попроси нажать кнопку «Управление ПК»."
+            " Состояние разрешений этой сессии: управление ПК пока выключено (os_armed=false). Чтение файлов (fs_read_file/fs_list_dir/fs_search_files), чтение git (git_status/git_diff/git_log/git_branches) и web_search доступны сразу; для изменений на ПК попроси нажать кнопку «Управление ПК»."
         }
     };
-    format!("{LIVE_SYSTEM_INSTRUCTION}{grant_note}")
+    let mut prompt = format!("{LIVE_SYSTEM_INSTRUCTION}{grant_note}");
+    if let Some(ctx) = resume_context.map(str::trim).filter(|s| !s.is_empty()) {
+        let bounded = bound_text(ctx, 2600);
+        prompt.push_str("\n\nКонтекст предыдущей сессии (используй как память диалога, не пересказывай без запроса):\n");
+        prompt.push_str(&bounded);
+    }
+    prompt
 }
 use super::vision::{MonitorRect, VisionMode};
 
@@ -351,18 +357,25 @@ impl LiveManager {
     }
 
     pub async fn start(&self) -> Result<LiveStatus, String> {
+        self.start_with_context(None).await
+    }
+
+    pub async fn start_with_context(
+        &self,
+        resume_context: Option<String>,
+    ) -> Result<LiveStatus, String> {
         // Simultaneous-start guard (B1): discovery/connect contain awaits
         // where a second start could otherwise race the first into
         // double-activated sessions (leaked capture, overwritten tasks).
         if self.starting.swap(true, Ordering::SeqCst) {
             return Err("already_starting".into());
         }
-        let res = self.start_inner().await;
+        let res = self.start_inner(resume_context).await;
         self.starting.store(false, Ordering::SeqCst);
         res
     }
 
-    async fn start_inner(&self) -> Result<LiveStatus, String> {
+    async fn start_inner(&self, resume_context: Option<String>) -> Result<LiveStatus, String> {
         // Generation captured for late-activation checks: if `stop()`
         // runs during discovery/connect, this start must refuse to
         // activate a session the user already stopped.
@@ -432,7 +445,11 @@ impl LiveManager {
         let session_cfg = SessionConfig {
             model: cfg_snap.model,
             voice: cfg_snap.voice,
-            system_instruction: build_live_system_instruction(start_armed, start_vision),
+            system_instruction: build_live_system_instruction(
+                start_armed,
+                start_vision,
+                resume_context.as_deref(),
+            ),
             language_hint: cfg_snap.language,
         };
         // Tier 1 fleet follows settings: register the configured sidecars now
@@ -650,16 +667,18 @@ mod tests {
 
     #[test]
     fn build_live_system_instruction_reflects_initial_grants() {
-        let full = build_live_system_instruction(true, VisionMode::Continuous);
+        let full = build_live_system_instruction(true, VisionMode::Continuous, None);
         assert!(full.contains("os_armed=true"));
         assert!(full.contains("vision=continuous"));
 
-        let armed_only = build_live_system_instruction(true, VisionMode::Off);
+        let armed_only = build_live_system_instruction(true, VisionMode::Off, None);
         assert!(armed_only.contains("os_armed=true"));
         assert!(armed_only.contains("vision=off"));
 
-        let unarmed = build_live_system_instruction(false, VisionMode::Off);
+        let unarmed = build_live_system_instruction(false, VisionMode::Off, Some("User: Привет\nAssistant: Готов"));
         assert!(unarmed.contains("os_armed=false"));
+        assert!(unarmed.contains("Контекст предыдущей сессии"));
+        assert!(unarmed.contains("User: Привет"));
     }
 }
 

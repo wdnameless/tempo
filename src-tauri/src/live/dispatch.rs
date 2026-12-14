@@ -7,6 +7,8 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 use tokio::sync::{mpsc, oneshot, Mutex};
 
+use super::fs_tools;
+use super::git_tools;
 use super::hermes;
 use super::paseo;
 use super::mcp;
@@ -294,6 +296,172 @@ pub(crate) async fn handle_incoming_tool_calls(
         let name = call.name.clone();
         let args = call.args.clone();
         let (_tier, cancel) = route_tool_call(&name);
+        if name.starts_with("fs_") {
+            let is_write = matches!(name.as_str(), "fs_write_file" | "fs_edit_file");
+            let full_access = settings.read().unwrap().access_level == AccessLevel::Full;
+            let armed = os_armed.load(Ordering::SeqCst);
+            let needs_confirm = is_write && !(full_access && armed);
+            let rx = if needs_confirm {
+                let preview = format!(
+                    "{name}: {}",
+                    args.get("path").and_then(|v| v.as_str()).unwrap_or("")
+                );
+                stage_confirm(
+                    app,
+                    pending_os,
+                    OsAction::Shell { command: preview.clone(), shell: None, cwd: None },
+                    &call_id,
+                    &group_id,
+                    cancel,
+                    "shell",
+                    preview,
+                )
+                .await
+            } else {
+                let (tx, rx) = oneshot::channel();
+                let _ = tx.send(true);
+                rx
+            };
+            let out_tx = outbound_tx.clone();
+            let app_h = app.clone();
+            let c_id = call_id.clone();
+            let c_name = name.clone();
+            let c_args = args.clone();
+            let pending_cleanup = Arc::clone(pending_os);
+            spawn_tool_worker(workers, &call_id, &group_id, cancel, async move {
+                let approved = matches!(tokio::time::timeout(Duration::from_secs(120), rx).await, Ok(Ok(true)));
+                drop_pending_confirm(&pending_cleanup, &c_id).await;
+                if !approved {
+                    respond_tool(&out_tx, &app_h, &c_id, &c_name, serde_json::json!({ "ok": false, "error": "declined" })).await;
+                    return;
+                }
+                let exec_name = c_name.clone();
+                let task = tokio::task::spawn_blocking(move || match exec_name.as_str() {
+                    "fs_read_file" => fs_tools::read_file(
+                        c_args.get("path").and_then(|v| v.as_str()).unwrap_or(""),
+                        c_args.get("start_line").and_then(|v| v.as_u64()).map(|n| n as usize),
+                        c_args.get("end_line").and_then(|v| v.as_u64()).map(|n| n as usize),
+                    ),
+                    "fs_write_file" => fs_tools::write_file(
+                        c_args.get("path").and_then(|v| v.as_str()).unwrap_or(""),
+                        c_args.get("content").and_then(|v| v.as_str()).unwrap_or(""),
+                        c_args.get("append").and_then(|v| v.as_bool()).unwrap_or(false),
+                    ),
+                    "fs_edit_file" => fs_tools::edit_file(
+                        c_args.get("path").and_then(|v| v.as_str()).unwrap_or(""),
+                        c_args.get("target").and_then(|v| v.as_str()).unwrap_or(""),
+                        c_args.get("replacement").and_then(|v| v.as_str()).unwrap_or(""),
+                    ),
+                    "fs_list_dir" => fs_tools::list_dir(
+                        c_args.get("path").and_then(|v| v.as_str()).unwrap_or(""),
+                        c_args.get("max_depth").and_then(|v| v.as_u64()).map(|n| n as usize),
+                    ),
+                    "fs_search_files" => fs_tools::search_files(
+                        c_args.get("root").and_then(|v| v.as_str()).unwrap_or(""),
+                        c_args.get("query").and_then(|v| v.as_str()).unwrap_or(""),
+                        c_args.get("extension").and_then(|v| v.as_str()),
+                    ),
+                    "fs_file_info" => fs_tools::file_info(
+                        c_args.get("path").and_then(|v| v.as_str()).unwrap_or(""),
+                    ),
+                    _ => Err("unknown_fs_tool".into()),
+                });
+                let res = match tokio::time::timeout(Duration::from_secs(20), task).await {
+                    Ok(Ok(Ok(v))) => v,
+                    Ok(Ok(Err(e))) => serde_json::json!({ "ok": false, "error": e }),
+                    Ok(Err(_)) => serde_json::json!({ "ok": false, "error": "fs_task_panicked" }),
+                    Err(_) => serde_json::json!({ "ok": false, "error": "fs_timeout" }),
+                };
+                respond_tool(&out_tx, &app_h, &c_id, &c_name, res).await;
+            })
+            .await;
+            continue;
+        }
+        if name.starts_with("git_") {
+            let is_write = matches!(name.as_str(), "git_clone" | "git_checkout" | "git_commit");
+            let full_access = settings.read().unwrap().access_level == AccessLevel::Full;
+            let armed = os_armed.load(Ordering::SeqCst);
+            let needs_confirm = is_write && !(full_access && armed);
+            let rx = if needs_confirm {
+                let preview = format!("{name}: {}", bound_text(&args.to_string(), 200));
+                stage_confirm(
+                    app,
+                    pending_os,
+                    OsAction::Shell { command: preview.clone(), shell: None, cwd: None },
+                    &call_id,
+                    &group_id,
+                    cancel,
+                    "shell",
+                    preview,
+                )
+                .await
+            } else {
+                let (tx, rx) = oneshot::channel();
+                let _ = tx.send(true);
+                rx
+            };
+            let out_tx = outbound_tx.clone();
+            let app_h = app.clone();
+            let c_id = call_id.clone();
+            let c_name = name.clone();
+            let c_args = args.clone();
+            let pending_cleanup = Arc::clone(pending_os);
+            spawn_tool_worker(workers, &call_id, &group_id, cancel, async move {
+                let approved = matches!(tokio::time::timeout(Duration::from_secs(120), rx).await, Ok(Ok(true)));
+                drop_pending_confirm(&pending_cleanup, &c_id).await;
+                if !approved {
+                    respond_tool(&out_tx, &app_h, &c_id, &c_name, serde_json::json!({ "ok": false, "error": "declined" })).await;
+                    return;
+                }
+                let res = match c_name.as_str() {
+                    "git_status" => git_tools::status(
+                        c_args.get("repo_path").and_then(|v| v.as_str()).unwrap_or(""),
+                    ).await,
+                    "git_diff" => git_tools::diff(
+                        c_args.get("repo_path").and_then(|v| v.as_str()).unwrap_or(""),
+                        c_args.get("staged").and_then(|v| v.as_bool()).unwrap_or(false),
+                        c_args.get("path").and_then(|v| v.as_str()),
+                    ).await,
+                    "git_log" => git_tools::log(
+                        c_args.get("repo_path").and_then(|v| v.as_str()).unwrap_or(""),
+                        c_args.get("limit").and_then(|v| v.as_u64()).map(|n| n as usize),
+                    ).await,
+                    "git_branches" => git_tools::branches(
+                        c_args.get("repo_path").and_then(|v| v.as_str()).unwrap_or(""),
+                    ).await,
+                    "git_clone" => git_tools::clone_repo(
+                        c_args.get("url").and_then(|v| v.as_str()).unwrap_or(""),
+                        c_args.get("dest_path").and_then(|v| v.as_str()).unwrap_or(""),
+                        c_args.get("depth").and_then(|v| v.as_u64()).map(|n| n as u32),
+                    ).await,
+                    "git_checkout" => git_tools::checkout(
+                        c_args.get("repo_path").and_then(|v| v.as_str()).unwrap_or(""),
+                        c_args.get("branch").and_then(|v| v.as_str()).unwrap_or(""),
+                        c_args.get("create").and_then(|v| v.as_bool()).unwrap_or(false),
+                    ).await,
+                    "git_commit" => {
+                        let paths = c_args.get("paths").and_then(|v| v.as_array()).map(|arr| {
+                            arr.iter()
+                                .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                                .collect::<Vec<_>>()
+                        });
+                        git_tools::commit(
+                            c_args.get("repo_path").and_then(|v| v.as_str()).unwrap_or(""),
+                            c_args.get("message").and_then(|v| v.as_str()).unwrap_or(""),
+                            paths,
+                        ).await
+                    }
+                    _ => Err("unknown_git_tool".into()),
+                };
+                let payload = match res {
+                    Ok(v) => v,
+                    Err(e) => serde_json::json!({ "ok": false, "error": e }),
+                };
+                respond_tool(&out_tx, &app_h, &c_id, &c_name, payload).await;
+            })
+            .await;
+            continue;
+        }
         if name == "web_search" {
             let query = match args.get("query").and_then(|v| v.as_str()).map(str::trim) {
                 Some(q) if !q.is_empty() => q.to_string(),
