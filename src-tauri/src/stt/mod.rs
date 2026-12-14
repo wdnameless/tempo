@@ -674,7 +674,7 @@ fn queue_overlay_hide(app: &AppHandle, generation: u64) {
             }
         }
         if let Some(window) = job_app.get_webview_window(OVERLAY_LABEL) {
-            let _ = window.hide();
+            crate::hide_overlay_no_activate(&window);
             crate::clear_overlay_region(&window);
         }
     });
@@ -704,7 +704,7 @@ fn queue_overlay_present(app: &AppHandle, generation: u64) {
         let Some(window) = job_app.get_webview_window(OVERLAY_LABEL) else {
             return;
         };
-        let visible = window.is_visible().unwrap_or(false);
+        let visible = crate::is_overlay_visible_native(&window);
         let scale = if visible {
             window.scale_factor().unwrap_or(1.0)
         } else {
@@ -719,7 +719,7 @@ fn queue_overlay_present(app: &AppHandle, generation: u64) {
             scale,
         ) {
             if visible {
-                let _ = window.hide();
+                crate::hide_overlay_no_activate(&window);
             }
             return;
         }
@@ -984,7 +984,7 @@ pub fn show_overlay(app: &AppHandle, state: &str) {
             let line = format!(
                 "[{}] [stt/overlay] show gen={generation} visible={} size={:?}\n",
                 chrono::Local::now().to_rfc3339(),
-                window.is_visible().unwrap_or(false),
+                crate::is_overlay_visible_native(&window),
                 window.outer_size().ok(),
             );
             eprintln!("{line}");

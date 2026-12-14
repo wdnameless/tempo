@@ -396,20 +396,27 @@ pub fn open_stt_overlay(app: &tauri::AppHandle) -> Result<(), String> {
 }
 
 /// Builds the hidden bounded STT overlay window (see `open_stt_overlay`).
+/// Matches Handy's Windows overlay flags (`focusable(false)`, non-resizable,
+/// non-maximizable/minimizable/closable, empty title) so `tao` never allocates
+/// caption chrome or steals focus.
 fn build_bounded_stt_overlay(app: &tauri::AppHandle) -> Result<tauri::WebviewWindow, String> {
     apply_cdp_args(tauri::WebviewWindowBuilder::new(
         app,
         stt::OVERLAY_LABEL,
         tauri::WebviewUrl::App("index.html?window=stt-overlay".into()),
     ))
-    .title("Tempo STT")
+    .title("")
     .inner_size(STT_OVERLAY_WIN_W, STT_OVERLAY_WIN_H)
     .resizable(false)
+    .maximizable(false)
+    .minimizable(false)
+    .closable(false)
     .decorations(false)
     .transparent(true)
     .always_on_top(true)
     .skip_taskbar(true)
     .shadow(false)
+    .focusable(false)
     .visible(false)
     .focused(false)
     .build()
@@ -462,76 +469,26 @@ pub fn place_stt_overlay(window: &tauri::WebviewWindow, top: bool) -> f64 {
     scale
 }
 
-/// Clips the overlay window's hit/paint region to the painted card (pill
-/// incl. transcript panel and buttons), in logical CSS px relative to the
-/// page viewport, at `scale` (target monitor's factor). Outside this
-/// rounded rect, clicks fall through to the desktop — the transparent
-/// remainder is never hit-tested, so no WebView context menu can appear
-/// over other apps. Returns false on any failure: callers must NOT show
-/// (or must hide) the window then. Windows-only; elsewhere the bounded
-/// window size alone limits the hitbox and this returns true.
+/// Validates the overlay card geometry before reveal.
+///
+/// NOTE: On Windows 10/11, calling Win32 `SetWindowRgn` on a transparent
+/// WebView2 window disables DWM composition and makes Windows paint a pale-blue
+/// legacy "Windows Basic" caption strip (`Tempo STT`). We therefore keep the
+/// window tightly bounded without `SetWindowRgn` so DWM alpha stays intact,
+/// while still rejecting empty/non-finite rects before showing.
 pub fn set_overlay_region(
-    window: &tauri::WebviewWindow,
+    _window: &tauri::WebviewWindow,
     x: f64,
     y: f64,
     w: f64,
     h: f64,
     scale: f64,
 ) -> bool {
-    #[cfg(windows)]
-    {
-        use windows_sys::Win32::Foundation::HWND;
-        use windows_sys::Win32::Graphics::Gdi::{CreateRoundRectRgn, DeleteObject, SetWindowRgn};
-        let Some((x1, y1, x2, y2)) = overlay_region_geom(x, y, w, h, scale) else {
-            return false;
-        };
-        let Ok(hwnd) = window.hwnd() else {
-            return false;
-        };
-        let hwnd = hwnd.0 as HWND;
-        // Corner ellipse: panel radius 16px, pill fully round — 32*scale
-        // clamped to the rect height gives both without a second region.
-        let d = ((32.0 * scale) as i32).min(y2 - y1).max(0);
-        unsafe {
-            let hrgn = CreateRoundRectRgn(x1, y1, x2, y2, d, d);
-            if hrgn.is_null() {
-                return false;
-            }
-            if SetWindowRgn(hwnd, hrgn, 1) == 0 {
-                // Failed: ownership stayed with us, free the region.
-                let _ = DeleteObject(hrgn as _);
-                return false;
-            }
-            // On success the system owns the region; never DeleteObject it.
-            true
-        }
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = (window, x, y, w, h, scale);
-        true
-    }
+    overlay_region_geom(x, y, w, h, scale).is_some()
 }
 
-/// Removes any region clip. Hide FIRST, clear second (a clipped-but-visible
-/// window is harmless; an unclipped visible one is the ghost). The next
-/// reveal re-applies its region before showing.
-pub fn clear_overlay_region(window: &tauri::WebviewWindow) {
-    #[cfg(windows)]
-    {
-        use windows_sys::Win32::Foundation::HWND;
-        use windows_sys::Win32::Graphics::Gdi::SetWindowRgn;
-        if let Ok(hwnd) = window.hwnd() {
-            unsafe {
-                let _ = SetWindowRgn(hwnd.0 as HWND, std::ptr::null_mut(), 1);
-            }
-        }
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = window;
-    }
-}
+/// No-op now that `SetWindowRgn` is never applied (see `set_overlay_region`).
+pub fn clear_overlay_region(_window: &tauri::WebviewWindow) {}
 
 /// Pure style transform: strip every caption/border bit, ensure `WS_POPUP`.
 fn frameless_overlay_style(style: i32) -> i32 {
@@ -542,17 +499,15 @@ fn frameless_overlay_style(style: i32) -> i32 {
     (style & !STRIP) | i32::MIN // WS_POPUP
 }
 
-/// Pure exstyle transform: `WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST`.
+/// Pure exstyle transform: `WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST`,
+/// stripping `WS_EX_APPWINDOW` so the overlay never behaves as an app window.
 fn overlay_exstyle(style: i32) -> i32 {
-    style | 0x0800_0000 | 0x0080 | 0x0008
+    (style & !0x0004_0000) | 0x0800_0000 | 0x0080 | 0x0008
 }
 
 /// One-time Win32 setup for the STT overlay at creation: kill the caption /
-/// border bits (the white "Tempo STT" strip is DWM redrawing them on every
-/// `set_decorations` toggle), mark it non-activating tool-window topmost,
-/// then `SWP_FRAMECHANGED` so DWM applies the new frame exactly once.
-/// DWM rounding attributes are skipped: the `Win32_Graphics_Dwm` feature is
-/// not enabled in `windows-sys` and Cargo.toml is out of scope.
+/// border bits, mark it non-activating tool-window topmost, then
+/// `SWP_FRAMECHANGED` so DWM applies the frameless style exactly once.
 #[cfg(windows)]
 pub fn configure_overlay_window_win32(window: &tauri::WebviewWindow) {
     use windows_sys::Win32::Foundation::HWND;
@@ -588,20 +543,53 @@ pub fn configure_overlay_window_win32(window: &tauri::WebviewWindow) {
 #[cfg(not(windows))]
 pub fn configure_overlay_window_win32(_window: &tauri::WebviewWindow) {}
 
+/// Real Win32 visibility check (never relies on `tao`'s cached WindowFlags).
+pub fn is_overlay_visible_native(window: &tauri::WebviewWindow) -> bool {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::HWND;
+        use windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+        window
+            .hwnd()
+            .map(|h| unsafe { IsWindowVisible(h.0 as HWND) != 0 })
+            .unwrap_or(false)
+    }
+    #[cfg(not(windows))]
+    {
+        window.is_visible().unwrap_or(false)
+    }
+}
+
 /// Reveal without activation: `SW_SHOWNOACTIVATE` + `SetWindowPos` with
-/// `SWP_NOACTIVATE | SWP_SHOWWINDOW`. Never steals focus, never triggers a
-/// DWM caption redraw — safe to call on every state change.
+/// `SWP_NOACTIVATE | SWP_SHOWWINDOW`. Never steals focus, never mutates
+/// `tao`'s `WindowFlags` (which would re-apply `WS_CAPTION`).
 pub fn show_overlay_no_activate(window: &tauri::WebviewWindow) -> Result<(), String> {
     #[cfg(windows)]
     {
         use windows_sys::Win32::Foundation::HWND;
         use windows_sys::Win32::UI::WindowsAndMessaging::{
-            SetWindowPos, ShowWindow, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+            GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_STYLE,
+            HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
             SWP_SHOWWINDOW, SW_SHOWNOACTIVATE,
         };
         let hwnd = window.hwnd().map_err(|e| e.to_string())?;
         let hwnd = hwnd.0 as HWND;
         unsafe {
+            // Guard against any style drift back to WS_CAPTION before showing.
+            let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as i32;
+            let next = frameless_overlay_style(style);
+            if next != style {
+                SetWindowLongPtrW(hwnd, GWL_STYLE, next as isize);
+                let _ = SetWindowPos(
+                    hwnd,
+                    HWND_TOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                );
+            }
             ShowWindow(hwnd, SW_SHOWNOACTIVATE);
             let _ = SetWindowPos(
                 hwnd,
@@ -618,6 +606,31 @@ pub fn show_overlay_no_activate(window: &tauri::WebviewWindow) -> Result<(), Str
     #[cfg(not(windows))]
     {
         window.show().map_err(|e| e.to_string())
+    }
+}
+
+/// Unconditional native hide paired with `show_overlay_no_activate`.
+///
+/// Why not `window.hide()`? `show_overlay_no_activate` reveals via Win32
+/// `ShowWindow(SW_SHOWNOACTIVATE)` without setting `tao`'s cached
+/// `WindowFlags::VISIBLE`, so `tao`'s `window.hide()` saw `old == new`
+/// (`false == false`) and returned early WITHOUT ever calling `SW_HIDE`,
+/// leaving the overlay stuck visible forever. Calling `ShowWindow(SW_HIDE)`
+/// directly guarantees the HWND always hides.
+pub fn hide_overlay_no_activate(window: &tauri::WebviewWindow) {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::HWND;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE};
+        if let Ok(hwnd) = window.hwnd() {
+            unsafe {
+                ShowWindow(hwnd.0 as HWND, SW_HIDE);
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = window.hide();
     }
 }
 
@@ -1869,10 +1882,11 @@ mod overlay_style_tests {
 
     #[test]
     fn overlay_exstyle_adds_noactivate_toolwindow_topmost() {
-        let next = overlay_exstyle(0);
+        let next = overlay_exstyle(0x0004_0000); // WS_EX_APPWINDOW must be stripped
         assert!(next & 0x0800_0000 != 0, "WS_EX_NOACTIVATE");
         assert!(next & 0x0080 != 0, "WS_EX_TOOLWINDOW");
         assert!(next & 0x0000_0008 != 0, "WS_EX_TOPMOST");
+        assert_eq!(next & 0x0004_0000, 0, "WS_EX_APPWINDOW must be cleared");
         assert_eq!(overlay_exstyle(next), next);
     }
 
