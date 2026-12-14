@@ -617,10 +617,155 @@ pub const DEFAULT_HOTKEY: &str = "Ctrl+Alt+Shift+D";
 
 pub const OVERLAY_LABEL: &str = "tempo_stt_overlay";
 
-/// Last overlay state for late subscribers: the window is created lazily on
-/// first dictation, and its React listeners mount after `overlay-show` fires.
-/// The page-load hook re-emits this so the first recording is never invisible.
-static OVERLAY_LAST_STATE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+/// Card rect (logical CSS px, page-viewport relative) reported by the page
+/// via the single present IPC; applied as the Win32 hit region BEFORE the
+/// window is ever shown.
+#[derive(Clone, Copy)]
+struct OverlayBounds {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+}
+
+/// The ONE desired-overlay snapshot: what should be on screen right now,
+/// tagged with its lifecycle generation. Set by `show_overlay`, cleared
+/// (set to `None`) by every hide/suppression/cancel/error path, and read
+/// for catch-up by a late-mounting page. Bounds live INSIDE it, so a
+/// bounds report can never outlive the generation that asked for it.
+#[derive(Clone)]
+struct OverlayDesired {
+    generation: u64,
+    state: String,
+    style: String,
+    position: String,
+    bounds: Option<OverlayBounds>,
+}
+static OVERLAY_DESIRED: std::sync::Mutex<Option<OverlayDesired>> = std::sync::Mutex::new(None);
+
+/// Monotonic overlay lifecycle generation. Bumped on every show AND every
+/// hide, so a present/catch-up carrying an older generation is provably
+/// stale and must never reveal or re-show the window (the
+/// resurrect-after-hide ghost).
+static OVERLAY_GEN: AtomicU64 = AtomicU64::new(0);
+
+/// Clone of the current desired snapshot. The lock is never held across
+/// Tauri calls (window ops run on other threads / the UI thread).
+fn overlay_desired_snapshot() -> Option<OverlayDesired> {
+    OVERLAY_DESIRED.lock().ok().and_then(|g| g.clone())
+}
+
+/// Pure stale gate: a present/reveal is current only when a desired
+/// snapshot exists AND its generation is the requested one.
+fn overlay_generation_matches(desired: Option<u64>, requested: Option<u64>) -> bool {
+    desired.is_some() && desired == requested
+}
+
+/// Queues the native hide on the UI thread, serialised with reveals. Hides
+/// the window BEFORE clearing its region. A hide superseded by a newer
+/// desired generation is dropped (its reveal is queued behind this one,
+/// or already revealed — never undo a live overlay).
+fn queue_overlay_hide(app: &AppHandle, generation: u64) {
+    let job_app = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(desired) = overlay_desired_snapshot() {
+            if desired.generation > generation {
+                return;
+            }
+        }
+        if let Some(window) = job_app.get_webview_window(OVERLAY_LABEL) {
+            let _ = window.hide();
+            crate::clear_overlay_region(&window);
+        }
+    });
+}
+
+/// Queues a present (clip + reveal-if-hidden) on the UI thread, serialised
+/// with hides. Final generation check happens HERE, on the UI thread, so a
+/// hide that raced the IPC can never be followed by a late reveal. The
+/// window is placed (cursor monitor, target scale) only on reveal — never
+/// on transcript-growth updates, so it cannot chase the cursor. Clip
+/// failure never shows; if already visible it hides instead.
+fn queue_overlay_present(app: &AppHandle, generation: u64) {
+    let job_app = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        // Latest snapshot wins: bounds/position are read HERE, not captured
+        // at IPC time, so a queued reveal can never clip to a stale rect.
+        let Some(desired) = overlay_desired_snapshot() else {
+            return;
+        };
+        if !overlay_generation_matches(Some(desired.generation), Some(generation)) {
+            return;
+        }
+        let Some(bounds) = desired.bounds else {
+            return;
+        };
+        let top = desired.position.eq_ignore_ascii_case("top");
+        let Some(window) = job_app.get_webview_window(OVERLAY_LABEL) else {
+            return;
+        };
+        let visible = window.is_visible().unwrap_or(false);
+        let scale = if visible {
+            window.scale_factor().unwrap_or(1.0)
+        } else {
+            crate::place_stt_overlay(&window, top)
+        };
+        if !crate::set_overlay_region(
+            &window,
+            bounds.x,
+            bounds.y,
+            bounds.width,
+            bounds.height,
+            scale,
+        ) {
+            if visible {
+                let _ = window.hide();
+            }
+            return;
+        }
+        if !visible {
+            let _ = crate::show_overlay_no_activate(&window);
+        }
+    });
+}
+
+/// Claims the next generation AND installs the desired snapshot under the
+/// SAME lock hold, so a hide/suppression racing this show can neither
+/// interleave between bump and insert nor be overwritten by one.
+fn claim_overlay_desired(state: &str, style: &str, position: &str) -> Option<u64> {
+    let mut slot = OVERLAY_DESIRED.lock().ok()?;
+    let generation = OVERLAY_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    *slot = Some(OverlayDesired {
+        generation,
+        state: state.to_string(),
+        style: style.to_string(),
+        position: position.to_string(),
+        bounds: None,
+    });
+    Some(generation)
+}
+
+/// Invalidate whatever is showing: bump the generation AND clear the
+/// desired snapshot under the same lock hold (see `claim_overlay_desired`),
+/// emit hide, and queue the native hide on the UI thread. Every
+/// suppression/cancel/error/exit path goes through here (directly or via
+/// `hide_overlay`) so nothing stale can resurrect the overlay. No lock is
+/// held across the emit or the queue call.
+fn invalidate_overlay(app: &AppHandle) {
+    let gen = match OVERLAY_DESIRED.lock() {
+        Ok(mut slot) => {
+            let generation = OVERLAY_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+            *slot = None;
+            generation
+        }
+        Err(_) => OVERLAY_GEN.fetch_add(1, Ordering::SeqCst) + 1,
+    };
+    let _ = app.emit(
+        "stt://overlay-hide",
+        serde_json::json!({ "generation": gen }),
+    );
+    queue_overlay_hide(app, gen);
+}
 
 /// System playback mute used while recording.
 ///
@@ -686,9 +831,27 @@ mod output_mute {
     pub use win::{mute_for_recording, restore_after_recording};
 }
 
-/// Last requested overlay state, so a late-mounting overlay can catch up.
-pub fn last_overlay_state() -> Option<String> {
-    OVERLAY_LAST_STATE.lock().ok().and_then(|g| g.clone())
+/// Catch-up payload for a late-mounting overlay page: the full desired
+/// snapshot (state/style/position/generation). Null after any hide (the
+/// snapshot is cleared), so a remount can never resurrect a
+/// finished/cancelled dictation.
+#[derive(Clone, Serialize)]
+pub struct OverlayCatchup {
+    pub state: String,
+    pub style: String,
+    pub position: String,
+    pub generation: u64,
+}
+
+/// Current desired snapshot as a catch-up payload, if one is live.
+pub fn overlay_catchup() -> Option<OverlayCatchup> {
+    let desired = overlay_desired_snapshot()?;
+    Some(OverlayCatchup {
+        state: desired.state,
+        style: desired.style,
+        position: desired.position,
+        generation: desired.generation,
+    })
 }
 
 /// Why the last overlay build failed, readable from the UI and the log.
@@ -727,10 +890,9 @@ pub fn build_overlay_window(app: &AppHandle) -> Result<(), String> {
             window.is_visible(),
             window.outer_size()
         ));
-        // Do NOT hide it. A hidden window on this platform never came back, and
-        // the card itself paints nothing until it receives `overlay-show`, so a
-        // visible-but-idle transparent window is invisible to the user anyway.
-        // `hide_overlay` is the only thing that hides it afterwards.
+        // Built hidden (bounded builder): first paint happens off-screen,
+        // then the page's present report for a live generation reveals it
+        // clipped to the card. `hide_overlay` hides/invalidates everywhere.
     }
     Ok(())
 }
@@ -761,90 +923,72 @@ pub fn ensure_overlay_window(app: &AppHandle) -> bool {
     }
 }
 
-/// Places the overlay near the bottom centre of the monitor under the cursor,
-/// resizing it to the card the state draws.
 /// Shows the STT overlay with the specified state ("recording" | "streaming" | "transcribing").
+///
+/// Lifecycle: every suppression path invalidates (bumps generation, clears
+/// the desired snapshot, hides the native window). A real show claims a
+/// fresh generation + snapshot and announces it; the bounded window is
+/// revealed only by the page's present report for that generation, clipped
+/// on the UI thread — never shown unclipped, never focused
+/// (`SW_SHOWNOACTIVATE`: focusing steals the caret/paste target).
 pub fn show_overlay(app: &AppHandle, state: &str) {
     // A live voice session owns both the microphone and the screen: its own
-    // panel animates, and the dictation overlay must not compete with it. Same
-    // predicate and same try_state pattern as the mic guard below.
+    // panel animates, and the dictation overlay must not compete with it.
     if let Some(live) = app.try_state::<crate::live::LiveManager>() {
         if live.is_active() {
-            let _ = app.emit("stt://overlay-hide", serde_json::json!({}));
+            invalidate_overlay(app);
             return;
         }
     }
     if crate::interview::is_interview_session_active() {
-        let _ = app.emit("stt://overlay-hide", serde_json::json!({}));
+        invalidate_overlay(app);
         return;
     }
-    if let Ok(mut guard) = OVERLAY_LAST_STATE.lock() {
-        *guard = Some(state.to_string());
-    }
-    // still the fallback animation, so nothing else has to change.
     let cfg = load_speech_config(app);
     if cfg.overlay_style.eq_ignore_ascii_case("none") || !cfg.overlay_enabled {
-        let _ = app.emit("stt://overlay-hide", serde_json::json!({}));
+        invalidate_overlay(app);
         return;
     }
     if !ensure_overlay_window(app) {
         // No window means the in-app pill is the only animation there is.
-        let _ = app.emit("stt://overlay-hide", serde_json::json!({}));
+        invalidate_overlay(app);
         return;
     }
 
     match app.get_webview_window(OVERLAY_LABEL) {
         Some(window) => {
-            // The window stays realised (never hidden — a hidden one never came
-            // back on this platform), so presenting it means moving it back on
-            // screen and raising it, not merely calling `show()`.
-            // NO positioning: this window is fullscreen, and moving a fullscreen
-            // window is what put it at (750,876) on a 1920x1080 screen — alive,
-            // visible, and entirely below the work area. The pill is placed
-            // inside the page by CSS (bottom centre), which is the whole point of
-            // one fullscreen surface.
-            // `SW_SHOWNOACTIVATE` ONLY, and never `set_decorations` here:
-            // toggling decorations on every wake is what made DWM redraw the
-            // caption (white "Tempo STT" strip + focus flicker). The one-time
-            // Win32 style setup lives in `configure_overlay_window_win32`.
-            // Focusing this window would steal the caret from whatever the
-            // user was typing in, and the paste would land in the overlay.
-            let already_visible = window.is_visible().unwrap_or(false);
-            let show_res = if already_visible {
-                // e.g. recording -> transcribing: window is up, just re-emit.
-                Ok(())
-            } else if OVERLAY_PAGE_READY.load(Ordering::SeqCst) {
-                crate::show_overlay_no_activate(&window)
-            } else {
-                // Page not painted yet: showing now flashes the bare titled
-                // window. The event below still fires, so the page wakes, paints
-                // the pill, and reveals the window itself via `stt_overlay_ready`.
-                Ok(())
+            // Generation claim + snapshot install are one locked step: a
+            // racing hide cannot interleave or be overwritten by this show.
+            let Some(generation) =
+                claim_overlay_desired(state, &cfg.overlay_style, &cfg.overlay_position)
+            else {
+                invalidate_overlay(app);
+                return;
             };
-            // A `show()` that returns Ok while the window stays invisible is the
-            // exact state this feature kept failing in, and it is invisible to
-            // every other check. Record both facts.
-            let visible = window.is_visible().unwrap_or(false);
-            let line = format!(
-                "[{}] [stt/overlay] show={:?} visible={visible} size={:?}\n",
-                chrono::Local::now().to_rfc3339(),
-                show_res.err().map(|e| e.to_string()),
-                window.outer_size().ok(),
-            );
-            eprintln!("{line}");
-            crate::append_crash_log(&line);
-            // Announce only once the window exists. Emitting first meant that a
-            // failed build left the in-app pill suppressed forever: it hides
-            // itself while "the overlay is active", and nothing ever cleared
-            // that flag, so pressing the hotkey showed no animation at all.
+            // Announce only once the window exists (a failed build must not
+            // suppress the in-app pill forever). The page paints, then its
+            // present report for this generation reveals (clipped, UI thread).
             let _ = app.emit(
                 "stt://overlay-show",
                 serde_json::json!({
                     "state": state,
                     "style": cfg.overlay_style,
                     "position": cfg.overlay_position,
+                    "generation": generation,
                 }),
             );
+            // State transition while already up (recording -> transcribing):
+            // bounds for the new generation arrive with the next paint and
+            // re-clip in place; do not hide/re-show (flicker + caption).
+            // From hidden, only this generation's present report reveals.
+            let line = format!(
+                "[{}] [stt/overlay] show gen={generation} visible={} size={:?}\n",
+                chrono::Local::now().to_rfc3339(),
+                window.is_visible().unwrap_or(false),
+                window.outer_size().ok(),
+            );
+            eprintln!("{line}");
+            crate::append_crash_log(&line);
         }
         None => {
             let reason = OVERLAY_BUILD_ERROR
@@ -852,26 +996,23 @@ pub fn show_overlay(app: &AppHandle, state: &str) {
                 .ok()
                 .and_then(|g| g.clone())
                 .unwrap_or_else(|| "window was never built".to_string());
-            // The app is a GUI subsystem binary: stderr goes nowhere the user
-            // can see. The crash log is the one place that survives.
             let line = format!(
                 "[{}] [stt/overlay] overlay window missing after ensure: {reason}\n",
                 chrono::Local::now().to_rfc3339()
             );
             eprintln!("{line}");
             crate::append_crash_log(&line);
-            // No overlay means the in-app pill is the only animation there is.
-            let _ = app.emit("stt://overlay-hide", serde_json::json!({}));
+            invalidate_overlay(app);
         }
     }
 }
 
-/// Hides the STT overlay window.
+/// Hides the STT overlay window and invalidates its lifecycle generation:
+/// the desired snapshot is dropped, so no late present/catch-up can
+/// resurrect it. Idempotent — every cancel/error/exit path calls this
+/// (directly or via `finish_streaming`).
 pub fn hide_overlay(app: &AppHandle) {
-    let _ = app.emit("stt://overlay-hide", serde_json::json!({}));
-    if let Some(window) = app.get_webview_window(OVERLAY_LABEL) {
-        let _ = window.hide();
-    }
+    invalidate_overlay(app);
 }
 
 /// Tears down live streaming state: cancels the router, detaches it from
@@ -1095,6 +1236,8 @@ impl DictationDriver for TempoDictationDriver {
                 true
             }
             Err(e) => {
+                // Capture never started: make sure no stale overlay survives.
+                hide_overlay(&self.app);
                 let err_str = e.to_string();
                 let code = match e {
                     CaptureError::NoMicrophone => "no_microphone",
@@ -1546,6 +1689,10 @@ pub async fn stt_stop_dictation(app: AppHandle) -> Result<(), String> {
 
 #[tauri::command]
 pub async fn stt_cancel_dictation(app: AppHandle) -> Result<(), String> {
+    // Hide/invalidate FIRST, synchronously in the command: the coordinator
+    // path is async and a failed coordinator must never leave a ghost
+    // topmost window behind. `stop(cancel)` re-hides idempotently.
+    hide_overlay(&app);
     if let Some(coordinator) = app.try_state::<TranscriptionCoordinator>() {
         coordinator.notify_cancel();
         Ok(())
@@ -1568,21 +1715,55 @@ pub async fn stt_cancel_dictation(app: AppHandle) -> Result<(), String> {
 /// overlay painted nothing until the next dictation.
 
 #[tauri::command]
-pub async fn stt_overlay_state() -> Result<Option<String>, String> {
-    Ok(last_overlay_state())
+pub async fn stt_overlay_state() -> Result<Option<OverlayCatchup>, String> {
+    Ok(overlay_catchup())
 }
 
-/// Set once the overlay page has painted its first frame.
-static OVERLAY_PAGE_READY: AtomicBool = AtomicBool::new(false);
-
-/// Called by the overlay page on every wake after first paint. The window must
-/// not be shown before this: revealing it earlier paints the bare titled window
-/// (white "Tempo STT" strip) above the pill instead of the pill itself.
+/// The single page→backend present report: "I painted this card rect for
+/// this generation" (logical CSS px, page-viewport relative). Sent on
+/// layout per generation and on every card resize (transcript opens/grows,
+/// top/bottom). Stores the rect into the desired snapshot (lock dropped
+/// before any Tauri call), then queues clip+reveal on the UI thread, where
+/// the generation is re-checked before anything is shown. Stale
+/// generations and invalid rects are dropped; clip failure never shows.
 #[tauri::command]
-pub async fn stt_overlay_ready(app: AppHandle) -> Result<(), String> {
-    OVERLAY_PAGE_READY.store(true, Ordering::SeqCst);
-    if let Some(window) = app.get_webview_window(OVERLAY_LABEL) {
-        let _ = crate::show_overlay_no_activate(&window);
+pub async fn stt_overlay_present(
+    app: AppHandle,
+    generation: Option<u64>,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+) -> Result<(), String> {
+    if !x.is_finite()
+        || !y.is_finite()
+        || !width.is_finite()
+        || !height.is_finite()
+        || width <= 0.0
+        || height <= 0.0
+    {
+        return Ok(());
+    }
+    let bounds = OverlayBounds {
+        x,
+        y,
+        width,
+        height,
+    };
+    let matched = {
+        let mut slot = OVERLAY_DESIRED.lock().map_err(|e| e.to_string())?;
+        match slot.as_mut() {
+            Some(d) if overlay_generation_matches(Some(d.generation), generation) => {
+                d.bounds = Some(bounds);
+                true
+            }
+            _ => false,
+        }
+    };
+    if matched {
+        if let Some(gen) = generation {
+            queue_overlay_present(&app, gen);
+        }
     }
     Ok(())
 }
@@ -2174,6 +2355,21 @@ pub async fn stt_accelerators() -> Result<Vec<AcceleratorInfo>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overlay_generation_gate_rejects_stale_and_missing() {
+        // Live desired snapshot, matching generation: present accepted.
+        assert!(overlay_generation_matches(Some(7), Some(7)));
+        // Stale present from before a hide/cancel (generation moved on).
+        assert!(!overlay_generation_matches(Some(8), Some(7)));
+        // No generation supplied.
+        assert!(!overlay_generation_matches(Some(7), None));
+        // Future generation cannot be desired yet.
+        assert!(!overlay_generation_matches(Some(7), Some(9)));
+        // After hide the snapshot is cleared: never match.
+        assert!(!overlay_generation_matches(None, Some(7)));
+        assert!(!overlay_generation_matches(None, None));
+    }
 
     #[test]
     fn speech_patch_distinguishes_absent_from_null() {

@@ -176,14 +176,14 @@ pub fn default_tool_declarations() -> Vec<serde_json::Value> {
         },
         {
             "name": "os_window_action",
-            "description": "Свернуть, развернуть или закрыть окно. close требует подтверждения пользователя.",
+            "description": "Действие с окном: minimize — свернуть; restore — вернуть из свёрнутого состояния или из трея в ПРЕЖНИЙ размер (это НЕ maximize); maximize — развернуть на весь экран; close — закрыть. Для главного окна Tempo указывай title точно «Tempo», «темпо» или «темпа» — оно найдётся, даже если свёрнуто или скрыто в трей; окна «Tempo STT» и оверлеи под это не попадают. close требует подтверждения пользователя.",
             "parameters": {
                 "type": "OBJECT",
                 "properties": {
                     "title": { "type": "STRING" },
                     "action": {
                         "type": "STRING",
-                        "enum": ["minimize", "maximize", "close"]
+                        "enum": ["minimize", "restore", "maximize", "close"]
                     }
                 },
                 "required": ["title", "action"]

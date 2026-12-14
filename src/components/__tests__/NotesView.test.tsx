@@ -1,791 +1,491 @@
-import { useEffect } from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { NotesView } from '../NotesView';
 import * as notesService from '../../services/notes';
-import * as linkingService from '../../services/linking';
 import * as vaultService from '../../services/vault';
 import { I18nService } from '../../services/i18n';
+import { emitDataChanged, onDataChanged } from '../../services/appEvents';
 import type { NoteItem } from '../../types';
-
-export const mockScrollTo = vi.fn();
-
-vi.mock('../NotesEditor', () => ({
-  NotesEditor: ({
-    value,
-    onChange,
-    onSave,
-    placeholder,
-    handleRef,
-    onLinkClick,
-    onNavigateNote,
-  }: {
-    value: string;
-    onChange: (val: string) => void;
-    onSave?: (val: string) => void;
-    placeholder?: string;
-    handleRef?: (handle: unknown) => void;
-    onLinkClick?: (title: string) => void;
-    onNavigateNote?: (title: string) => void;
-    knownTitles?: string[];
-    notePath?: string | null;
-  }) => {
-    useEffect(() => {
-      if (typeof handleRef === 'function') {
-        handleRef({
-          headings: () => {
-            const matches: Array<{ level: 1 | 2 | 3 | 4 | 5 | 6; text: string; pos: number }> = [];
-            const lines = (value || '').split('\n');
-            let pos = 0;
-            for (const line of lines) {
-              const m = line.match(/^(#{1,6})\s+(.*)$/);
-              if (m) {
-                matches.push({
-                  level: m[1].length as 1 | 2 | 3 | 4 | 5 | 6,
-                  text: m[2],
-                  pos,
-                });
-              }
-              pos += line.length + 1;
-            }
-            return matches;
-          },
-          scrollTo: mockScrollTo,
-          currentHeadingPos: () => 0,
-          insertBlock: vi.fn(),
-          moveLines: vi.fn(),
-          lineBlockAt: vi.fn(),
-          linksInDoc: () => [],
-          goToNoteByTitle: async (t: string) => {
-            onNavigateNote?.(t);
-          },
-          insertCanvasEmbed: vi.fn(),
-        });
-      }
-    }, [handleRef, value, onNavigateNote]);
-
-    return (
-      <div data-testid="notes-editor">
-        <textarea
-          data-testid="mock-notes-editor"
-          placeholder={placeholder}
-          value={value}
-          onChange={(e) => onChange(e.target.value)}
-          onBlur={() => onSave?.(value)}
-        />
-        {onLinkClick && (
-          <button
-            type="button"
-            data-testid="mock-link-click-existing"
-            onClick={() => onLinkClick('Second Note')}
-          >
-            Click Existing
-          </button>
-        )}
-        {onLinkClick && (
-          <button
-            type="button"
-            data-testid="mock-link-click-create"
-            onClick={() => onLinkClick('New Wiki Note')}
-          >
-            Click Create
-          </button>
-        )}
-      </div>
-    );
-  },
-}));
 
 vi.mock('../../services/notes', () => ({
   listNotes: vi.fn(),
   createNote: vi.fn(),
   updateNote: vi.fn(),
   deleteNote: vi.fn(),
-  togglePin: vi.fn(),
-  noteByTitle: vi.fn(),
-  noteByPath: vi.fn(),
-  reindexVault: vi.fn(),
   migrateNotesToFiles: vi.fn(),
-  renameNotePath: vi.fn(),
-}));
-
-vi.mock('../../services/linking', () => ({
-  parseLinks: vi.fn(),
-  upsertLinks: vi.fn(),
-  backlinksOf: vi.fn(),
-  linksOf: vi.fn(),
 }));
 
 vi.mock('../../services/vault', () => ({
-  listVault: vi.fn(),
   readNoteFile: vi.fn(),
-  writeNoteFile: vi.fn(),
-  createNoteFile: vi.fn(),
-  renameNoteFile: vi.fn(),
-  deleteNoteFile: vi.fn(),
-  createVaultFolder: vi.fn(),
-  ensureDailyNote: vi.fn(),
-  openVaultInExplorer: vi.fn(),
-  dailyNotePath: vi.fn(),
-  vaultRoot: vi.fn(),
-  setVaultRoot: vi.fn(),
-  pickVaultFolder: vi.fn(),
 }));
 
-describe('NotesView', () => {
+const RAW_BODY = '# First heading\n\n**raw** text [[Second Note]]';
+
+describe('NotesView plain-text editor', () => {
   const t = I18nService.t();
 
-  const mockNotes: NoteItem[] = [
-    {
-      id: 'file:First Note.md',
-      title: 'First Note',
-      body: 'Hello world #tag',
-      path: 'First Note.md',
-      pinned: true,
-      createdAt: '2026-09-01T00:00:00Z',
-      updatedAt: '2026-09-02T00:00:00Z',
-    },
-    {
-      id: 'file:Second Note.md',
-      title: 'Second Note',
-      body: 'Body of second note with [[First Note]]',
-      path: 'Second Note.md',
-      pinned: false,
-      createdAt: '2026-09-01T00:00:00Z',
-      updatedAt: '2026-09-01T12:00:00Z',
-    },
-  ];
+  const first: NoteItem = {
+    id: 'file:First Note.md',
+    title: 'First Note',
+    body: RAW_BODY,
+    path: 'First Note.md',
+    pinned: true,
+    createdAt: '2026-09-01T00:00:00Z',
+    updatedAt: '2026-09-02T00:00:00Z',
+  };
+  const second: NoteItem = {
+    id: 'file:Second Note.md',
+    title: 'Second Note',
+    body: 'Body of second note',
+    path: 'Second Note.md',
+    pinned: false,
+    createdAt: '2026-09-01T00:00:00Z',
+    updatedAt: '2026-09-01T12:00:00Z',
+  };
+  const created: NoteItem = {
+    id: 'file:Untitled.md',
+    title: '',
+    body: '',
+    path: 'Untitled.md',
+    pinned: false,
+    createdAt: '2026-09-03T00:00:00Z',
+    updatedAt: '2026-09-03T00:00:00Z',
+  };
 
-  const mockVaultEntries: vaultService.VaultEntry[] = [
-    {
-      path: 'Journal',
-      name: 'Journal',
-      isDir: true,
-      children: [
-        {
-          path: 'Journal/2026',
-          name: '2026',
-          isDir: true,
-          children: [
-            {
-              path: 'Journal/2026/09',
-              name: '09',
-              isDir: true,
-              children: [
-                {
-                  path: 'Journal/2026/09/2026-09-22.md',
-                  name: '2026-09-22.md',
-                  isDir: false,
-                  children: [],
-                },
-              ],
-            },
-          ],
-        },
-      ],
-    },
-    {
-      path: 'First Note.md',
-      name: 'First Note.md',
-      isDir: false,
-      children: [],
-    },
-    {
-      path: 'Second Note.md',
-      name: 'Second Note.md',
-      isDir: false,
-      children: [],
-    },
-  ];
+  let current: NoteItem[];
+
+  const textarea = () =>
+    screen.getByTestId('notes-textarea') as HTMLTextAreaElement;
 
   beforeEach(() => {
     vi.clearAllMocks();
-    vi.mocked(notesService.listNotes).mockResolvedValue([...mockNotes]);
-    vi.mocked(notesService.noteByTitle).mockImplementation(async (title: string) => {
-      const found = mockNotes.find(
-        (n) => n.title.toLowerCase() === title.trim().toLowerCase()
-      );
-      return found ?? null;
-    });
-    vi.mocked(notesService.noteByPath).mockImplementation(async (path: string) => {
-      const found = mockNotes.find((n) => n.path === path || n.id === `file:${path}`);
-      return found ?? null;
-    });
-    vi.mocked(vaultService.listVault).mockResolvedValue([...mockVaultEntries]);
+    current = [first, second];
+    vi.mocked(notesService.listNotes).mockImplementation(async () => [...current]);
+    vi.mocked(notesService.migrateNotesToFiles).mockResolvedValue({ exported: 0 });
+    vi.mocked(notesService.updateNote).mockResolvedValue(first);
+    vi.mocked(notesService.createNote).mockResolvedValue(created);
+    vi.mocked(notesService.deleteNote).mockResolvedValue(undefined);
     vi.mocked(vaultService.readNoteFile).mockImplementation(async (path: string) => {
-      const found = mockNotes.find((n) => n.path === path || n.id === `file:${path}`);
+      const found = current.find((n) => n.path === path);
       return found ? found.body : '';
     });
-    vi.mocked(linkingService.parseLinks).mockReturnValue([]);
-    vi.mocked(linkingService.upsertLinks).mockResolvedValue(0);
-    vi.mocked(linkingService.backlinksOf).mockResolvedValue([]);
-    vi.mocked(vaultService.vaultRoot).mockResolvedValue('/mock/vault');
-    vi.mocked(vaultService.setVaultRoot).mockImplementation(async (p: string) => p);
   });
 
-  it('renders notes in the list and selects the first one', async () => {
+  it('shows the document as raw plain text in a textarea, with no markdown/tree UI', async () => {
     render(<NotesView />);
-
-    await waitFor(() => {
-      expect(notesService.listNotes).toHaveBeenCalled();
-    });
-
-    expect(screen.getByText('First Note')).toBeDefined();
-    expect(screen.getByText('Second Note')).toBeDefined();
-
-    const textarea = screen.getByTestId('mock-notes-editor') as HTMLTextAreaElement;
-    expect(textarea.value).toBe('Hello world #tag');
+    await waitFor(() => expect(textarea().value).toBe(RAW_BODY));
+    expect(screen.getByTestId('notes-title-input')).toBeDefined();
+    expect(screen.queryByTestId('notes-tab-tree')).toBeNull();
+    expect(screen.queryByTestId('notes-outline-toggle-btn')).toBeNull();
+    expect(screen.queryByText(t.vaultTitle)).toBeNull();
+    expect(screen.getByTestId('notes-save-status').textContent).toBe(t.notesSaved);
   });
 
-  it('selecting a note shows its body and updates the editor', async () => {
+  it('switching notes flushes the unsaved draft first', async () => {
     render(<NotesView />);
+    await waitFor(() => expect(textarea().value).toBe(RAW_BODY));
 
-    await waitFor(() => {
-      expect(screen.getByText('Second Note')).toBeDefined();
-    });
-
+    fireEvent.change(textarea(), { target: { value: 'Draft in progress' } });
+    // Switch before the 500ms debounce fires.
     fireEvent.click(screen.getByText('Second Note'));
 
-    const textarea = (await screen.findByTestId('mock-notes-editor')) as HTMLTextAreaElement;
-    await waitFor(() => {
-      expect(textarea.value).toBe('Body of second note with [[First Note]]');
+    await waitFor(() => expect(textarea().value).toBe('Body of second note'));
+    expect(notesService.updateNote).toHaveBeenCalledWith('file:First Note.md', {
+      title: 'First Note',
+      body: 'Draft in progress',
+      plainText: true,
     });
   });
 
-  it('editing and blurring calls updateNote and writeNoteFile', async () => {
+  it('aborts the switch and keeps the draft when the flush fails', async () => {
+    vi.mocked(notesService.updateNote).mockRejectedValueOnce(new Error('disk full'));
     render(<NotesView />);
+    await waitFor(() => expect(textarea().value).toBe(RAW_BODY));
 
-    await waitFor(() => {
-      expect(screen.getByText('First Note')).toBeDefined();
-    });
+    fireEvent.change(textarea(), { target: { value: 'Unsaved work' } });
+    fireEvent.click(screen.getByText('Second Note'));
 
-    const textarea = screen.getByTestId('mock-notes-editor') as HTMLTextAreaElement;
-    fireEvent.change(textarea, { target: { value: 'Updated body [[Second Note]]' } });
+    await waitFor(() =>
+      expect(screen.getByTestId('notes-save-error-banner')).toBeDefined()
+    );
+    expect(textarea().value).toBe('Unsaved work');
 
-    vi.mocked(linkingService.parseLinks).mockReturnValue(['Second Note']);
-
-    fireEvent.blur(textarea);
-
-    await waitFor(() => {
-      expect(notesService.updateNote).toHaveBeenCalledWith('file:First Note.md', {
-        title: 'First Note',
-        body: 'Updated body [[Second Note]]',
-      });
-      expect(vaultService.writeNoteFile).toHaveBeenCalledWith(
-        'First Note.md',
-        'Updated body [[Second Note]]'
-      );
-      expect(linkingService.upsertLinks).toHaveBeenCalledWith(
-        { kind: 'note', id: 'file:First Note.md' },
-        [{ kind: 'note', id: 'file:Second Note.md' }]
-      );
-    });
+    // Retry succeeds and clears the error.
+    fireEvent.click(screen.getByTestId('notes-save-retry-btn'));
+    await waitFor(() =>
+      expect(screen.getByTestId('notes-save-status').textContent).toBe(t.notesSaved)
+    );
+    expect(screen.queryByTestId('notes-save-error-banner')).toBeNull();
   });
 
-  it('typing [[ lists suggestions and inserting one puts the title in the body', async () => {
-    render(<NotesView />);
-
-    const textarea = (await screen.findByTestId('mock-notes-editor')) as HTMLTextAreaElement;
-    fireEvent.change(textarea, {
-      target: { value: 'Link to [[Sec' },
-    });
-
-    await waitFor(() => {
-      expect(screen.getByTestId('notes-autocomplete')).toBeDefined();
-    });
-    expect(within(screen.getByTestId('notes-autocomplete')).getByText('Second Note')).toBeDefined();
-
-    const suggestionBtn = within(screen.getByTestId('notes-autocomplete')).getByText('Second Note');
-    fireEvent.click(suggestionBtn);
-
-    await waitFor(() => {
-      expect(notesService.updateNote).toHaveBeenCalledWith('file:First Note.md', {
-        title: 'First Note',
-        body: 'Link to [[Second Note]]',
-      });
-    });
-  });
-
-  it('a body with a link to a missing title shows notesBrokenLink', async () => {
-    vi.mocked(linkingService.parseLinks).mockReturnValue(['Nonexistent Note']);
-    vi.mocked(notesService.noteByTitle).mockResolvedValue(null);
-
-    render(<NotesView />);
-
-    await waitFor(() => {
-      expect(screen.getByText('First Note')).toBeDefined();
-    });
-
-    await waitFor(() => {
-      expect(screen.getByText(t.notesBrokenLink)).toBeDefined();
-    });
-  });
-
-  it('the backlinks panel lists what backlinksOf returned and shows empty message when empty', async () => {
-    vi.mocked(linkingService.backlinksOf).mockResolvedValue([
-      { kind: 'note', id: 'file:Second Note.md', title: 'Second Note' },
-    ]);
-
+  it('flushes the pending draft on unmount', async () => {
     const { unmount } = render(<NotesView />);
+    await waitFor(() => expect(textarea().value).toBe(RAW_BODY));
 
-    await screen.findByTestId('mock-notes-editor');
-
-    await waitFor(() => {
-      expect(screen.getByTestId('notes-backlinks-panel')).toBeDefined();
-    });
-    expect(within(screen.getByTestId('notes-backlinks-panel')).getByText('Second Note')).toBeDefined();
-
+    fireEvent.change(textarea(), { target: { value: 'Last-second edit' } });
     unmount();
 
-    vi.mocked(linkingService.backlinksOf).mockResolvedValue([]);
+    await waitFor(() =>
+      expect(notesService.updateNote).toHaveBeenCalledWith('file:First Note.md', {
+        title: 'First Note',
+        body: 'Last-second edit',
+        plainText: true,
+      })
+    );
+  });
+
+  it('renames via the title field on blur', async () => {
     render(<NotesView />);
-    await screen.findByTestId('mock-notes-editor');
+    await waitFor(() => expect(textarea().value).toBe(RAW_BODY));
 
-    await waitFor(() => {
-      expect(screen.getByText(t.notesNoBacklinks)).toBeDefined();
-    });
-  });
-
-  it('pin calls togglePin and reloads notes', async () => {
-    render(<NotesView />);
-
-    await waitFor(() => {
-      expect(screen.getByText('First Note')).toBeDefined();
-    });
-
-    const pinBtn = screen.getByLabelText(t.notesUnpin);
-    fireEvent.click(pinBtn);
-
-    await waitFor(() => {
-      expect(notesService.togglePin).toHaveBeenCalledWith('file:First Note.md');
-    });
-  });
-
-  it('the tree renders folders and .md files from a mocked listVault', async () => {
-    render(<NotesView />);
-
-    // Switch to tree tab
-    const treeTab = screen.getByTestId('notes-tab-tree');
-    fireEvent.click(treeTab);
-
-    await waitFor(() => {
-      expect(vaultService.listVault).toHaveBeenCalled();
-    });
-
-    expect(screen.getByText('Journal')).toBeDefined();
-    expect(screen.getByText('First Note')).toBeDefined();
-    expect(screen.getByText('Second Note')).toBeDefined();
-  });
-
-  it('creating and renaming call the vault API with expected paths', async () => {
-    render(<NotesView />);
-
-    const treeTab = screen.getByTestId('notes-tab-tree');
-    fireEvent.click(treeTab);
-
-    await waitFor(() => {
-      expect(vaultService.listVault).toHaveBeenCalled();
-    });
-
-    // Create note via tree button
-    const newNoteBtn = screen.getByLabelText(t.vaultNewNote);
-    fireEvent.click(newNoteBtn);
-
-    const input = screen.getByPlaceholderText(t.vaultNewNote);
-    fireEvent.change(input, { target: { value: 'New Test Note' } });
-    fireEvent.keyDown(input, { key: 'Enter' });
-
-    await waitFor(() => {
-      expect(vaultService.createNoteFile).toHaveBeenCalledWith('New Test Note.md', '');
-    });
-
-    // Rename entry
-    const renameBtn = screen.getByTestId('vault-rename-First Note.md');
-    fireEvent.click(renameBtn);
-
-    const renameInput = screen.getByTestId('vault-rename-input');
-    fireEvent.change(renameInput, { target: { value: 'Renamed Note' } });
-    fireEvent.keyDown(renameInput, { key: 'Enter' });
-
-    await waitFor(() => {
-      expect(vaultService.renameNoteFile).toHaveBeenCalledWith('First Note.md', 'Renamed Note.md');
-    });
-  });
-
-  it('the Today button opens Journal/YYYY/MM/YYYY-MM-DD.md', async () => {
-    const todayPath = 'Journal/2026/09/2026-09-22.md';
-    vi.mocked(vaultService.ensureDailyNote).mockResolvedValue(todayPath);
-
-    render(<NotesView />);
-
-    const treeTab = screen.getByTestId('notes-tab-tree');
-    fireEvent.click(treeTab);
-
-    await waitFor(() => {
-      expect(screen.getByTestId('vault-today-btn')).toBeDefined();
-    });
-
-    const todayBtn = screen.getByLabelText(t.vaultToday);
-    fireEvent.click(todayBtn);
-
-    await waitFor(() => {
-      expect(vaultService.ensureDailyNote).toHaveBeenCalled();
-      expect(notesService.noteByPath).toHaveBeenCalledWith(todayPath);
-    });
-  });
-
-  it('an external file change appears after Refresh', async () => {
-    render(<NotesView />);
-
-    await waitFor(() => {
-      expect(screen.getByText('First Note')).toBeDefined();
-    });
-
-    // Simulate external edit to First Note.md
-    vi.mocked(vaultService.readNoteFile).mockResolvedValue('Content modified by external editor');
-
-    // Click refresh button in toolbar
-    const refreshBtn = screen.getByLabelText(t.vaultRefresh);
-    fireEvent.click(refreshBtn);
-
-    await waitFor(() => {
-      const textarea = screen.getByTestId('mock-notes-editor') as HTMLTextAreaElement;
-      expect(textarea.value).toBe('Content modified by external editor');
-    });
-  });
-
-  it('shows conflict banner when external change conflicts with unsaved editor draft', async () => {
-    render(<NotesView />);
-
-    await waitFor(() => {
-      expect(screen.getByText('First Note')).toBeDefined();
-    });
-
-    const textarea = screen.getByTestId('mock-notes-editor') as HTMLTextAreaElement;
-    // Type unsaved draft
-    fireEvent.change(textarea, { target: { value: 'My local unsaved work' } });
-
-    // File on disk was modified externally
-    vi.mocked(vaultService.readNoteFile).mockResolvedValue('External modification from disk');
-
-    const refreshBtn = screen.getByLabelText(t.vaultRefresh);
-    fireEvent.click(refreshBtn);
-
-    // Conflict banner appears
-    await waitFor(() => {
-      expect(screen.getByTestId('vault-conflict-banner')).toBeDefined();
-      expect(screen.getByText(t.vaultExternalChanged)).toBeDefined();
-    });
-
-    // Clicking Reload from disk adopts disk content
-    const reloadBtn = screen.getByTestId('vault-reload-btn');
-    fireEvent.click(reloadBtn);
-
-    expect(textarea.value).toBe('External modification from disk');
-  });
-
-  it('calls migrateNotesToFiles on mount before reloading notes', async () => {
-    render(<NotesView />);
-
-    await waitFor(() => {
-      expect(notesService.migrateNotesToFiles).toHaveBeenCalled();
-      expect(notesService.listNotes).toHaveBeenCalled();
-    });
-  });
-
-  it('migration exports every note row once and second run does not duplicate or resurrect them', async () => {
-    vi.mocked(notesService.migrateNotesToFiles).mockResolvedValueOnce({ exported: 2 });
-    const firstRun = await notesService.migrateNotesToFiles();
-    expect(firstRun.exported).toBe(2);
-
-    vi.mocked(notesService.migrateNotesToFiles).mockResolvedValueOnce({ exported: 0 });
-    const secondRun = await notesService.migrateNotesToFiles();
-    expect(secondRun.exported).toBe(0);
-    expect(notesService.migrateNotesToFiles).toHaveBeenCalledTimes(2);
-  });
-
-  it('changing vault folder calls pickVaultFolder, setVaultRoot, re-reads tree and reindexes, cancelling does nothing', async () => {
-    vi.mocked(vaultService.vaultRoot).mockResolvedValue('/default/vault');
-    vi.mocked(vaultService.setVaultRoot).mockImplementation(async (p: string) => p);
-
-    render(<NotesView />);
-
-    const treeTab = screen.getByTestId('notes-tab-tree');
-    fireEvent.click(treeTab);
-
-    await waitFor(() => {
-      expect(screen.getByTestId('vault-change-folder-btn')).toBeDefined();
-    });
-
-    // 1. User cancels folder picker: pickVaultFolder returns null
-    vi.mocked(vaultService.pickVaultFolder).mockResolvedValueOnce(null);
-    const changeBtn = screen.getByLabelText(t.vaultChangeFolder);
-    fireEvent.click(changeBtn);
-
-    await waitFor(() => {
-      expect(vaultService.pickVaultFolder).toHaveBeenCalled();
-    });
-    expect(vaultService.setVaultRoot).not.toHaveBeenCalled();
-
-    // 2. User selects a new folder
-    const newPath = 'D:/MyObsidianVault';
-    vi.mocked(vaultService.pickVaultFolder).mockResolvedValueOnce(newPath);
-    fireEvent.click(changeBtn);
-
-    await waitFor(() => {
-      expect(vaultService.setVaultRoot).toHaveBeenCalledWith(newPath);
-      expect(notesService.reindexVault).toHaveBeenCalled();
-      expect(vaultService.listVault).toHaveBeenCalled();
-    });
-  });
-
-  it('autosave does not write before note content is loaded', async () => {
-    // Delay reading file
-    let resolveFileRead: (val: string) => void;
-    const readPromise = new Promise<string>((resolve) => {
-      resolveFileRead = resolve;
-    });
-    vi.mocked(vaultService.readNoteFile).mockReturnValueOnce(readPromise);
-
-    render(<NotesView />);
-
-    // Before file read resolves, editor is not rendered or writeNoteFile must not be called
-    expect(vaultService.writeNoteFile).not.toHaveBeenCalled();
-
-    // Resolve file read
-    resolveFileRead!('Slow loaded body');
-
-    await waitFor(() => {
-      expect(screen.getByTestId('mock-notes-editor')).toBeDefined();
-    });
-
-    // writeNoteFile still not called because user hasn't typed anything
-    expect(vaultService.writeNoteFile).not.toHaveBeenCalled();
-  });
-
-  it('reindex with a legacy row already carrying path does not create a second row', async () => {
-    const rows: NoteItem[] = [
-      {
-        id: 'legacy-doc',
-        title: 'Doc',
-        body: 'Doc Content',
-        path: 'Doc.md',
-        pinned: false,
-        createdAt: '2026-09-01T00:00:00Z',
-        updatedAt: '2026-09-01T00:00:00Z',
-      },
-    ];
-    vi.mocked(notesService.listNotes).mockResolvedValue(rows);
-    vi.mocked(vaultService.listVault).mockResolvedValue([
-      { path: 'Doc.md', name: 'Doc.md', isDir: false, children: [] },
-    ]);
-
-    render(<NotesView />);
-
-    await waitFor(() => {
-      expect(notesService.listNotes).toHaveBeenCalled();
-    });
-
-    // List only has 1 note for Doc.md
-    const items = screen.getAllByText('Doc');
-    expect(items.length).toBeGreaterThan(0);
-  });
-
-  it('a 0-byte file with non-empty legacy row is repaired, while 0-byte file: row is left alone', async () => {
-    // Broken file repair scenario
-    const writeSpy = vi.mocked(vaultService.writeNoteFile);
-    writeSpy.mockClear();
-
-    // When reindexing broken file, legacy note body is rewritten to disk
-    vi.mocked(notesService.reindexVault).mockImplementation(async () => {
-      await vaultService.writeNoteFile('Broken.md', 'Restored Text');
-      return { files: 1, notes: 1 };
-    });
-
-    await notesService.reindexVault();
-
-    expect(writeSpy).toHaveBeenCalledWith('Broken.md', 'Restored Text');
-    // It must NOT write anything for user-emptied file
-    expect(writeSpy).not.toHaveBeenCalledWith('UserEmpty.md', expect.anything());
-  });
-
-  it('refresh with unsaved draft preserves draft and does not wipe it before user choice', async () => {
-    render(<NotesView />);
-
-    await waitFor(() => {
-      expect(screen.getByText('First Note')).toBeDefined();
-    });
-
-    const textarea = screen.getByTestId('mock-notes-editor') as HTMLTextAreaElement;
-    fireEvent.change(textarea, { target: { value: 'My precious unsaved draft' } });
-
-    vi.mocked(vaultService.readNoteFile).mockResolvedValue('External change on disk');
-
-    const refreshBtn = screen.getByLabelText(t.vaultRefresh);
-    fireEvent.click(refreshBtn);
-
-    await waitFor(() => {
-      expect(screen.getByTestId('vault-conflict-banner')).toBeDefined();
-    });
-
-    // Crucial: Draft is preserved while conflict banner is shown
-    expect(textarea.value).toBe('My precious unsaved draft');
-  });
-
-  it('clicking a backlink loads the target note instead of freezing on ellipsis', async () => {
-    render(<NotesView />);
-
-    await waitFor(() => {
-      expect(screen.getByText('First Note')).toBeDefined();
-      expect(screen.getByTestId('notes-backlinks-panel')).toBeDefined();
-    });
-
-    // Click backlink to Second Note (note-2)
-    const backlinkBtn = screen.getByText('Second Note');
-    fireEvent.click(backlinkBtn);
-
-    await waitFor(() => {
-      const textarea = screen.getByTestId('mock-notes-editor') as HTMLTextAreaElement;
-      expect(textarea.value).toContain('Body of second note');
-    });
-    // Ellipsis fallback must not be rendered
-    expect(screen.queryByText('...')).toBeNull();
-  });
-
-  it('handleTitleBlur passes body to updateNote to update file heading', async () => {
-    render(<NotesView />);
-
-    await waitFor(() => {
-      expect(screen.getByText('First Note')).toBeDefined();
-    });
-
-    const titleInput = screen.getByPlaceholderText(t.titleNotes);
-    fireEvent.change(titleInput, { target: { value: 'Renamed First Note' } });
+    const titleInput = screen.getByTestId('notes-title-input') as HTMLInputElement;
+    fireEvent.change(titleInput, { target: { value: 'Renamed Note' } });
     fireEvent.blur(titleInput);
 
-    await waitFor(() => {
-      expect(notesService.updateNote).toHaveBeenCalledWith(
-        'file:First Note.md',
-        expect.objectContaining({
-          title: 'Renamed First Note',
-          body: 'Hello world #tag',
-        })
-      );
-    });
+    await waitFor(() =>
+      expect(notesService.updateNote).toHaveBeenCalledWith('file:First Note.md', {
+        title: 'Renamed Note',
+        body: RAW_BODY,
+        plainText: true,
+      })
+    );
   });
 
-  it('renders outline panel with headings and navigates on click', async () => {
-    vi.mocked(vaultService.readNoteFile).mockResolvedValueOnce(
-      '# Introduction\nSome text\n## Section 1\nMore text'
+  it('deletes only after confirmation, cancel keeps the note', async () => {
+    render(<NotesView />);
+    await waitFor(() => expect(textarea().value).toBe(RAW_BODY));
+
+    fireEvent.click(screen.getByLabelText(t.notesDelete));
+    expect(notesService.deleteNote).not.toHaveBeenCalled();
+    expect(screen.getByTestId('notes-delete-confirm')).toBeDefined();
+
+    fireEvent.click(screen.getByTestId('notes-delete-cancel-btn'));
+    expect(screen.queryByTestId('notes-delete-confirm')).toBeNull();
+    expect(notesService.deleteNote).not.toHaveBeenCalled();
+
+    current = [second];
+    fireEvent.click(screen.getByLabelText(t.notesDelete));
+    fireEvent.click(screen.getByTestId('notes-delete-confirm-btn'));
+
+    await waitFor(() =>
+      expect(notesService.deleteNote).toHaveBeenCalledWith('file:First Note.md')
+    );
+    await waitFor(() => expect(textarea().value).toBe('Body of second note'));
+  });
+
+  it('creates a new empty document and opens it', async () => {
+    current = [first, second, created];
+    render(<NotesView />);
+    await waitFor(() => expect(textarea().value).toBe(RAW_BODY));
+
+    fireEvent.click(screen.getAllByRole('button', { name: t.notesNew })[0]);
+
+    await waitFor(() =>
+      expect(notesService.createNote).toHaveBeenCalledWith({ title: '', body: '' })
+    );
+    await waitFor(() => expect(textarea().value).toBe(''));
+    expect((screen.getByTestId('notes-title-input') as HTMLInputElement).value).toBe('');
+  });
+
+  it('tempo:reveal flushes the draft and opens the target note', async () => {
+    render(<NotesView />);
+    await waitFor(() => expect(textarea().value).toBe(RAW_BODY));
+
+    fireEvent.change(textarea(), { target: { value: 'Reveal me later' } });
+    window.dispatchEvent(
+      new CustomEvent('tempo:reveal', {
+        detail: { kind: 'note', row_id: second.id },
+      })
     );
 
-    render(<NotesView />);
-
-    await waitFor(() => {
-      expect(screen.getByTestId('notes-outline-panel')).toBeDefined();
-    });
-
-    const items = await screen.findAllByTestId('notes-outline-item');
-    expect(items.length).toBe(2);
-    expect(items[0].textContent).toContain('Introduction');
-    expect(items[1].textContent).toContain('Section 1');
-
-    fireEvent.click(items[1]);
-    expect(mockScrollTo).toHaveBeenCalled();
-  });
-
-  it('toggles outline panel visibility via toolbar button', async () => {
-    render(<NotesView />);
-
-    await waitFor(() => {
-      expect(screen.getByTestId('notes-outline-panel')).toBeDefined();
-    });
-
-    const toggleBtn = screen.getByLabelText(t.notes_outline_toggle);
-    fireEvent.click(toggleBtn);
-    expect(screen.queryByTestId('notes-outline-panel')).toBeNull();
-
-    fireEvent.click(toggleBtn);
-    expect(screen.getByTestId('notes-outline-panel')).toBeDefined();
-  });
-
-  it('shows outline empty state when doc has no headings', async () => {
-    vi.mocked(vaultService.readNoteFile).mockResolvedValueOnce('Plain text without headings');
-
-    render(<NotesView />);
-
-    await waitFor(() => {
-      expect(screen.getByTestId('notes-outline-empty')).toBeDefined();
+    await waitFor(() => expect(textarea().value).toBe('Body of second note'));
+    expect(notesService.updateNote).toHaveBeenCalledWith('file:First Note.md', {
+      title: 'First Note',
+      body: 'Reveal me later',
+      plainText: true,
     });
   });
 
-  it('clicking a wikilink to an existing note navigates to that note', async () => {
-    render(<NotesView />);
-
-    await waitFor(() => {
-      expect(screen.getByText('First Note')).toBeDefined();
+  it('serializes a delayed save with newer typing: latest draft wins, screen never reverts', async () => {
+    const savedBodies: string[] = [];
+    const firstGate = Promise.withResolvers<void>();
+    let calls = 0;
+    vi.mocked(notesService.updateNote).mockImplementation(async (_id, patch) => {
+      calls += 1;
+      if (calls === 1) await firstGate.promise;
+      savedBodies.push(patch.body ?? '');
+      return first;
     });
 
-    const linkBtn = screen.getByTestId('mock-link-click-existing');
-    fireEvent.click(linkBtn);
+    render(<NotesView />);
+    await waitFor(() => expect(textarea().value).toBe(RAW_BODY));
 
-    await waitFor(() => {
-      const textarea = screen.getByTestId('mock-notes-editor') as HTMLTextAreaElement;
-      expect(textarea.value).toContain('Body of second note');
+    fireEvent.change(textarea(), { target: { value: 'version A' } });
+    fireEvent.blur(textarea());
+    await waitFor(() => expect(notesService.updateNote).toHaveBeenCalledTimes(1));
+
+    // Type more while save A is still in flight, then blur again.
+    fireEvent.change(textarea(), { target: { value: 'version AB' } });
+    fireEvent.blur(textarea());
+    // Second save must be queued behind the first, not concurrent.
+    expect(notesService.updateNote).toHaveBeenCalledTimes(1);
+
+    firstGate.resolve();
+    await waitFor(() => expect(savedBodies).toEqual(['version A', 'version AB']));
+    expect(textarea().value).toBe('version AB');
+    await waitFor(() =>
+      expect(screen.getByTestId('notes-save-status').textContent).toBe(t.notesSaved)
+    );
+  });
+
+  it('dedupes back-to-back flushes without edits into a single save', async () => {
+    render(<NotesView />);
+    await waitFor(() => expect(textarea().value).toBe(RAW_BODY));
+
+    fireEvent.change(textarea(), { target: { value: 'once only' } });
+    fireEvent.blur(textarea());
+    fireEvent.blur(textarea());
+    fireEvent.blur(textarea());
+
+    await waitFor(() =>
+      expect(screen.getByTestId('notes-save-status').textContent).toBe(t.notesSaved)
+    );
+    expect(notesService.updateNote).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps typing done during an async note load, then opens the target', async () => {
+    const readGate = Promise.withResolvers<string>();
+    vi.mocked(vaultService.readNoteFile).mockImplementation(async (path: string) => {
+      if (path === 'Second Note.md') return readGate.promise;
+      return RAW_BODY;
+    });
+
+    render(<NotesView />);
+    await waitFor(() => expect(textarea().value).toBe(RAW_BODY));
+
+    fireEvent.change(textarea(), { target: { value: 'draft before switch' } });
+    fireEvent.click(screen.getByText('Second Note'));
+    // Pre-switch flush landed; target read is still pending.
+    await waitFor(() =>
+      expect(notesService.updateNote).toHaveBeenCalledWith('file:First Note.md', {
+        title: 'First Note',
+        body: 'draft before switch',
+        plainText: true,
+      })
+    );
+
+    // Typing into the still-visible old document during the read.
+    fireEvent.change(textarea(), { target: { value: 'typed during load' } });
+    readGate.resolve('Body of second note');
+
+    await waitFor(() => expect(textarea().value).toBe('Body of second note'));
+    expect(notesService.updateNote).toHaveBeenCalledWith('file:First Note.md', {
+      title: 'First Note',
+      body: 'typed during load',
+      plainText: true,
     });
   });
 
-  it('clicking a wikilink to a nonexistent note creates it and reloads', async () => {
-    const createdId = 'file:New Wiki Note.md';
-    vi.mocked(notesService.createNote).mockResolvedValueOnce({
-      id: createdId,
-      title: 'New Wiki Note',
-      body: '',
-      path: 'New Wiki Note.md',
-      pinned: false,
-      createdAt: '2026-09-03T00:00:00Z',
-      updatedAt: '2026-09-03T00:00:00Z',
+  it('emits dataChanged(notes) after a successful save', async () => {
+    const heard: string[] = [];
+    const unsub = onDataChanged((table, ids) => {
+      if (table === 'notes') heard.push(...(ids ?? []));
     });
-    vi.mocked(notesService.noteByTitle).mockResolvedValueOnce(null);
+    try {
+      render(<NotesView />);
+      await waitFor(() => expect(textarea().value).toBe(RAW_BODY));
 
+      fireEvent.change(textarea(), { target: { value: 'emit me' } });
+      fireEvent.blur(textarea());
+
+      await waitFor(() => expect(heard).toContain('file:First Note.md'));
+      // Own echo must not revert the editor to the (mock-)listed old body.
+      expect(textarea().value).toBe('emit me');
+    } finally {
+      unsub();
+    }
+  });
+
+  it('external change vs unsaved draft shows conflict; keep-mine saves, reload adopts disk', async () => {
     render(<NotesView />);
+    await waitFor(() => expect(textarea().value).toBe(RAW_BODY));
 
-    await waitFor(() => {
-      expect(screen.getByText('First Note')).toBeDefined();
+    fireEvent.change(textarea(), { target: { value: 'my draft' } });
+    current = [{ ...first, body: 'external version' }, second];
+    emitDataChanged('notes', [first.id]);
+
+    await waitFor(() =>
+      expect(screen.getByTestId('vault-conflict-banner')).toBeDefined()
+    );
+    expect(textarea().value).toBe('my draft');
+
+    fireEvent.click(screen.getByTestId('vault-keep-mine-btn'));
+    await waitFor(() =>
+      expect(screen.queryByTestId('vault-conflict-banner')).toBeNull()
+    );
+    expect(notesService.updateNote).toHaveBeenCalledWith('file:First Note.md', {
+      title: 'First Note',
+      body: 'my draft',
+      plainText: true,
     });
 
-    const linkBtn = screen.getByTestId('mock-link-click-create');
-    fireEvent.click(linkBtn);
+    // Again: this time reload from disk discards the draft explicitly.
+    fireEvent.change(textarea(), { target: { value: 'second draft' } });
+    current = [{ ...first, body: 'external v2' }, second];
+    emitDataChanged('notes', [first.id]);
+    await waitFor(() =>
+      expect(screen.getByTestId('vault-conflict-banner')).toBeDefined()
+    );
 
-    await waitFor(() => {
+    fireEvent.click(screen.getByTestId('vault-reload-btn'));
+    await waitFor(() => expect(textarea().value).toBe('external v2'));
+    expect(screen.queryByTestId('vault-conflict-banner')).toBeNull();
+  });
+
+  it('clean external edit reloads the document instead of being overwritten on next save', async () => {
+    render(<NotesView />);
+    await waitFor(() => expect(textarea().value).toBe(RAW_BODY));
+
+    // No local edits: the external version must be adopted from disk.
+    current = [{ ...first, body: 'external clean version' }, second];
+    emitDataChanged('notes', [first.id]);
+
+    await waitFor(() => expect(textarea().value).toBe('external clean version'));
+    expect(screen.queryByTestId('vault-conflict-banner')).toBeNull();
+    // The reload itself must not write back the stale content.
+    expect(notesService.updateNote).not.toHaveBeenCalled();
+  });
+
+  it('external delete never silently drops an unsaved draft; save-as-new keeps it', async () => {
+    vi.mocked(notesService.createNote).mockImplementation(async (input) => {
+      const rescued: NoteItem = {
+        ...created,
+        id: 'file:rescued.md',
+        path: 'rescued.md',
+        title: input?.title ?? '',
+        body: input?.body ?? '',
+      };
+      current = [...current, rescued];
+      return rescued;
+    });
+    render(<NotesView />);
+    await waitFor(() => expect(textarea().value).toBe(RAW_BODY));
+
+    fireEvent.change(textarea(), { target: { value: 'rescue me' } });
+    current = [second];
+    emitDataChanged('notes', [first.id]);
+
+    await waitFor(() =>
+      expect(screen.getByTestId('notes-external-deleted-banner')).toBeDefined()
+    );
+    expect(textarea().value).toBe('rescue me');
+
+    fireEvent.click(screen.getByTestId('notes-save-as-new-btn'));
+    await waitFor(() =>
       expect(notesService.createNote).toHaveBeenCalledWith({
-        title: 'New Wiki Note',
-        body: '',
-      });
-      expect(notesService.listNotes).toHaveBeenCalled();
-    });
+        title: 'First Note',
+        body: 'rescue me',
+      })
+    );
+    expect(textarea().value).toBe('rescue me');
+    expect(screen.queryByTestId('notes-external-deleted-banner')).toBeNull();
   });
 
-  it('renaming note in tree invokes renameNotePath to propagate links', async () => {
+  it('external delete with a clean draft just moves to the next note', async () => {
+    render(<NotesView />);
+    await waitFor(() => expect(textarea().value).toBe(RAW_BODY));
+
+    current = [second];
+    emitDataChanged('notes', [first.id]);
+
+    await waitFor(() => expect(textarea().value).toBe('Body of second note'));
+    expect(screen.queryByTestId('notes-external-deleted-banner')).toBeNull();
+  });
+
+  it('shows the empty state with a create button when there are no notes', async () => {
+    current = [];
     render(<NotesView />);
 
-    const treeTab = screen.getByTestId('notes-tab-tree');
-    fireEvent.click(treeTab);
+    await waitFor(() => expect(screen.getAllByText(t.notesEmpty).length).toBeGreaterThan(0));
+    expect(screen.queryByTestId('notes-textarea')).toBeNull();
+  });
 
-    await waitFor(() => {
-      expect(screen.getByText('Journal')).toBeDefined();
+  it('fresh install: exactly one prompt, one New action, sidebar hidden', async () => {
+    current = [];
+    render(<NotesView />);
+
+    await waitFor(() =>
+      expect(screen.getAllByText(t.notesEmpty)).toHaveLength(1)
+    );
+    expect(screen.getAllByRole('button', { name: t.notesNew })).toHaveLength(1);
+    const sidebar = screen.getByTestId('notes-sidebar');
+    expect(sidebar.className).toContain('hidden');
+    expect(sidebar.className).not.toContain('md:flex');
+    expect(screen.queryByTestId('notes-textarea')).toBeNull();
+  });
+
+  it('fresh install: create error is visible with no editor mounted, retry creates', async () => {
+    current = [];
+    vi.mocked(notesService.createNote).mockRejectedValueOnce(new Error('cannot create file'));
+    vi.mocked(notesService.createNote).mockImplementationOnce(async () => {
+      current = [...current, created];
+      return created;
     });
+    render(<NotesView />);
 
-    const renameBtn = screen.getByTestId('vault-rename-First Note.md');
-    fireEvent.click(renameBtn);
+    await waitFor(() => expect(screen.getAllByText(t.notesEmpty)).toHaveLength(1));
+    fireEvent.click(screen.getAllByRole('button', { name: t.notesNew })[0]);
 
-    const renameInput = screen.getByTestId('vault-rename-input');
-    fireEvent.change(renameInput, { target: { value: 'Renamed Target' } });
-    fireEvent.keyDown(renameInput, { key: 'Enter' });
+    const banner = await screen.findByTestId('notes-save-error-banner');
+    expect(banner.textContent).toContain('cannot create file');
+    expect(screen.queryByTestId('notes-textarea')).toBeNull();
 
-    await waitFor(() => {
-      expect(vaultService.renameNoteFile).toHaveBeenCalledWith('First Note.md', 'Renamed Target.md');
-      expect(notesService.renameNotePath).toHaveBeenCalledWith('First Note.md', 'Renamed Target.md');
-    });
+    // Retry with no draft open re-attempts the create.
+    fireEvent.click(screen.getByTestId('notes-save-retry-btn'));
+    await waitFor(() =>
+      expect(screen.queryByTestId('notes-save-error-banner')).toBeNull()
+    );
+    await waitFor(() => expect(textarea().value).toBe(''));
+    expect(notesService.createNote).toHaveBeenCalledTimes(2);
+  });
+
+  it('mobile: open-list button overlays the list, picking a note closes it and switches', async () => {
+    render(<NotesView />);
+    await waitFor(() => expect(textarea().value).toBe(RAW_BODY));
+
+    const sidebar = () => screen.getByTestId('notes-sidebar');
+    expect(sidebar().className).not.toContain('absolute');
+
+    fireEvent.click(screen.getByTestId('notes-open-list-btn'));
+    expect(sidebar().className).toContain('absolute');
+    expect(sidebar().className).toContain('inset-0');
+
+    fireEvent.click(screen.getByText('Second Note'));
+    await waitFor(() => expect(textarea().value).toBe('Body of second note'));
+    expect(sidebar().className).not.toContain('absolute inset-0');
+  });
+
+  it('desktop: collapse toggle hides the list and expands back, editor stays mounted', async () => {
+    render(<NotesView />);
+    await waitFor(() => expect(textarea().value).toBe(RAW_BODY));
+
+    const sidebar = () => screen.getByTestId('notes-sidebar');
+    expect(sidebar().className).toContain('md:flex');
+
+    const toggle = screen.getByTestId('notes-toggle-list-btn');
+    expect(toggle.getAttribute('aria-label')).toBe(t.notesCollapseList);
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+
+    fireEvent.click(toggle);
+    expect(sidebar().className).toContain('hidden');
+    expect(sidebar().className).not.toContain('md:flex');
+    expect(textarea().value).toBe(RAW_BODY);
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+
+    fireEvent.click(toggle);
+    expect(sidebar().className).toContain('md:flex');
+    // Expanded again: the button's next action is collapse.
+    expect(toggle.getAttribute('aria-label')).toBe(t.notesCollapseList);
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
   });
 });

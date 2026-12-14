@@ -329,8 +329,9 @@ describe('shortcuts service', () => {
     const ids = shortcuts.map((s) => s.id);
     expect(ids).toContain('spotlight');
     expect(ids).toContain('toggle-sidebar');
-    expect(ids).toContain('daily-planning');
-    expect(ids).toContain('nav-tasks');
+    expect(ids).not.toContain('daily-planning');
+    expect(ids).not.toContain('nav-tasks');
+    expect(ids).not.toContain('nav-calendar');
     expect(ids).toContain('nav-notes');
     expect(ids).toContain('nav-stats');
     expect(ids).toContain('nav-settings');
@@ -349,9 +350,13 @@ describe('shortcuts service', () => {
     window.addEventListener('tempo:toggle-sidebar', toggleSidebarSpy);
     window.addEventListener('tempo:spotlight', spotlightSpy);
 
-    // 1. T -> navigate tasks
+    // 1. T no longer navigates anywhere (tasks screen removed)
     document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 't', bubbles: true, cancelable: true }));
-    expect(navigateSpy).toHaveBeenCalledWith(expect.objectContaining({ detail: 'tasks' }));
+    expect(navigateSpy).not.toHaveBeenCalled();
+    // N -> navigate notes
+    document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', bubbles: true, cancelable: true }));
+    expect(navigateSpy).toHaveBeenCalledWith(expect.objectContaining({ detail: 'notes' }));
+    navigateSpy.mockClear();
 
     // 2. ⌘B -> toggle sidebar (moved from ⌘S so dictation gets Ctrl+S)
     document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'b', metaKey: true, bubbles: true, cancelable: true }));

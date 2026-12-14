@@ -251,18 +251,192 @@ describe('RecordingOverlay', () => {
     expect(container.firstChild).toBeNull();
   });
 
-  it('signals stt_overlay_ready after first paint so the backend can reveal the window', async () => {
-    render(<RecordingOverlay />);
+  it('presents with the backend generation and never after hide', async () => {
+    const rectSpy = vi
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockReturnValue({
+        x: 130,
+        y: 124,
+        width: 232,
+        height: 40,
+        top: 124,
+        left: 130,
+        right: 362,
+        bottom: 164,
+        toJSON: () => ({}),
+      } as DOMRect);
+
+    try {
+      render(<RecordingOverlay />);
+
+      await act(async () => {
+        emitEvent('stt://overlay-show', { state: 'recording', generation: 5 });
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+      const presentCalls = () =>
+        vi
+          .mocked(invoke)
+          .mock.calls.filter(([cmd]) => cmd === 'stt_overlay_present');
+      expect(presentCalls()).toContainEqual([
+        'stt_overlay_present',
+        { generation: 5, x: 130, y: 124, width: 232, height: 40 },
+      ]);
+
+      // After hide (generation bumped), no present may be signalled: a stale
+      // present resurrecting the native window was the ghost-overlay bug.
+      const before = presentCalls().length;
+      await act(async () => {
+        emitEvent('stt://overlay-hide', { generation: 6 });
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(presentCalls()).toHaveLength(before);
+      expect(
+        presentCalls().some(
+          ([, arg]) =>
+            typeof arg === 'object' &&
+            arg !== null &&
+            'generation' in arg &&
+            arg.generation === 6,
+        ),
+      ).toBe(false);
+    } finally {
+      rectSpy.mockRestore();
+    }
+  });
+
+  it('ignores stale show generations (older than current, and after hide)', async () => {
+    const { container } = render(<RecordingOverlay />);
 
     await act(async () => {
-      emitEvent('stt://overlay-show', { state: 'recording' });
+      emitEvent('stt://overlay-show', { state: 'recording', generation: 5 });
+    });
+    expect(screen.getByTestId('recording-overlay').getAttribute('data-state')).toBe(
+      'recording',
+    );
+
+    // Older generation arriving late must not regress the live session.
+    await act(async () => {
+      emitEvent('stt://overlay-show', { state: 'transcribing', generation: 3 });
+    });
+    expect(screen.getByTestId('recording-overlay').getAttribute('data-state')).toBe(
+      'recording',
+    );
+
+    await act(async () => {
+      emitEvent('stt://overlay-hide', { generation: 6 });
+    });
+    expect(container.firstChild).toBeNull();
+
+    // Replay of the pre-hide show must not resurrect the overlay.
+    await act(async () => {
+      emitEvent('stt://overlay-show', { state: 'recording', generation: 5 });
+    });
+    expect(container.firstChild).toBeNull();
+
+    // A genuinely newer generation still shows.
+    await act(async () => {
+      emitEvent('stt://overlay-show', { state: 'recording', generation: 7 });
     });
     expect(screen.getByTestId('recording-overlay')).toBeDefined();
+  });
 
+  it('reports card bounds for the current generation, incl. top placement', async () => {
+    const rectSpy = vi
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockReturnValue({
+        x: 130,
+        y: 124,
+        width: 232,
+        height: 40,
+        top: 124,
+        left: 130,
+        right: 362,
+        bottom: 164,
+        toJSON: () => ({}),
+      } as DOMRect);
+
+    try {
+      render(<RecordingOverlay />);
+
+      await act(async () => {
+        emitEvent('stt://overlay-show', { state: 'recording', generation: 5 });
+      });
+      const boundsCalls = () =>
+        vi
+          .mocked(invoke)
+          .mock.calls.filter(([cmd]) => cmd === 'stt_overlay_present');
+      expect(boundsCalls()).toContainEqual([
+        'stt_overlay_present',
+        { generation: 5, x: 130, y: 124, width: 232, height: 40 },
+      ]);
+
+      // Top placement: same card anchored to the top edge of the bounded
+      // window; reported bounds must follow (backend re-clips there).
+      rectSpy.mockReturnValue({
+        x: 130,
+        y: 12,
+        width: 232,
+        height: 40,
+        top: 12,
+        left: 130,
+        right: 362,
+        bottom: 52,
+        toJSON: () => ({}),
+      } as DOMRect);
+      await act(async () => {
+        emitEvent('stt://overlay-show', {
+          state: 'recording',
+          generation: 7,
+          position: 'top',
+        });
+      });
+      expect(boundsCalls()).toContainEqual([
+        'stt_overlay_present',
+        { generation: 7, x: 130, y: 12, width: 232, height: 40 },
+      ]);
+    } finally {
+      rectSpy.mockRestore();
+    }
+  });
+
+  it('applies mount catch-up only when no hide intervened', async () => {
+    vi.mocked(invoke).mockImplementation(((cmd: string) =>
+      cmd === 'stt_overlay_state'
+        ? Promise.resolve({ state: 'recording', generation: 3 })
+        : Promise.resolve(null)) as never);
+
+    render(<RecordingOverlay />);
     await act(async () => {
       await Promise.resolve();
+      await Promise.resolve();
     });
-    expect(vi.mocked(invoke)).toHaveBeenCalledWith('stt_overlay_ready');
+    expect(screen.getByTestId('recording-overlay')).toBeDefined();
+  });
+
+  it('drops stale catch-up that resolves after a hide (no resurrect)', async () => {
+    const { promise: pending, resolve: resolveState } =
+      Promise.withResolvers<{ state: string; generation: number }>();
+    vi.mocked(invoke).mockImplementation(((cmd: string) =>
+      cmd === 'stt_overlay_state' ? pending : Promise.resolve(null)) as never);
+
+    const { container } = render(<RecordingOverlay />);
+    // Let listeners attach and the catch-up round-trip start.
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    // Hide/cancel lands while the catch-up is still in flight.
+    await act(async () => {
+      emitEvent('stt://overlay-hide', { generation: 2 });
+    });
+    await act(async () => {
+      resolveState({ state: 'recording', generation: 1 });
+    });
+    expect(container.firstChild).toBeNull();
   });
 });
 

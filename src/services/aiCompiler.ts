@@ -614,18 +614,17 @@ export async function resolveKBSection(prompt: string): Promise<string | null> {
 }
 
 export const VALID_SCREEN_IDS = [
+  'live',
   'dashboard',
-  'day',
-  'calendar',
   'alarms',
-  'tasks',
-  'lists',
   'notes',
   'drawings',
   'recordings',
+  'player',
   'stats',
   'stt',
   'translate',
+  'interview',
   'settings',
 ] as const;
 

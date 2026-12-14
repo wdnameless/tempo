@@ -5,6 +5,7 @@ import { SettingsView } from '../SettingsView';
 import { SpeechPanel } from '../speech/SpeechPanel';
 import { Card } from '../ui/Card';
 import { StoreService } from '../../services/store';
+import { I18nService } from '../../services/i18n';
 import { DEFAULT_SPEECH_CONFIG } from '../../services/speechSettings';
 
 vi.mock('../../services/sound', () => ({
@@ -67,19 +68,22 @@ describe('Layout Density and Spacing Contract', () => {
   });
 
   describe('App shell sidebar', () => {
-    it('uses w-44 for expanded sidebar and w-12 for collapsed sidebar', () => {
+    it('expanded sidebar shows visible labels; collapsed shows labelled compact icons', () => {
+      const t = I18nService.t();
       StoreService.setPreference('tempo_sidebar_collapsed', false);
       const { unmount } = render(<App />);
-      const sidebar = screen.getByTestId('sidebar');
-      expect(sidebar.className).toContain('w-44');
-      expect(sidebar.className).not.toContain('w-52');
+      for (const label of [t.navLive, t.navNotes, t.navStats]) {
+        expect(screen.getByRole('button', { name: label }).textContent).toContain(label);
+      }
       unmount();
 
       StoreService.setPreference('tempo_sidebar_collapsed', true);
       render(<App />);
-      const collapsedSidebar = screen.getByTestId('sidebar');
-      expect(collapsedSidebar.className).toContain('w-12');
-      expect(collapsedSidebar.className).not.toContain('w-14');
+      for (const label of [t.navLive, t.navNotes, t.navStats]) {
+        const btn = screen.getByRole('button', { name: label });
+        expect(btn.getAttribute('title')).toBe(label);
+        expect(btn.textContent?.trim()).toBe('');
+      }
     });
   });
 

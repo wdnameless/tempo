@@ -1,11 +1,10 @@
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { DashboardView } from '../DashboardView';
 import { TimerService } from '../../services/timer';
-import { toggleTask, createTask } from '../../services/tasks';
 import { themeFromTokens } from '../../constants/themes';
 import { DEFAULT_ACCENT } from '../../constants/design';
-import { DEFAULT_DYNAMIC_UI, TaskItem, NoteItem, AlarmItem, AISettings } from '../../types';
+import { DEFAULT_DYNAMIC_UI, NoteItem, AlarmItem, AISettings } from '../../types';
 
 vi.mock('../WinterCanvas', () => ({
   WinterCanvas: ({ className }: { className?: string }) => (
@@ -87,26 +86,6 @@ const mockAiSettings: AISettings = {
   enabled: false,
 };
 
-const sampleTasks: TaskItem[] = [
-  {
-    id: 'task-1',
-    title: 'Подготовить отчёт',
-    done: false,
-    priority: 1,
-    position: 0,
-    createdAt: '2026-09-23T10:00:00Z',
-    dueDate: '2026-09-24',
-  },
-  {
-    id: 'task-2',
-    title: 'Проверить тесты',
-    done: true,
-    priority: 0,
-    position: 1,
-    createdAt: '2026-09-23T09:00:00Z',
-  },
-];
-
 const sampleNotes: NoteItem[] = [
   {
     id: 'note-1',
@@ -153,8 +132,6 @@ describe('DashboardView Component (ambient cleanup)', () => {
         aiSettings={mockAiSettings}
         onUpdateAlarms={vi.fn()}
         onOpenAISettings={vi.fn()}
-        tasks={sampleTasks}
-        onUpdateTasks={vi.fn()}
         notes={sampleNotes}
       />,
     );
@@ -183,8 +160,6 @@ describe('DashboardView Component (ambient cleanup)', () => {
         aiSettings={mockAiSettings}
         onUpdateAlarms={vi.fn()}
         onOpenAISettings={vi.fn()}
-        tasks={sampleTasks}
-        onUpdateTasks={vi.fn()}
         notes={sampleNotes}
       />,
     );
@@ -214,8 +189,6 @@ describe('DashboardView Component (ambient cleanup)', () => {
         aiSettings={mockAiSettings}
         onUpdateAlarms={vi.fn()}
         onOpenAISettings={vi.fn()}
-        tasks={sampleTasks}
-        onUpdateTasks={vi.fn()}
         notes={sampleNotes}
       />,
     );
@@ -231,9 +204,7 @@ describe('DashboardView Component (ambient cleanup)', () => {
     window.removeEventListener('tempo:navigate', navigateSpy);
   });
 
-  it('toggles task completion and calls the task service', async () => {
-    const onUpdateTasks = vi.fn();
-
+  it('has no ambient tasks panel or quick-add (tasks removed, notes panel retained)', () => {
     render(
       <DashboardView
         theme={mockTheme}
@@ -242,84 +213,14 @@ describe('DashboardView Component (ambient cleanup)', () => {
         aiSettings={mockAiSettings}
         onUpdateAlarms={vi.fn()}
         onOpenAISettings={vi.fn()}
-        tasks={sampleTasks}
-        onUpdateTasks={onUpdateTasks}
         notes={sampleNotes}
       />,
     );
-
-    // open task toggle button
-    const toggleBtn = screen.getByTestId('task-toggle-task-1');
-    fireEvent.click(toggleBtn);
-
-    expect(toggleTask).toHaveBeenCalledWith('task-1');
-    await waitFor(() => {
-      expect(onUpdateTasks).toHaveBeenCalledWith(
-        expect.arrayContaining([
-          expect.objectContaining({ id: 'task-1', done: true }),
-        ]),
-      );
-    });
-  });
-
-  it('adds a quick task and calls the task service', async () => {
-    const onUpdateTasks = vi.fn();
-
-    render(
-      <DashboardView
-        theme={mockTheme}
-        dynamicUi={DEFAULT_DYNAMIC_UI}
-        alarms={sampleAlarms}
-        aiSettings={mockAiSettings}
-        onUpdateAlarms={vi.fn()}
-        onOpenAISettings={vi.fn()}
-        tasks={sampleTasks}
-        onUpdateTasks={onUpdateTasks}
-        notes={sampleNotes}
-      />,
-    );
-
-    const input = screen.getByTestId('quick-add-task-input');
-    const submitBtn = screen.getByTestId('quick-add-task-submit');
-
-    fireEvent.change(input, { target: { value: 'Купить кофе' } });
-    fireEvent.click(submitBtn);
-
-    expect(createTask).toHaveBeenCalledWith({ title: 'Купить кофе' });
-    await waitFor(() => {
-      expect(onUpdateTasks).toHaveBeenCalledWith(
-        expect.arrayContaining([
-          expect.objectContaining({ id: 'new-task-1', title: 'Купить кофе' }),
-        ]),
-      );
-    });
-    expect((input as HTMLInputElement).value).toBe('');
-  });
-
-  it('navigates to tasks when clicking All Tasks button', () => {
-    const navigateSpy = vi.fn();
-    window.addEventListener('tempo:navigate', navigateSpy);
-
-    render(
-      <DashboardView
-        theme={mockTheme}
-        dynamicUi={DEFAULT_DYNAMIC_UI}
-        alarms={sampleAlarms}
-        aiSettings={mockAiSettings}
-        onUpdateAlarms={vi.fn()}
-        onOpenAISettings={vi.fn()}
-        tasks={sampleTasks}
-        onUpdateTasks={vi.fn()}
-        notes={sampleNotes}
-      />,
-    );
-
-    fireEvent.click(screen.getByTestId('ambient-tasks-all'));
-    expect(navigateSpy).toHaveBeenCalled();
-    const event = navigateSpy.mock.calls[0][0] as CustomEvent;
-    expect(event.detail).toBe('tasks');
-
-    window.removeEventListener('tempo:navigate', navigateSpy);
+    expect(screen.queryByTestId('ambient-tasks-panel')).toBeNull();
+    expect(screen.queryByTestId('ambient-tasks-all')).toBeNull();
+    expect(screen.queryByTestId('quick-add-task-input')).toBeNull();
+    expect(screen.queryByTestId('quick-add-task-submit')).toBeNull();
+    expect(screen.getByTestId('ambient-notes-panel')).toBeDefined();
   });
 
   it('navigates to notes when clicking a note item or All Notes button', () => {
@@ -334,8 +235,6 @@ describe('DashboardView Component (ambient cleanup)', () => {
         aiSettings={mockAiSettings}
         onUpdateAlarms={vi.fn()}
         onOpenAISettings={vi.fn()}
-        tasks={sampleTasks}
-        onUpdateTasks={vi.fn()}
         notes={sampleNotes}
       />,
     );
@@ -367,8 +266,6 @@ describe('DashboardView Component (ambient cleanup)', () => {
         aiSettings={mockAiSettings}
         onUpdateAlarms={vi.fn()}
         onOpenAISettings={vi.fn()}
-        tasks={sampleTasks}
-        onUpdateTasks={vi.fn()}
         notes={sampleNotes}
       />,
     );

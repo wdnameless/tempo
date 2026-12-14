@@ -534,6 +534,15 @@ impl LiveManager {
         // cleanup FIRST: after this bump, a late start cannot activate
         // and an old loop cannot clear a newer session's state.
         self.generation.fetch_add(1, Ordering::SeqCst);
+        // Wait for an in-flight start() to observe the bump and unwind (it
+        // holds `starting` until start_inner returns). Bounded so a hung
+        // connect cannot block stop() forever; the panel retries start once.
+        for _ in 0..200 {
+            if !self.starting.load(Ordering::SeqCst) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
         // Abort the session reader first: dropping `out_rx` lets the
         // audio/vision/hermes pumps exit on their own within one tick.
         if let Some(task) = self.session_task.lock().await.take() {

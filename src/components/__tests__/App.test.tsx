@@ -3,7 +3,6 @@ import { render, screen, fireEvent, cleanup, act, within } from '@testing-librar
 import App from '../../App';
 import { StoreService } from '../../services/store';
 import { I18nService } from '../../services/i18n';
-import { toggleSidebarModule } from '../../services/sidebarModules';
 
 vi.mock('../../services/sound', () => ({
   soundService: {
@@ -36,6 +35,7 @@ vi.mock('@tauri-apps/api/core', () => ({
 }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: () => Promise.resolve(() => {}) }));
 vi.mock('../../services/liveVoice', () => ({
+  isLiveDesktop: vi.fn(() => true),
   LiveVoice: {
     subscribeConfirm: vi.fn(() => () => {}),
     confirm: vi.fn(async () => {}),
@@ -57,6 +57,9 @@ vi.mock('../../services/liveVoice', () => ({
     setVision: vi.fn(async () => ({ state: 'listening' })),
     armOs: vi.fn(async () => ({ state: 'listening' })),
     setVolume: vi.fn(async () => {}),
+    listModels: vi.fn(async () => [
+      { id: 'gemini-3.1-flash-live-preview', displayName: 'Gemini 3.1 Flash Live' },
+    ]),
     setMicMuted: vi.fn(async (m: boolean) => m),
     micLevel: vi.fn(async () => 0),
     agentLevel: vi.fn(async () => 0),
@@ -100,27 +103,30 @@ describe('App Shell', () => {
     })) as unknown as typeof HTMLCanvasElement.prototype.getContext;
   });
 
-  it('renders a clean 5-item core sidebar by default', () => {
+  it('renders grouped all-feature sidebar by default, without tasks/calendar/day/lists', () => {
     render(<App />);
     const t = I18nService.t();
-    for (const label of [t.navLive, t.navStt, t.sidebarAlarms, t.sidebarTasks, t.tabSettings]) {
+    for (const label of [t.navLive, t.navStt, t.navDashboard, t.navAlarms, t.navNotes, t.navDrawings, t.navRecordings, t.navPlayer, t.navStats, t.navInterview, t.tabSettings]) {
       expect(screen.getByRole('button', { name: label })).toBeDefined();
     }
-    // Optional modules are hidden until enabled in Settings.
-    for (const label of [t.navCalendar, t.navNotes, t.navRecordings, t.navStats]) {
+    for (const label of [t.sidebarTasks, t.navTasks, t.navCalendar, t.navDay, t.navLists]) {
       expect(screen.queryByRole('button', { name: label })).toBeNull();
     }
     expect(screen.getByTestId('live-hub-view')).toBeDefined();
   });
 
-  it('reveals an optional module in the sidebar when toggled on', () => {
+  it('ignores an older saved hidden-tools preference: all tools still visible', () => {
+    // Pre-removal builds persisted hidden modules under this key; the shell
+    // no longer reads it, so the tools must simply be there.
+    StoreService.setPreference('tempo_sidebar_modules_v1', {
+      calendar: false, notes: false, recordings: false, player: false,
+      stats: false, translate: false, interview: false,
+    });
     render(<App />);
     const t = I18nService.t();
-    expect(screen.queryByRole('button', { name: t.navCalendar })).toBeNull();
-    act(() => {
-      toggleSidebarModule('calendar', true);
-    });
-    expect(screen.getByRole('button', { name: t.navCalendar })).toBeDefined();
+    for (const label of [t.navNotes, t.navStats, t.navDrawings, t.navRecordings, t.navPlayer, t.navInterview]) {
+      expect(screen.getByRole('button', { name: label })).toBeDefined();
+    }
   });
 
   it('toggles sidebar and persists tempo_sidebar_collapsed', () => {
@@ -135,16 +141,24 @@ describe('App Shell', () => {
     expect(StoreService.getPreference('tempo_sidebar_collapsed', false)).toBe(false);
   });
 
-  it('reads initial collapsed state from tempo_sidebar_collapsed', () => {
+  it('reads initial collapsed state from tempo_sidebar_collapsed: compact labelled icons, no visible labels', () => {
     StoreService.setPreference('tempo_sidebar_collapsed', true);
     render(<App />);
-    expect(screen.getByTestId('sidebar').className).toContain('w-12');
+    const t = I18nService.t();
+    for (const label of [t.navLive, t.navNotes, t.navStats]) {
+      const btn = screen.getByRole('button', { name: label });
+      expect(btn.getAttribute('title')).toBe(label);
+      expect(btn.textContent?.trim()).toBe('');
+    }
   });
 
-  it('renders expanded sidebar width w-44 by default', () => {
+  it('renders expanded sidebar with visible text labels by default', () => {
     StoreService.setPreference('tempo_sidebar_collapsed', false);
     render(<App />);
-    expect(screen.getByTestId('sidebar').className).toContain('w-44');
+    const t = I18nService.t();
+    for (const label of [t.navLive, t.navNotes, t.navStats]) {
+      expect(screen.getByRole('button', { name: label }).textContent).toContain(label);
+    }
   });
 
   /** Which screen the shell considers active, read the way a screen reader would. */
@@ -158,69 +172,43 @@ describe('App Shell', () => {
     fireEvent.click(screen.getByRole('button', { name: t.tabSettings }));
     expect(activeScreen()).toBe(t.tabSettings);
 
-    fireEvent.click(screen.getByRole('button', { name: t.sidebarTasks }));
-    expect(activeScreen()).toBe(t.sidebarTasks);
+    fireEvent.click(screen.getByRole('button', { name: t.navNotes }));
+    expect(activeScreen()).toBe(t.navNotes);
 
     fireEvent.click(screen.getByRole('button', { name: t.navStt }));
     expect(activeScreen()).toBe(t.navStt);
     expect(screen.getByTestId('speech-panel')).toBeDefined();
   });
-  it('clicking a sidebar entry opens its first sub-tab', () => {
+  it('opens Alarms directly from its own sidebar entry', () => {
     render(<App />);
     const t = I18nService.t();
-    // Navigate to settings first
-    fireEvent.click(screen.getByRole('button', { name: t.tabSettings }));
-    expect(activeScreen()).toBe(t.tabSettings);
-
-    // Click 'Tasks' sidebar section (tabs: ['day', 'tasks', 'lists'])
-    fireEvent.click(screen.getByRole('button', { name: t.sidebarTasks }));
-    expect(activeScreen()).toBe(t.sidebarTasks);
-    // First sub-tab ('День') is selected
-    const tabs = screen.getByTestId('section-tabs');
-    const dayRadio = within(tabs).getByRole('radio', { name: 'День' });
-    expect(dayRadio.getAttribute('aria-checked')).toBe('true');
-  });
-
-  it('switching a sub-tab renders the other view', () => {
-    render(<App />);
-    const t = I18nService.t();
-    fireEvent.click(screen.getByRole('button', { name: t.sidebarAlarms }));
-    // In Pomodoro section, sub-tabs are [Помодоро, Будильники]
-    const tabs = screen.getByTestId('section-tabs');
-    const alarmsRadio = within(tabs).getByRole('radio', { name: 'Будильники' });
-    expect(alarmsRadio.getAttribute('aria-checked')).toBe('false');
-
-    fireEvent.click(alarmsRadio);
-    expect(alarmsRadio.getAttribute('aria-checked')).toBe('true');
-    // Active sidebar section remains 'Будильники' (sidebarAlarms)
-    expect(activeScreen()).toBe(t.sidebarAlarms);
-    // Alarms view is rendered
+    fireEvent.click(screen.getByRole('button', { name: t.navAlarms }));
+    expect(activeScreen()).toBe(t.navAlarms);
     expect(screen.getByText('Нет будильников')).toBeDefined();
-
-    // Switch back to Pomodoro sub-tab
-    const pomodoroRadio = within(tabs).getByRole('radio', { name: 'Помодоро' });
-    fireEvent.click(pomodoroRadio);
-    expect(pomodoroRadio.getAttribute('aria-checked')).toBe('true');
-    expect(screen.queryByText('Нет будильников')).toBeNull();
   });
 
-  it('opens the Alarms section with Alarms sub-tab selected when navigating to alarms from outside', () => {
+  it('opens the Alarms section when navigating to alarms from outside', () => {
     render(<App />);
     const t = I18nService.t();
-    // Navigate to settings first
     fireEvent.click(screen.getByRole('button', { name: t.tabSettings }));
     expect(activeScreen()).toBe(t.tabSettings);
 
     act(() => {
       window.dispatchEvent(new CustomEvent('tempo:navigate', { detail: 'alarms' }));
     });
+    expect(activeScreen()).toBe(t.navAlarms);
+    expect(screen.getByText('Нет будильников')).toBeDefined();
+  });
 
-    // Active sidebar entry should be 'Будильники' (the section owning alarms)
-    expect(activeScreen()).toBe(t.sidebarAlarms);
-    // Alarms sub-tab should be selected
-    const tabs = screen.getByTestId('section-tabs');
-    const alarmsRadio = within(tabs).getByRole('radio', { name: 'Будильники' });
-    expect(alarmsRadio.getAttribute('aria-checked')).toBe('true');
+  it('ignores tempo:navigate to removed screens (tasks/calendar/day/lists), data untouched', () => {
+    render(<App />);
+    const t = I18nService.t();
+    for (const removed of ['tasks', 'calendar', 'day', 'lists', 'daily-planning']) {
+      act(() => {
+        window.dispatchEvent(new CustomEvent('tempo:navigate', { detail: removed }));
+      });
+      expect(screen.getByRole('button', { current: 'page' }).getAttribute('aria-label')).toBe(t.navLive);
+    }
   });
 
   it('does not render Tempo branding or version in sidebar', () => {

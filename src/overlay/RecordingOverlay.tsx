@@ -1,7 +1,7 @@
 // src/overlay/RecordingOverlay.tsx
 // Handy-style STT floating overlay window with 9-bar waveform and live transcription panel.
 
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { listen, type Event } from '@tauri-apps/api/event';
 import { invoke } from '@tauri-apps/api/core';
 import { cancelDictation, stopDictation } from '../services/stt';
@@ -24,6 +24,13 @@ export interface OverlayShowPayload {
   /** `live` shows the transcript, `minimal` the pill only. */
   style?: 'none' | 'minimal' | 'live';
   position?: 'bottom' | 'top';
+  /** Backend lifecycle generation; bumped on every show and hide. Stale
+   * generations must never reveal the window (see stt_overlay_present). */
+  generation?: number;
+}
+
+export interface OverlayHidePayload {
+  generation?: number;
 }
 
 export interface RecordingOverlayProps {
@@ -66,6 +73,32 @@ export const RecordingOverlay: React.FC<RecordingOverlayProps> = ({
     }
   };
   const textEndRef = useRef<HTMLDivElement | null>(null);
+  const cardRef = useRef<HTMLDivElement | null>(null);
+  // Latest backend generation seen; hides record theirs so a late catch-up
+  // or ready for an older generation is ignored instead of resurrecting.
+  const generationRef = useRef(0);
+  const lastHideGenRef = useRef(0);
+  // Incremented by every show/hide event; the mount catch-up applies only
+  // if no event arrived while its IPC round-trip was in flight.
+  const eventSeqRef = useRef(0);
+  const boundsRafRef = useRef<number>(0);
+
+  // The single present report: painted card rect (logical px,
+  // viewport-relative) + current generation. The backend stores it in the
+  // desired snapshot, clips the native window to it on the UI thread, and
+  // only then reveals — a stale generation is dropped there. Zero rects
+  // (unpainted) are never reported.
+  const reportPresent = () => {
+    const rect = cardRef.current?.getBoundingClientRect();
+    if (!rect || rect.width <= 0 || rect.height <= 0) return;
+    void invoke('stt_overlay_present', {
+      generation: generationRef.current,
+      x: rect.x,
+      y: rect.y,
+      width: rect.width,
+      height: rect.height,
+    }).catch(() => {});
+  };
 
   // Auto-scroll live panel to newest text
   useEffect(() => {
@@ -142,6 +175,18 @@ export const RecordingOverlay: React.FC<RecordingOverlayProps> = ({
     const setup = async () => {
       const showHandler = (payload?: OverlayShowPayload) => {
         if (!isMounted) return;
+        // Stale show (issued before a newer show/hide but delivered late):
+        // never resurrect or regress state/transcript.
+        if (
+          typeof payload?.generation === 'number' &&
+          payload.generation < generationRef.current
+        ) {
+          return;
+        }
+        eventSeqRef.current += 1;
+        if (typeof payload?.generation === 'number') {
+          generationRef.current = payload.generation;
+        }
         setIsVisible(true);
         if (payload?.state) {
           setState(payload.state);
@@ -160,8 +205,13 @@ export const RecordingOverlay: React.FC<RecordingOverlayProps> = ({
         setCaptureReady(true);
       };
 
-      const hideHandler = () => {
+      const hideHandler = (payload?: OverlayHidePayload) => {
         if (!isMounted) return;
+        eventSeqRef.current += 1;
+        if (typeof payload?.generation === 'number') {
+          generationRef.current = payload.generation;
+          lastHideGenRef.current = payload.generation;
+        }
         setIsVisible(false);
         setElapsed(0);
         setCaptureReady(false);
@@ -205,16 +255,16 @@ export const RecordingOverlay: React.FC<RecordingOverlayProps> = ({
       const bindings: [string, (e: Event<unknown>) => void][] = [
         ['stt://overlay-show', (e: Event<unknown>) => showHandler(e?.payload as OverlayShowPayload | undefined)],
         ['overlay-show', (e: Event<unknown>) => showHandler(e?.payload as OverlayShowPayload | undefined)],
-        ['stt://overlay-hide', () => hideHandler()],
-        ['overlay-hide', () => hideHandler()],
+        ['stt://overlay-hide', (e: Event<unknown>) => hideHandler(e?.payload as OverlayHidePayload | undefined)],
+        ['overlay-hide', (e: Event<unknown>) => hideHandler(e?.payload as OverlayHidePayload | undefined)],
         ['stt://recording-ready', () => readyHandler()],
         ['recording-ready', () => readyHandler()],
-        ['stt://dictation-stopped', () => hideHandler()],
-        ['dictation-stopped', () => hideHandler()],
-        ['stt://dictation-cancelled', () => hideHandler()],
-        ['dictation-cancelled', () => hideHandler()],
-        ['cancelled', () => hideHandler()],
-        ['stt://speech-error', () => hideHandler()],
+        ['stt://dictation-stopped', (e: Event<unknown>) => hideHandler(e?.payload as OverlayHidePayload | undefined)],
+        ['dictation-stopped', (e: Event<unknown>) => hideHandler(e?.payload as OverlayHidePayload | undefined)],
+        ['stt://dictation-cancelled', (e: Event<unknown>) => hideHandler(e?.payload as OverlayHidePayload | undefined)],
+        ['dictation-cancelled', (e: Event<unknown>) => hideHandler(e?.payload as OverlayHidePayload | undefined)],
+        ['cancelled', (e: Event<unknown>) => hideHandler(e?.payload as OverlayHidePayload | undefined)],
+        ['stt://speech-error', (e: Event<unknown>) => hideHandler(e?.payload as OverlayHidePayload | undefined)],
         ['speech-error', () => hideHandler()],
         ['stt://stream-text', (e: Event<unknown>) => textHandler(e.payload as StreamTextPayload)],
         ['stream-text', (e: Event<unknown>) => textHandler(e.payload as StreamTextPayload)],
@@ -238,11 +288,27 @@ export const RecordingOverlay: React.FC<RecordingOverlayProps> = ({
       }
 
       // Catch-up runs AFTER the listeners are attached, so an event that fires
-      // while the IPC round-trip is in flight cannot be lost.
+      // while the IPC round-trip is in flight cannot be lost — and must WIN:
+      // if any show/hide arrived meanwhile (`eventSeqRef` moved), or the
+      // catch-up generation is not newer than the last hide, it is stale
+      // (e.g. a hide/cancel landed while this round-trip was in flight) and
+      // is dropped instead of resurrecting a finished dictation.
       try {
-        const current = await invoke<string | null>('stt_overlay_state');
-        if (isMounted && current) {
-          showHandler({ state: current as OverlayState });
+        const seqAtCatchup = eventSeqRef.current;
+        const current = await invoke<{
+          state: string;
+          style?: string;
+          position?: string;
+          generation: number;
+        } | null>('stt_overlay_state');
+        if (!isMounted || !current || eventSeqRef.current !== seqAtCatchup) return;
+        if (current.generation > lastHideGenRef.current) {
+          showHandler({
+            state: current.state as OverlayState,
+            style: current.style as OverlayShowPayload['style'],
+            position: current.position as OverlayShowPayload['position'],
+            generation: current.generation,
+          });
         }
       } catch {
         // Outside Tauri, or the command is unavailable in an older build.
@@ -257,14 +323,30 @@ export const RecordingOverlay: React.FC<RecordingOverlayProps> = ({
     };
   }, []);
 
-  // Signals first paint to the backend: the window stays hidden until this
-  // fires, so the bare titled window ("Tempo STT" white strip) never flashes.
-  // Fires on commit, not in rAF: effects run after DOM paint, which is the
-  // guarantee the backend waits for, and rAF never fires in a hidden window.
+  // Present reports: on every paint-affecting change (layout effect so the
+  // rect is post-layout, pre-paint; the window stays hidden until the
+  // backend clips+reveals for this generation, so the bare titled window
+  // never flashes) and on every resize thereafter (transcript opens/grows,
+  // top<->bottom) via ResizeObserver, coalesced to one report per frame.
+  useLayoutEffect(() => {
+    if (isVisible) reportPresent();
+    // streamText/state/style/position all change the card geometry.
+  }, [isVisible, state, style, position, streamText, phase]);
+
   useEffect(() => {
     if (!isVisible) return;
-    void invoke('stt_overlay_ready').catch(() => {});
-  }, [isVisible, state]);
+    const card = cardRef.current;
+    if (!card || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => {
+      cancelAnimationFrame(boundsRafRef.current);
+      boundsRafRef.current = requestAnimationFrame(() => reportPresent());
+    });
+    observer.observe(card);
+    return () => {
+      observer.disconnect();
+      cancelAnimationFrame(boundsRafRef.current);
+    };
+  }, [isVisible]);
 
   if (!isVisible) {
     return null;
@@ -313,7 +395,7 @@ export const RecordingOverlay: React.FC<RecordingOverlayProps> = ({
       data-position={position}
       role="status"
     >
-      <div className="overlay-card" data-open={panelOpen ? 'true' : 'false'}>
+      <div ref={cardRef} className="overlay-card" data-open={panelOpen ? 'true' : 'false'}>
         {/* Live Panel: the transcript sits ABOVE the pill, exactly like Handy's
             `.stext` region — it is what proves the model is hearing you before
             the final text arrives. */}

@@ -332,25 +332,205 @@ async fn toggle_mini_overlay(app: tauri::AppHandle, open: Option<bool>) -> Resul
     Ok(())
 }
 
-/// Builds the dictation overlay window: fullscreen (load-bearing on Windows —
-/// a small transparent window's webview answered FailedToReceiveMessage),
-/// hidden at build so first paint replaces the bare titled window instead of
-/// flashing the white "Tempo STT" strip, and NEVER focused (focusing steals
-/// the caret and the paste lands in the overlay instead of the text field).
+/// Logical size of the bounded STT overlay window: the widest card the page
+/// draws (460px live panel) plus the stage padding, and panel+pill+padding.
+/// The window is only this big — never fullscreen — so even before the Win32
+/// region below is applied it cannot cover or eat hits from the desktop.
+pub const STT_OVERLAY_WIN_W: f64 = 492.0;
+pub const STT_OVERLAY_WIN_H: f64 = 176.0;
+
+/// Pure anchor math for the bounded overlay: centred horizontally on the
+/// monitor work area `(x, y, w, h)`, `margin` from its bottom (or top)
+/// edge. Physical px.
+fn overlay_anchor(
+    work: (i32, i32, i32, i32),
+    win: (i32, i32),
+    top: bool,
+    margin: i32,
+) -> (i32, i32) {
+    let (work_x, work_y, work_w, work_h) = work;
+    let (win_w, win_h) = win;
+    let x = work_x + ((work_w - win_w) / 2).max(0);
+    let y = if top {
+        work_y + margin
+    } else {
+        work_y + (work_h - win_h - margin).max(0)
+    };
+    (x, y)
+}
+
+/// Pure bounds math for the Win32 hit region: logical CSS px from the page
+/// (`getBoundingClientRect` of the card) scaled to physical px, rejecting
+/// empty/non-finite rects (jsdom reports zeros) so a bogus region can never
+/// be applied. Returns `(x, y, x2, y2)` for `CreateRoundRectRgn`.
+fn overlay_region_geom(x: f64, y: f64, w: f64, h: f64, scale: f64) -> Option<(i32, i32, i32, i32)> {
+    if ![x, y, w, h, scale].iter().all(|v| v.is_finite()) || w <= 0.0 || h <= 0.0 || scale <= 0.0 {
+        return None;
+    }
+    let s = |v: f64| (v * scale).round() as i32;
+    let (x1, y1, x2, y2) = (s(x), s(y), s(x + w), s(y + h));
+    if x2 > x1 && y2 > y1 {
+        Some((x1, y1, x2, y2))
+    } else {
+        None
+    }
+}
+
+/// Builds the dictation overlay window: bounded (never fullscreen — a
+/// fullscreen topmost surface eats every desktop click and its WebView
+/// context menu pops over other apps), hidden at build so first paint
+/// replaces the bare titled window instead of flashing the white
+/// "Tempo STT" strip, and NEVER focused (focusing steals the caret and the
+/// paste lands in the overlay instead of the text field). The visible hit
+/// area is further clipped to the painted card by `set_overlay_region`;
+/// the window stays realised between dictations so WebView2 stays alive.
 pub fn open_stt_overlay(app: &tauri::AppHandle) -> Result<(), String> {
     if app.get_webview_window(stt::OVERLAY_LABEL).is_some() {
         return Ok(());
     }
-    build_fullscreen_overlay(
-        app,
-        stt::OVERLAY_LABEL,
-        "index.html?window=stt-overlay",
-        "Tempo STT",
-    )?;
+    build_bounded_stt_overlay(app)?;
     if let Some(window) = app.get_webview_window(stt::OVERLAY_LABEL) {
         configure_overlay_window_win32(&window);
     }
     Ok(())
+}
+
+/// Builds the hidden bounded STT overlay window (see `open_stt_overlay`).
+fn build_bounded_stt_overlay(app: &tauri::AppHandle) -> Result<tauri::WebviewWindow, String> {
+    apply_cdp_args(tauri::WebviewWindowBuilder::new(
+        app,
+        stt::OVERLAY_LABEL,
+        tauri::WebviewUrl::App("index.html?window=stt-overlay".into()),
+    ))
+    .title("Tempo STT")
+    .inner_size(STT_OVERLAY_WIN_W, STT_OVERLAY_WIN_H)
+    .resizable(false)
+    .decorations(false)
+    .transparent(true)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .shadow(false)
+    .visible(false)
+    .focused(false)
+    .build()
+    .map_err(|e| format!("Failed to create STT overlay: {e}"))
+}
+
+/// Centres the bounded overlay on the monitor under the cursor (primary as
+/// fallback), at the bottom or top of its work area per the user setting.
+/// Returns the TARGET monitor's scale factor (the caller uses it for the
+/// region geometry — the window's own scale still describes the old
+/// monitor until the move lands). Callers place only on reveal, never on
+/// per-update transcript growth, so the window cannot chase the cursor.
+pub fn place_stt_overlay(window: &tauri::WebviewWindow, top: bool) -> f64 {
+    let monitor = window
+        .cursor_position()
+        .ok()
+        .and_then(|cursor| {
+            window.available_monitors().ok().and_then(|monitors| {
+                monitors.into_iter().find(|m| {
+                    let p = m.position();
+                    let s = m.size();
+                    cursor.x >= p.x as f64
+                        && cursor.x < (p.x + s.width as i32) as f64
+                        && cursor.y >= p.y as f64
+                        && cursor.y < (p.y + s.height as i32) as f64
+                })
+            })
+        })
+        .or_else(|| window.primary_monitor().ok().flatten());
+    let Some(monitor) = monitor else {
+        return window.scale_factor().unwrap_or(1.0);
+    };
+    let scale = monitor.scale_factor();
+    let win_w = (STT_OVERLAY_WIN_W * scale).round() as i32;
+    let win_h = (STT_OVERLAY_WIN_H * scale).round() as i32;
+    let margin = (12.0 * scale).round() as i32;
+    let area = monitor.work_area();
+    let (x, y) = overlay_anchor(
+        (
+            area.position.x,
+            area.position.y,
+            area.size.width as i32,
+            area.size.height as i32,
+        ),
+        (win_w, win_h),
+        top,
+        margin,
+    );
+    let _ = window.set_position(tauri::PhysicalPosition::new(x, y));
+    scale
+}
+
+/// Clips the overlay window's hit/paint region to the painted card (pill
+/// incl. transcript panel and buttons), in logical CSS px relative to the
+/// page viewport, at `scale` (target monitor's factor). Outside this
+/// rounded rect, clicks fall through to the desktop — the transparent
+/// remainder is never hit-tested, so no WebView context menu can appear
+/// over other apps. Returns false on any failure: callers must NOT show
+/// (or must hide) the window then. Windows-only; elsewhere the bounded
+/// window size alone limits the hitbox and this returns true.
+pub fn set_overlay_region(
+    window: &tauri::WebviewWindow,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    scale: f64,
+) -> bool {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::HWND;
+        use windows_sys::Win32::Graphics::Gdi::{CreateRoundRectRgn, DeleteObject, SetWindowRgn};
+        let Some((x1, y1, x2, y2)) = overlay_region_geom(x, y, w, h, scale) else {
+            return false;
+        };
+        let Ok(hwnd) = window.hwnd() else {
+            return false;
+        };
+        let hwnd = hwnd.0 as HWND;
+        // Corner ellipse: panel radius 16px, pill fully round — 32*scale
+        // clamped to the rect height gives both without a second region.
+        let d = ((32.0 * scale) as i32).min(y2 - y1).max(0);
+        unsafe {
+            let hrgn = CreateRoundRectRgn(x1, y1, x2, y2, d, d);
+            if hrgn.is_null() {
+                return false;
+            }
+            if SetWindowRgn(hwnd, hrgn, 1) == 0 {
+                // Failed: ownership stayed with us, free the region.
+                let _ = DeleteObject(hrgn as _);
+                return false;
+            }
+            // On success the system owns the region; never DeleteObject it.
+            true
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (window, x, y, w, h, scale);
+        true
+    }
+}
+
+/// Removes any region clip. Hide FIRST, clear second (a clipped-but-visible
+/// window is harmless; an unclipped visible one is the ghost). The next
+/// reveal re-applies its region before showing.
+pub fn clear_overlay_region(window: &tauri::WebviewWindow) {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::HWND;
+        use windows_sys::Win32::Graphics::Gdi::SetWindowRgn;
+        if let Ok(hwnd) = window.hwnd() {
+            unsafe {
+                let _ = SetWindowRgn(hwnd.0 as HWND, std::ptr::null_mut(), 1);
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = window;
+    }
 }
 
 /// Pure style transform: strip every caption/border bit, ensure `WS_POPUP`.
@@ -1310,7 +1490,7 @@ pub fn run() {
             recording::recording_set_channels,
             stt::stt_prepare_overlay,
             stt::stt_overlay_state,
-            stt::stt_overlay_ready,
+            stt::stt_overlay_present,
             stt::stt_catalog,
             stt::stt_download,
             stt::stt_download_cancel,
@@ -1391,6 +1571,7 @@ pub fn run() {
             live::live_settings_set,
             live::live_set_key,
             live::live_check_key,
+            live::models::live_list_models,
             live::live_tools_register,
             live::live_tools_unregister,
             live::live_inject_context,
@@ -1693,6 +1874,52 @@ mod overlay_style_tests {
         assert!(next & 0x0080 != 0, "WS_EX_TOOLWINDOW");
         assert!(next & 0x0000_0008 != 0, "WS_EX_TOPMOST");
         assert_eq!(overlay_exstyle(next), next);
+    }
+
+    #[test]
+    fn overlay_anchor_centres_and_hugs_bottom_or_top() {
+        // 1920x1040 work area (taskbar excluded), 984x352 window @200%.
+        assert_eq!(
+            overlay_anchor((0, 0, 1920, 1040), (984, 352), false, 24),
+            (468, 664)
+        );
+        assert_eq!(
+            overlay_anchor((1920, 0, 1920, 1040), (984, 352), true, 24),
+            (2388, 24)
+        );
+        // Window larger than the work area clamps instead of going negative.
+        assert_eq!(
+            overlay_anchor((0, 0, 800, 600), (984, 700), false, 24),
+            (0, 0)
+        );
+        assert_eq!(
+            overlay_anchor((0, 0, 800, 600), (984, 700), true, 24),
+            (0, 24)
+        );
+    }
+
+    #[test]
+    fn overlay_region_geom_scales_and_rejects_empty_rects() {
+        // Closed pill in a 492x176 window at 150%: logical rect -> physical.
+        assert_eq!(
+            overlay_region_geom(130.0, 124.0, 232.0, 40.0, 1.5),
+            Some((195, 186, 543, 246))
+        );
+        // Open transcript card (widest/tallest the page draws).
+        assert_eq!(
+            overlay_region_geom(16.0, 20.0, 460.0, 144.0, 1.0),
+            Some((16, 20, 476, 164))
+        );
+        // Zero-size (unpainted/jsdom), negative size and non-finite input
+        // must never become a region.
+        assert_eq!(overlay_region_geom(0.0, 0.0, 0.0, 0.0, 1.0), None);
+        assert_eq!(overlay_region_geom(10.0, 10.0, -5.0, 40.0, 1.0), None);
+        assert_eq!(overlay_region_geom(10.0, 10.0, 40.0, 40.0, f64::NAN), None);
+        assert_eq!(
+            overlay_region_geom(f64::INFINITY, 0.0, 40.0, 40.0, 1.0),
+            None
+        );
+        assert_eq!(overlay_region_geom(10.0, 10.0, 40.0, 40.0, 0.0), None);
     }
 }
 

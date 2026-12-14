@@ -1,10 +1,9 @@
-import React, { useState, useEffect } from 'react';
-import { Bell, ListTodo, NotebookPen, Plus, ChevronRight } from 'lucide-react';
+import React, { useEffect } from 'react';
+import { Bell, NotebookPen, ChevronRight } from 'lucide-react';
 import { I18nService } from '../services/i18n';
 import { onDataChanged } from '../services/appEvents';
 import { listAlarms } from '../services/alarms';
-import { createTask, toggleTask } from '../services/tasks';
-import { ThemeColors, DynamicUIConfig, AlarmItem, AISettings, TaskItem, NoteItem } from '../types';
+import { ThemeColors, DynamicUIConfig, AlarmItem, AISettings, NoteItem } from '../types';
 import { WinterCanvas } from './WinterCanvas';
 import { WinterBottomPlayer } from './WinterBottomPlayer';
 
@@ -16,8 +15,6 @@ export interface DashboardViewProps {
   aiSettings: AISettings;
   onUpdateAlarms: (alarms: AlarmItem[]) => void;
   onOpenAISettings: () => void;
-  tasks: TaskItem[];
-  onUpdateTasks: (tasks: TaskItem[]) => void;
   timerMinutes?: number;
   notes: NoteItem[];
 }
@@ -59,14 +56,9 @@ function getNextAlarmInfo(alarms: AlarmItem[]): { label: string; time: string } 
 export const DashboardView: React.FC<DashboardViewProps> = ({
   alarms,
   onUpdateAlarms,
-  tasks,
-  onUpdateTasks,
   notes,
 }) => {
   const t = I18nService.t();
-  const [quickTaskTitle, setQuickTaskTitle] = useState('');
-
-  const openTasks = tasks.filter((task) => !task.done);
   const nextAlarm = getNextAlarmInfo(alarms);
 
   useEffect(() => {
@@ -93,52 +85,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     return unsub;
   }, [onUpdateAlarms]);
 
-  const handleToggleTask = async (id: string) => {
-    try {
-      await toggleTask(id);
-    } catch {
-      // In tests or headless environment without DB, proceed with local update
-    }
-    onUpdateTasks(
-      tasks.map((task) =>
-        task.id === id
-          ? { ...task, done: !task.done, completedAt: !task.done ? new Date().toISOString() : null }
-          : task,
-      ),
-    );
-  };
-
-  const handleQuickAddTask = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const trimmed = quickTaskTitle.trim();
-    if (!trimmed) return;
-
-    try {
-      const created = await createTask({ title: trimmed });
-      onUpdateTasks([...tasks, created]);
-    } catch {
-      const fallbackTask: TaskItem = {
-        id: `task-${Date.now()}`,
-        title: trimmed,
-        done: false,
-        priority: 0,
-        position: tasks.length,
-        createdAt: new Date().toISOString(),
-      };
-      onUpdateTasks([...tasks, fallbackTask]);
-    }
-    setQuickTaskTitle('');
-  };
-
   const handleNavigateAlarms = () => {
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('tempo:navigate', { detail: 'alarms' }));
-    }
-  };
-
-  const handleNavigateTasks = () => {
-    if (typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('tempo:navigate', { detail: 'tasks' }));
     }
   };
 
@@ -189,85 +138,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         )}
       </button>
 
-      {/* Floating Unobtrusive Side Panels: Tasks & Notes (top-right) */}
+      {/* Floating Notes Panel (top-right) */}
       <div className="absolute top-4 right-4 z-20 flex flex-col gap-3 w-72 max-h-[calc(100vh-120px)] overflow-y-auto">
-        {/* Tasks Panel */}
-        <div
-          data-testid="ambient-tasks-panel"
-          className="rounded-2xl border border-[var(--border)] bg-[var(--surface-glass)] backdrop-blur-xl p-3 flex flex-col gap-2 shadow-xl transition-colors hover:border-[var(--border-strong)]"
-        >
-          <div className="flex items-center justify-between text-xs font-medium text-[var(--text-muted)]">
-            <span className="flex items-center gap-1.5 font-semibold text-[var(--text)]">
-              <ListTodo className="w-3.5 h-3.5 text-[var(--accent)]" />
-              <span>Задачи</span>
-              {openTasks.length > 0 && (
-                <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-[var(--surface-hover)] border border-[var(--border)] text-[var(--text-muted)] font-mono">
-                  {openTasks.length}
-                </span>
-              )}
-            </span>
-            <button
-              type="button"
-              data-testid="ambient-tasks-all"
-              onClick={handleNavigateTasks}
-              className="text-[11px] text-[var(--text-muted)] hover:text-[var(--text)] transition-colors flex items-center gap-0.5"
-            >
-              <span>Все</span>
-              <ChevronRight className="w-3 h-3 text-[var(--text-faint)]" />
-            </button>
-          </div>
-
-          {/* Compact tasks list */}
-          <ul className="flex flex-col gap-1.5">
-            {openTasks.slice(0, 5).map((task) => (
-              <li key={task.id} className="flex items-center gap-2 text-xs group">
-                <button
-                  type="button"
-                  aria-label={`Завершить ${task.title}`}
-                  data-testid={`task-toggle-${task.id}`}
-                  onClick={() => handleToggleTask(task.id)}
-                  className="shrink-0 w-3.5 h-3.5 rounded-full border border-[var(--border-strong)] hover:border-[var(--accent)] hover:bg-[var(--surface-hover)] transition-colors flex items-center justify-center focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent)] cursor-pointer"
-                />
-                <span className="truncate text-[var(--text)] group-hover:text-[var(--text)] transition-colors">
-                  {task.title}
-                </span>
-                {task.dueDate && (
-                  <span className="ml-auto shrink-0 text-[10px] text-[var(--text-faint)] font-mono">
-                    {task.dueDate.slice(5)}
-                  </span>
-                )}
-              </li>
-            ))}
-            {openTasks.length === 0 && (
-              <li className="text-[11px] text-[var(--text-faint)] py-1">{t.tasksEmpty}</li>
-            )}
-          </ul>
-
-          {/* Quick Add Task */}
-          <form
-            onSubmit={handleQuickAddTask}
-            className="flex items-center gap-1.5 pt-1.5 border-t border-[var(--border)]"
-          >
-            <input
-              type="text"
-              data-testid="quick-add-task-input"
-              value={quickTaskTitle}
-              onChange={(e) => setQuickTaskTitle(e.target.value)}
-              placeholder="Быстрая задача..."
-              className="flex-1 min-w-0 bg-[var(--surface-active)] border border-[var(--border)] rounded-lg px-2 py-1 text-xs text-[var(--text)] placeholder-[var(--text-faint)] focus:outline-none focus:border-[var(--accent)] focus:bg-[var(--elevated)] transition-colors"
-            />
-            <button
-              type="submit"
-              data-testid="quick-add-task-submit"
-              aria-label="Добавить задачу"
-              disabled={!quickTaskTitle.trim()}
-              className="p-1 rounded-lg bg-[var(--surface-hover)] hover:bg-[var(--surface-active)] border border-[var(--border)] disabled:opacity-30 text-[var(--text)] transition-colors shrink-0 cursor-pointer"
-            >
-              <Plus className="w-3.5 h-3.5" />
-            </button>
-          </form>
-        </div>
-
         {/* Notes Panel */}
         <div
           data-testid="ambient-notes-panel"

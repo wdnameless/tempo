@@ -1,4 +1,4 @@
-import { Bell, CheckSquare, FileText, List, Mic, Timer } from 'lucide-react';
+import { Bell, FileText, Mic, Timer } from 'lucide-react';
 import { registerSearchSource, type SearchHit } from './search';
 /**
  * Registers everything the palette can act on.
@@ -42,24 +42,6 @@ export function installSearchRegistry(): () => void {
       icon: Timer,
       open: (hit: SearchHit) => {
         navigateTo('stats');
-        window.dispatchEvent(new CustomEvent('tempo:reveal', { detail: hit }));
-      },
-    }),
-    registerSearchSource({
-      kind: 'task',
-      labelKey: 'tabTasks',
-      icon: CheckSquare,
-      open: (hit: SearchHit) => {
-        navigateTo('tasks');
-        window.dispatchEvent(new CustomEvent('tempo:reveal', { detail: hit }));
-      },
-    }),
-    registerSearchSource({
-      kind: 'list',
-      labelKey: 'navLists',
-      icon: List,
-      open: (hit: SearchHit) => {
-        navigateTo('lists');
         window.dispatchEvent(new CustomEvent('tempo:reveal', { detail: hit }));
       },
     }),

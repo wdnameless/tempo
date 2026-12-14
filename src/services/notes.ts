@@ -278,10 +278,16 @@ async function writeNoteFileOrThrow(row: NoteRow, newBody: string): Promise<void
  * Updates a note. If title changes, rewrites [[old title]] in all notes that linked to it.
  * Only replaces the exact old title; a link typed with different casing or spacing is normalized by noteByTitle instead.
  * Syncs outgoing links and reindexes.
+ *
+ * Legacy markdown mode (default): a title change rewrites the body's `# heading`
+ * line, or prepends one when the body has none.
+ * Plain mode (`plainText: true`, the plain document editor): the body is raw
+ * user text — a title change never prepends or rewrites any body line, and a
+ * title-only patch leaves `body_md` (and the file) untouched.
  */
 export async function updateNote(
   id: string,
-  patch: { title?: string; body?: string; pinned?: boolean }
+  patch: { title?: string; body?: string; pinned?: boolean; plainText?: boolean }
 ): Promise<NoteItem> {
   const current = await noteRepo.byId(id);
   if (!current) {
@@ -295,7 +301,7 @@ export async function updateNote(
 
   const titleChanged = patch.title !== undefined && patch.title !== oldTitle;
 
-  if (titleChanged) {
+  if (titleChanged && !patch.plainText) {
     if (/^#\s+/m.test(newBody)) {
       newBody = newBody.replace(/^#\s+.*$/m, `# ${newTitle}`);
     } else if (newTitle.trim()) {
@@ -321,8 +327,9 @@ export async function updateNote(
 
   // R05: file first — a write failure throws before the DB is touched, so the
   // caller's draft stays intact and the error is surfaced with a retry.
+  // Plain title-only edits skip the write: the file content is unchanged.
   const filePath = getNoteFilePath(current);
-  if (filePath && (patch.body !== undefined || titleChanged)) {
+  if (filePath && (patch.body !== undefined || (titleChanged && !patch.plainText))) {
     try {
       await writeNoteFile(filePath, newBody);
     } catch (err) {
@@ -332,7 +339,9 @@ export async function updateNote(
 
   const updatedRow = await noteRepo.update(id, {
     ...(patch.title !== undefined ? { title: newTitle } : {}),
-    ...(titleChanged || patch.body !== undefined ? { body_md: newBody } : {}),
+    ...((titleChanged && !patch.plainText) || patch.body !== undefined
+      ? { body_md: newBody }
+      : {}),
     ...(patch.pinned !== undefined ? { pinned: newPinned } : {}),
   });
 

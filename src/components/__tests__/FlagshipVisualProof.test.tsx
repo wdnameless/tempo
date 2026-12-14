@@ -63,8 +63,6 @@ describe('Flagship Visual Proof (State Method: Dashboard + AIChatDrawer)', () =>
         <DashboardView
           alarms={[]}
           onUpdateAlarms={vi.fn()}
-          tasks={[]}
-          onUpdateTasks={vi.fn()}
           notes={[]}
           dynamicUi={DEFAULT_DYNAMIC_UI}
           aiSettings={{ apiKey: '', baseUrl: '', model: '', enabled: false }}
@@ -83,10 +81,9 @@ describe('Flagship Visual Proof (State Method: Dashboard + AIChatDrawer)', () =>
       expect(alarmPill.className).toContain('border-[var(--border)]');
       expect(alarmPill.textContent).toContain('Нет активных будильников');
 
-      // Tasks panel empty state
-      const tasksPanel = screen.getByTestId('ambient-tasks-panel');
-      expect(tasksPanel.className).toContain('bg-[var(--surface-glass)]');
-      expect(tasksPanel.className).toContain('backdrop-blur-xl');
+      // Tasks panel removed (no orphan task entrypoints)
+      expect(screen.queryByTestId('ambient-tasks-panel')).toBeNull();
+      expect(screen.queryByTestId('quick-add-task-input')).toBeNull();
 
       // Notes panel empty state
       const notesPanel = screen.getByTestId('ambient-notes-panel');
@@ -94,7 +91,7 @@ describe('Flagship Visual Proof (State Method: Dashboard + AIChatDrawer)', () =>
       expect(notesPanel.className).toContain('backdrop-blur-xl');
     });
 
-    it('renders populated state with glass panels, chips, and quick-add input', () => {
+    it('renders populated state with glass panels and chips, without tasks', () => {
       render(
         <DashboardView
           alarms={[
@@ -110,17 +107,6 @@ describe('Flagship Visual Proof (State Method: Dashboard + AIChatDrawer)', () =>
             },
           ]}
           onUpdateAlarms={vi.fn()}
-          tasks={[
-            {
-              id: 't1',
-              title: 'Разбор спринта',
-              done: false,
-              priority: 1,
-              position: 0,
-              createdAt: '2026-10-21T00:00:00Z',
-            },
-          ]}
-          onUpdateTasks={vi.fn()}
           notes={[
             {
               id: 'n1',
@@ -141,8 +127,7 @@ describe('Flagship Visual Proof (State Method: Dashboard + AIChatDrawer)', () =>
       expect(alarmPill.textContent).toContain('09:00');
       expect(alarmPill.textContent).toContain('Фокус-блок');
 
-      const taskToggle = screen.getByTestId('task-toggle-t1');
-      expect(taskToggle.className).toContain('border-[var(--border-strong)]');
+      expect(screen.queryByTestId('task-toggle-t1')).toBeNull();
 
       const noteItem = screen.getByTestId('ambient-note-n1');
       expect(noteItem.textContent).toContain('План дня');

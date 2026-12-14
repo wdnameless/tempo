@@ -46,7 +46,7 @@ describe('commands', () => {
     const ids = commands.map((c) => c.id);
     expect(ids).toContain('nav:dashboard');
     expect(ids).toContain('nav:alarms');
-    expect(ids).toContain('nav:tasks');
+    expect(ids).not.toContain('nav:tasks');
     expect(ids).toContain('nav:notes');
     expect(ids).toContain('nav:stats');
     expect(ids).toContain('nav:settings');
@@ -90,15 +90,15 @@ describe('commands', () => {
     const dispatchSpy = vi.spyOn(window, 'dispatchEvent');
     unregister = registerDefaultCommands();
 
-    const navTasks = listCommands().find((c) => c.id === 'nav:tasks');
-    expect(navTasks).toBeDefined();
+    const navNotes = listCommands().find((c) => c.id === 'nav:notes');
+    expect(navNotes).toBeDefined();
 
-    navTasks?.run();
+    navNotes?.run();
 
     expect(dispatchSpy).toHaveBeenCalledWith(
       expect.objectContaining({
         type: 'tempo:navigate',
-        detail: 'tasks',
+        detail: 'notes',
       }),
     );
   });

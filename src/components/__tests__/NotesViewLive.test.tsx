@@ -11,8 +11,11 @@ vi.mock('../../services/notes', () => ({
   createNote: vi.fn(),
   updateNote: vi.fn(),
   deleteNote: vi.fn(),
-  togglePin: vi.fn(),
-  noteByTitle: vi.fn(),
+  migrateNotesToFiles: vi.fn(),
+}));
+
+vi.mock('../../services/vault', () => ({
+  readNoteFile: vi.fn(),
 }));
 
 vi.mock('../../services/linking', () => ({
@@ -47,6 +50,7 @@ describe('NotesView Live Data Sync', () => {
     vi.mocked(linkingService.upsertLinks).mockResolvedValue(0);
     vi.mocked(linkingService.backlinksOf).mockResolvedValue([]);
     vi.mocked(linkingService.linksOf).mockResolvedValue([]);
+    vi.mocked(notesService.migrateNotesToFiles).mockResolvedValue({ exported: 0 });
   });
 
   it('re-reads and renders assistant-created note on emitDataChanged("notes") without remounting', async () => {

@@ -324,7 +324,7 @@ export interface AIChatDrawerProps {
   /** Receives newly created alarms after confirmation (R02). */
   onApplyAlarms?: (alarms: AlarmItem[]) => void;
   onSetTimerMinutes?: (minutes: number) => void;
-  onNavigateToModule?: (module: 'today' | 'timer' | 'alarms') => void;
+  onNavigateToModule?: (module: 'timer' | 'alarms') => void;
   messages: ChatMessage[];
   onSendMessage: (msg: ChatMessage) => void;
   onResetChat?: (sessionId?: string) => void;

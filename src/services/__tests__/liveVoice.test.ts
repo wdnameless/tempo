@@ -113,6 +113,98 @@ describe('LiveVoice.subscribe', () => {
   });
 });
 
+describe('LiveVoice.listModels shared catalog cache', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    LiveVoice.invalidateLiveModels();
+  });
+
+  it('passes the typed IPC result through untouched (Rust normalizes)', async () => {
+    const invoke = vi.mocked(coreApi.invoke);
+    const catalog = [
+      { id: 'gemini-4-live', displayName: 'Gemini 4 Live' },
+      { id: 'gemini-3.1-flash-live-preview', displayName: 'gemini-3.1-flash-live-preview' },
+    ];
+    invoke.mockResolvedValue(catalog);
+
+    const models = await LiveVoice.listModels();
+    expect(models).toBe(catalog);
+    expect(invoke).toHaveBeenCalledWith('live_list_models');
+  });
+
+  it('invokes live_list_models once, shares the result, and force refetches', async () => {
+    const invoke = vi.mocked(coreApi.invoke);
+    invoke.mockResolvedValue([{ id: 'gemini-4-live', displayName: 'Gemini 4 Live' }]);
+
+    const first = await LiveVoice.listModels();
+    const second = await LiveVoice.listModels();
+    expect(first).toEqual([{ id: 'gemini-4-live', displayName: 'Gemini 4 Live' }]);
+    expect(second).toBe(first);
+    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(invoke).toHaveBeenCalledWith('live_list_models');
+
+    await LiveVoice.listModels(true);
+    expect(invoke).toHaveBeenCalledTimes(2);
+
+    LiveVoice.invalidateLiveModels();
+    await LiveVoice.listModels();
+    expect(invoke).toHaveBeenCalledTimes(3);
+  });
+
+  it('stale in-flight response never overwrites the cache after invalidation (key change)', async () => {
+    const invoke = vi.mocked(coreApi.invoke);
+    const oldReq = Promise.withResolvers<unknown>();
+    const newReq = Promise.withResolvers<unknown>();
+    invoke.mockImplementationOnce(() => oldReq.promise).mockImplementationOnce(() => newReq.promise);
+
+    // Request under the old key starts, then the key changes: invalidate
+    // (no picker needs to be mounted) and a fresh request starts.
+    const stale = LiveVoice.listModels(true);
+    LiveVoice.invalidateLiveModels();
+    const fresh = LiveVoice.listModels(true);
+
+    newReq.resolve([{ id: 'gemini-new-key-live', displayName: 'New' }]);
+    await expect(fresh).resolves.toEqual([{ id: 'gemini-new-key-live', displayName: 'New' }]);
+
+    // The old-key response resolves LAST — it must not clobber the cache.
+    oldReq.resolve([{ id: 'gemini-old-key-live', displayName: 'Old' }]);
+    await stale;
+
+    await expect(LiveVoice.listModels()).resolves.toEqual([
+      { id: 'gemini-new-key-live', displayName: 'New' },
+    ]);
+    expect(invoke).toHaveBeenCalledTimes(2);
+  });
+
+  it('older force-refetch resolving last does not overwrite the newer cache', async () => {
+    const invoke = vi.mocked(coreApi.invoke);
+    const reqA = Promise.withResolvers<unknown>();
+    const reqB = Promise.withResolvers<unknown>();
+    invoke.mockImplementationOnce(() => reqA.promise).mockImplementationOnce(() => reqB.promise);
+
+    const a = LiveVoice.listModels(true);
+    const b = LiveVoice.listModels(true);
+    reqB.resolve([{ id: 'gemini-b-live', displayName: 'B' }]);
+    await b;
+    reqA.resolve([{ id: 'gemini-a-live', displayName: 'A' }]);
+    await a;
+
+    await expect(LiveVoice.listModels()).resolves.toEqual([
+      { id: 'gemini-b-live', displayName: 'B' },
+    ]);
+  });
+
+  it('does not cache failures, so retry re-invokes', async () => {
+    const invoke = vi.mocked(coreApi.invoke);
+    invoke.mockRejectedValueOnce(new Error('no_key'));
+    invoke.mockResolvedValueOnce([{ id: 'gemini-4-live' }]);
+
+    await expect(LiveVoice.listModels()).rejects.toThrow('no_key');
+    await expect(LiveVoice.listModels()).resolves.toEqual([{ id: 'gemini-4-live' }]);
+    expect(invoke).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe('LiveVoice slice D host binding', () => {
   beforeEach(() => {
     vi.clearAllMocks();

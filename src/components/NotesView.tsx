@@ -1,156 +1,228 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
-import {
-  Plus,
-  Trash2,
-  Pin,
-  PinOff,
-  FileText,
-  Link as LinkIcon,
-  AlertTriangle,
-  ChevronLeft,
-  RefreshCw,
-  Folder,
-  List,
-  AlignLeft,
-  Loader2,
-} from 'lucide-react';
-import {
-  listNotes,
-  createNote,
-  updateNote,
-  deleteNote,
-  togglePin,
-  noteByTitle,
-  noteByPath,
-  reindexVault,
-  migrateNotesToFiles,
-} from '../services/notes';
-import { readNoteFile, writeNoteFile } from '../services/vault';
-import { parseLinks, upsertLinks, backlinksOf, type LinkRef, type BacklinkItem } from '../services/linking';
+import { Plus, Trash2, Pin, FileText, ChevronLeft, ChevronRight, Loader2, AlertTriangle } from 'lucide-react';
+import { listNotes, createNote, updateNote, deleteNote, migrateNotesToFiles } from '../services/notes';
+import { readNoteFile } from '../services/vault';
 import { I18nService } from '../services/i18n';
 import { onDataChanged, emitDataChanged } from '../services/appEvents';
 import { Card, ScreenHeader, EmptyState, IconButton, Divider } from './ui';
-import { NotesEditor } from './NotesEditor';
-import { NotesTree } from './NotesTree';
-import { OutlinePanel } from './notes/outline';
-import { BacklinksPanel } from './notes/links';
-import type { NotesEditorHandle } from './notes/editor/types';
 import type { NoteItem } from '../types';
 
-interface AutocompleteState {
-  active: boolean;
-  query: string;
-  cursorStart: number;
-  cursorEnd: number;
-  selectedIndex: number;
+type SaveStatus = 'saved' | 'dirty' | 'saving' | 'error';
+interface Draft {
+  id: string | null;
+  title: string;
+  body: string;
 }
+
+interface ExternalConflict {
+  item: NoteItem | null;
+  deleted: boolean;
+}
+
+const SAVE_DEBOUNCE_MS = 500;
 
 export function NotesView(): React.ReactElement {
   const t = I18nService.t();
 
   const [notes, setNotes] = useState<NoteItem[]>([]);
   const [selectedNoteId, setSelectedNoteId] = useState<string | null>(null);
-  const [selectedPath, setSelectedPath] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
-  const [sidebarMode, setSidebarMode] = useState<'tree' | 'list'>('list');
+  const [mobileShowList, setMobileShowList] = useState(false);
+  const [desktopListCollapsed, setDesktopListCollapsed] = useState(false);
 
-  // Editor states
   const [title, setTitle] = useState('');
   const [body, setBody] = useState('');
-  const [lastSavedBody, setLastSavedBody] = useState('');
-  const [backlinks, setBacklinks] = useState<BacklinkItem[]>([]);
-  const [externalConflict, setExternalConflict] = useState<{ diskContent: string } | null>(null);
-  // R05: last note-save failure — draft (body) is preserved, banner offers retry.
-  const [saveError, setSaveError] = useState<string | null>(null);
-
   const [loadedNoteId, setLoadedNoteId] = useState<string | null>(null);
-  const loadedNoteIdRef = useRef<string | null>(null);
-  const selectedNoteIdRef = useRef<string | null>(null);
+  const [status, setStatus] = useState<SaveStatus>('saved');
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [externalConflict, setExternalConflict] = useState<ExternalConflict | null>(null);
 
-  useEffect(() => {
-    selectedNoteIdRef.current = selectedNoteId;
-  }, [selectedNoteId]);
-  /**
-   * The note+body combination whose links were found to be broken.
-   */
-  const [brokenForKey, setBrokenForKey] = useState<string | null>(null);
+  const draftRef = useRef<Draft>({ id: null, title: '', body: '' });
+  const savedRef = useRef({ title: '', body: '' });
+  const saveTimerRef = useRef<number | null>(null);
+  const loadSeqRef = useRef(0);
+  // Single chain serializing saves and note switches: overlapping flushes
+  // (debounce / blur / switch / unmount) run one at a time, each snapping the
+  // draft at execution time, so a stale in-flight save cannot overwrite newer
+  // typing and a queued flush of already-saved content is a no-op.
+  const opChainRef = useRef<Promise<boolean>>(Promise.resolve(true));
+  // Last snapshot we emitted ourselves; consumed by our dataChanged echo.
+  const ownSaveRef = useRef<Draft | null>(null);
 
-  // Mobile / narrow view list collapse state
-  const [mobileShowList, setMobileShowList] = useState(false);
-
-  // Autocomplete state
-  const [autocomplete, setAutocomplete] = useState<AutocompleteState | null>(null);
-  const saveTimeoutRef = useRef<number | null>(null);
-
-  // Keep track of the currently loaded note
   const currentNote = useMemo(
     () => notes.find((n) => n.id === selectedNoteId) ?? null,
     [notes, selectedNoteId]
   );
 
-  // Editor handle & Outline panel state (T4)
-  const [editorHandle, setEditorHandle] = useState<NotesEditorHandle | null>(null);
-  const [showOutline, setShowOutline] = useState(true);
-  const handleRefCallback = useCallback((handle: NotesEditorHandle | null) => {
-    setEditorHandle(handle);
-  }, []);
-
-  // Known note titles for broken-link styling (T5)
-  const knownTitles = useMemo(
-    () =>
-      notes
-        .map((n) => n.title?.trim())
-        .filter((t): t is string => Boolean(t)),
-    [notes]
-  );
-
-  // Reload notes list
-  const reloadNotes = useCallback(async (preserveSelectedId?: string | null) => {
-    try {
-      const items = await listNotes();
-      setNotes(items);
-      const targetId = preserveSelectedId !== undefined ? preserveSelectedId : selectedNoteIdRef.current;
-      const active = (targetId ? items.find((n) => n.id === targetId) : null) ?? items[0] ?? null;
-      const nextId = active?.id ?? null;
-      setSelectedNoteId(nextId);
-      selectedNoteIdRef.current = nextId;
-
-      if (active) {
-        setTitle(active.title || '');
-        const activePath = active.path || (active.id.startsWith('file:') ? active.id.slice(5) : null);
-        setSelectedPath(activePath);
-
-        let initialBody = active.body || '';
-        if (activePath) {
-          try {
-            initialBody = await readNoteFile(activePath);
-          } catch {
-            initialBody = active.body || '';
-          }
-        }
-        setBody(initialBody);
-        setLastSavedBody(initialBody);
-        loadedNoteIdRef.current = active.id;
-        setLoadedNoteId(active.id);
-
-        void backlinksOf('note', active.id).then((bl) => {
-          setBacklinks(bl || []);
-        });
-      } else {
-        setTitle('');
-        setSelectedPath(null);
-        setBody('');
-        setLastSavedBody('');
-        loadedNoteIdRef.current = null;
-        setLoadedNoteId(null);
-        setBacklinks([]);
-      }
-    } finally {
-      setLoading(false);
+  const clearSaveTimer = useCallback(() => {
+    if (saveTimerRef.current !== null) {
+      clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
     }
   }, []);
 
-  // Initial load and live data sync
+  const enqueue = useCallback((task: () => Promise<boolean>): Promise<boolean> => {
+    const run = opChainRef.current.then(task, task);
+    opChainRef.current = run.then(
+      () => true,
+      () => false
+    );
+    return run;
+  }, []);
+
+  // Persist the current draft. Must only be called from inside the op chain
+  // (via flush/openNote) — that is what serializes overlapping saves.
+  // Snapshots at execution time; a no-change snapshot is a deduped no-op.
+  // Returns false on failure so callers can abort instead of losing the draft.
+  const saveDraftNow = useCallback(async (): Promise<boolean> => {
+    clearSaveTimer();
+    const snap: Draft = { ...draftRef.current };
+    if (!snap.id) return true;
+    if (snap.title === savedRef.current.title && snap.body === savedRef.current.body) {
+      setStatus((s) => (s === 'error' ? s : 'saved'));
+      return true;
+    }
+    setStatus('saving');
+    try {
+      await updateNote(snap.id, { title: snap.title, body: snap.body, plainText: true });
+    } catch (err) {
+      console.error(`Failed to save note ${snap.id}:`, err);
+      setSaveError(err instanceof Error ? err.message : String(err));
+      setStatus('error');
+      return false;
+    }
+    savedRef.current = { title: snap.title, body: snap.body };
+    ownSaveRef.current = { ...snap };
+    setSaveError(null);
+    setNotes((prev) =>
+      prev.map((n) =>
+        n.id === snap.id
+          ? { ...n, title: snap.title, body: snap.body, updatedAt: new Date().toISOString() }
+          : n
+      )
+    );
+    // Ambient freshness (search/other views). Our own handler consumes this
+    // echo via ownSaveRef instead of reloading the note under the user.
+    emitDataChanged('notes', [snap.id]);
+    if (draftRef.current.id === snap.id) {
+      const stillCurrent =
+        draftRef.current.title === snap.title && draftRef.current.body === snap.body;
+      setStatus(stillCurrent ? 'saved' : 'dirty');
+    }
+    return true;
+  }, [clearSaveTimer, setNotes, setSaveError, setStatus]);
+
+  // Serialized, deduped flush for debounce/blur/Ctrl+S/unmount callers.
+  const flush = useCallback((): Promise<boolean> => enqueue(saveDraftNow), [
+    enqueue,
+    saveDraftNow,
+  ]);
+
+  const scheduleSave = useCallback(() => {
+    setStatus('dirty');
+    clearSaveTimer();
+    saveTimerRef.current = window.setTimeout(() => {
+      saveTimerRef.current = null;
+      void flush();
+    }, SAVE_DEBOUNCE_MS);
+  }, [clearSaveTimer, flush, setStatus]);
+
+  const applyLoaded = useCallback(
+    (item: NoteItem, content: string) => {
+      const noteTitle = item.title || '';
+      draftRef.current = { id: item.id, title: noteTitle, body: content };
+      savedRef.current = { title: noteTitle, body: content };
+      setSelectedNoteId(item.id);
+      setTitle(noteTitle);
+      setBody(content);
+      setLoadedNoteId(item.id);
+      setSaveError(null);
+      setStatus('saved');
+      setConfirmDelete(false);
+      setExternalConflict(null);
+    },
+    [
+      setBody,
+      setConfirmDelete,
+      setExternalConflict,
+      setLoadedNoteId,
+      setSaveError,
+      setSelectedNoteId,
+      setStatus,
+      setTitle,
+    ]
+  );
+
+  const readItemContent = useCallback(async (item: NoteItem): Promise<string> => {
+    const path = item.path || (item.id.startsWith('file:') ? item.id.slice(5) : null);
+    if (!path) return item.body || '';
+    try {
+      return await readNoteFile(path);
+    } catch {
+      return item.body || '';
+    }
+  }, []);
+
+  // Direct load for initial mount / already-clean external reloads.
+  const loadNote = useCallback(
+    async (item: NoteItem) => {
+      const seq = ++loadSeqRef.current;
+      clearSaveTimer();
+      const content = await readItemContent(item);
+      if (seq !== loadSeqRef.current) return;
+      applyLoaded(item, content);
+    },
+    [applyLoaded, clearSaveTimer, readItemContent]
+  );
+
+  // Serialized switch: save (at execution time), read the target, then save
+  // again so typing done *during* the read still lands on the old note
+  // instead of being overwritten when the new note is applied.
+  const openNote = useCallback(
+    (item: NoteItem, forceReload = false): Promise<boolean> =>
+      enqueue(async () => {
+        if (!forceReload && item.id === draftRef.current.id) {
+          setMobileShowList(false);
+          return true;
+        }
+        if (!(await saveDraftNow())) return false;
+        const seq = ++loadSeqRef.current;
+        const content = await readItemContent(item);
+        if (seq !== loadSeqRef.current) return false;
+        if (!(await saveDraftNow())) return false;
+        if (seq !== loadSeqRef.current) return false;
+        applyLoaded(item, content);
+        setMobileShowList(false);
+        return true;
+      }),
+    [applyLoaded, enqueue, readItemContent, saveDraftNow, setMobileShowList]
+  );
+
+  const selectNote = useCallback(
+    async (item: NoteItem) => {
+      if (item.id === draftRef.current.id) {
+        setMobileShowList(false);
+        return;
+      }
+      await openNote(item);
+    },
+    [openNote, setMobileShowList]
+  );
+
+  const loadById = useCallback(
+    async (id: string) => {
+      const items = await listNotes();
+      setNotes(items);
+      const found = items.find((n) => n.id === id);
+      if (!found) return;
+      await selectNote(found);
+    },
+    [selectNote, setNotes]
+  );
+
+  // Initial load + live sync. External changes refresh the list; the open
+  // draft is only replaced when it is clean (never clobber unsaved typing).
   useEffect(() => {
     let active = true;
     void (async () => {
@@ -159,462 +231,268 @@ export function NotesView(): React.ReactElement {
       } catch (err) {
         console.error('Migration failed:', err);
       }
-      if (active) {
-        await reloadNotes();
+      if (!active) return;
+      try {
+        const items = await listNotes();
+        if (!active) return;
+        setNotes(items);
+        if (items[0]) await loadNote(items[0]);
+      } finally {
+        if (active) setLoading(false);
       }
     })();
 
-    const unsub = onDataChanged((table) => {
-      if (table === 'notes') {
-        void reloadNotes();
-      }
+    const unsub = onDataChanged((table, ids) => {
+      if (table !== 'notes') return;
+      void (async () => {
+        const items = await listNotes();
+        if (!active) return;
+        setNotes(items);
+        // Our own save echo: list is refreshed above, editor stays untouched.
+        const own = ownSaveRef.current;
+        if (own?.id && ids?.includes(own.id)) {
+          ownSaveRef.current = null;
+          return;
+        }
+        const curId = draftRef.current.id;
+        const cur = curId ? items.find((n) => n.id === curId) : undefined;
+        if (!curId) {
+          if (items[0]) await loadNote(items[0]);
+          return;
+        }
+        const draftIsClean =
+          draftRef.current.title === savedRef.current.title &&
+          draftRef.current.body === savedRef.current.body;
+        if (!cur) {
+          // Externally deleted: never silently drop an unsaved draft.
+          // Keep a ghost row built from the draft so currentNote (and thus
+          // the editor + banner) stays mounted while the user decides.
+          if (!draftIsClean) {
+            setExternalConflict({ item: null, deleted: true });
+            setNotes((prev) =>
+              prev.some((n) => n.id === curId)
+                ? prev
+                : [
+                    {
+                      id: curId,
+                      title: draftRef.current.title,
+                      body: draftRef.current.body,
+                      pinned: false,
+                      createdAt: new Date().toISOString(),
+                      updatedAt: new Date().toISOString(),
+                    },
+                    ...prev,
+                  ]
+            );
+            return;
+          }
+          setExternalConflict(null);
+          if (items[0]) await loadNote(items[0]);
+          else {
+            draftRef.current = { id: null, title: '', body: '' };
+            savedRef.current = { title: '', body: '' };
+            setSelectedNoteId(null);
+            setLoadedNoteId(null);
+            setTitle('');
+            setBody('');
+          }
+          return;
+        }
+        const differsFromSaved =
+          cur.title !== savedRef.current.title || cur.body !== savedRef.current.body;
+        if (!draftIsClean) {
+          // External change vs unsaved draft: surface conflict, keep typing.
+          if (differsFromSaved) setExternalConflict({ item: cur, deleted: false });
+          return;
+        }
+        if (ids && ids.length > 0 && !ids.includes(cur.id)) return;
+        // Clean draft: force reload — same-id openNote() without it is a no-op
+        // that leaves stale content to be overwritten by the next save.
+        if (differsFromSaved) await openNote(cur, true);
+      })();
     });
     return () => {
       active = false;
       unsub();
     };
-  }, [reloadNotes]);
+  }, [loadNote, openNote]);
 
-  // Clean up save timer on unmount
+  // Flush pending draft on unmount (view switch away from Notes), queued
+  // behind any in-flight save so the latest typing wins and dedupes.
   useEffect(() => {
     return () => {
-      clearTimeout(saveTimeoutRef.current ?? undefined);
+      clearSaveTimer();
+      void enqueue(saveDraftNow);
     };
-  }, []);
+  }, [clearSaveTimer, enqueue, saveDraftNow]);
 
-  // Backlinks for the note on screen
+  // Search palette / dashboard reveal a specific note.
   useEffect(() => {
-    if (!currentNote) return;
-    let cancelled = false;
-    void backlinksOf('note', currentNote.id).then((found) => {
-      if (!cancelled) setBacklinks(found ?? []);
-    });
-    return () => {
-      cancelled = true;
+    const fromDetail = (detail: unknown): string | null => {
+      if (typeof detail === 'string') return null;
+      if (detail && typeof detail === 'object') {
+        const d = detail as { id?: string; row_id?: string; noteId?: string; kind?: string };
+        if (d.kind && d.kind !== 'note') return null;
+        return d.id || d.row_id || d.noteId || null;
+      }
+      return null;
     };
-  }, [currentNote]);
-
-  // Listen to tempo:reveal events to jump to a specific note
-  useEffect(() => {
-    const handleReveal = (e: Event) => {
-      const custom = e as CustomEvent<{ id?: string; kind?: string; row_id?: string }>;
-      const targetId = custom.detail?.id || custom.detail?.row_id;
-      if (targetId) {
+    const handleOpen = (e: Event) => {
+      const id = fromDetail((e as CustomEvent).detail);
+      if (id) {
         setMobileShowList(false);
-        void reloadNotes(targetId);
+        void loadById(id);
       }
     };
-    window.addEventListener('tempo:reveal', handleReveal);
-    return () => window.removeEventListener('tempo:reveal', handleReveal);
-  }, [reloadNotes]);
-
-  // Listen to tempo:navigate with noteId payload (D-UI5)
-  useEffect(() => {
-    const handleNavigate = (e: Event) => {
-      const custom = e as CustomEvent<{ noteId?: string; id?: string } | string>;
-      if (custom.detail && typeof custom.detail === 'object') {
-        const targetId = custom.detail.noteId || custom.detail.id;
-        if (targetId) {
-          setMobileShowList(false);
-          void reloadNotes(targetId);
-        }
-      }
-    };
-    window.addEventListener('tempo:navigate', handleNavigate);
-    return () => window.removeEventListener('tempo:navigate', handleNavigate);
-  }, [reloadNotes]);
-  // Sync outgoing links
-  const syncLinks = useCallback(
-    async (noteId: string, markdownText: string) => {
-      const titles = parseLinks(markdownText);
-      const validLinks: LinkRef[] = [];
-
-      for (const linkTitle of titles) {
-        const found = await noteByTitle(linkTitle);
-        if (found && found.id) {
-          validLinks.push({ kind: 'note', id: found.id });
-        }
-      }
-
-      await upsertLinks({ kind: 'note', id: noteId }, validLinks);
-    },
-    []
-  );
-
-  /** Whether the body on screen has a link that leads nowhere */
-  const linkCheckKey = currentNote ? `${currentNote.id}:${body}` : null;
-  const hasBrokenLink = linkCheckKey !== null && brokenForKey === linkCheckKey;
-
-  // Check broken links whenever body changes
-  useEffect(() => {
-    if (!currentNote) return;
-    const key = `${currentNote.id}:${body}`;
-    const titles = parseLinks(body);
-    let cancelled = false;
-
-    void (async () => {
-      for (const linkTitle of titles) {
-        const found = await noteByTitle(linkTitle);
-        if (!found) {
-          if (!cancelled) setBrokenForKey(key);
-          return;
-        }
-      }
-      if (!cancelled) setBrokenForKey((prev) => (prev === key ? null : prev));
-    })();
-
+    window.addEventListener('tempo:reveal', handleOpen);
+    window.addEventListener('tempo:navigate', handleOpen);
     return () => {
-      cancelled = true;
+      window.removeEventListener('tempo:reveal', handleOpen);
+      window.removeEventListener('tempo:navigate', handleOpen);
     };
-  }, [currentNote, body]);
+  }, [loadById]);
 
-  // Save current note to file and DB. R05: any write failure is surfaced in
-  // the banner (draft stays in `body`), lastSavedBody only moves on success.
-  const saveCurrentNote = useCallback(
-    async (bodyToSave: string, titleToSave?: string) => {
-      if (!selectedNoteId) return;
-      if (loadedNoteIdRef.current !== selectedNoteId) {
-        return;
-      }
-      const targetTitle = titleToSave !== undefined ? titleToSave : title;
-      const filePath = selectedPath;
+  const handleBodyChange = (value: string) => {
+    setBody(value);
+    draftRef.current = { ...draftRef.current, body: value };
+    scheduleSave();
+  };
 
-      try {
-        if (filePath) {
-          await writeNoteFile(filePath, bodyToSave);
-        }
-        await updateNote(selectedNoteId, { title: targetTitle, body: bodyToSave });
-        await syncLinks(selectedNoteId, bodyToSave);
-        emitDataChanged('notes', [selectedNoteId]);
-      } catch (err) {
-        console.error(`Failed to save note ${selectedNoteId}:`, err);
-        setSaveError(err instanceof Error ? err.message : String(err));
-        return;
-      }
+  const handleTitleChange = (value: string) => {
+    setTitle(value);
+    draftRef.current = { ...draftRef.current, title: value };
+    scheduleSave();
+  };
 
-      setSaveError(null);
-      setLastSavedBody(bodyToSave);
-    },
-    [selectedNoteId, selectedPath, title, syncLinks]
-  );
-
-  // Handle editor text change (debounced write)
-  const handleBodyChange = useCallback(
-    (newBody: string) => {
-      if (loadedNoteIdRef.current !== selectedNoteId) {
-        return;
-      }
-      setBody(newBody);
-      // Check [[ autocomplete
-      const lastOpenIndex = newBody.lastIndexOf('[[');
-      if (lastOpenIndex !== -1) {
-        const queryText = newBody.slice(lastOpenIndex + 2);
-        if (!queryText.includes('\n') && !queryText.includes(']]')) {
-          setAutocomplete({
-            active: true,
-            query: queryText,
-            cursorStart: lastOpenIndex,
-            cursorEnd: lastOpenIndex + 2 + queryText.length,
-            selectedIndex: 0,
-          });
-        } else {
-          setAutocomplete(null);
-        }
-      } else {
-        setAutocomplete(null);
-      }
-
-      // Debounce auto-save
-      clearTimeout(saveTimeoutRef.current ?? undefined);
-      saveTimeoutRef.current = window.setTimeout(() => {
-        void saveCurrentNote(newBody);
-      }, 500);
-    },
-    [saveCurrentNote, selectedNoteId]
-  );
-
-  // Immediate save on Ctrl+S / blur
-  const handleEditorSave = useCallback(
-    (markdownText: string) => {
-      if (loadedNoteIdRef.current !== selectedNoteId) {
-        return;
-      }
-      clearTimeout(saveTimeoutRef.current ?? undefined);
-      void saveCurrentNote(markdownText);
-    },
-    [saveCurrentNote, selectedNoteId]
-  );
-
-  // Select note from tree by relative path
-  const handleSelectPath = async (path: string) => {
-    if (selectedNoteId && body !== lastSavedBody) {
-      await saveCurrentNote(body);
+  const handleCreateNote = async () => {
+    if (!(await flush())) return;
+    try {
+      // Raw empty document: no synthesized heading/body content.
+      const created = await createNote({ title: '', body: '' });
+      const items = await listNotes();
+      setNotes(items);
+      emitDataChanged('notes');
+      // openNote re-saves any typing done during create/list on the old note.
+      await openNote(items.find((n) => n.id === created.id) ?? created);
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : String(err));
+      setStatus('error');
     }
+  };
 
-    if (!path) {
-      if (saveTimeoutRef.current) {
-        clearTimeout(saveTimeoutRef.current);
-        saveTimeoutRef.current = null;
+  const handleDeleteConfirmed = async () => {
+    await enqueue(async () => {
+      const id = draftRef.current.id;
+      if (!id) return true;
+      clearSaveTimer();
+      try {
+        await deleteNote(id);
+      } catch (err) {
+        setSaveError(err instanceof Error ? err.message : String(err));
+        setStatus('error');
+        return false;
       }
+      draftRef.current = { id: null, title: '', body: '' };
+      savedRef.current = { title: '', body: '' };
       setSelectedNoteId(null);
-      selectedNoteIdRef.current = null;
-      setSelectedPath(null);
-      loadedNoteIdRef.current = null;
       setLoadedNoteId(null);
       setTitle('');
       setBody('');
-      setLastSavedBody('');
-      setBacklinks([]);
+      setConfirmDelete(false);
       setExternalConflict(null);
-      return;
-    }
-
-    loadedNoteIdRef.current = null;
-    setLoadedNoteId(null);
-    setSelectedPath(path);
-    setExternalConflict(null);
-
-    let note = await noteByPath(path);
-    if (!note) {
-      await reindexVault();
-      note = await noteByPath(path);
-    }
-
-    if (note) {
-      setSelectedNoteId(note.id);
-      selectedNoteIdRef.current = note.id;
-      setTitle(note.title || '');
-      try {
-        const diskContent = await readNoteFile(path);
-        setBody(diskContent);
-        setLastSavedBody(diskContent);
-      } catch {
-        setBody(note.body || '');
-        setLastSavedBody(note.body || '');
-      }
-      loadedNoteIdRef.current = note.id;
-      setLoadedNoteId(note.id);
-      void backlinksOf('note', note.id).then(setBacklinks);
-    }
-  };
-
-  // Select note from list
-  const handleSelectNoteItem = useCallback(
-    async (item: NoteItem) => {
-      if (selectedNoteId && body !== lastSavedBody) {
-        await saveCurrentNote(body);
-      }
-
-      loadedNoteIdRef.current = null;
-      setLoadedNoteId(null);
-      setSelectedNoteId(item.id);
-      selectedNoteIdRef.current = item.id;
-      setTitle(item.title || '');
-      setExternalConflict(null);
-      const filePath = item.path || (item.id.startsWith('file:') ? item.id.slice(5) : null);
-      setSelectedPath(filePath);
-
-      let content = item.body || '';
-      if (filePath) {
-        try {
-          content = await readNoteFile(filePath);
-        } catch {
-          content = item.body || '';
-        }
-      }
-
-      setBody(content);
-      setLastSavedBody(content);
-      void backlinksOf('note', item.id).then(setBacklinks);
-      loadedNoteIdRef.current = item.id;
-      setLoadedNoteId(item.id);
-    },
-    [body, lastSavedBody, saveCurrentNote, selectedNoteId]
-  );
-  // Refresh current note from disk (R08)
-  const handleRefreshNote = async () => {
-    const filePath = selectedPath || (currentNote?.path);
-    if (!filePath) {
-      await reloadNotes(selectedNoteId);
-      return;
-    }
-
-    let hasConflict = false;
-    try {
-      const diskContent = await readNoteFile(filePath);
-      if (diskContent !== body) {
-        if (body !== lastSavedBody) {
-          // Unsaved editor changes conflict with external disk modification
-          setExternalConflict({ diskContent });
-          hasConflict = true;
-        } else {
-          // Clean reload from disk
-          setBody(diskContent);
-          setLastSavedBody(diskContent);
-          if (selectedNoteId) {
-            await updateNote(selectedNoteId, { body: diskContent });
-            await syncLinks(selectedNoteId, diskContent);
-            emitDataChanged('notes', [selectedNoteId]);
-          }
-        }
-      }
-    } catch (err) {
-      console.error('Failed to read note file on refresh:', err);
-    }
-
-    if (!hasConflict) {
-      await reloadNotes(selectedNoteId);
-    }
-  };
-
-  // Resolve conflict by accepting disk content
-  const handleReloadFromDisk = async () => {
-    if (!externalConflict) return;
-    const diskContent = externalConflict.diskContent;
-    setBody(diskContent);
-    setLastSavedBody(diskContent);
-    setExternalConflict(null);
-    if (selectedNoteId) {
-      await updateNote(selectedNoteId, { body: diskContent });
-      await syncLinks(selectedNoteId, diskContent);
-      emitDataChanged('notes', [selectedNoteId]);
-    }
-  };
-
-  // Resolve conflict by overwriting disk with editor draft
-  const handleKeepMyVersion = async () => {
-    setExternalConflict(null);
-    await saveCurrentNote(body);
-  };
-
-  // Create new note
-  const handleCreateNote = async () => {
-    const newNote = await createNote({ title: '', body: '' });
-    emitDataChanged('notes');
-    await reloadNotes(newNote.id);
-    setMobileShowList(false);
-  };
-
-  // Delete current note
-  const handleDeleteNote = async (id: string) => {
-    await deleteNote(id);
-    emitDataChanged('notes');
-    await reloadNotes();
-  };
-
-  // Toggle pin
-  const handleTogglePin = async (id: string) => {
-    await togglePin(id);
-    emitDataChanged('notes');
-    await reloadNotes(id);
-  };
-
-  // Title save on blur
-  const handleTitleBlur = async () => {
-    if (!currentNote || title === currentNote.title) return;
-    try {
-      await updateNote(currentNote.id, { title, body });
-      emitDataChanged('notes', [currentNote.id]);
-      await reloadNotes(currentNote.id);
       setSaveError(null);
-    } catch (err) {
-      console.error(`Failed to save title for note ${currentNote.id}:`, err);
-      setSaveError(err instanceof Error ? err.message : String(err));
+      setStatus('saved');
+      const items = await listNotes();
+      setNotes(items);
+      emitDataChanged('notes');
+      if (items[0]) await loadNote(items[0]);
+      return true;
+    });
+  };
+
+  // Banner retry: flush the draft when a note is open; on a fresh install
+  // (create failed, no editor mounted) retry the create itself.
+  const handleSaveErrorRetry = () => {
+    if (draftRef.current.id) {
+      void flush();
+    } else {
+      void handleCreateNote();
     }
   };
 
-  // Filtered suggestions for [[ link autocomplete
-  const suggestions = useMemo(() => {
-    if (!autocomplete) return [];
-    const q = autocomplete.query.trim().toLowerCase();
-    return notes
-      .filter((n) => n.id !== currentNote?.id)
-      .map((n) => n.title || n.body.split('\n')[0] || '')
-      .filter((t) => Boolean(t) && t.toLowerCase().includes(q));
-  }, [autocomplete, notes, currentNote?.id]);
+  // External conflict resolution. Keep-mine flushes the draft; reload marks
+  // the draft as saved (discarded by explicit user choice) and reopens disk.
+  const handleKeepMine = async () => {
+    if (await flush()) setExternalConflict(null);
+  };
 
-  // Insert link into body at cursor
-  const insertLink = useCallback(
-    async (linkTitle: string) => {
-      if (!autocomplete || !selectedNoteId) return;
+  const handleReloadFromDisk = async () => {
+    const item = externalConflict?.item;
+    if (!item) return;
+    savedRef.current = { title: draftRef.current.title, body: draftRef.current.body };
+    setExternalConflict(null);
+    await openNote(item, true);
+  };
 
-      const before = body.slice(0, autocomplete.cursorStart);
-      const after = body.slice(autocomplete.cursorEnd);
-      const inserted = `[[${linkTitle}]]`;
-      const nextBody = `${before}${inserted}${after}`;
+  // Externally-deleted note: offer to keep the draft as a brand-new document.
+  const handleSaveAsNew = async () => {
+    const draft: Draft = { ...draftRef.current };
+    if (!draft.id) return;
+    try {
+      const created = await createNote({ title: draft.title, body: draft.body });
+      const items = await listNotes();
+      setNotes(items);
+      emitDataChanged('notes');
+      applyLoaded(created, created.body || '');
+      setMobileShowList(false);
+    } catch (err) {
+      setSaveError(err instanceof Error ? err.message : String(err));
+      setStatus('error');
+    }
+  };
 
-      setBody(nextBody);
-      setAutocomplete(null);
-      await saveCurrentNote(nextBody);
-    },
-    [autocomplete, body, selectedNoteId, saveCurrentNote]
-  );
-
-  // Handle creating target note when link target does not exist
-  const handleCreateTargetAndLink = useCallback(
-    async (targetTitle: string) => {
-      if (!targetTitle.trim()) return;
-      const created = await createNote({ title: targetTitle.trim(), body: '' });
-      await insertLink(created.title);
-    },
-    [insertLink]
-  );
-
-  // Navigate to existing note or create a new one by title (T5)
-  const handleNavigateNote = useCallback(
-    async (targetTitle: string) => {
-      const trimmed = targetTitle.trim();
-      if (!trimmed) return;
-
-      if (selectedNoteId && body !== lastSavedBody) {
-        await saveCurrentNote(body);
-      }
-
-      let target = await noteByTitle(trimmed);
-      if (!target) {
-        target =
-          notes.find(
-            (n) => n.title?.trim().toLowerCase() === trimmed.toLowerCase()
-          ) ?? null;
-      }
-
-      if (target) {
-        const inList = notes.some((n) => n.id === target.id);
-        if (inList) {
-          await handleSelectNoteItem(target);
-        } else {
-          await reloadNotes(target.id);
-        }
-        setMobileShowList(false);
-      } else {
-        const created = await createNote({ title: trimmed, body: '' });
-        emitDataChanged('notes');
-        await reloadNotes(created.id);
-        setMobileShowList(false);
-      }
-    },
-    [body, handleSelectNoteItem, lastSavedBody, notes, reloadNotes, saveCurrentNote, selectedNoteId]
-  );
-
-  const handleSelectBacklink = useCallback(
-    (bl: BacklinkItem) => {
-      if (bl.kind === 'note') {
-        const match = notes.find((n) => n.id === bl.id);
-        if (match) {
-          void handleSelectNoteItem(match);
-        } else {
-          void reloadNotes(bl.id);
-        }
-      }
-    },
-    [handleSelectNoteItem, notes, reloadNotes]
-  );
+  const handleDiscardDeleted = async () => {
+    savedRef.current = { title: draftRef.current.title, body: draftRef.current.body };
+    setExternalConflict(null);
+    const items = await listNotes();
+    setNotes(items);
+    if (items[0]) {
+      await openNote(items[0]);
+    } else {
+      draftRef.current = { id: null, title: '', body: '' };
+      savedRef.current = { title: '', body: '' };
+      setSelectedNoteId(null);
+      setLoadedNoteId(null);
+      setTitle('');
+      setBody('');
+    }
+  };
 
   const getNoteLabel = (n: NoteItem) => {
     if (n.title && n.title.trim()) return n.title;
-    const firstLine = n.body.split('\n')[0].trim();
+    const firstLine = (n.body || '').split('\n')[0].trim();
     return firstLine || t.notesEmpty;
   };
+
+  const statusText =
+    status === 'saving'
+      ? t.notesSaving
+      : status === 'error'
+        ? t.notesUnsaved
+        : status === 'dirty'
+          ? t.notesUnsaved
+          : t.notesSaved;
+
+  const newNoteButton = (
+    <button
+      type="button"
+      onClick={() => void handleCreateNote()}
+      className="flex items-center gap-1.5 px-3 py-1.5 rounded-[8px] font-medium text-xs shadow-xs transition-opacity hover:opacity-90 bg-[var(--accent)] text-[var(--bg)] cursor-pointer"
+    >
+      <Plus size={14} />
+      <span>{t.notesNew}</span>
+    </button>
+  );
 
   return (
     <div className="flex flex-col h-full w-full select-none space-y-4 text-[var(--text)]">
@@ -637,195 +515,173 @@ export function NotesView(): React.ReactElement {
             </span>
           </div>
         }
-        action={
-          <button
-            type="button"
-            onClick={handleCreateNote}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-[8px] font-medium text-xs shadow-xs transition-opacity hover:opacity-90 bg-[var(--accent)] text-[var(--bg)]"
-          >
-            <Plus size={14} />
-            <span>{t.notesNew}</span>
-          </button>
-        }
+        action={newNoteButton}
         className="pb-0"
       />
 
       <Card variant="surface" padding="none" className="flex flex-1 overflow-hidden min-h-0 relative border border-[var(--border)]">
-        {/* Left Pane: Notes List / Vault Tree */}
+        {/* Document list */}
         <div
-          className={`flex flex-col border-r border-[var(--border)] bg-[var(--surface)] transition-all duration-200 ${
-            mobileShowList
-              ? 'absolute inset-0 z-20 flex w-full md:relative md:w-64 lg:w-72'
-              : 'hidden md:flex md:w-64 lg:w-72'
+          data-testid="notes-sidebar"
+          className={`flex-col border-r border-[var(--border)] bg-[var(--surface)] ${
+            notes.length === 0 && !loading
+              ? 'hidden'
+              : mobileShowList
+                ? 'absolute inset-0 z-20 flex w-full md:relative md:w-64 lg:w-72'
+                : desktopListCollapsed
+                  ? 'hidden'
+                  : 'hidden md:flex md:w-64 lg:w-72'
           }`}
         >
-          {/* View mode toggle: Tree vs List */}
-          <div className="flex border-b border-[var(--border)] bg-[var(--surface)] select-none">
-            <button
-              type="button"
-              data-testid="notes-tab-tree"
-              onClick={() => setSidebarMode('tree')}
-              className={`flex-1 flex items-center justify-center gap-1.5 py-2 text-xs font-medium border-b-2 transition-colors cursor-pointer ${
-                sidebarMode === 'tree'
-                  ? 'border-[var(--accent)] text-[var(--accent)]'
-                  : 'border-transparent text-[var(--text-muted)] hover:text-[var(--text)]'
-              }`}
-            >
-              <Folder size={14} />
-              <span>{t.vaultTitle}</span>
-            </button>
-            <button
-              type="button"
-              data-testid="notes-tab-list"
-              onClick={() => setSidebarMode('list')}
-              className={`flex-1 flex items-center justify-center gap-1.5 py-2 text-xs font-medium border-b-2 transition-colors cursor-pointer ${
-                sidebarMode === 'list'
-                  ? 'border-[var(--accent)] text-[var(--accent)]'
-                  : 'border-transparent text-[var(--text-muted)] hover:text-[var(--text)]'
-              }`}
-            >
-              <List size={14} />
-              <span>{t.titleNotes}</span>
-            </button>
-          </div>
-
-          {sidebarMode === 'tree' ? (
-            <NotesTree
-              currentPath={selectedPath}
-              onSelectNote={handleSelectPath}
-              onRefresh={handleRefreshNote}
-              className="flex-1"
-            />
-          ) : (
-            <div className="flex-1 overflow-y-auto divide-y divide-[var(--border)]/40">
-              {loading ? (
-                <div className="p-4 text-center text-xs text-[var(--text-muted)]">...</div>
-              ) : notes.length === 0 ? (
-                <div className="p-4">
-                  <EmptyState
-                    icon={<FileText className="w-8 h-8 text-[var(--text-faint)]" />}
-                    title={t.notesEmpty}
-                    action={
-                      <button
-                        type="button"
-                        onClick={handleCreateNote}
-                        className="flex items-center gap-1.5 px-3 py-1.5 rounded-[8px] font-medium text-xs shadow-xs transition-opacity hover:opacity-90 bg-[var(--accent)] text-[var(--bg)]"
+          <div className="flex-1 overflow-y-auto divide-y divide-[var(--border)]/40">
+            {loading ? (
+              <div className="p-4 text-center text-xs text-[var(--text-muted)]">...</div>
+            ) : notes.length === 0 ? null : (
+              notes.map((item) => {
+                const isSelected = item.id === selectedNoteId;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    aria-current={isSelected ? 'true' : undefined}
+                    onClick={() => void selectNote(item)}
+                    className={`group relative flex w-full flex-col p-3 text-left transition-colors cursor-pointer ${
+                      isSelected
+                        ? 'bg-[var(--accent-soft)] text-[var(--text)]'
+                        : 'hover:bg-[var(--elevated)] text-[var(--text-muted)]'
+                    }`}
+                  >
+                    <div className="flex w-full items-center justify-between">
+                      <span
+                        className={`truncate text-sm font-medium ${
+                          isSelected ? 'text-[var(--accent)]' : 'text-[var(--text)]'
+                        }`}
                       >
-                        <Plus size={14} />
-                        <span>{t.notesNew}</span>
-                      </button>
-                    }
-                  />
-                </div>
-              ) : (
-                notes.map((item) => {
-                  const isSelected = item.id === selectedNoteId;
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={() => {
-                        void handleSelectNoteItem(item);
-                        setMobileShowList(false);
-                      }}
-                      className={`group relative flex w-full flex-col p-3 text-left transition-colors cursor-pointer ${
-                        isSelected
-                          ? 'bg-[var(--accent-soft)] text-[var(--text)]'
-                          : 'hover:bg-[var(--elevated)] text-[var(--text-muted)]'
-                      }`}
-                    >
-                      <div className="flex w-full items-center justify-between">
-                        <span
-                          className={`truncate text-sm font-medium ${
-                            isSelected ? 'text-[var(--accent)]' : 'text-[var(--text)]'
-                          }`}
-                        >
-                          {getNoteLabel(item)}
-                        </span>
-                        {item.pinned && (
-                          <Pin className="h-3.5 w-3.5 flex-shrink-0 text-[var(--accent)] ml-1" />
-                        )}
-                      </div>
-                      <div className="mt-1 flex items-center justify-between text-xs text-[var(--text-muted)]">
-                        <span className="truncate pr-2">
-                          {item.body.split('\n')[0] || ''}
-                        </span>
-                        <span className="flex-shrink-0 text-[10px] text-[var(--text-faint)]">
-                          {new Date(item.updatedAt).toLocaleDateString(undefined, {
-                            month: 'numeric',
-                            day: 'numeric',
-                          })}
-                        </span>
-                      </div>
-                    </button>
-                  );
-                })
-              )}
-            </div>
-          )}
+                        {getNoteLabel(item)}
+                      </span>
+                      {item.pinned && (
+                        <Pin className="h-3.5 w-3.5 flex-shrink-0 text-[var(--accent)] ml-1" />
+                      )}
+                    </div>
+                    <div className="mt-1 flex items-center justify-between text-xs text-[var(--text-muted)]">
+                      <span className="truncate pr-2">{(item.body || '').split('\n')[0] || ''}</span>
+                      <span className="flex-shrink-0 text-[10px] text-[var(--text-faint)]">
+                        {new Date(item.updatedAt).toLocaleDateString(undefined, {
+                          month: 'numeric',
+                          day: 'numeric',
+                        })}
+                      </span>
+                    </div>
+                  </button>
+                );
+              })
+            )}
+          </div>
         </div>
 
-        {/* Right Pane: Editor & Backlinks */}
+        {/* Plain-text document */}
         <div className="relative flex flex-1 flex-col overflow-hidden bg-[var(--surface)]">
+          {saveError && (
+            <div
+              data-testid="notes-save-error-banner"
+              className="mx-4 mt-3 flex items-center justify-between p-3 rounded-[8px] bg-[var(--accent-red,#EF4444)]/15 border border-[var(--accent-red,#EF4444)]/40 text-xs text-[var(--text)]"
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <AlertTriangle className="h-4 w-4 text-[var(--accent-red,#EF4444)] flex-shrink-0" />
+                <div className="truncate" title={saveError}>
+                  {saveError}
+                </div>
+              </div>
+              <div className="flex items-center gap-2 flex-shrink-0">
+                <button
+                  type="button"
+                  data-testid="notes-save-retry-btn"
+                  onClick={handleSaveErrorRetry}
+                  className="px-2.5 py-1 rounded-[6px] bg-[var(--accent)] text-[var(--bg)] font-medium text-xs cursor-pointer hover:opacity-90"
+                >
+                  {t.tempo_translate_retry}
+                </button>
+                <button
+                  type="button"
+                  data-testid="notes-save-error-dismiss-btn"
+                  onClick={() => setSaveError(null)}
+                  className="px-2.5 py-1 rounded-[6px] bg-[var(--surface)] hover:bg-[var(--elevated)] border border-[var(--border)] font-medium text-xs cursor-pointer"
+                >
+                  ✕
+                </button>
+              </div>
+            </div>
+          )}
           {currentNote ? (
             <>
-              {/* Editor Toolbar */}
               <div className="flex items-center justify-between border-b border-[var(--border)] px-4 py-2 bg-[var(--surface)] select-none">
-                <div className="flex items-center space-x-2">
+                <div className="flex items-center space-x-2 min-w-0">
                   <button
                     type="button"
+                    data-testid="notes-open-list-btn"
+                    aria-label={t.titleNotes}
                     onClick={() => setMobileShowList(true)}
                     className="flex items-center text-xs text-[var(--text-muted)] hover:text-[var(--text)] md:hidden cursor-pointer"
                   >
                     <ChevronLeft className="mr-1 h-4 w-4" />
                     {t.titleNotes}
                   </button>
-
-                  {/* Broken link warning */}
-                  {hasBrokenLink && (
-                    <div className="flex items-center space-x-1 text-[var(--accent-amber,#F59E0B)] text-xs px-2 py-0.5 rounded-[6px] bg-[var(--elevated)] border border-[var(--accent-amber,#F59E0B)]/30">
-                      <AlertTriangle className="h-3.5 w-3.5" />
-                      <span>{t.notesBrokenLink}</span>
-                    </div>
-                  )}
+                  <button
+                    type="button"
+                    data-testid="notes-toggle-list-btn"
+                    aria-label={desktopListCollapsed ? t.notesExpandList : t.notesCollapseList}
+                    title={desktopListCollapsed ? t.notesExpandList : t.notesCollapseList}
+                    aria-expanded={!desktopListCollapsed}
+                    onClick={() => setDesktopListCollapsed((prev) => !prev)}
+                    className="hidden md:flex items-center text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer"
+                  >
+                    {desktopListCollapsed ? <ChevronRight className="h-4 w-4" /> : <ChevronLeft className="h-4 w-4" />}
+                  </button>
+                  <span
+                    data-testid="notes-save-status"
+                    role="status"
+                    className="text-xs text-[var(--text-muted)] truncate"
+                  >
+                    {statusText}
+                  </span>
                 </div>
-
                 <div className="flex items-center space-x-1">
-                  {/* Refresh from disk */}
-                  <IconButton
-                    icon={<RefreshCw size={16} />}
-                    label={t.vaultRefresh}
-                    onClick={() => void handleRefreshNote()}
-                  />
-
-                  {/* Outline toggle (T4) */}
-                  <IconButton
-                    icon={<AlignLeft size={16} />}
-                    label={t.notes_outline_toggle}
-                    active={showOutline}
-                    data-testid="notes-outline-toggle-btn"
-                    onClick={() => setShowOutline((prev) => !prev)}
-                  />
-
-                  {/* Pin toggle */}
-                  <IconButton
-                    icon={currentNote.pinned ? <PinOff size={16} /> : <Pin size={16} />}
-                    label={currentNote.pinned ? t.notesUnpin : t.notesPin}
-                    active={currentNote.pinned}
-                    onClick={() => handleTogglePin(currentNote.id)}
-                  />
-
-                  {/* Delete note */}
                   <IconButton
                     icon={<Trash2 size={16} />}
                     label={t.notesDelete}
-                    onClick={() => handleDeleteNote(currentNote.id)}
+                    onClick={() => setConfirmDelete(true)}
                   />
                 </div>
               </div>
 
-              {/* External Modification Warning Banner (R08) */}
-              {externalConflict && (
+              {confirmDelete && (
+                <div
+                  data-testid="notes-delete-confirm"
+                  className="mx-4 mt-3 flex items-center justify-between gap-2 p-3 rounded-[8px] bg-[var(--accent-red,#EF4444)]/15 border border-[var(--accent-red,#EF4444)]/40 text-xs text-[var(--text)]"
+                >
+                  <span>{t.notesDeleteConfirm}</span>
+                  <div className="flex items-center gap-2 flex-shrink-0">
+                    <button
+                      type="button"
+                      data-testid="notes-delete-confirm-btn"
+                      onClick={() => void handleDeleteConfirmed()}
+                      className="px-2.5 py-1 rounded-[6px] bg-[var(--accent-red,#EF4444)] text-white font-medium text-xs cursor-pointer hover:opacity-90"
+                    >
+                      {t.notesDelete}
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="notes-delete-cancel-btn"
+                      onClick={() => setConfirmDelete(false)}
+                      className="px-2.5 py-1 rounded-[6px] bg-[var(--surface)] hover:bg-[var(--elevated)] border border-[var(--border)] font-medium text-xs cursor-pointer"
+                    >
+                      {t.notesCancel}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {externalConflict && !externalConflict.deleted && (
                 <div
                   data-testid="vault-conflict-banner"
                   className="mx-4 mt-3 flex items-center justify-between p-3 rounded-[8px] bg-[var(--accent-amber,#F59E0B)]/15 border border-[var(--accent-amber,#F59E0B)]/40 text-xs text-[var(--text)]"
@@ -849,7 +705,7 @@ export function NotesView(): React.ReactElement {
                     <button
                       type="button"
                       data-testid="vault-keep-mine-btn"
-                      onClick={() => void handleKeepMyVersion()}
+                      onClick={() => void handleKeepMine()}
                       className="px-2.5 py-1 rounded-[6px] bg-[var(--accent)] text-[var(--bg)] font-medium text-xs cursor-pointer hover:opacity-90"
                     >
                       {t.vaultKeepMine}
@@ -858,170 +714,87 @@ export function NotesView(): React.ReactElement {
                 </div>
               )}
 
-              {/* Save-failure banner (R05): draft preserved in editor, retry re-saves it */}
-              {saveError && (
+              {externalConflict?.deleted && (
                 <div
-                  data-testid="notes-save-error-banner"
+                  data-testid="notes-external-deleted-banner"
                   className="mx-4 mt-3 flex items-center justify-between p-3 rounded-[8px] bg-[var(--accent-red,#EF4444)]/15 border border-[var(--accent-red,#EF4444)]/40 text-xs text-[var(--text)]"
                 >
-                  <div className="flex items-center gap-2 min-w-0">
+                  <div className="flex items-center gap-2">
                     <AlertTriangle className="h-4 w-4 text-[var(--accent-red,#EF4444)] flex-shrink-0" />
-                    <div className="truncate" title={saveError}>{saveError}</div>
+                    <span>{t.notesExternalDeleted}</span>
                   </div>
                   <div className="flex items-center gap-2 flex-shrink-0">
                     <button
                       type="button"
-                      data-testid="notes-save-retry-btn"
-                      onClick={() => void saveCurrentNote(body)}
+                      data-testid="notes-save-as-new-btn"
+                      onClick={() => void handleSaveAsNew()}
                       className="px-2.5 py-1 rounded-[6px] bg-[var(--accent)] text-[var(--bg)] font-medium text-xs cursor-pointer hover:opacity-90"
                     >
-                      {t.tempo_translate_retry}
+                      {t.notesSaveAsNew}
                     </button>
                     <button
                       type="button"
-                      data-testid="notes-save-error-dismiss-btn"
-                      onClick={() => setSaveError(null)}
+                      data-testid="notes-external-discard-btn"
+                      onClick={() => void handleDiscardDeleted()}
                       className="px-2.5 py-1 rounded-[6px] bg-[var(--surface)] hover:bg-[var(--elevated)] border border-[var(--border)] font-medium text-xs cursor-pointer"
                     >
-                      ✕
+                      {t.notesDiscard}
                     </button>
                   </div>
                 </div>
               )}
 
-              {/* Main Content Area */}
-              <div className="flex flex-1 min-h-0 overflow-hidden">
-                <div className="flex flex-1 flex-col overflow-y-auto p-4 md:p-6 space-y-3 select-text min-w-0">
-                  {/* Title Input */}
-                  <input
-                    type="text"
-                    value={title}
-                    onChange={(e) => setTitle(e.target.value)}
-                    onBlur={() => void handleTitleBlur()}
-                    placeholder={t.titleNotes}
-                    className="w-full bg-transparent text-lg font-semibold tracking-tight text-[var(--text)] placeholder:text-[var(--text-muted)] focus:outline-none"
-                  />
-
+              <div className="flex flex-1 flex-col overflow-hidden p-4 md:p-6 select-text min-w-0">
+                <input
+                  type="text"
+                  data-testid="notes-title-input"
+                  aria-label={t.notesTitle}
+                  value={title}
+                  onChange={(e) => handleTitleChange(e.target.value)}
+                  onBlur={() => void flush()}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      void flush();
+                    }
+                  }}
+                  placeholder={t.notesTitle}
+                  className="w-full bg-transparent text-lg font-semibold tracking-tight text-[var(--text)] placeholder:text-[var(--text-muted)] focus:outline-none"
+                />
+                <div className="my-3">
                   <Divider />
-
-                  {/* Body: Live-preview Markdown Editor (R05/R12) */}
-                  <div className="relative flex-1 min-h-[260px] flex flex-col">
-                    {loadedNoteId === currentNote.id ? (
-                      <NotesEditor
-                        key={currentNote.id}
-                        value={body}
-                        onChange={handleBodyChange}
-                        onSave={handleEditorSave}
-                        placeholder={t.editorPlaceholder}
-                        autoFocus
-                        className="flex-1 min-h-[260px]"
-                        handleRef={handleRefCallback}
-                        notePath={selectedPath}
-                        knownTitles={knownTitles}
-                        onNavigateNote={handleNavigateNote}
-                        onLinkClick={handleNavigateNote}
-                      />
-                    ) : (
-                      <div className="flex-1 p-4 text-xs text-[var(--text-muted)] flex items-center gap-2">
-                        <Loader2 className="w-4 h-4 animate-spin text-[var(--accent)]" />
-                        <span>{t.commonLoading}</span>
-                      </div>
-                    )}
-                    {/* Autocomplete Popup for [[ */}
-                    {autocomplete && (
-                      <div
-                        data-testid="notes-autocomplete"
-                        className="absolute left-4 top-16 z-30 w-72 rounded-[10px] border border-[var(--border)] bg-[var(--elevated)] shadow-lg overflow-hidden"
-                      >
-                        <div className="px-3 py-1.5 text-[11px] font-medium text-[var(--text-muted)] border-b border-[var(--border)]">
-                          {t.notesLinkHint}
-                        </div>
-                        <div className="max-h-48 overflow-y-auto py-1">
-                          {suggestions.length > 0 ? (
-                            suggestions.map((suggestion, index) => {
-                              const isSelected = index === autocomplete.selectedIndex;
-                              return (
-                                <button
-                                  key={suggestion}
-                                  type="button"
-                                  onClick={() => void insertLink(suggestion)}
-                                  className={`flex w-full items-center px-3 py-1.5 text-left text-xs ${
-                                    isSelected
-                                      ? 'bg-[var(--accent)] text-[var(--bg)]'
-                                      : 'text-[var(--text)] hover:bg-[var(--surface-hover)]'
-                                  }`}
-                                >
-                                  <LinkIcon className="mr-2 h-3.5 w-3.5 opacity-70" />
-                                  <span className="truncate">{suggestion}</span>
-                                </button>
-                              );
-                            })
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                void handleCreateTargetAndLink(autocomplete.query)
-                              }
-                              className="flex w-full items-center px-3 py-1.5 text-left text-xs bg-[var(--accent-soft)] text-[var(--accent)] hover:bg-[var(--accent)]/20"
-                            >
-                              <Plus className="mr-2 h-3.5 w-3.5" />
-                              <span className="truncate">
-                                {t.notesCreateTarget.replace(
-                                  '{title}',
-                                  autocomplete.query
-                                )}
-                              </span>
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Backlinks Panel */}
-                  <BacklinksPanel
-                    backlinks={backlinks}
-                    onSelectBacklink={handleSelectBacklink}
-                  />
                 </div>
-
-                {/* Outline Panel */}
-                {showOutline && (
-                  <OutlinePanel
-                    handle={editorHandle}
-                    docText={body}
-                    className="w-56 border-l border-[var(--border)] shrink-0"
+                {loadedNoteId === currentNote.id ? (
+                  <textarea
+                    data-testid="notes-textarea"
+                    aria-label={t.notesBody}
+                    value={body}
+                    onChange={(e) => handleBodyChange(e.target.value)}
+                    onBlur={() => void flush()}
+                    onKeyDown={(e) => {
+                      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+                        e.preventDefault();
+                        void flush();
+                      }
+                    }}
+                    placeholder={t.editorPlaceholder}
+                    autoFocus
+                    spellCheck
+                    className="flex-1 w-full min-h-[260px] resize-none bg-transparent text-[15px] leading-7 text-[var(--text)] placeholder:text-[var(--text-muted)] focus:outline-none"
                   />
+                ) : (
+                  <div className="flex-1 p-4 text-xs text-[var(--text-muted)] flex items-center gap-2">
+                    <Loader2 className="w-4 h-4 animate-spin text-[var(--accent)]" />
+                    <span>{t.commonLoading}</span>
+                  </div>
                 )}
               </div>
             </>
           ) : (
-            /* Empty state when no note is selected */
             <div className="flex h-full flex-1 flex-col items-center justify-center p-8">
               <EmptyState
                 icon={<FileText className="w-10 h-10 text-[var(--text-faint)]" />}
                 title={t.notesEmpty}
-                action={
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      data-testid="notes-back-to-list-btn"
-                      onClick={() => setMobileShowList(true)}
-                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-[8px] font-medium text-xs border border-[var(--border)] hover:bg-[var(--surface-hover)] text-[var(--text)] transition-colors md:hidden cursor-pointer"
-                    >
-                      <ChevronLeft size={14} />
-                      <span>{t.titleNotes}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleCreateNote}
-                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-[8px] font-medium text-xs shadow-xs transition-opacity hover:opacity-90 bg-[var(--accent)] text-[var(--bg)] cursor-pointer"
-                    >
-                      <Plus size={14} />
-                      <span>{t.notesNew}</span>
-                    </button>
-                  </div>
-                }
               />
             </div>
           )}

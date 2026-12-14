@@ -37,6 +37,6 @@ describe('ShortcutsSection component', () => {
     expect(cmdKeys.length).toBeGreaterThanOrEqual(1);
     expect(screen.getAllByText('K').length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText('Быстрый поиск (Spotlight)')).toBeTruthy();
-    expect(screen.getByText('Открыть задачи')).toBeTruthy();
+    expect(screen.getByText('Открыть заметки')).toBeTruthy();
   });
 });

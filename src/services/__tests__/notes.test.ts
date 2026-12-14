@@ -445,6 +445,80 @@ describe('Notes domain service (notes.ts)', () => {
         }),
       });
     });
+
+    it('plainText title edit leaves body unchanged (no prepend, no body_md patch)', async () => {
+      const note = {
+        id: 'file:plain.md',
+        title: 'Old Title',
+        body_md: 'My first line\nsecond line',
+        pinned: 0,
+        path: 'plain.md',
+        updated_at: '2026-09-20T10:00:00.000Z',
+        deleted_at: null,
+      };
+
+      mockInvoke.mockImplementation(async (cmd: string, args: Record<string, unknown>) => {
+        if (cmd === 'db_get' && args.id === 'file:plain.md') return note;
+        if (cmd === 'links_backlinks') return [];
+        if (cmd === 'db_update') {
+          return { ...note, ...(args.patch as Record<string, unknown>) };
+        }
+        if (cmd === 'db_list') return [note];
+        if (cmd === 'links_set' || cmd === 'db_reindex') return 1;
+        return null;
+      });
+
+      const updated = await updateNote('file:plain.md', {
+        title: 'New Title',
+        plainText: true,
+      });
+
+      expect(updated.title).toBe('New Title');
+      expect(updated.body).toBe('My first line\nsecond line');
+      expect(mockInvoke).toHaveBeenCalledWith('db_update', {
+        table: 'notes',
+        id: 'file:plain.md',
+        patch: { title: 'New Title' },
+      });
+      // No file rewrite at all: content (and thus file) is unchanged.
+      expect(mockInvoke).not.toHaveBeenCalledWith('vault_write', expect.anything());
+    });
+
+    it('plainText save writes the supplied body verbatim, heading-like first line included', async () => {
+      const note = {
+        id: 'file:plain.md',
+        title: 'Old Title',
+        body_md: 'original',
+        pinned: 0,
+        path: 'plain.md',
+        updated_at: '2026-09-20T10:00:00.000Z',
+        deleted_at: null,
+      };
+
+      mockInvoke.mockImplementation(async (cmd: string, args: Record<string, unknown>) => {
+        if (cmd === 'db_get' && args.id === 'file:plain.md') return note;
+        if (cmd === 'links_backlinks') return [];
+        if (cmd === 'db_update') {
+          return { ...note, ...(args.patch as Record<string, unknown>) };
+        }
+        if (cmd === 'db_list') return [note];
+        if (cmd === 'links_set' || cmd === 'db_reindex') return 1;
+        return null;
+      });
+
+      const rawBody = '# my own first line\n\nrest';
+      await updateNote('file:plain.md', {
+        title: 'Renamed',
+        body: rawBody,
+        plainText: true,
+      });
+
+      expect(mockInvoke).toHaveBeenCalledWith('db_update', {
+        table: 'notes',
+        id: 'file:plain.md',
+        patch: { title: 'Renamed', body_md: rawBody },
+      });
+    });
   });
 
   describe('reindexVault soft-deleted restore', () => {

@@ -50,9 +50,6 @@ const FIELD_TO_PREF: Record<keyof LiveSettings, string> = {
   interruptionMode: 'tempo_live_interruption_mode',
 };
 
-/** Live models offered in Settings and in the Live panel. Single source. */
-export const LIVE_MODELS: readonly string[] = ['gemini-3.1-flash-live-preview', 'gemini-3.8-live'];
-
 /** Live voices offered in Settings and in the Live panel. Single source. */
 export const LIVE_VOICES: readonly string[] = ['Puck', 'Charon', 'Kore', 'Fenrir', 'Aoede'];
 

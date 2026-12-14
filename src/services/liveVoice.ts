@@ -17,6 +17,12 @@ export interface LiveTurn {
   at: number;
 }
 
+/** One entry of the fetched Live catalog (`live_list_models`). */
+export interface LiveModelOption {
+  id: string;
+  displayName?: string;
+}
+
 export interface LiveStatus {
   state: LiveState;
   model: string;
@@ -69,6 +75,28 @@ const DEV_IDLE_STATUS: LiveStatus = {
 };
 
 let cachedStatus: LiveStatus | null = null;
+
+/** True in the Tauri desktop app; false in the browser preview (no Live IPC). */
+export function isLiveDesktop(): boolean {
+  return isTauri();
+}
+
+/**
+ * Shared Live catalog cache: every surface (Settings + Live panel) reads the
+ * same fetched list. Errors are never cached, so retry always re-fetches;
+ * `force` (refresh button / key change) bypasses a cached success.
+ */
+let cachedLiveModels: LiveModelOption[] | null = null;
+let liveModelsInflight: Promise<LiveModelOption[]> | null = null;
+/**
+ * Bumped by `invalidateLiveModels()`. A request started under an older
+ * generation must never write the cache on resolve — after a key change a
+ * newer request may already have populated it, and the stale response
+ * belongs to the old key.
+ */
+let liveModelsGeneration = 0;
+/** Monotonic per-request sequence: only the newest request may cache. */
+let liveModelsRequestSeq = 0;
 
 if (isTauri()) {
   invoke<LiveStatus>('live_status')
@@ -194,6 +222,45 @@ export class LiveVoice {
   static async checkKey(): Promise<{ ok: boolean; code: string | null }> {
     if (!isTauri()) return { ok: false, code: null };
     return invoke<{ ok: boolean; code: string | null }>('live_check_key');
+  }
+
+  /**
+   * Drops the shared cached catalog and detaches any in-flight request, so
+   * its late response cannot repopulate the cache. Works whether or not a
+   * picker is mounted — call after the API key changes.
+   */
+  static invalidateLiveModels(): void {
+    cachedLiveModels = null;
+    liveModelsInflight = null;
+    liveModelsGeneration += 1;
+  }
+
+  /**
+   * Full fetched Live catalog (`live_list_models`), shared across surfaces.
+   * Rust already filters/dedupes/normalizes; the IPC type is the contract.
+   * `force=true` bypasses the cache — call after the API key changes.
+   */
+  static async listModels(force = false): Promise<LiveModelOption[]> {
+    if (!isTauri()) return cachedLiveModels ?? [];
+    if (!force) {
+      if (cachedLiveModels) return cachedLiveModels;
+      if (liveModelsInflight) return liveModelsInflight;
+    }
+    const generation = liveModelsGeneration;
+    const seq = ++liveModelsRequestSeq;
+    const pending = (async () => {
+      const models = await invoke<LiveModelOption[]>('live_list_models');
+      if (liveModelsGeneration === generation && liveModelsRequestSeq === seq) {
+        cachedLiveModels = models;
+      }
+      return models;
+    })();
+    liveModelsInflight = pending;
+    try {
+      return await pending;
+    } finally {
+      if (liveModelsInflight === pending) liveModelsInflight = null;
+    }
   }
 
   /** Ответ на live://confirm для действий, которые исполняет Rust (shell, закрытие окна, корзина). */

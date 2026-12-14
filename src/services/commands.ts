@@ -1,7 +1,6 @@
 import {
   LayoutDashboard,
   Bell,
-  CheckSquare,
   FileText,
   BarChart2,
   Settings,
@@ -21,7 +20,7 @@ import { registerCommand, type Command } from './search';
 /**
  * Screen identifiers supported by the shell's navigation handler.
  */
-type ScreenId = 'dashboard' | 'alarms' | 'tasks' | 'notes' | 'stats' | 'settings';
+type ScreenId = 'dashboard' | 'alarms' | 'notes' | 'stats' | 'settings';
 
 function dispatchNavigate(screen: ScreenId): void {
   if (typeof window !== 'undefined') {
@@ -67,12 +66,6 @@ function createDefaultCommands(): Command[] {
       titleKey: 'navAlarms',
       icon: Bell,
       run: () => dispatchNavigate('alarms'),
-    },
-    {
-      id: 'nav:tasks',
-      titleKey: 'navTasks',
-      icon: CheckSquare,
-      run: () => dispatchNavigate('tasks'),
     },
     {
       id: 'nav:notes',

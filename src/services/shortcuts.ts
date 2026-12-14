@@ -462,36 +462,6 @@ export function registerDefaultShortcuts(): void {
     run: () => dispatchToggleSidebar(),
   });
 
-  // 3. Daily Planning (⌘P)
-  registerShortcut({
-    id: 'daily-planning',
-    keys: ['⌘', 'P'],
-    scope: 'app',
-    group: 'navigation',
-    description: 'shortcutDailyPlanning',
-    run: () => dispatchNavigate('daily-planning'),
-  });
-  // 4. Calendar (C)
-  registerShortcut({
-    id: 'nav-calendar',
-    keys: ['C'],
-    scope: 'app',
-    group: 'navigation',
-    description: 'shortcutNavCalendar',
-    run: () => dispatchNavigate('calendar'),
-  });
-
-
-  // 4. Tasks (T)
-  registerShortcut({
-    id: 'nav-tasks',
-    keys: ['T'],
-    scope: 'app',
-    group: 'navigation',
-    description: 'shortcutNavTasks',
-    run: () => dispatchNavigate('tasks'),
-  });
-
   // 5. Notes (N)
   registerShortcut({
     id: 'nav-notes',

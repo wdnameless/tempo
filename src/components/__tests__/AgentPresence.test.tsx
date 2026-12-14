@@ -24,6 +24,7 @@ vi.mock('../../services/liveSettings', async (importOriginal) => {
 });
 
 vi.mock('../../services/liveVoice', () => ({
+  isLiveDesktop: vi.fn(() => true),
   LiveVoice: {
     status: vi.fn(() => ({
       state: 'listening',
@@ -40,6 +41,10 @@ vi.mock('../../services/liveVoice', () => ({
     micLevel: vi.fn(async () => 0),
     agentLevel: vi.fn(async () => 0),
     setVolume: vi.fn(async () => {}),
+    listModels: vi.fn(async () => [
+      { id: 'gemini-3.1-flash-live-preview' },
+      { id: 'gemini-3.8-live' },
+    ]),
     subscribe: vi.fn((cb: (s: LiveStatus) => void) => {
       emitLiveStatus = cb;
       return () => {
@@ -198,6 +203,11 @@ describe('LiveVoicePanel presence + volume', () => {
     vi.mocked(LiveVoice.status).mockReturnValueOnce({ ...liveStatus('idle') });
     render(<LiveVoicePanel />);
     const model = screen.getByTestId('live-model-select') as HTMLSelectElement;
+    // Let the fetched catalog land first (fake timers): the 3.8 option only
+    // exists after listModels resolves.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
     fireEvent.change(model, { target: { value: 'gemini-3.8-live' } });
     await act(async () => {
       await vi.advanceTimersByTimeAsync(0);

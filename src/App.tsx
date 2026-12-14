@@ -1,8 +1,7 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   Clock,
-  CalendarDays,
-  Calendar,
+  Bell,
   FileText,
   BarChart2,
   Settings,
@@ -16,6 +15,7 @@ import {
   Clapperboard,
   Briefcase,
   AudioWaveform,
+  PenLine,
 } from 'lucide-react';
 import { SpeechPanel } from './components/speech/SpeechPanel';
 import { TranslatorPanel } from './components/translate/TranslatorPanel';
@@ -29,10 +29,6 @@ import { AIChatDrawer } from './components/AIChatDrawer';
 import { DashboardView } from './components/DashboardView';
 import { SettingsView } from './components/SettingsView';
 import { Alarms } from './components/Alarms';
-import { TasksView } from './components/TasksView';
-import { DayView } from './components/DayView';
-import { CalendarView } from './components/CalendarView';
-import { ListsView } from './components/ListsView';
 import { NotesView } from './components/NotesView';
 import { DrawingsView } from './components/DrawingsView';
 import { StatsView } from './components/StatsView';
@@ -41,7 +37,6 @@ import { AlarmCenter, type MissedAlarm } from './components/AlarmCenter';
 import { loadNotificationSettings } from './services/notificationSettings';
 import { listen } from '@tauri-apps/api/event';
 import { CommandPalette } from './components/CommandPalette';
-import { SectionTabs } from './components/SectionTabs';
 
 import { DictationIndicator } from './components/DictationIndicator';
 import { SttNotices } from './components/SttNotices';
@@ -49,13 +44,6 @@ import { CaptureOverlay } from './components/screenshot/CaptureOverlay';
 import { ConfirmOsCard } from './components/ConfirmOsCard';
 import { LiveVoice, type LiveConfirmRequest } from './services/liveVoice';
 import { LiveHubView } from './components/LiveHubView';
-import {
-  OPTIONAL_MODULE_IDS,
-  loadSidebarModules,
-  subscribeSidebarModules,
-  type OptionalModuleId,
-  type SidebarModulesConfig,
-} from './services/sidebarModules';
 import { onOpenCapture } from './services/screenshots';
 import { DynamicBackground } from './components/DynamicBackground';
 import { I18nService } from './services/i18n';
@@ -206,15 +194,20 @@ class ErrorBoundary extends React.Component<
   }
 }
 
-export type ScreenId = 'live' | 'dashboard' | 'day' | 'calendar' | 'alarms' | 'tasks' | 'lists' | 'notes' | 'drawings' | 'recordings' | 'player' | 'stats' | 'stt' | 'translate' | 'interview' | 'settings';
-type SectionId = 'live' | 'dashboard' | 'day' | 'calendar' | 'notes' | 'recordings' | 'player' | 'stats' | 'stt' | 'translate' | 'interview' | 'settings';
+export type ScreenId = 'live' | 'dashboard' | 'alarms' | 'notes' | 'drawings' | 'recordings' | 'player' | 'stats' | 'stt' | 'translate' | 'interview' | 'settings';
+type SectionId = ScreenId;
 
 interface NavSection {
   id: SectionId;
   label: string;
   icon: React.ReactNode;
-  tabs: ScreenId[];
+  group: string;
 }
+
+/** Screens the shell will navigate to. Removed screens (day/calendar/tasks/lists) are ignored, never rendered; their stored data is untouched. */
+const NAVIGABLE_SCREENS: readonly ScreenId[] = [
+  'live', 'dashboard', 'alarms', 'notes', 'drawings', 'recordings', 'player', 'stats', 'stt', 'translate', 'interview', 'settings',
+];
 
 /**
  * True when this webview is the mini overlay window rather than the main app.
@@ -248,10 +241,6 @@ function MainShell() {
     return StoreService.getPreference<boolean>('tempo_sidebar_collapsed', false);
   });
   const [activeTab, setActiveTab] = useState<ScreenId>('live');
-  const [sidebarModules, setSidebarModules] = useState<SidebarModulesConfig>(() =>
-    loadSidebarModules(),
-  );
-  useEffect(() => subscribeSidebarModules(setSidebarModules), []);
   const [liveActive, setLiveActive] = useState<boolean>(() => {
     try {
       const s = typeof LiveVoice.status === 'function' ? LiveVoice.status() : null;
@@ -431,10 +420,7 @@ function MainShell() {
     const handleNavigate = (e: Event) => {
       const custom = e as CustomEvent<string>;
       const target = custom.detail?.toLowerCase();
-      if (
-        target &&
-        ['live', 'dashboard', 'day', 'calendar', 'alarms', 'tasks', 'lists', 'notes', 'drawings', 'recordings', 'player', 'stats', 'stt', 'translate', 'interview', 'settings'].includes(target)
-      ) {
+      if (target && (NAVIGABLE_SCREENS as readonly string[]).includes(target)) {
         setActiveTab(target as ScreenId);
       }
     };
@@ -560,80 +546,50 @@ function MainShell() {
     ...dynamicUi.colors,
   };
 
-  // Every section exists for navigation/rendering; the sidebar only shows the
-  // clean core plus modules the user enabled (settings lives in the footer).
+  // All retained features are always visible, grouped, one screen per entry; settings lives in the footer.
   const navSections: NavSection[] = [
-    { id: 'live', label: t.navLive, icon: <AudioWaveform size={18} />, tabs: ['live'] },
-    { id: 'stt', label: t.navStt, icon: <AudioLines size={18} />, tabs: ['stt'] },
-    { id: 'dashboard', label: t.sidebarAlarms, icon: <Clock size={18} />, tabs: ['dashboard', 'alarms'] },
-    { id: 'day', label: t.sidebarTasks, icon: <CalendarDays size={18} />, tabs: ['day', 'tasks', 'lists'] },
-    { id: 'calendar', label: t.navCalendar, icon: <Calendar size={18} />, tabs: ['calendar'] },
-    { id: 'notes', label: t.navNotes, icon: <FileText size={18} />, tabs: ['notes', 'drawings'] },
-    { id: 'recordings', label: t.navRecordings, icon: <Mic size={18} />, tabs: ['recordings'] },
-    { id: 'player', label: t.navPlayer, icon: <Clapperboard size={18} />, tabs: ['player'] },
-    { id: 'stats', label: t.navStats, icon: <BarChart2 size={18} />, tabs: ['stats'] },
-    { id: 'translate', label: t.tempo_translate_panel_title || 'Переводчик', icon: <Languages size={18} />, tabs: ['translate'] },
-    { id: 'interview', label: t.navInterview, icon: <Briefcase size={18} />, tabs: ['interview'] },
-    { id: 'settings', label: t.navSettings, icon: <Settings size={18} />, tabs: ['settings'] },
+    { id: 'live', label: t.navLive, icon: <AudioWaveform size={16} />, group: t.navGroupMain },
+    { id: 'stt', label: t.navStt, icon: <AudioLines size={16} />, group: t.navGroupMain },
+    { id: 'dashboard', label: t.navDashboard, icon: <Clock size={16} />, group: t.navGroupTime },
+    { id: 'alarms', label: t.navAlarms, icon: <Bell size={16} />, group: t.navGroupTime },
+    { id: 'notes', label: t.navNotes, icon: <FileText size={16} />, group: t.navGroupCreate },
+    { id: 'drawings', label: t.navDrawings, icon: <PenLine size={16} />, group: t.navGroupCreate },
+    { id: 'recordings', label: t.navRecordings, icon: <Mic size={16} />, group: t.navGroupCreate },
+    { id: 'player', label: t.navPlayer, icon: <Clapperboard size={16} />, group: t.navGroupCreate },
+    { id: 'translate', label: t.tempo_translate_panel_title || 'Переводчик', icon: <Languages size={16} />, group: t.navGroupTools },
+    { id: 'interview', label: t.navInterview, icon: <Briefcase size={16} />, group: t.navGroupTools },
+    { id: 'stats', label: t.navStats, icon: <BarChart2 size={16} />, group: t.navGroupTools },
+    { id: 'settings', label: t.navSettings, icon: <Settings size={16} />, group: t.navGroupMain },
   ];
 
   const settingsSection = navSections.find((s) => s.id === 'settings') ?? navSections[navSections.length - 1];
-  const visibleSections = navSections.filter((s) => {
-    if (s.id === 'settings') return false;
-    if (s.id === 'live' || s.id === 'stt' || s.id === 'dashboard' || s.id === 'day') return true;
-    return sidebarModules[s.id as OptionalModuleId];
-  });
-  // Keep optional modules in OPTIONAL_MODULE_IDS order after the core four.
-  visibleSections.sort((a, b) => {
-    const rank = (id: string) =>
-      id === 'live' ? 0 : id === 'stt' ? 1 : id === 'dashboard' ? 2 : id === 'day' ? 3 : 10 + OPTIONAL_MODULE_IDS.indexOf(id as OptionalModuleId);
-    return rank(a.id) - rank(b.id);
-  });
+  const visibleSections = navSections.filter((s) => s.id !== 'settings');
+  const navGroups: Array<{ label: string; sections: NavSection[] }> = [];
+  for (const section of visibleSections) {
+    const group = navGroups.find((g) => g.label === section.group);
+    if (group) group.sections.push(section);
+    else navGroups.push({ label: section.group, sections: [section] });
+  }
 
-  const currentSection = navSections.find((s) => s.tabs.includes(activeTab)) ?? navSections[0];
-
-  const handleSectionClick = (section: NavSection) => {
-    setActiveTab(section.tabs[0]);
-  };
-
-  const getTabLabel = (id: ScreenId): string => {
-    switch (id) {
-      case 'live': return t.navLive;
-      case 'dashboard': return t.navDashboard;
-      case 'alarms': return t.navAlarms;
-      case 'day': return t.navDay;
-      case 'tasks': return t.navTasks;
-      case 'lists': return t.navLists;
-      case 'calendar': return t.navCalendar;
-      case 'notes': return t.navNotes;
-      case 'drawings': return t.navDrawings;
-      case 'recordings': return t.navRecordings;
-      case 'player': return t.navPlayer;
-      case 'stats': return t.navStats;
-      case 'stt': return t.navStt;
-      case 'translate': return t.tempo_translate_panel_title || 'Переводчик';
-      case 'interview': return t.navInterview;
-      case 'settings': return t.navSettings;
-    }
-  };
+  const isActiveSection = (section: NavSection) => section.id === activeTab;
 
   const renderNavButton = (section: NavSection) => {
-    const isActive = currentSection.id === section.id;
+    const isActive = isActiveSection(section);
     return (
       <button
         key={section.id}
-        onClick={() => handleSectionClick(section)}
+        onClick={() => setActiveTab(section.id)}
         title={sidebarCollapsed ? section.label : undefined}
         aria-label={section.label}
         aria-current={isActive ? 'page' : undefined}
-        className={`flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition-colors relative ${
+        className={`flex items-center gap-2.5 px-2.5 h-[34px] shrink-0 rounded-lg text-[13px] leading-none font-medium transition-colors relative ${
           isActive
             ? 'bg-[var(--elevated)] text-[var(--text)] font-semibold'
             : 'text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--elevated)]/60'
         } ${sidebarCollapsed ? 'justify-center px-0' : ''}`}
       >
         {isActive && (
-          <span className="absolute left-0 top-1/2 h-5 w-0.5 -translate-y-1/2 rounded-full bg-[var(--accent)]" />
+          <span className="absolute left-0 top-1/2 h-4 w-0.5 -translate-y-1/2 rounded-full bg-[var(--accent)]" />
         )}
         <span className="shrink-0">{section.icon}</span>
         {!sidebarCollapsed && <span className="truncate">{section.label}</span>}
@@ -693,27 +649,40 @@ function MainShell() {
           <aside
             data-testid="sidebar"
             className={`border-r border-[var(--border)] bg-[var(--surface)]/80 flex flex-col justify-between transition-[width] duration-200 shrink-0 select-none z-30 ${
-              sidebarCollapsed ? 'w-12' : 'w-44'
+              sidebarCollapsed ? 'w-12' : 'w-[192px]'
             }`}
           >
-            <div className="flex flex-col p-2 gap-1">{visibleSections.map(renderNavButton)}</div>
+            <nav aria-label={t.navSidebarLabel} className="flex flex-col px-2 py-1.5 flex-1 min-h-0 overflow-y-auto">
+              {navGroups.map((group, gi) => (
+                <div key={group.label} className={gi > 0 ? 'mt-1.5' : undefined}>
+                  {sidebarCollapsed ? (
+                    gi > 0 && <div aria-hidden="true" className="mx-2 mb-1.5 border-t border-[var(--border)]" />
+                  ) : (
+                    <div aria-hidden="true" className="px-2.5 pb-0.5 pt-1 text-[10px] leading-[14px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                      {group.label}
+                    </div>
+                  )}
+                  <div className="flex flex-col gap-0.5">{group.sections.map(renderNavButton)}</div>
+                </div>
+              ))}
+            </nav>
 
-            <div className="p-2 border-t border-[var(--border)] flex flex-col gap-1">
+            <div className="px-2 py-1.5 border-t border-[var(--border)] flex flex-col gap-0.5">
               {renderNavButton(settingsSection)}
               <button
                 data-testid="sidebar-collapse-button"
                 onClick={handleToggleSidebar}
                 title={sidebarCollapsed ? `${t.sidebarCollapse} (Cmd+S)` : `${t.sidebarCollapse} (Cmd+S)`}
                 aria-label={t.sidebarCollapse}
-                className={`flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--elevated)]/60 transition-colors ${
+                className={`flex items-center gap-2.5 px-2.5 h-[34px] shrink-0 rounded-lg text-[13px] leading-none font-medium text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--elevated)]/60 transition-colors ${
                   sidebarCollapsed ? 'justify-center px-0' : ''
                 }`}
               >
                 {sidebarCollapsed ? (
-                  <PanelLeftOpen size={18} className="shrink-0" />
+                  <PanelLeftOpen size={16} className="shrink-0" />
                 ) : (
                   <>
-                    <PanelLeftClose size={18} className="shrink-0" />
+                    <PanelLeftClose size={16} className="shrink-0" />
                     <span className="truncate">{t.sidebarCollapse}</span>
                   </>
                 )}
@@ -724,11 +693,11 @@ function MainShell() {
                 }}
                 title={sidebarCollapsed ? t.sidebarExit : undefined}
                 aria-label={t.sidebarExit}
-                className={`flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium text-[var(--text-muted)] hover:text-red-400 hover:bg-[var(--elevated)]/60 transition-colors ${
+                className={`flex items-center gap-2.5 px-2.5 h-[34px] shrink-0 rounded-lg text-[13px] leading-none font-medium text-[var(--text-muted)] hover:text-red-400 hover:bg-[var(--elevated)]/60 transition-colors ${
                   sidebarCollapsed ? 'justify-center px-0' : ''
                 }`}
               >
-                <Power size={18} className="shrink-0" />
+                <Power size={16} className="shrink-0" />
                 {!sidebarCollapsed && <span className="truncate">{t.sidebarExit}</span>}
               </button>
             </div>
@@ -736,14 +705,6 @@ function MainShell() {
 
           {/* Main content area */}
           <main className="flex-1 flex flex-col overflow-hidden bg-[var(--bg)] relative">
-            <SectionTabs
-              activeTab={activeTab}
-              tabs={currentSection.tabs.map((tabId) => ({
-                id: tabId,
-                label: getTabLabel(tabId),
-              }))}
-              onChange={handleNavigate}
-            />
             <div className={`flex-1 overflow-y-auto overflow-x-hidden ${['live', 'dashboard', 'drawings', 'stats', 'stt', 'translate', 'interview', 'alarms', 'player'].includes(activeTab) ? 'p-0' : 'p-6'}`}>
               {activeTab === 'live' && (
                 <LiveHubView onOpenSettings={() => setActiveTab('settings')} />
@@ -762,11 +723,6 @@ function MainShell() {
                   onOpenAISettings={() => {
                     setActiveTab('settings');
                   }}
-                  tasks={tasks}
-                  onUpdateTasks={(newTasks) => {
-                    setTasks(newTasks);
-                    void StoreService.persist({ tasks: newTasks });
-                  }}
                   notes={notes}
                   timerMinutes={timerMinutes}
                 />
@@ -782,14 +738,6 @@ function MainShell() {
                   theme={theme}
                 />
               )}
-              {activeTab === 'day' && <DayView />}
-              {activeTab === 'calendar' && <CalendarView />}
-
-
-              {activeTab === 'tasks' && <TasksView />}
-
-              {activeTab === 'lists' && <ListsView />}
-
               {activeTab === 'notes' && <NotesView />}
 
               {activeTab === 'drawings' && <DrawingsView />}

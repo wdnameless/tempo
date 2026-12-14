@@ -18,12 +18,11 @@ body,
   font-family: var(--font-sans, system-ui, sans-serif);
 }
 
-/* The window is fullscreen (the only mode whose webview comes up on Windows),
-   and fullscreen ignores per-pixel alpha, so the page supplies its own scrim:
-   the desktop stays readable underneath while the pill is clearly in front. */
-/* No scrim and no blur: the desktop must stay exactly as it was. The window is
-   fullscreen only because that is the one mode whose webview initialises on this
-   platform; visually it is just a place for the pill to sit at the bottom. */
+/* The native window is BOUNDED (492x176 logical, card-sized) and Win32-clipped
+   to this card's rect by the backend — it never covers the desktop. This stage
+   fills that small window; clicks outside the card fall through natively, and
+   inside the window the stage itself stays click-transparent (only the card
+   and its buttons take hits). */
 .overlay-stage {
   position: fixed;
   inset: 0;
@@ -60,8 +59,10 @@ body,
   width: 100%;
   min-width: 300px;
   max-width: 460px;
-  /* 64px of text region + the 40px control row, like the reference. */
-  max-height: min(96px, 34vh);
+  /* 64px of text region + the 40px control row, like the reference. The
+     window is only 176px tall, so vh terms must be relative to it: leave
+     room for the pill row (40px) + gap (8px) + stage padding (24px). */
+  max-height: min(96px, calc(100vh - 84px));
   padding: 10px 14px 4px;
   border-radius: 16px;
   border: 1px solid var(--border);

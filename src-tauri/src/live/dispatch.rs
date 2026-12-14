@@ -1270,6 +1270,7 @@ pub(crate) fn parse_os_action(
                 .ok_or("missing action")?;
             let action = match act_str.to_lowercase().as_str() {
                 "minimize" => WindowAction::Minimize,
+                "restore" | "unminimize" => WindowAction::Restore,
                 "maximize" => WindowAction::Maximize,
                 "close" => WindowAction::Close,
                 _ => return Err("invalid window action".into()),
@@ -1428,6 +1429,38 @@ mod tests {
         assert!(parse_os_action(
             "os_window_action",
             &serde_json::json!({"title": "", "action": "minimize"}),
+            &mode
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn test_parse_window_action_restore_is_distinct_from_maximize() {
+        let mode = Arc::new(RwLock::new(VisionMode::Off));
+        for act in ["restore", "Restore", "unminimize"] {
+            let action = parse_os_action(
+                "os_window_action",
+                &serde_json::json!({"title": "темпа", "action": act}),
+                &mode,
+            )
+            .unwrap();
+            assert_eq!(
+                action,
+                OsAction::WindowAction {
+                    title: "темпа".into(),
+                    action: WindowAction::Restore,
+                },
+                "{act}"
+            );
+        }
+        let restore = OsAction::WindowAction {
+            title: "Tempo".into(),
+            action: WindowAction::Restore,
+        };
+        assert_eq!(classify_action(&restore, None), ActionClass::Armed);
+        assert!(parse_os_action(
+            "os_window_action",
+            &serde_json::json!({"title": "Tempo", "action": "bogus"}),
             &mode
         )
         .is_err());

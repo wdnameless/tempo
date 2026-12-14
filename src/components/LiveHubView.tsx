@@ -76,8 +76,11 @@ export const LiveHubView: React.FC<LiveHubViewProps> = ({ onOpenSettings }) => {
   ];
 
   return (
-    <div data-testid="live-hub-view" className="flex h-full flex-col gap-4 p-5">
-      <div className="flex flex-wrap items-center gap-3">
+    <div
+      data-testid="live-hub-view"
+      className="flex h-full min-h-0 flex-col gap-4 p-5 overflow-hidden [@media(max-height:700px)]:gap-2 [@media(max-height:700px)]:p-3"
+    >
+      <div className="flex flex-wrap items-center gap-3 shrink-0">
         <span
           data-testid="live-hub-status-pill"
           className="inline-flex items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-xs font-medium text-[var(--text)]"
@@ -112,7 +115,7 @@ export const LiveHubView: React.FC<LiveHubViewProps> = ({ onOpenSettings }) => {
         </button>
       </div>
 
-      <div className="min-h-0 flex-1">
+      <div className="min-h-0 flex-1 overflow-hidden">
         <LiveVoicePanel
           activeScreen="live"
           onOpenSettings={onOpenSettings}
@@ -122,7 +125,10 @@ export const LiveHubView: React.FC<LiveHubViewProps> = ({ onOpenSettings }) => {
       </div>
 
       {state === 'idle' && (
-        <div data-testid="live-hub-guides" className="grid gap-3 md:grid-cols-3">
+        <div
+          data-testid="live-hub-guides"
+          className="grid shrink-0 gap-3 md:grid-cols-3 [@media(max-height:700px)]:hidden"
+        >
           {guides.map((g) => (
             <div
               key={g.title}

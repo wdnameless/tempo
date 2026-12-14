@@ -890,6 +890,16 @@ export interface Translations {
   vaultEmptyTree: string;
   vaultMigrationDone: string;
   notesUnsaved: string;
+  notesSaved: string;
+  notesSaving: string;
+  notesDeleteConfirm: string;
+  notesCancel: string;
+  notesTitle: string;
+  notesExternalDeleted: string;
+  notesSaveAsNew: string;
+  notesDiscard: string;
+  notesCollapseList: string;
+  notesExpandList: string;
   editorPlaceholder: string;
   notesFilesHint: string;
 
@@ -1027,13 +1037,9 @@ export interface Translations {
   // Shortcut action labels
   shortcutSpotlight: string;
   shortcutToggleSidebar: string;
-  shortcutDailyPlanning: string;
-  shortcutNavTasks: string;
   shortcutNavNotes: string;
   shortcutNavStats: string;
   shortcutNavSettings: string;
-  shortcutNavLists: string;
-  shortcutNavCalendar: string;
   shortcutDrawing: string;
   shortcutRecordings: string;
   shortcutChangeBackground: string;
@@ -1104,6 +1110,11 @@ export interface Translations {
   titleBarCompact: string;
   sidebarCollapse: string;
   sidebarExit: string;
+  navSidebarLabel: string;
+  navGroupMain: string;
+  navGroupTime: string;
+  navGroupCreate: string;
+  navGroupTools: string;
   navLive: string;
   liveHubStart: string;
   liveHubSettings: string;
@@ -1113,9 +1124,6 @@ export interface Translations {
   liveHubGuideDevBody: string;
   liveHubGuideDictationTitle: string;
   liveHubGuideDictationBody: string;
-  sidebarModulesTitle: string;
-  sidebarModulesHint: string;
-  sidebarModulesReset: string;
 
   // Update (interfaces.md §2)
   updateIdle: string;
@@ -1465,6 +1473,13 @@ export interface Translations {
   // Gemini Live Voice (Slice 5)
   settingsVoiceTab: string;
   settingsVoiceModel: string;
+  liveModelsLoading: string;
+  liveModelsError: string;
+  liveModelsRetry: string;
+  liveModelsEmpty: string;
+  liveModelsRefresh: string;
+  liveModelsSaved: string;
+  liveModelsDesktopRequired: string;
   settingsVoiceVoice: string;
   settingsVoiceAccess: string;
   settingsVoiceAccessAsk: string;
@@ -2426,7 +2441,7 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     rolloverTimezone: 'Часовой пояс',
     rolloverDisabledHint: 'Выключено: задачи остаются в своих днях.',
     notesNew: 'Новая заметка',
-    notesEmpty: 'Пока пусто. Заметка может стоять сама по себе или ссылаться на другие через [[название]].',
+    notesEmpty: 'Пока пусто. Создайте первый документ.',
     notesBody: 'Текст заметки',
     notesPreview: 'Просмотр',
     notesBacklinks: 'Упоминается в',
@@ -2454,7 +2469,17 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     vaultEmptyTree: 'В хранилище пока нет файлов',
     vaultMigrationDone: 'Заметки экспортированы в файлы',
     notesUnsaved: 'Есть несохранённые изменения',
-    editorPlaceholder: 'Начните писать или введите [[ для ссылки...',
+    notesSaved: 'Сохранено',
+    notesSaving: 'Сохранение…',
+    notesDeleteConfirm: 'Удалить эту заметку? Файл будет удалён безвозвратно.',
+    notesCancel: 'Отмена',
+    notesTitle: 'Заголовок',
+    notesExternalDeleted: 'Эта заметка была удалена вне редактора. Несохранённые изменения ещё на экране.',
+    notesSaveAsNew: 'Сохранить как новую',
+    notesDiscard: 'Отбросить',
+    notesCollapseList: 'Свернуть список документов',
+    notesExpandList: 'Развернуть список документов',
+    editorPlaceholder: 'Начните писать…',
     notesFilesHint: 'Заметки хранятся как .md файлы',
     navRecordings: 'Записи',
     navPlayer: 'Плеер',
@@ -2586,13 +2611,9 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     // Shortcut action labels
     shortcutSpotlight: 'Быстрый поиск (Spotlight)',
     shortcutToggleSidebar: 'Свернуть/развернуть боковую панель',
-    shortcutDailyPlanning: 'План на день',
-    shortcutNavTasks: 'Открыть задачи',
     shortcutNavNotes: 'Открыть заметки',
     shortcutNavStats: 'Открыть статистику',
     shortcutNavSettings: 'Открыть настройки',
-    shortcutNavLists: 'Открыть списки',
-    shortcutNavCalendar: 'Открыть календарь',
     shortcutDrawing: 'Холст для рисования',
     shortcutRecordings: 'Аудиозаписи',
     shortcutChangeBackground: 'Сменить фон',
@@ -2663,6 +2684,11 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     titleBarCompact: 'Свернуть в мини-виджет',
     sidebarCollapse: 'Свернуть меню',
     sidebarExit: 'Выход из Tempo',
+    navSidebarLabel: 'Основная навигация',
+    navGroupMain: 'Основное',
+    navGroupTime: 'Время и таймеры',
+    navGroupCreate: 'Создание',
+    navGroupTools: 'Инструменты',
     navLive: 'Live Оператор',
     liveHubStart: 'Запустить Live',
     liveHubSettings: 'Настройки Voice/Live',
@@ -2672,9 +2698,6 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     liveHubGuideDevBody: '«опиши задачу своими словами → Tempo соберёт структурированный промпт и запустит OMP в Paseo»',
     liveHubGuideDictationTitle: 'Быстрая диктовка',
     liveHubGuideDictationBody: 'Ctrl+Space локально в любое окно',
-    sidebarModulesTitle: 'Модули сайдбара',
-    sidebarModulesHint: 'Скрытые модули не удаляются: они открываются через Command Palette и программную навигацию.',
-    sidebarModulesReset: 'Сбросить к чистому ядру',
 
     // Update (interfaces.md §2)
     updateIdle: 'Проверить обновления',
@@ -3021,6 +3044,13 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     // Gemini Live Voice (Slice 5)
     settingsVoiceTab: 'Голос',
     settingsVoiceModel: 'Модель',
+    liveModelsLoading: 'Загрузка моделей…',
+    liveModelsError: 'Не удалось загрузить модели Live: {error}',
+    liveModelsRetry: 'Повторить',
+    liveModelsEmpty: 'Gemini не вернул ни одной Live-модели.',
+    liveModelsRefresh: 'Обновить список моделей',
+    liveModelsSaved: 'сохранённая',
+    liveModelsDesktopRequired: 'Список моделей Live доступен только в десктопной версии.',
     settingsVoiceVoice: 'Голос',
     settingsVoiceAccess: 'Доступ к компьютеру',
     settingsVoiceAccessAsk: 'Спрашивать (Hermes — по подтверждению)',
@@ -3075,7 +3105,7 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     livePcControlOff: 'ПК: выкл',
     liveMicMutedLabel: 'Мут',
     liveMicLiveLabel: 'Мик',
-    liveEmptyHint: 'Нажмите «Live» и говорите',
+    liveEmptyHint: 'Нажмите «Запустить Live» выше и говорите',
     liveAgentVolume: 'Громкость агента',
     liveHistoryTitle: 'История разговора',
     liveHistoryClear: 'Очистить',
@@ -3974,7 +4004,7 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     rolloverTimezone: 'Time zone',
     rolloverDisabledHint: 'Off: tasks stay in their own days.',
     notesNew: 'New note',
-    notesEmpty: 'Nothing yet. A note can stand alone or link to others with [[title]].',
+    notesEmpty: 'Nothing yet. Create your first document.',
     notesBody: 'Note body',
     notesPreview: 'Preview',
     notesBacklinks: 'Mentioned in',
@@ -4002,7 +4032,17 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     vaultEmptyTree: 'No files in vault yet',
     vaultMigrationDone: 'Notes exported to files',
     notesUnsaved: 'Unsaved changes',
-    editorPlaceholder: 'Start writing or type [[ to link...',
+    notesSaved: 'Saved',
+    notesSaving: 'Saving…',
+    notesDeleteConfirm: 'Delete this note? Its file will be permanently removed.',
+    notesCancel: 'Cancel',
+    notesTitle: 'Title',
+    notesExternalDeleted: 'This note was deleted outside the editor. Your unsaved changes are still on screen.',
+    notesSaveAsNew: 'Save as new',
+    notesDiscard: 'Discard',
+    notesCollapseList: 'Collapse document list',
+    notesExpandList: 'Expand document list',
+    editorPlaceholder: 'Start writing…',
     notesFilesHint: 'Notes are stored as .md files',
     navRecordings: 'Recordings',
     navPlayer: 'Player',
@@ -4134,13 +4174,9 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     // Shortcut action labels
     shortcutSpotlight: 'Spotlight Search',
     shortcutToggleSidebar: 'Toggle sidebar',
-    shortcutDailyPlanning: 'Daily Planning',
-    shortcutNavTasks: 'Go to Tasks',
     shortcutNavNotes: 'Go to Notes',
     shortcutNavStats: 'Go to Stats',
     shortcutNavSettings: 'Go to Settings',
-    shortcutNavLists: 'Go to Lists',
-    shortcutNavCalendar: 'Go to Calendar',
     shortcutDrawing: 'Drawing Board',
     shortcutRecordings: 'Recordings',
     shortcutChangeBackground: 'Change Background',
@@ -4211,6 +4247,11 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     titleBarCompact: 'Collapse to mini widget',
     sidebarCollapse: 'Collapse menu',
     sidebarExit: 'Quit Tempo',
+    navSidebarLabel: 'Main navigation',
+    navGroupMain: 'Main',
+    navGroupTime: 'Time & timers',
+    navGroupCreate: 'Create',
+    navGroupTools: 'Tools',
     navLive: 'Live Operator',
     liveHubStart: 'Start Live',
     liveHubSettings: 'Voice/Live settings',
@@ -4220,9 +4261,6 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     liveHubGuideDevBody: '"describe the task in your words → Tempo builds a structured prompt and launches OMP in Paseo"',
     liveHubGuideDictationTitle: 'Quick dictation',
     liveHubGuideDictationBody: 'Ctrl+Space locally into any window',
-    sidebarModulesTitle: 'Sidebar modules',
-    sidebarModulesHint: 'Hidden modules are not deleted: they still open via Command Palette and programmatic navigation.',
-    sidebarModulesReset: 'Reset to clean core',
 
     // Update (interfaces.md §2)
     updateIdle: 'Check for updates',
@@ -4569,6 +4607,13 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     // Gemini Live Voice (Slice 5)
     settingsVoiceTab: 'Voice',
     settingsVoiceModel: 'Model',
+    liveModelsLoading: 'Loading models…',
+    liveModelsError: 'Could not load Live models: {error}',
+    liveModelsRetry: 'Retry',
+    liveModelsEmpty: 'Gemini returned no Live models.',
+    liveModelsRefresh: 'Refresh model list',
+    liveModelsSaved: 'saved',
+    liveModelsDesktopRequired: 'The Live model list is available in the desktop app only.',
     settingsVoiceVoice: 'Voice',
     settingsVoiceAccess: 'Computer access',
     settingsVoiceAccessAsk: 'Ask (Hermes needs confirmation)',
@@ -4623,7 +4668,7 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     livePcControlOff: 'PC: off',
     liveMicMutedLabel: 'Muted',
     liveMicLiveLabel: 'Mic',
-    liveEmptyHint: 'Switch to Live and speak',
+    liveEmptyHint: 'Press Start Live above and speak',
     liveAgentVolume: 'Agent volume',
     liveHistoryTitle: 'Conversation history',
     liveHistoryClear: 'Clear',

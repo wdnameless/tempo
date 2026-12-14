@@ -10,6 +10,7 @@ vi.mock('../../services/liveTools', () => ({
 }));
 
 vi.mock('../../services/liveVoice', () => ({
+  isLiveDesktop: vi.fn(() => true),
   LiveVoice: {
     status: vi.fn(() => ({
       state: 'idle',
@@ -41,6 +42,9 @@ vi.mock('../../services/liveVoice', () => ({
     setVision: vi.fn(async () => ({ state: 'listening' })),
     armOs: vi.fn(async (armed: boolean) => ({ state: 'listening', osArmed: armed })),
     setVolume: vi.fn(async () => {}),
+    listModels: vi.fn(async () => [
+      { id: 'gemini-3.1-flash-live-preview', displayName: 'Gemini 3.1 Flash Live' },
+    ]),
     setMicMuted: vi.fn(async (muted: boolean) => muted),
     micLevel: vi.fn(async () => 0),
     agentLevel: vi.fn(async () => 0),

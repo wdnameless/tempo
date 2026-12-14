@@ -1,0 +1,2 @@
+# Boundaries
+Overlay owns STT lifecycle in lib.rs and stt/ plus RecordingOverlay; models registers live_list_models() in lib.rs invoke list only and owns live settings/pickers and its own models module; windows owns live/{os,dispatch,commands,manager}.rs; nav owns App, optional module surface and navigation, settings sidebar block only; notes owns NotesView and editor. Isolated patches for shared files integrated by parent. Keep data schemas, native IPC permissions, RU/EN and existing design tokens.

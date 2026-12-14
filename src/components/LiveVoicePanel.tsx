@@ -2,7 +2,8 @@ import React, { useEffect, useState, useRef } from 'react';
 import { Square, Eye, Monitor, Settings, ShieldCheck, ShieldAlert, AlertCircle, Mic, MicOff, MousePointerClick, X } from 'lucide-react';
 import { LiveVoice, type LiveStatus, type LiveTurn, type LiveErrorCode, type LiveJob, type LiveJobStatus } from '../services/liveVoice';
 import { setCurrentScreen } from '../services/liveTools';
-import { loadLiveSettings, saveLiveSettings, subscribeLiveSettings, LIVE_MODELS, LIVE_VOICES } from '../services/liveSettings';
+import { loadLiveSettings, saveLiveSettings, subscribeLiveSettings, LIVE_VOICES } from '../services/liveSettings';
+import { LiveModelPicker } from './LiveModelPicker';
 import { loadLiveHistory, appendLiveHistory, clearLiveHistory } from '../services/liveHistory';
 import { LiveAudioVisualizer } from './LiveAudioVisualizer';
 import { AgentPresence } from './AgentPresence';
@@ -293,8 +294,26 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
     const next = await saveLiveSettings(patch);
     setLiveCfg({ model: next.model, voice: next.voice });
     if (!live) return;
-    await LiveVoice.stop();
-    await LiveVoice.start();
+    try {
+      setActionError(null);
+      await LiveVoice.stop();
+      try {
+        await LiveVoice.start();
+      } catch (e) {
+        // stop() invalidated the in-flight connect's generation; it may still
+        // be unwinding, so one delayed retry is safe before surfacing failure.
+        if (e instanceof Error && e.message.includes('already_starting')) {
+          const { promise, resolve } = Promise.withResolvers<void>();
+          setTimeout(resolve, 600);
+          await promise;
+          await LiveVoice.start();
+        } else {
+          throw e;
+        }
+      }
+    } catch (e) {
+      reportAction(e);
+    }
   };
 
   const handleClearHistory = () => {
@@ -360,10 +379,10 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
   return (
     <div
       data-testid="live-voice-panel"
-      className="rounded-2xl border border-[var(--border)] bg-[var(--surface-glass)] backdrop-blur-xl p-3.5 space-y-3 shadow-xl flex flex-col"
+      className="rounded-2xl border border-[var(--border)] bg-[var(--surface-glass)] backdrop-blur-xl p-3.5 space-y-3 shadow-xl flex h-full min-h-0 max-h-full flex-col overflow-hidden [@media(max-height:700px)]:p-2.5 [@media(max-height:700px)]:space-y-2"
     >
-      {/* State line & actions toolbar: dot + single config line ({model-short} · {voice}) */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)]/60 pb-2.5">
+      {/* State line & actions toolbar: status dot + actions (model/voice live in the switcher below) */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)]/60 pb-2.5 shrink-0">
         <div className="flex items-center gap-2 min-w-0 flex-1 basis-40">
           <span
             data-testid="live-state-dot"
@@ -381,16 +400,7 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
                         : 'bg-[var(--text-muted)]'
             }`}
           />
-          <div className="flex items-center min-w-0 flex-1">
-            <span
-              data-testid="live-config-line"
-              className="text-xs font-mono text-[var(--text)] truncate"
-            >
-              <span data-testid="live-model-label">{(status.model ?? '').replace('models/', '')}</span>
-              {' · '}
-              <span data-testid="live-voice-label">{liveCfg.voice}</span>
-            </span>
-          </div>
+          {/* No model/voice readout here: the switcher below already shows both. */}
         </div>
 
         {/* Toolbar buttons: wraps inside the panel container so the stop
@@ -494,7 +504,7 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
       </div>
 
       {/* Session permissions at a glance: screen sharing mode + OS grant. */}
-      <div data-testid="live-permissions" className="text-[11px] text-[var(--text-muted)] flex flex-wrap gap-x-3 gap-y-0.5">
+      <div data-testid="live-permissions" className="text-[11px] text-[var(--text-muted)] flex flex-wrap gap-x-3 gap-y-0.5 shrink-0 [@media(max-height:700px)]:hidden">
         <span data-testid="live-permission-screen">
           {t.liveScreenPermission}: {getVisionLabel()}
         </span>
@@ -507,7 +517,7 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
         <div
           data-testid="live-start-error"
           role="alert"
-          className="p-2.5 rounded-xl border border-[var(--danger-border)] bg-[var(--danger-soft)] text-xs text-[var(--danger)] space-y-2"
+          className="p-2.5 rounded-xl border border-[var(--danger-border)] bg-[var(--danger-soft)] text-xs text-[var(--danger)] space-y-2 shrink-0"
         >
           <p className="font-medium">{t.liveStartFailed.replace('{error}', startError)}</p>
           {onRetryStart && (
@@ -527,7 +537,7 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
         <div
           data-testid="live-action-error"
           role="alert"
-          className="p-2.5 rounded-xl border border-[var(--danger-border)] bg-[var(--danger-soft)] text-xs text-[var(--danger)] font-medium"
+          className="p-2.5 rounded-xl border border-[var(--danger-border)] bg-[var(--danger-soft)] text-xs text-[var(--danger)] font-medium shrink-0"
         >
           {actionError}
         </div>
@@ -535,20 +545,13 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
 
       {/* In-panel switcher: same source as Settings; switching mid-call restarts
           the session so the backend snapshot picks up the new config. */}
-      <div className="flex flex-wrap items-center gap-2">
-        <select
-          data-testid="live-model-select"
-          aria-label={t.settingsVoiceModel}
+      <div className="flex flex-wrap items-center gap-2 shrink-0">
+        <LiveModelPicker
+          testId="live-model-select"
           value={liveCfg.model}
-          onChange={(e) => void switchConfig({ model: e.target.value })}
-          className="flex-1 basis-40 min-w-0 text-[11px] font-mono bg-[var(--surface)] text-[var(--text)] border border-[var(--border)] rounded-lg px-2 py-1.5 cursor-pointer truncate"
-        >
-          {LIVE_MODELS.map((m) => (
-            <option key={m} value={m}>
-              {m.replace('models/', '')}
-            </option>
-          ))}
-        </select>
+          onChange={(model) => void switchConfig({ model })}
+          selectClassName="flex-1 basis-40 min-w-0 text-[11px] font-mono bg-[var(--surface)] text-[var(--text)] border border-[var(--border)] rounded-lg px-2 py-1.5 cursor-pointer truncate"
+        />
         <select
           data-testid="live-voice-select"
           aria-label={t.settingsVoiceVoice}
@@ -566,7 +569,7 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
       {status.awaitingArm && !status.osArmed && (
         <div
           data-testid="live-awaiting-arm-prompt"
-          className="p-3 rounded-xl border border-[var(--accent)]/40 bg-[var(--accent-soft)] space-y-2 text-xs animate-fadeIn"
+          className="p-3 rounded-xl border border-[var(--accent)]/40 bg-[var(--accent-soft)] space-y-2 text-xs animate-fadeIn shrink-0"
         >
           <div className="flex items-start gap-2">
             <Monitor className="w-4 h-4 text-[var(--accent)] shrink-0 mt-0.5" />
@@ -589,7 +592,7 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
       {isError && (
         <div
           data-testid="live-error-box"
-          className="p-3 rounded-xl border border-[var(--danger-border)] bg-[var(--danger-soft)] text-xs text-[var(--danger)] space-y-2 animate-fadeIn"
+          className="p-3 rounded-xl border border-[var(--danger-border)] bg-[var(--danger-soft)] text-xs text-[var(--danger)] space-y-2 animate-fadeIn shrink-0"
         >
           <div className="flex items-start gap-2">
             <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
@@ -613,7 +616,7 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
 
       {/* Background jobs (Hermes/MCP/Paseo): progress from `live://job`, cancel while running. */}
       {jobs.length > 0 && (
-        <div data-testid="live-jobs" className="space-y-1.5">
+        <div data-testid="live-jobs" className="space-y-1.5 shrink-0">
           <div className="text-[10px] uppercase tracking-wider text-[var(--text-muted)]">{t.liveJobsTitle}</div>
           <ul className="space-y-1">
             {jobs.map((job) => (
@@ -673,7 +676,7 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
       {/* Agent presence orb with volume slider and hearing row (state label + mic visualizer). */}
       <div
         data-testid="live-orb-block"
-        className="flex items-center justify-center gap-3 rounded-xl border border-[var(--border)] bg-[var(--surface)]/40 py-2.5 px-3"
+        className="flex items-center justify-center gap-3 rounded-xl border border-[var(--border)] bg-[var(--surface)]/40 py-2.5 px-3 shrink-0 [@media(max-height:700px)]:py-1.5"
       >
         <AgentPresence level={live ? agentLevel : 0} state={status.state} size={56} />
         <div className="flex flex-col gap-2 min-w-0 flex-1">
@@ -720,7 +723,7 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
       </div>
 
       {/* Spoken history: past sessions seed the list, final turns append live. */}
-      <div className="flex items-center justify-between">
+      <div className="flex items-center justify-between shrink-0">
         <span className="text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
           {t.liveHistoryTitle}
         </span>
@@ -738,7 +741,7 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
       <div
         ref={scrollRef}
         data-testid="live-transcript-list"
-        className="flex-1 overflow-y-auto space-y-2 pr-1 max-h-52 min-h-24 scrollbar-thin select-text"
+        className="flex-1 min-h-0 overflow-y-auto space-y-2 pr-1 max-h-52 scrollbar-thin select-text"
       >
         {transcripts.length === 0 ? (
           <div className="h-full flex items-center justify-center text-xs text-[var(--text-muted)] italic py-6 text-center">

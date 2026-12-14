@@ -88,20 +88,11 @@ import {
   loadLiveSettings,
   saveLiveSettings,
   subscribeLiveSettings,
-  LIVE_MODELS,
   LIVE_VOICES,
   type LiveSettings,
 } from '../services/liveSettings';
 import { LiveVoice } from '../services/liveVoice';
-import {
-  OPTIONAL_MODULE_IDS,
-  loadSidebarModules,
-  resetSidebarModules,
-  subscribeSidebarModules,
-  toggleSidebarModule,
-  type OptionalModuleId,
-  type SidebarModulesConfig,
-} from '../services/sidebarModules';
+import { LiveModelPicker } from './LiveModelPicker';
 export interface SettingsViewProps {
   theme?: ThemeColors;
   accentKey?: AccentId;
@@ -222,19 +213,6 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
 
   // General Settings state (loaded synchronously from cache)
   const [general, setGeneral] = useState<GeneralSettings>(() => loadGeneralSettings());
-  const [sidebarModules, setSidebarModules] = useState<SidebarModulesConfig>(() =>
-    loadSidebarModules(),
-  );
-  useEffect(() => subscribeSidebarModules(setSidebarModules), []);
-  const sidebarModuleLabels: Record<OptionalModuleId, string> = {
-    calendar: t.navCalendar,
-    notes: t.navNotes,
-    recordings: t.navRecordings,
-    player: t.navPlayer,
-    stats: t.navStats,
-    translate: t.tempo_translate_panel_title,
-    interview: t.navInterview,
-  };
   const [notif, setNotif] = useState<NotificationSettings>(() => loadNotificationSettings());
   const [models, setModels] = useState<ModelInfo[]>([]);
   // Integration status state
@@ -286,6 +264,8 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
   const [googleKeySaved, setGoogleKeySaved] = useState(false);
   const [isCheckingGoogleKey, setIsCheckingGoogleKey] = useState(false);
   const [googleKeyCheckResult, setGoogleKeyCheckResult] = useState<{ ok: boolean; code?: string | null } | null>(null);
+  /** Bumped after a key save so the model picker refetches with the new key. */
+  const [liveModelsRefreshKey, setLiveModelsRefreshKey] = useState(0);
   // MCP fleet draft: local until Save, then one validated `mcpServers` patch.
   // Args are edited one per line so an arg containing spaces survives intact.
   const [mcpDraft, setMcpDraft] = useState<{ name: string; program: string; argsText: string }[]>(() =>
@@ -375,6 +355,8 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
       setGoogleKeyInput('');
       setGoogleKeySaved(true);
       setGoogleKeyCheckResult(null);
+      LiveVoice.invalidateLiveModels();
+      setLiveModelsRefreshKey((n) => n + 1);
     } finally {
       setIsSavingGoogleKey(false);
     }
@@ -1130,57 +1112,6 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
               </div>
             </div>
 
-            {/* Sidebar modules (clean core) */}
-            <div
-              id="general-sidebar-modules"
-              data-testid="settings-sidebar-modules"
-              className="p-5 rounded-xl border space-y-4 scroll-mt-4"
-              style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
-            >
-              <div className="flex items-start justify-between gap-3">
-                <div>
-                  <h2 className="text-sm font-semibold tracking-wide" style={{ color: 'var(--text-muted)' }}>
-                    {t.sidebarModulesTitle}
-                  </h2>
-                  <p className="text-xs mt-1" style={{ color: 'var(--text-muted)' }}>
-                    {t.sidebarModulesHint}
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  data-testid="reset-sidebar-modules"
-                  onClick={() => resetSidebarModules()}
-                  className="px-3 py-1.5 rounded-md border text-xs font-medium transition-colors inline-flex items-center gap-1.5 shrink-0"
-                  style={{
-                    backgroundColor: 'var(--elevated)',
-                    borderColor: 'var(--border)',
-                    color: 'var(--text)',
-                  }}
-                >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                  {t.sidebarModulesReset}
-                </button>
-              </div>
-              <div className="divide-y" style={{ borderColor: 'var(--border)' }}>
-                {OPTIONAL_MODULE_IDS.map((id) => (
-                  <div
-                    key={id}
-                    data-testid={`toggle-module-${id}`}
-                    onClick={() => toggleSidebarModule(id, !sidebarModules[id])}
-                    className="flex items-center justify-between py-2.5 cursor-pointer"
-                  >
-                    <span className="text-sm" style={{ color: 'var(--text)' }}>
-                      {sidebarModuleLabels[id]}
-                    </span>
-                    <Toggle
-                      checked={sidebarModules[id]}
-                      onChange={(v) => toggleSidebarModule(id, v)}
-                    />
-                  </div>
-                ))}
-              </div>
-            </div>
-
           </section>
         )}
         {/* ========================================================================= */}
@@ -1468,23 +1399,18 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
                 <label className="block text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
                   {t.settingsVoiceModel}
                 </label>
-                <select
-                  data-testid="voice-model-select"
+                <LiveModelPicker
+                  key={liveModelsRefreshKey}
+                  testId="voice-model-select"
                   value={liveSettings.model}
-                  onChange={(e) => handleLiveModelChange(e.target.value)}
-                  className="w-full px-3 py-2 rounded-md border text-sm font-mono cursor-pointer"
-                  style={{
+                  onChange={(model) => void handleLiveModelChange(model)}
+                  selectClassName="flex-1 min-w-0 w-full px-3 py-2 rounded-md border text-sm font-mono cursor-pointer"
+                  selectStyle={{
                     backgroundColor: 'var(--elevated)',
                     borderColor: 'var(--border)',
                     color: 'var(--text)',
                   }}
-                >
-                  {LIVE_MODELS.map((m) => (
-                    <option key={m} value={m}>
-                      {m}
-                    </option>
-                  ))}
-                </select>
+                />
               </div>
 
               {/* Voice select */}

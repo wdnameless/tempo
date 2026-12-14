@@ -6,6 +6,7 @@ pub mod dispatch;
 pub mod hermes;
 pub mod manager;
 pub mod mcp;
+pub mod models;
 pub mod os;
 pub mod paseo;
 pub mod session;
@@ -24,6 +25,7 @@ pub use commands::{
 #[doc(hidden)]
 pub use commands::*;
 pub use manager::LiveManager;
+pub use models::LiveModelOption;
 pub use types::{
     bound_text, emit_job, guard, route_tool_call, AccessLevel, CancelScope, GuardClass,
     GuardVerdict, InterruptionMode, KeyCheck, LiveError, LiveErrorCode, LiveJobEvent,

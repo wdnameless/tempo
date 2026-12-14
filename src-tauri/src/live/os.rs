@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::live::vision::{grid_to_physical, MonitorRect, VisionMode};
 use crate::live::{LiveError, LiveErrorCode};
 use crate::stt::dictation::{build_direct_sequence, send_key_actions, KeyAction};
-use tauri::Emitter;
+use tauri::{Emitter, Manager};
 
 const VK_RETURN: u16 = 13;
 const VK_VOLUME_MUTE: u16 = 0xAD;
@@ -20,6 +20,10 @@ type Hwnd = windows_sys::Win32::Foundation::HWND;
 #[serde(rename_all = "lowercase")]
 pub enum WindowAction {
     Minimize,
+    /// Back to the pre-minimize size/place (SW_RESTORE) — distinct from
+    /// Maximize: a window that was normal-sized before minimizing comes
+    /// back normal-sized, not fullscreen.
+    Restore,
     Maximize,
     Close,
 }
@@ -249,7 +253,7 @@ pub fn classify_action(action: &OsAction, fg_info: Option<&ForegroundWindowInfo>
         OsAction::LaunchApp { .. }
         | OsAction::FocusWindow { .. }
         | OsAction::WindowAction {
-            action: WindowAction::Minimize | WindowAction::Maximize,
+            action: WindowAction::Minimize | WindowAction::Restore | WindowAction::Maximize,
             ..
         }
         | OsAction::Volume { .. }
@@ -481,7 +485,7 @@ pub fn execute(
         }
 
         OsAction::FocusWindow { title } => {
-            let target_hwnd = find_window_by_title(&title);
+            let target_hwnd = resolve_window_hwnd(app, &title);
             match target_hwnd {
                 Some(hwnd) => {
                     focus_window_native(hwnd);
@@ -502,37 +506,11 @@ pub fn execute(
         }
 
         OsAction::WindowAction { title, action } => {
-            let target_hwnd = find_window_by_title(&title);
-            let hwnd = match target_hwnd {
+            let hwnd = match resolve_window_hwnd(app, &title) {
                 Some(h) => h,
                 None => return Ok(serde_json::json!({ "ok": false, "error": "window_not_found" })),
             };
-
-            unsafe {
-                match action {
-                    WindowAction::Minimize => {
-                        windows_sys::Win32::UI::WindowsAndMessaging::ShowWindow(
-                            hwnd,
-                            windows_sys::Win32::UI::WindowsAndMessaging::SW_MINIMIZE,
-                        );
-                    }
-                    WindowAction::Maximize => {
-                        windows_sys::Win32::UI::WindowsAndMessaging::ShowWindow(
-                            hwnd,
-                            windows_sys::Win32::UI::WindowsAndMessaging::SW_MAXIMIZE,
-                        );
-                    }
-                    WindowAction::Close => {
-                        windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(
-                            hwnd,
-                            windows_sys::Win32::UI::WindowsAndMessaging::WM_CLOSE,
-                            0,
-                            0,
-                        );
-                    }
-                }
-            }
-            Ok(serde_json::json!({ "ok": true }))
+            Ok(apply_window_action(hwnd, action)) // verified state, see fn
         }
 
         OsAction::TypeText { text } => {
@@ -737,13 +715,87 @@ pub fn execute(
     }
 }
 
+/// Exact alias for Tempo's main window («Tempo»/«темпо»/«темпа»).
+pub(crate) fn is_tempo_alias(query: &str) -> bool {
+    matches!(
+        query.trim().to_lowercase().as_str(),
+        "tempo" | "темпо" | "темпа"
+    )
+}
+
+fn apply_window_action(hwnd: Hwnd, action: WindowAction) -> serde_json::Value {
+    use windows_sys::Win32::UI::WindowsAndMessaging as wam;
+    let name = match action {
+        WindowAction::Minimize => "minimize",
+        WindowAction::Restore => "restore",
+        WindowAction::Maximize => "maximize",
+        WindowAction::Close => "close",
+    };
+    let posted = unsafe {
+        match action {
+            WindowAction::Close => wam::PostMessageW(hwnd, wam::WM_CLOSE, 0, 0) != 0,
+            WindowAction::Restore => {
+                wam::ShowWindow(hwnd, wam::SW_RESTORE);
+                if wam::IsWindowVisible(hwnd) == 0 {
+                    wam::ShowWindow(hwnd, wam::SW_SHOW);
+                }
+                true
+            }
+            _ => {
+                let cmd = match action {
+                    WindowAction::Minimize => wam::SW_MINIMIZE,
+                    WindowAction::Maximize => wam::SW_MAXIMIZE,
+                    _ => unreachable!(),
+                };
+                wam::ShowWindow(hwnd, cmd);
+                true
+            }
+        }
+    };
+    let (minimized, maximized, visible) = unsafe {
+        (
+            wam::IsIconic(hwnd) != 0,
+            wam::IsZoomed(hwnd) != 0,
+            wam::IsWindowVisible(hwnd) != 0,
+        )
+    };
+    // Verified state only; Close claims just WM_CLOSE acceptance.
+    let ok = posted
+        && match action {
+            WindowAction::Minimize => minimized,
+            WindowAction::Restore => !minimized && visible,
+            WindowAction::Maximize => maximized,
+            WindowAction::Close => true,
+        };
+    let mut result = serde_json::json!({
+        "ok": ok, "action": name, "hwnd": hwnd as isize,
+        "minimized": minimized, "maximized": maximized, "visible": visible,
+    });
+    if !ok {
+        result["error"] = serde_json::json!(format!("{name}_not_verified"));
+    }
+    result
+}
+
+/// Tempo alias → Tauri «main» HWND exclusively (works tray-hidden/minimized,
+/// fail-closed if absent). Other titles → external enumeration.
+fn resolve_window_hwnd(app: &tauri::AppHandle, title: &str) -> Option<Hwnd> {
+    if is_tempo_alias(title) {
+        let win = app.get_webview_window("main")?;
+        return win.hwnd().ok().map(|h| h.0 as Hwnd);
+    }
+    find_window_by_title(title)
+}
+
 pub fn list_open_windows() -> Vec<String> {
     unsafe extern "system" fn enum_proc(
         hwnd: Hwnd,
         lparam: windows_sys::Win32::Foundation::LPARAM,
     ) -> windows_sys::Win32::Foundation::BOOL {
         unsafe {
-            if windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible(hwnd) != 0 {
+            let visible = windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible(hwnd) != 0;
+            let iconic = windows_sys::Win32::UI::WindowsAndMessaging::IsIconic(hwnd) != 0;
+            if visible || iconic {
                 let mut title_buf = [0u16; 512];
                 let len = windows_sys::Win32::UI::WindowsAndMessaging::GetWindowTextW(
                     hwnd,
@@ -773,46 +825,50 @@ pub fn list_open_windows() -> Vec<String> {
 }
 
 fn find_window_by_title(title_query: &str) -> Option<Hwnd> {
-    // An empty query substring-matches EVERY title (first window wins).
-    // That is acting on an arbitrary window; refuse before enumerating.
     if title_query.trim().is_empty() {
         return None;
     }
+    let query = title_query.trim().to_lowercase();
     struct Search {
         query: String,
         found_hwnd: Option<Hwnd>,
+        own_pid: u32,
     }
 
     unsafe extern "system" fn enum_proc(
         hwnd: Hwnd,
         lparam: windows_sys::Win32::Foundation::LPARAM,
     ) -> windows_sys::Win32::Foundation::BOOL {
+        use windows_sys::Win32::UI::WindowsAndMessaging as wam;
         unsafe {
             let search = &mut *(lparam as *mut Search);
-            if windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible(hwnd) != 0 {
-                let mut title_buf = [0u16; 512];
-                let len = windows_sys::Win32::UI::WindowsAndMessaging::GetWindowTextW(
-                    hwnd,
-                    title_buf.as_mut_ptr(),
-                    512,
-                );
-                if len > 0 {
-                    let title = String::from_utf16_lossy(&title_buf[..len as usize]);
-                    if title
-                        .to_lowercase()
-                        .contains(&search.query.to_lowercase())
-                    {
-                        search.found_hwnd = Some(hwnd);
-                        return 0; // stop enumerating
-                    }
-                }
+            // Own-process windows (main + STT/overlays) never resolve here;
+            // the main window goes exclusively through Tauri (see above).
+            let mut pid: u32 = 0;
+            wam::GetWindowThreadProcessId(hwnd, &mut pid);
+            if pid == search.own_pid {
+                return 1;
+            }
+            if wam::IsWindowVisible(hwnd) == 0 && wam::IsIconic(hwnd) == 0 {
+                return 1;
+            }
+            let mut title_buf = [0u16; 512];
+            let len = wam::GetWindowTextW(hwnd, title_buf.as_mut_ptr(), 512);
+            if len > 0
+                && String::from_utf16_lossy(&title_buf[..len as usize])
+                    .to_lowercase()
+                    .contains(&search.query)
+            {
+                search.found_hwnd = Some(hwnd);
+                return 0;
             }
             1
         }
     }
 
     let mut search = Search {
-        query: title_query.to_string(),
+        own_pid: std::process::id(),
+        query,
         found_hwnd: None,
     };
     unsafe {
@@ -1278,6 +1334,7 @@ mod tests {
             OsAction::LaunchApp { name: "x".into() },
             OsAction::FocusWindow { title: "x".into() },
             OsAction::WindowAction { title: "x".into(), action: WindowAction::Minimize },
+            OsAction::WindowAction { title: "x".into(), action: WindowAction::Restore },
             OsAction::WindowAction { title: "x".into(), action: WindowAction::Maximize },
             OsAction::Volume { delta: 10 },
             OsAction::LockScreen,
@@ -1301,6 +1358,68 @@ mod tests {
         // Empty queries never resolve to a window.
         assert!(find_window_by_title("").is_none());
         assert!(find_window_by_title("   ").is_none());
+    }
+
+    #[test]
+    fn test_tempo_alias_is_exact() {
+        for q in ["Tempo", "tempo", " ТЕМПО ", "темпа", "ТемПа"] {
+            assert!(is_tempo_alias(q), "{q}");
+        }
+        for q in ["tempo stt", "temp", "My Tempo App", ""] {
+            assert!(!is_tempo_alias(q), "{q}");
+        }
+    }
+
+    // R02 regression on an owned STATIC test HWND only; no user window,
+    // SW_SHOWNOACTIVATE (no focus theft), destroyed before asserts.
+    #[test]
+    fn test_restore_minimized_owned_test_window() {
+        use windows_sys::Win32::UI::WindowsAndMessaging as wam;
+        let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
+        let title: Vec<u16> = "TempoRestoreRegression\0".encode_utf16().collect();
+        let got = unsafe {
+            let hwnd = wam::CreateWindowExW(
+                wam::WS_EX_NOACTIVATE | wam::WS_EX_TOOLWINDOW,
+                class.as_ptr(),
+                title.as_ptr(),
+                wam::WS_OVERLAPPEDWINDOW,
+                wam::CW_USEDEFAULT,
+                wam::CW_USEDEFAULT,
+                wam::CW_USEDEFAULT,
+                wam::CW_USEDEFAULT,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null(),
+            );
+            assert!(!hwnd.is_null(), "STATIC regression HWND failed");
+            wam::ShowWindow(hwnd, wam::SW_SHOWNOACTIVATE);
+            let b = |a: WindowAction| apply_window_action(hwnd, a);
+            let s = |v: &serde_json::Value, k: &str| v[k].as_bool().unwrap_or(false);
+            let min = b(WindowAction::Minimize);
+            let rest = b(WindowAction::Restore);
+            let max = b(WindowAction::Maximize);
+            let rest2 = b(WindowAction::Restore);
+            wam::ShowWindow(hwnd, wam::SW_HIDE);
+            let rest_hidden = b(WindowAction::Restore);
+            let alive = wam::IsWindow(hwnd) != 0;
+            wam::DestroyWindow(hwnd);
+            let ok = |v: &serde_json::Value| s(v, "ok");
+            (
+                ok(&min) && s(&min, "minimized"),
+                ok(&rest) && !s(&rest, "minimized") && !s(&rest, "maximized"),
+                ok(&max) && s(&max, "maximized"),
+                ok(&rest2) && !s(&rest2, "minimized") && !s(&rest2, "maximized"),
+                ok(&rest_hidden) && s(&rest_hidden, "visible") && !s(&rest_hidden, "minimized"),
+                alive && wam::IsWindow(hwnd) == 0,
+            )
+        };
+        assert!(got.0, "minimize not verified");
+        assert!(got.1, "restore must un-minimize WITHOUT maximizing");
+        assert!(got.2, "maximize not verified");
+        assert!(got.3, "restore after maximize must un-zoom");
+        assert!(got.4, "hidden -> restore must show again");
+        assert!(got.5, "cleanup failed");
     }
 
     #[test]

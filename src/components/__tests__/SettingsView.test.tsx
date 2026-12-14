@@ -1,7 +1,6 @@
 import { SyncError } from '../../services/sync';
 import type * as SyncServiceModule from '../../services/sync';
-import { render, screen, fireEvent, waitFor, within } from '@testing-library/react';
-import { loadSidebarModules, resetSidebarModules } from '../../services/sidebarModules';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { SettingsView } from '../SettingsView';
 import { I18nService } from '../../services/i18n';
@@ -299,24 +298,13 @@ describe('SettingsView Component', () => {
     });
   });
 
-  it('sidebar modules card toggles and resets to the clean core', async () => {
-    resetSidebarModules();
+  it('has no sidebar-modules card: settings no longer hides tools', async () => {
     render(<SettingsView />);
-    const card = screen.getByTestId('settings-sidebar-modules');
-    expect(within(card).getByText(t.sidebarModulesTitle)).toBeDefined();
+    expect(screen.queryByTestId('settings-sidebar-modules')).toBeNull();
+    expect(screen.queryByTestId('reset-sidebar-modules')).toBeNull();
     for (const id of ['calendar', 'notes', 'recordings', 'player', 'stats', 'translate', 'interview']) {
-      expect(screen.getByTestId(`toggle-module-${id}`)).toBeDefined();
+      expect(screen.queryByTestId(`toggle-module-${id}`)).toBeNull();
     }
-    expect(loadSidebarModules().notes).toBe(false);
-
-    fireEvent.click(screen.getByTestId('toggle-module-notes'));
-    await waitFor(() => expect(loadSidebarModules().notes).toBe(true));
-    const notesRow = screen.getByTestId('toggle-module-notes');
-    expect(within(notesRow).getByRole('switch').getAttribute('aria-checked')).toBe('true');
-
-    fireEvent.click(screen.getByTestId('reset-sidebar-modules'));
-    await waitFor(() => expect(loadSidebarModules().notes).toBe(false));
-    expect(Object.values(loadSidebarModules()).every((v) => v === false)).toBe(true);
   });
 
   it('calls migrateLegacyPreferences on mount', async () => {

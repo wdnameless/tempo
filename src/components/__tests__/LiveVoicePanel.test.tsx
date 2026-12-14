@@ -14,6 +14,7 @@ vi.mock('../../services/liveTools', () => ({
 }));
 
 vi.mock('../../services/liveVoice', () => ({
+  isLiveDesktop: vi.fn(() => true),
   LiveVoice: {
     status: vi.fn(() => ({
       state: 'idle',
@@ -29,6 +30,10 @@ vi.mock('../../services/liveVoice', () => ({
     setVision: vi.fn(async () => ({ state: 'listening' })),
     armOs: vi.fn(async (armed: boolean) => ({ state: 'listening', osArmed: armed })),
     setVolume: vi.fn(async () => {}),
+    listModels: vi.fn(async () => [
+      { id: 'gemini-3.1-flash-live-preview', displayName: 'Gemini 3.1 Flash Live' },
+      { id: 'gemini-3.8-live', displayName: 'gemini-3.8-live' },
+    ]),
     setMicMuted: vi.fn(async (muted: boolean) => muted),
     subscribe: vi.fn((cb: (s: LiveStatus) => void) => {
       emitLiveStatus = cb;
@@ -226,13 +231,14 @@ describe('LiveVoicePanel', () => {
     expect(turns).toHaveLength(2);
     expect(turns[1].textContent).toBe('Чем');
   });
-  it('renders single config line in header with model and voice', () => {
+  it('has no duplicated model/voice readout; the switcher shows both', async () => {
     render(<LiveVoicePanel />);
-    const configLine = screen.getByTestId('live-config-line');
-    expect(configLine).toBeTruthy();
-    expect(configLine.textContent).toBe('gemini-3.1-flash-live-preview · Puck');
-    expect(screen.getByTestId('live-model-label').textContent).toBe('gemini-3.1-flash-live-preview');
-    expect(screen.getByTestId('live-voice-label').textContent).toBe('Puck');
+    expect(screen.queryByTestId('live-config-line')).toBeNull();
+    expect(screen.queryByTestId('live-model-label')).toBeNull();
+    expect(screen.queryByTestId('live-voice-label')).toBeNull();
+    const modelSelect = await screen.findByTestId('live-model-select') as HTMLSelectElement;
+    expect(modelSelect.value).toBe('gemini-3.1-flash-live-preview');
+    expect((screen.getByTestId('live-voice-select') as HTMLSelectElement).value).toBe('Puck');
   });
 
   it('orb block absorbs state label into hearing row with visualizer', () => {
@@ -268,15 +274,17 @@ describe('LiveVoicePanel', () => {
     });
 
     render(<LiveVoicePanel />);
-    const modelLabel = screen.getByTestId('live-model-label');
-    expect(modelLabel.textContent).toBe('');
+    // No header readout reads status.model anymore; picker keeps saved value.
+    expect((screen.getByTestId('live-model-select') as HTMLSelectElement).value).toBe(
+      'gemini-3.1-flash-live-preview',
+    );
 
     act(() => {
       emitLiveStatus({
         state: 'reconnecting',
       } as unknown as LiveStatus);
     });
-    expect(modelLabel.textContent).toBe('');
+    expect(screen.getByTestId('live-model-select')).toBeTruthy();
   });
 
   it('second cursor event resets the flash timer instead of early clear', () => {

@@ -633,23 +633,27 @@ describe('AICompilerService Domain Tools Wave 2 & KB Router', () => {
 
       try {
         const validPlan = AICompilerService.parseActionJson(
-          JSON.stringify({ action: 'navigate_to_screen', screenId: 'calendar' }),
+          JSON.stringify({ action: 'navigate_to_screen', screenId: 'notes' }),
         );
         expect(validPlan.action).toBe('navigate_to_screen');
         expect(validPlan.confirmClass).toBe('safe');
 
         const outValid = await AICompilerService.executeAction(validPlan);
         expect(outValid.error).toBeUndefined();
-        expect(outValid.value).toBe('calendar');
-        expect(events).toEqual(['calendar']);
+        expect(outValid.value).toBe('notes');
+        expect(events).toEqual(['notes']);
 
-        const invalidPlan = AICompilerService.parseActionJson(
-          JSON.stringify({ action: 'navigate_to_screen', screenId: 'non_existent_screen' }),
-        );
-        const outInvalid = await AICompilerService.executeAction(invalidPlan);
-        expect(outInvalid.error).toBeDefined();
-        expect(outInvalid.expected).toContain('dashboard');
-        expect(events).toEqual(['calendar']);
+        // Removed screens must be neither proposed as valid nor attempted.
+        for (const removed of ['calendar', 'tasks', 'day', 'lists', 'non_existent_screen']) {
+          const plan = AICompilerService.parseActionJson(
+            JSON.stringify({ action: 'navigate_to_screen', screenId: removed }),
+          );
+          const out = await AICompilerService.executeAction(plan);
+          expect(out.error).toBeDefined();
+          expect(out.expected).toContain('dashboard');
+          expect(out.expected).not.toContain(removed);
+        }
+        expect(events).toEqual(['notes']);
       } finally {
         window.removeEventListener('tempo:navigate', handler);
       }
