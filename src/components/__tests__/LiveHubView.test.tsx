@@ -1,0 +1,127 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { LiveHubView } from '../LiveHubView';
+import { LiveVoice } from '../../services/liveVoice';
+import { I18nService } from '../../services/i18n';
+import { resetSettingsCacheForTesting } from '../../services/settings';
+
+vi.mock('../../services/liveTools', () => ({
+  setCurrentScreen: vi.fn(),
+}));
+
+vi.mock('../../services/liveVoice', () => ({
+  LiveVoice: {
+    status: vi.fn(() => ({
+      state: 'idle',
+      model: 'gemini-3.1-flash-live-preview',
+      vision: 'off',
+      osArmed: false,
+      awaitingArm: false,
+      sinceMs: null,
+      error: null,
+    })),
+    start: vi.fn(async () => ({
+      state: 'listening',
+      model: 'gemini-3.1-flash-live-preview',
+      vision: 'off',
+      osArmed: false,
+      awaitingArm: false,
+      sinceMs: null,
+      error: null,
+    })),
+    stop: vi.fn(async () => ({
+      state: 'idle',
+      model: 'gemini-3.1-flash-live-preview',
+      vision: 'off',
+      osArmed: false,
+      awaitingArm: false,
+      sinceMs: null,
+      error: null,
+    })),
+    setVision: vi.fn(async () => ({ state: 'listening' })),
+    armOs: vi.fn(async (armed: boolean) => ({ state: 'listening', osArmed: armed })),
+    setVolume: vi.fn(async () => {}),
+    setMicMuted: vi.fn(async (muted: boolean) => muted),
+    micLevel: vi.fn(async () => 0),
+    agentLevel: vi.fn(async () => 0),
+    subscribe: vi.fn(() => () => {}),
+    subscribeTranscript: vi.fn(() => () => {}),
+    subscribeCursor: vi.fn(() => () => {}),
+    subscribeJobs: vi.fn(() => () => {}),
+    cancelJob: vi.fn(async () => {}),
+  },
+}));
+
+describe('LiveHubView', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetSettingsCacheForTesting();
+    I18nService.setLang('ru');
+    HTMLCanvasElement.prototype.getContext = vi.fn(() => ({
+      scale: vi.fn(),
+      clearRect: vi.fn(),
+      createRadialGradient: vi.fn(() => ({ addColorStop: vi.fn() })),
+      beginPath: vi.fn(),
+      arc: vi.fn(),
+      fill: vi.fn(),
+      moveTo: vi.fn(),
+      lineTo: vi.fn(),
+      stroke: vi.fn(),
+      set fillStyle(_v: string) {},
+      set strokeStyle(_v: string) {},
+      set lineWidth(_v: number) {},
+      set lineCap(_v: string) {},
+    })) as unknown as typeof HTMLCanvasElement.prototype.getContext;
+  });
+
+  it('renders hub with idle pill, guides, and settings shortcut', () => {
+    const onOpenSettings = vi.fn();
+    render(<LiveHubView onOpenSettings={onOpenSettings} />);
+    const t = I18nService.t();
+    expect(screen.getByTestId('live-hub-view')).toBeDefined();
+    expect(screen.getByTestId('live-hub-toggle-btn').textContent).toContain(t.liveHubStart);
+    expect(screen.getByTestId('live-hub-status-pill').textContent).toContain(t.liveStateIdle);
+    expect(screen.getByTestId('live-hub-guides').textContent).toContain(t.liveHubGuidePcTitle);
+    expect(screen.getByTestId('live-hub-guides').textContent).toContain('Ctrl+Space');
+    fireEvent.click(screen.getByRole('button', { name: new RegExp(t.liveHubSettings) }));
+    expect(onOpenSettings).toHaveBeenCalled();
+  });
+
+  it('starts and stops Live from the hub toggle', async () => {
+    render(<LiveHubView onOpenSettings={vi.fn()} />);
+    const t = I18nService.t();
+    fireEvent.click(screen.getByTestId('live-hub-toggle-btn'));
+    await waitFor(() => expect(LiveVoice.start).toHaveBeenCalled());
+    await waitFor(() =>
+      expect(screen.getByTestId('live-hub-status-pill').textContent).toContain(t.liveStateListening),
+    );
+    expect(screen.queryByTestId('live-hub-guides')).toBeNull();
+
+    fireEvent.click(screen.getByTestId('live-hub-toggle-btn'));
+    await waitFor(() => expect(LiveVoice.stop).toHaveBeenCalled());
+    await waitFor(() =>
+      expect(screen.getByTestId('live-hub-status-pill').textContent).toContain(t.liveStateIdle),
+    );
+  });
+
+  it('surfaces a start error and retries from the panel', async () => {
+    vi.mocked(LiveVoice.start)
+      .mockRejectedValueOnce(new Error('boom-start'))
+      .mockResolvedValueOnce({
+        state: 'listening',
+        model: 'gemini-3.1-flash-live-preview',
+        vision: 'off',
+        osArmed: false,
+        awaitingArm: false,
+        sinceMs: null,
+        error: null,
+      } as never);
+    render(<LiveHubView onOpenSettings={vi.fn()} />);
+    fireEvent.click(screen.getByTestId('live-hub-toggle-btn'));
+    await waitFor(() => expect(screen.getByTestId('live-start-error').textContent).toContain('boom-start'));
+
+    fireEvent.click(screen.getByTestId('live-start-retry-btn'));
+    await waitFor(() => expect(vi.mocked(LiveVoice.start).mock.calls.length).toBe(2));
+    await waitFor(() => expect(screen.queryByTestId('live-start-error')).toBeNull());
+  });
+});

@@ -93,6 +93,15 @@ import {
   type LiveSettings,
 } from '../services/liveSettings';
 import { LiveVoice } from '../services/liveVoice';
+import {
+  OPTIONAL_MODULE_IDS,
+  loadSidebarModules,
+  resetSidebarModules,
+  subscribeSidebarModules,
+  toggleSidebarModule,
+  type OptionalModuleId,
+  type SidebarModulesConfig,
+} from '../services/sidebarModules';
 export interface SettingsViewProps {
   theme?: ThemeColors;
   accentKey?: AccentId;
@@ -213,6 +222,19 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
 
   // General Settings state (loaded synchronously from cache)
   const [general, setGeneral] = useState<GeneralSettings>(() => loadGeneralSettings());
+  const [sidebarModules, setSidebarModules] = useState<SidebarModulesConfig>(() =>
+    loadSidebarModules(),
+  );
+  useEffect(() => subscribeSidebarModules(setSidebarModules), []);
+  const sidebarModuleLabels: Record<OptionalModuleId, string> = {
+    calendar: t.navCalendar,
+    notes: t.navNotes,
+    recordings: t.navRecordings,
+    player: t.navPlayer,
+    stats: t.navStats,
+    translate: t.tempo_translate_panel_title,
+    interview: t.navInterview,
+  };
   const [notif, setNotif] = useState<NotificationSettings>(() => loadNotificationSettings());
   const [models, setModels] = useState<ModelInfo[]>([]);
   // Integration status state
@@ -1105,6 +1127,57 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
                     {t.settingsCategoriesTracked.replace('{count}', String(Object.keys(mediaStats.by_kind ?? {}).length))}
                   </div>
                 )}
+              </div>
+            </div>
+
+            {/* Sidebar modules (clean core) */}
+            <div
+              id="general-sidebar-modules"
+              data-testid="settings-sidebar-modules"
+              className="p-5 rounded-xl border space-y-4 scroll-mt-4"
+              style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <h2 className="text-sm font-semibold tracking-wide" style={{ color: 'var(--text-muted)' }}>
+                    {t.sidebarModulesTitle}
+                  </h2>
+                  <p className="text-xs mt-1" style={{ color: 'var(--text-muted)' }}>
+                    {t.sidebarModulesHint}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  data-testid="reset-sidebar-modules"
+                  onClick={() => resetSidebarModules()}
+                  className="px-3 py-1.5 rounded-md border text-xs font-medium transition-colors inline-flex items-center gap-1.5 shrink-0"
+                  style={{
+                    backgroundColor: 'var(--elevated)',
+                    borderColor: 'var(--border)',
+                    color: 'var(--text)',
+                  }}
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  {t.sidebarModulesReset}
+                </button>
+              </div>
+              <div className="divide-y" style={{ borderColor: 'var(--border)' }}>
+                {OPTIONAL_MODULE_IDS.map((id) => (
+                  <div
+                    key={id}
+                    data-testid={`toggle-module-${id}`}
+                    onClick={() => toggleSidebarModule(id, !sidebarModules[id])}
+                    className="flex items-center justify-between py-2.5 cursor-pointer"
+                  >
+                    <span className="text-sm" style={{ color: 'var(--text)' }}>
+                      {sidebarModuleLabels[id]}
+                    </span>
+                    <Toggle
+                      checked={sidebarModules[id]}
+                      onChange={(v) => toggleSidebarModule(id, v)}
+                    />
+                  </div>
+                ))}
               </div>
             </div>
 
