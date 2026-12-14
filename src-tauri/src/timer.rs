@@ -1140,9 +1140,11 @@ mod tests {
     fn stopwatch_counts_up_never_transitions_and_never_records_pomodoro() {
         let mut state = TimerState {
             mode: TimerMode::Stopwatch,
+            phase: Phase::Focus,
             total_secs: 0,
             remaining_secs: 0,
             elapsed_secs: 0,
+            persist_path: None,
             ..Default::default()
         };
         let start_time = SystemTime::now();
