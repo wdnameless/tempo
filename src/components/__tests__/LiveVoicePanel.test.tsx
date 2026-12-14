@@ -411,6 +411,18 @@ describe('LiveVoicePanel', () => {
     expect(screen.queryByTestId('live-job-cancel-j1')).toBeNull();
   });
 
+  it('shows OMP / Paseo badge for paseo job and cancels it', async () => {
+    render(<LiveVoicePanel />);
+    act(() => {
+      emitLiveJob({ id: 'p1', kind: 'paseo', label: 'OMP dev task', status: 'running' });
+    });
+    const row = screen.getByTestId('live-job-p1');
+    expect(row.textContent).toContain('OMP / Paseo');
+    expect(row.textContent).toContain('OMP dev task');
+    fireEvent.click(screen.getByTestId('live-job-cancel-p1'));
+    expect(LiveVoice.cancelJob).toHaveBeenCalledWith('p1');
+  });
+
   it('shows failed job messages and visible cancel errors', async () => {
     vi.mocked(LiveVoice.cancelJob).mockRejectedValueOnce(new Error('unknown_job'));
     render(<LiveVoicePanel />);

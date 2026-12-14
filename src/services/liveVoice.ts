@@ -30,7 +30,7 @@ export interface LiveStatus {
 
 export interface LiveConfirmRequest {
   id: string;
-  kind: 'shell' | 'window-close' | 'recycle-file';
+  kind: 'shell' | 'window-close' | 'recycle-file' | 'dev_task' | 'dev_followup' | 'dev_stop';
   command: string;
 }
 
@@ -40,8 +40,8 @@ export interface LiveToolCall {
   args: Record<string, unknown>;
 }
 
-/** Backend `live://job` payload: Hermes/MCP background work progress. */
-export type LiveJobKind = 'hermes' | 'mcp';
+/** Backend `live://job` payload: Hermes/MCP/Paseo background work progress. */
+export type LiveJobKind = 'hermes' | 'mcp' | 'paseo';
 export type LiveJobStatus = 'running' | 'completed' | 'failed' | 'cancelled';
 
 export interface LiveJob {
