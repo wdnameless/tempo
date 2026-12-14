@@ -3,6 +3,7 @@ import { render, screen, fireEvent, cleanup, act, within } from '@testing-librar
 import App from '../../App';
 import { StoreService } from '../../services/store';
 import { I18nService } from '../../services/i18n';
+import { toggleSidebarModule } from '../../services/sidebarModules';
 
 vi.mock('../../services/sound', () => ({
   soundService: {
@@ -39,6 +40,27 @@ vi.mock('../../services/liveVoice', () => ({
     subscribeConfirm: vi.fn(() => () => {}),
     confirm: vi.fn(async () => {}),
     subscribe: vi.fn(() => () => {}),
+    subscribeTranscript: vi.fn(() => () => {}),
+    subscribeCursor: vi.fn(() => () => {}),
+    subscribeJobs: vi.fn(() => () => {}),
+    status: vi.fn(() => ({
+      state: 'idle',
+      model: 'gemini-3.1-flash-live-preview',
+      vision: 'off',
+      osArmed: false,
+      awaitingArm: false,
+      sinceMs: null,
+      error: null,
+    })),
+    start: vi.fn(async () => ({ state: 'listening' })),
+    stop: vi.fn(async () => ({ state: 'idle' })),
+    setVision: vi.fn(async () => ({ state: 'listening' })),
+    armOs: vi.fn(async () => ({ state: 'listening' })),
+    setVolume: vi.fn(async () => {}),
+    setMicMuted: vi.fn(async (m: boolean) => m),
+    micLevel: vi.fn(async () => 0),
+    agentLevel: vi.fn(async () => 0),
+    cancelJob: vi.fn(async () => {}),
   },
 }));
 vi.mock('@tauri-apps/api/window', () => ({
@@ -61,14 +83,44 @@ describe('App Shell', () => {
     cleanup();
     StoreService.resetCache();
     I18nService.setLang('ru');
+    HTMLCanvasElement.prototype.getContext = vi.fn(() => ({
+      scale: vi.fn(),
+      clearRect: vi.fn(),
+      createRadialGradient: vi.fn(() => ({ addColorStop: vi.fn() })),
+      beginPath: vi.fn(),
+      arc: vi.fn(),
+      fill: vi.fn(),
+      moveTo: vi.fn(),
+      lineTo: vi.fn(),
+      stroke: vi.fn(),
+      set fillStyle(_v: string) {},
+      set strokeStyle(_v: string) {},
+      set lineWidth(_v: number) {},
+      set lineCap(_v: string) {},
+    })) as unknown as typeof HTMLCanvasElement.prototype.getContext;
   });
 
-  it('renders a sidebar entry for every section', () => {
+  it('renders a clean 5-item core sidebar by default', () => {
     render(<App />);
     const t = I18nService.t();
-    for (const label of [t.sidebarAlarms, t.sidebarTasks, t.navCalendar, t.navNotes, t.navRecordings, t.navStats, t.navStt, t.tabSettings]) {
+    for (const label of [t.navLive, t.navStt, t.sidebarAlarms, t.sidebarTasks, t.tabSettings]) {
       expect(screen.getByRole('button', { name: label })).toBeDefined();
     }
+    // Optional modules are hidden until enabled in Settings.
+    for (const label of [t.navCalendar, t.navNotes, t.navRecordings, t.navStats]) {
+      expect(screen.queryByRole('button', { name: label })).toBeNull();
+    }
+    expect(screen.getByTestId('live-hub-view')).toBeDefined();
+  });
+
+  it('reveals an optional module in the sidebar when toggled on', () => {
+    render(<App />);
+    const t = I18nService.t();
+    expect(screen.queryByRole('button', { name: t.navCalendar })).toBeNull();
+    act(() => {
+      toggleSidebarModule('calendar', true);
+    });
+    expect(screen.getByRole('button', { name: t.navCalendar })).toBeDefined();
   });
 
   it('toggles sidebar and persists tempo_sidebar_collapsed', () => {
@@ -101,7 +153,7 @@ describe('App Shell', () => {
   it('navigates between sections from the sidebar', () => {
     render(<App />);
     const t = I18nService.t();
-    expect(activeScreen()).toBe(t.sidebarAlarms);
+    expect(activeScreen()).toBe(t.navLive);
 
     fireEvent.click(screen.getByRole('button', { name: t.tabSettings }));
     expect(activeScreen()).toBe(t.tabSettings);
@@ -132,6 +184,7 @@ describe('App Shell', () => {
   it('switching a sub-tab renders the other view', () => {
     render(<App />);
     const t = I18nService.t();
+    fireEvent.click(screen.getByRole('button', { name: t.sidebarAlarms }));
     // In Pomodoro section, sub-tabs are [Помодоро, Будильники]
     const tabs = screen.getByTestId('section-tabs');
     const alarmsRadio = within(tabs).getByRole('radio', { name: 'Будильники' });

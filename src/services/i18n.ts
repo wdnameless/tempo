@@ -1104,6 +1104,18 @@ export interface Translations {
   titleBarCompact: string;
   sidebarCollapse: string;
   sidebarExit: string;
+  navLive: string;
+  liveHubStart: string;
+  liveHubSettings: string;
+  liveHubGuidePcTitle: string;
+  liveHubGuidePcBody: string;
+  liveHubGuideDevTitle: string;
+  liveHubGuideDevBody: string;
+  liveHubGuideDictationTitle: string;
+  liveHubGuideDictationBody: string;
+  sidebarModulesTitle: string;
+  sidebarModulesHint: string;
+  sidebarModulesReset: string;
 
   // Update (interfaces.md §2)
   updateIdle: string;
@@ -2651,6 +2663,18 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     titleBarCompact: 'Свернуть в мини-виджет',
     sidebarCollapse: 'Свернуть меню',
     sidebarExit: 'Выход из Tempo',
+    navLive: 'Live Оператор',
+    liveHubStart: 'Запустить Live',
+    liveHubSettings: 'Настройки Voice/Live',
+    liveHubGuidePcTitle: 'Голосовое управление ПК',
+    liveHubGuidePcBody: '«открой браузер, переключи окно, кликни…»',
+    liveHubGuideDevTitle: 'Постановка задач разработки в OMP',
+    liveHubGuideDevBody: '«опиши задачу своими словами → Tempo соберёт структурированный промпт и запустит OMP в Paseo»',
+    liveHubGuideDictationTitle: 'Быстрая диктовка',
+    liveHubGuideDictationBody: 'Ctrl+Space локально в любое окно',
+    sidebarModulesTitle: 'Модули сайдбара',
+    sidebarModulesHint: 'Скрытые модули не удаляются: они открываются через Command Palette и программную навигацию.',
+    sidebarModulesReset: 'Сбросить к чистому ядру',
 
     // Update (interfaces.md §2)
     updateIdle: 'Проверить обновления',
@@ -4187,6 +4211,18 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     titleBarCompact: 'Collapse to mini widget',
     sidebarCollapse: 'Collapse menu',
     sidebarExit: 'Quit Tempo',
+    navLive: 'Live Operator',
+    liveHubStart: 'Start Live',
+    liveHubSettings: 'Voice/Live settings',
+    liveHubGuidePcTitle: 'Voice PC control',
+    liveHubGuidePcBody: '"open the browser, switch window, click…"',
+    liveHubGuideDevTitle: 'Dev tasks in OMP',
+    liveHubGuideDevBody: '"describe the task in your words → Tempo builds a structured prompt and launches OMP in Paseo"',
+    liveHubGuideDictationTitle: 'Quick dictation',
+    liveHubGuideDictationBody: 'Ctrl+Space locally into any window',
+    sidebarModulesTitle: 'Sidebar modules',
+    sidebarModulesHint: 'Hidden modules are not deleted: they still open via Command Palette and programmatic navigation.',
+    sidebarModulesReset: 'Reset to clean core',
 
     // Update (interfaces.md §2)
     updateIdle: 'Check for updates',

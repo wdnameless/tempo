@@ -15,6 +15,7 @@ import {
   Languages,
   Clapperboard,
   Briefcase,
+  AudioWaveform,
 } from 'lucide-react';
 import { SpeechPanel } from './components/speech/SpeechPanel';
 import { TranslatorPanel } from './components/translate/TranslatorPanel';
@@ -47,6 +48,14 @@ import { SttNotices } from './components/SttNotices';
 import { CaptureOverlay } from './components/screenshot/CaptureOverlay';
 import { ConfirmOsCard } from './components/ConfirmOsCard';
 import { LiveVoice, type LiveConfirmRequest } from './services/liveVoice';
+import { LiveHubView } from './components/LiveHubView';
+import {
+  OPTIONAL_MODULE_IDS,
+  loadSidebarModules,
+  subscribeSidebarModules,
+  type OptionalModuleId,
+  type SidebarModulesConfig,
+} from './services/sidebarModules';
 import { onOpenCapture } from './services/screenshots';
 import { DynamicBackground } from './components/DynamicBackground';
 import { I18nService } from './services/i18n';
@@ -197,8 +206,8 @@ class ErrorBoundary extends React.Component<
   }
 }
 
-export type ScreenId = 'dashboard' | 'day' | 'calendar' | 'alarms' | 'tasks' | 'lists' | 'notes' | 'drawings' | 'recordings' | 'player' | 'stats' | 'stt' | 'translate' | 'interview' | 'settings';
-type SectionId = 'dashboard' | 'day' | 'calendar' | 'notes' | 'recordings' | 'player' | 'stats' | 'stt' | 'translate' | 'interview' | 'settings';
+export type ScreenId = 'live' | 'dashboard' | 'day' | 'calendar' | 'alarms' | 'tasks' | 'lists' | 'notes' | 'drawings' | 'recordings' | 'player' | 'stats' | 'stt' | 'translate' | 'interview' | 'settings';
+type SectionId = 'live' | 'dashboard' | 'day' | 'calendar' | 'notes' | 'recordings' | 'player' | 'stats' | 'stt' | 'translate' | 'interview' | 'settings';
 
 interface NavSection {
   id: SectionId;
@@ -238,7 +247,19 @@ function MainShell() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
     return StoreService.getPreference<boolean>('tempo_sidebar_collapsed', false);
   });
-  const [activeTab, setActiveTab] = useState<ScreenId>('dashboard');
+  const [activeTab, setActiveTab] = useState<ScreenId>('live');
+  const [sidebarModules, setSidebarModules] = useState<SidebarModulesConfig>(() =>
+    loadSidebarModules(),
+  );
+  useEffect(() => subscribeSidebarModules(setSidebarModules), []);
+  const [liveActive, setLiveActive] = useState<boolean>(() => {
+    try {
+      const s = typeof LiveVoice.status === 'function' ? LiveVoice.status() : null;
+      return Boolean(s && s.state !== 'idle' && s.state !== 'error');
+    } catch {
+      return false;
+    }
+  });
   const [isAiOpen, setIsAiOpen] = useState(false);
   // OS confirms live at App level (not in the drawer): a voice session can
   // run with the drawer closed, and a card nobody sees is a 120 s hang.
@@ -387,6 +408,7 @@ function MainShell() {
   useEffect(
     () =>
       LiveVoice.subscribe((s) => {
+        setLiveActive(Boolean(s?.state && s.state !== 'idle' && s.state !== 'error'));
         if (s.state === 'idle' || s.state === 'error') {
           confirmAtRef.current.clear();
           decidedRef.current.clear();
@@ -411,7 +433,7 @@ function MainShell() {
       const target = custom.detail?.toLowerCase();
       if (
         target &&
-        ['dashboard', 'day', 'calendar', 'alarms', 'tasks', 'lists', 'notes', 'drawings', 'recordings', 'player', 'stats', 'stt', 'translate', 'settings'].includes(target)
+        ['live', 'dashboard', 'day', 'calendar', 'alarms', 'tasks', 'lists', 'notes', 'drawings', 'recordings', 'player', 'stats', 'stt', 'translate', 'interview', 'settings'].includes(target)
       ) {
         setActiveTab(target as ScreenId);
       }
@@ -538,7 +560,11 @@ function MainShell() {
     ...dynamicUi.colors,
   };
 
+  // Every section exists for navigation/rendering; the sidebar only shows the
+  // clean core plus modules the user enabled (settings lives in the footer).
   const navSections: NavSection[] = [
+    { id: 'live', label: t.navLive, icon: <AudioWaveform size={18} />, tabs: ['live'] },
+    { id: 'stt', label: t.navStt, icon: <AudioLines size={18} />, tabs: ['stt'] },
     { id: 'dashboard', label: t.sidebarAlarms, icon: <Clock size={18} />, tabs: ['dashboard', 'alarms'] },
     { id: 'day', label: t.sidebarTasks, icon: <CalendarDays size={18} />, tabs: ['day', 'tasks', 'lists'] },
     { id: 'calendar', label: t.navCalendar, icon: <Calendar size={18} />, tabs: ['calendar'] },
@@ -546,11 +572,23 @@ function MainShell() {
     { id: 'recordings', label: t.navRecordings, icon: <Mic size={18} />, tabs: ['recordings'] },
     { id: 'player', label: t.navPlayer, icon: <Clapperboard size={18} />, tabs: ['player'] },
     { id: 'stats', label: t.navStats, icon: <BarChart2 size={18} />, tabs: ['stats'] },
-    { id: 'stt', label: t.navStt, icon: <AudioLines size={18} />, tabs: ['stt'] },
     { id: 'translate', label: t.tempo_translate_panel_title || 'Переводчик', icon: <Languages size={18} />, tabs: ['translate'] },
     { id: 'interview', label: t.navInterview, icon: <Briefcase size={18} />, tabs: ['interview'] },
     { id: 'settings', label: t.navSettings, icon: <Settings size={18} />, tabs: ['settings'] },
   ];
+
+  const settingsSection = navSections.find((s) => s.id === 'settings') ?? navSections[navSections.length - 1];
+  const visibleSections = navSections.filter((s) => {
+    if (s.id === 'settings') return false;
+    if (s.id === 'live' || s.id === 'stt' || s.id === 'dashboard' || s.id === 'day') return true;
+    return sidebarModules[s.id as OptionalModuleId];
+  });
+  // Keep optional modules in OPTIONAL_MODULE_IDS order after the core four.
+  visibleSections.sort((a, b) => {
+    const rank = (id: string) =>
+      id === 'live' ? 0 : id === 'stt' ? 1 : id === 'dashboard' ? 2 : id === 'day' ? 3 : 10 + OPTIONAL_MODULE_IDS.indexOf(id as OptionalModuleId);
+    return rank(a.id) - rank(b.id);
+  });
 
   const currentSection = navSections.find((s) => s.tabs.includes(activeTab)) ?? navSections[0];
 
@@ -560,6 +598,7 @@ function MainShell() {
 
   const getTabLabel = (id: ScreenId): string => {
     switch (id) {
+      case 'live': return t.navLive;
       case 'dashboard': return t.navDashboard;
       case 'alarms': return t.navAlarms;
       case 'day': return t.navDay;
@@ -576,6 +615,38 @@ function MainShell() {
       case 'interview': return t.navInterview;
       case 'settings': return t.navSettings;
     }
+  };
+
+  const renderNavButton = (section: NavSection) => {
+    const isActive = currentSection.id === section.id;
+    return (
+      <button
+        key={section.id}
+        onClick={() => handleSectionClick(section)}
+        title={sidebarCollapsed ? section.label : undefined}
+        aria-label={section.label}
+        aria-current={isActive ? 'page' : undefined}
+        className={`flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition-colors relative ${
+          isActive
+            ? 'bg-[var(--elevated)] text-[var(--text)] font-semibold'
+            : 'text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--elevated)]/60'
+        } ${sidebarCollapsed ? 'justify-center px-0' : ''}`}
+      >
+        {isActive && (
+          <span className="absolute left-0 top-1/2 h-5 w-0.5 -translate-y-1/2 rounded-full bg-[var(--accent)]" />
+        )}
+        <span className="shrink-0">{section.icon}</span>
+        {!sidebarCollapsed && <span className="truncate">{section.label}</span>}
+        {section.id === 'live' && liveActive && (
+          <span
+            data-testid="live-sidebar-active-dot"
+            className={`h-2 w-2 shrink-0 rounded-full bg-emerald-500 animate-pulse ${
+              sidebarCollapsed ? 'absolute right-1 top-1' : 'ml-auto'
+            }`}
+          />
+        )}
+      </button>
+    );
   };
 
   return (
@@ -621,40 +692,20 @@ function MainShell() {
         <div className="flex flex-1 overflow-hidden relative">
           <aside
             data-testid="sidebar"
-            className={`border-r border-white/10 bg-[#060608] flex flex-col justify-between transition-[width] duration-200 shrink-0 select-none z-30 ${
+            className={`border-r border-[var(--border)] bg-[var(--surface)]/80 flex flex-col justify-between transition-[width] duration-200 shrink-0 select-none z-30 ${
               sidebarCollapsed ? 'w-12' : 'w-44'
             }`}
           >
-            <div className="flex flex-col p-2 gap-1">
-              {navSections.map((section) => {
-                const isActive = currentSection.id === section.id;
-                return (
-                  <button
-                    key={section.id}
-                    onClick={() => handleSectionClick(section)}
-                    title={sidebarCollapsed ? section.label : undefined}
-                    aria-label={section.label}
-                    aria-current={isActive ? 'page' : undefined}
-                    className={`flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition-colors relative ${
-                      isActive
-                        ? 'bg-white/10 text-white font-semibold'
-                        : 'text-white/50 hover:text-white hover:bg-white/5'
-                    } ${sidebarCollapsed ? 'justify-center px-0' : ''}`}
-                  >
-                    <span className="shrink-0">{section.icon}</span>
-                    {!sidebarCollapsed && <span className="truncate">{section.label}</span>}
-                  </button>
-                );
-              })}
-            </div>
+            <div className="flex flex-col p-2 gap-1">{visibleSections.map(renderNavButton)}</div>
 
-            <div className="p-2 border-t border-white/10 flex flex-col gap-1">
+            <div className="p-2 border-t border-[var(--border)] flex flex-col gap-1">
+              {renderNavButton(settingsSection)}
               <button
                 data-testid="sidebar-collapse-button"
                 onClick={handleToggleSidebar}
                 title={sidebarCollapsed ? `${t.sidebarCollapse} (Cmd+S)` : `${t.sidebarCollapse} (Cmd+S)`}
                 aria-label={t.sidebarCollapse}
-                className={`flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium text-white/50 hover:text-white hover:bg-white/5 transition-colors ${
+                className={`flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--elevated)]/60 transition-colors ${
                   sidebarCollapsed ? 'justify-center px-0' : ''
                 }`}
               >
@@ -673,7 +724,7 @@ function MainShell() {
                 }}
                 title={sidebarCollapsed ? t.sidebarExit : undefined}
                 aria-label={t.sidebarExit}
-                className={`flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium text-white/40 hover:text-red-400 hover:bg-white/5 transition-colors ${
+                className={`flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium text-[var(--text-muted)] hover:text-red-400 hover:bg-[var(--elevated)]/60 transition-colors ${
                   sidebarCollapsed ? 'justify-center px-0' : ''
                 }`}
               >
@@ -693,7 +744,11 @@ function MainShell() {
               }))}
               onChange={handleNavigate}
             />
-            <div className={`flex-1 overflow-y-auto overflow-x-hidden ${['dashboard', 'drawings', 'stats', 'stt', 'translate', 'interview', 'alarms', 'player'].includes(activeTab) ? 'p-0' : 'p-6'}`}>
+            <div className={`flex-1 overflow-y-auto overflow-x-hidden ${['live', 'dashboard', 'drawings', 'stats', 'stt', 'translate', 'interview', 'alarms', 'player'].includes(activeTab) ? 'p-0' : 'p-6'}`}>
+              {activeTab === 'live' && (
+                <LiveHubView onOpenSettings={() => setActiveTab('settings')} />
+              )}
+
               {activeTab === 'dashboard' && (
                 <DashboardView
                   theme={theme}
