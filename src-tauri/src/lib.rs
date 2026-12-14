@@ -441,18 +441,6 @@ pub fn show_overlay_no_activate(window: &tauri::WebviewWindow) -> Result<(), Str
     }
 }
 
-/// Re-asserts the frameless state on every wake.
-///
-/// The overlay is a spinner host, not a document window: if the OS ever shows a
-/// caption/titlebar ("Tempo STT" white strip), the recording pill renders below
-/// it and the transcribing animation doubles. Belt and suspenders over `decorations(false)`.
-pub fn force_overlay_frameless(window: &tauri::WebviewWindow) {
-    let _ = window.set_decorations(false);
-    let _ = window.set_shadow(false);
-    let _ = window.set_always_on_top(true);
-}
-
-
 fn open_fullscreen_overlay(
     app: &tauri::AppHandle,
     label: &str,

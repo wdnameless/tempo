@@ -325,6 +325,8 @@ pub(crate) fn spawn_session_loop(
             let mut interval = tokio::time::interval(Duration::from_secs(3));
             let mut failures: HashMap<String, u32> = HashMap::new();
             let mut seen_running: std::collections::HashSet<String> = std::collections::HashSet::new();
+            let mut idle_polls_before_running: HashMap<String, u32> = HashMap::new();
+            const IDLE_GRACE_POLLS: u32 = 3;
             loop {
                 interval.tick().await;
                 if paseo_pump_tx.is_closed() {
@@ -344,17 +346,30 @@ pub(crate) fn spawn_session_loop(
                             let st = detail.status.trim().to_lowercase();
                             if st == "running" {
                                 seen_running.insert(run.agent_id.clone());
+                                idle_polls_before_running.remove(&run.agent_id);
                                 continue;
                             }
-                            // A followup to an idle session can still read
-                            // "idle" before the agent picks it up: only a
-                            // hard terminal status (or a previously running
-                            // session) ends tracking here.
                             let hard_terminal = matches!(st.as_str(), "error" | "failed");
-                            if !hard_terminal && !seen_running.contains(&run.agent_id) {
-                                continue;
+                            let explicit_terminal = matches!(
+                                st.as_str(),
+                                "completed" | "closed" | "stopped" | "cancelled"
+                            );
+                            // A followup to an idle session can briefly read
+                            // "idle" before pickup, while a fast task may finish
+                            // between 3 s polls. Give pure "idle" a short grace
+                            // window; treat explicit/hard terminal statuses as
+                            // done immediately.
+                            if !hard_terminal && !explicit_terminal && !seen_running.contains(&run.agent_id) {
+                                let ticks = idle_polls_before_running
+                                    .entry(run.agent_id.clone())
+                                    .or_insert(0);
+                                *ticks += 1;
+                                if *ticks < IDLE_GRACE_POLLS {
+                                    continue;
+                                }
                             }
                             seen_running.remove(&run.agent_id);
+                            idle_polls_before_running.remove(&run.agent_id);
                             open_paseo.lock().await.remove(&run.agent_id);
                             let logs = paseo::session_logs_tail(&run.agent_id, 1500)
                                 .await

@@ -18,6 +18,9 @@
 - **Grid**: `[0,1000]` integer click coordinates, monitor-relative. NOT fractions or pixels.
 - **Cursor flash**: `live://cursor { x, y, action }` panel indicator of the last GUI target. NOT the OS cursor.
 - **Vision target**: Explicit monitor id for capture; `None` = cursor-following. NOT the vision mode.
+- **Dev router (`src-tauri/src/live/paseo.rs`)**: Direct Paseo/OMP CLI bridge (`Paseo.exe` + `ELECTRON_RUN_AS_NODE=1` + `CREATE_NO_WINDOW`) for `dev_*` tools. `DevTaskRequest` holds structured prompt inputs (`tier`, `goal`, `context`, `constraints`, `acceptance`), `OpenPaseoRun` tracks active Paseo sessions in `paseo_pump`, `GuardClass::DevSafe`/`DevWrite` gates read vs write dev tools, and `LiveJobKind::Paseo` tags OMP jobs in UI.
+- **STT stream session (`StreamRouter`, `EngineManager`)**: Monotonic session-guarded streaming worker reusing cached `Arc<Model>` from `EngineManager`; clipboard restore defers asynchronously (`>=350ms`) gated by `GetClipboardSequenceNumber()`.
+- **Core shell & sidebar modules (`src/services/sidebarModules.ts`, `LiveHubView`)**: 5-item default core sidebar (`live`, `stt`, `dashboard`, `day`, `settings`) with persisted opt-in `SidebarModulesConfig` for 7 `OptionalModuleId` sections.
 ## Domain Invariants
 - Every export flattens the current screenshot + annotation scene to PNG; the scene is never exported separately.
 - Capture always precedes annotation; the editor never opens without a backing screenshot.
