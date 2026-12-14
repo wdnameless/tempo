@@ -1537,6 +1537,26 @@ export interface Translations {
   liveMonitorSelectLabel: string;
   liveMonitorAuto: string;
   liveMonitorPrimary: string;
+  /** Persistent Live sessions & chat composer labels. */
+  liveSessionsTitle: string;
+  liveSessionNew: string;
+  liveSessionEmpty: string;
+  liveSessionDelete: string;
+  liveSessionMemoryActive: string;
+  liveChatPlaceholder: string;
+  liveChatSend: string;
+  liveControlsToggle: string;
+  settingsVoiceMemoryTitle: string;
+  settingsVoiceSaveSessions: string;
+  settingsVoiceSaveSessionsHint: string;
+  settingsVoiceInjectContext: string;
+  settingsVoiceInjectContextHint: string;
+  settingsVoiceAutoCleanup: string;
+  settingsVoiceCleanupNever: string;
+  settingsVoiceCleanupDays: string;
+  settingsVoicePruneNow: string;
+  settingsVoiceClearSessions: string;
+  settingsVoiceSessionsSavedCount: string;
   /** Mic mute toggle labels in the Live panel toolbar. */
   liveMicMutedLabel: string;
   liveMicLiveLabel: string;
@@ -3110,6 +3130,25 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     liveMonitorSelectLabel: 'Монитор для демонстрации',
     liveMonitorAuto: 'Авто (под курсором)',
     liveMonitorPrimary: 'основной',
+    liveSessionsTitle: 'Сессии Live',
+    liveSessionNew: 'Новый чат',
+    liveSessionEmpty: 'Сохранённых сессий пока нет',
+    liveSessionDelete: 'Удалить сессию',
+    liveSessionMemoryActive: 'Память контекста активна',
+    liveChatPlaceholder: 'Напишите агенту или говорите в микрофон…',
+    liveChatSend: 'Отправить',
+    liveControlsToggle: 'Параметры',
+    settingsVoiceMemoryTitle: 'Память и история сессий Live',
+    settingsVoiceSaveSessions: 'Сохранять сессии Live',
+    settingsVoiceSaveSessionsHint: 'Хранить историю диалогов и восстанавливать её после перезапуска.',
+    settingsVoiceInjectContext: 'Подтягивать контекст предыдущей сессии',
+    settingsVoiceInjectContextHint: 'Новые сессии автоматически получают краткий контекст прошлого диалога.',
+    settingsVoiceAutoCleanup: 'Автоочистка старых сессий',
+    settingsVoiceCleanupNever: 'Никогда не удалять',
+    settingsVoiceCleanupDays: 'Старше {days} дн.',
+    settingsVoicePruneNow: 'Очистить старые',
+    settingsVoiceClearSessions: 'Удалить все сессии',
+    settingsVoiceSessionsSavedCount: 'Сохранено сессий: {count}',
     liveMicMutedLabel: 'Мут',
     liveMicLiveLabel: 'Мик',
     liveEmptyHint: 'Нажмите «Запустить Live» выше и говорите',
@@ -4676,6 +4715,25 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     liveMonitorSelectLabel: 'Display to share',
     liveMonitorAuto: 'Auto (under cursor)',
     liveMonitorPrimary: 'primary',
+    liveSessionsTitle: 'Live Sessions',
+    liveSessionNew: 'New chat',
+    liveSessionEmpty: 'No saved sessions yet',
+    liveSessionDelete: 'Delete session',
+    liveSessionMemoryActive: 'Session memory active',
+    liveChatPlaceholder: 'Message the operator or speak into your mic…',
+    liveChatSend: 'Send',
+    liveControlsToggle: 'Controls',
+    settingsVoiceMemoryTitle: 'Live Session Memory & History',
+    settingsVoiceSaveSessions: 'Save Live sessions',
+    settingsVoiceSaveSessionsHint: 'Persist conversation history across restarts.',
+    settingsVoiceInjectContext: 'Carry context from previous session',
+    settingsVoiceInjectContextHint: 'New Live calls receive recent context from your prior session.',
+    settingsVoiceAutoCleanup: 'Auto-cleanup old sessions',
+    settingsVoiceCleanupNever: 'Never delete',
+    settingsVoiceCleanupDays: 'Older than {days} days',
+    settingsVoicePruneNow: 'Prune old',
+    settingsVoiceClearSessions: 'Clear all sessions',
+    settingsVoiceSessionsSavedCount: 'Saved sessions: {count}',
     liveMicMutedLabel: 'Muted',
     liveMicLiveLabel: 'Mic',
     liveEmptyHint: 'Press Start Live above and speak',

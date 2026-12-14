@@ -4,6 +4,7 @@ import { LiveHubView } from '../LiveHubView';
 import { LiveVoice } from '../../services/liveVoice';
 import { I18nService } from '../../services/i18n';
 import { resetSettingsCacheForTesting } from '../../services/settings';
+import { clearAllLiveSessions } from '../../services/liveSessions';
 
 vi.mock('../../services/liveTools', () => ({
   setCurrentScreen: vi.fn(),
@@ -46,6 +47,7 @@ vi.mock('../../services/liveVoice', () => ({
       { id: 'gemini-3.1-flash-live-preview', displayName: 'Gemini 3.1 Flash Live' },
     ]),
     setMicMuted: vi.fn(async (muted: boolean) => muted),
+    sendText: vi.fn(async () => {}),
     micLevel: vi.fn(async () => 0),
     agentLevel: vi.fn(async () => 0),
     subscribe: vi.fn(() => () => {}),
@@ -60,6 +62,7 @@ describe('LiveHubView', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     resetSettingsCacheForTesting();
+    clearAllLiveSessions();
     I18nService.setLang('ru');
     HTMLCanvasElement.prototype.getContext = vi.fn(() => ({
       scale: vi.fn(),
@@ -152,5 +155,30 @@ describe('LiveHubView', () => {
     await waitFor(() => expect(LiveVoice.armOs).toHaveBeenCalledWith(true));
     await waitFor(() => expect(LiveVoice.setVision).toHaveBeenCalledWith('continuous'));
     await waitFor(() => expect(pcBtn.getAttribute('aria-pressed')).toBe('true'));
+  });
+
+  it('creates, toggles, and deletes persistent sessions in the history sidebar', async () => {
+    render(<LiveHubView onOpenSettings={vi.fn()} />);
+    expect(screen.getByTestId('live-sessions-sidebar')).toBeTruthy();
+
+    // Create a second session
+    fireEvent.click(screen.getByTestId('live-session-new-btn'));
+    await waitFor(() => {
+      const items = screen.getAllByTestId(/^live-session-item-/);
+      expect(items.length).toBeGreaterThanOrEqual(2);
+    });
+
+    const itemsBefore = screen.getAllByTestId(/^live-session-item-/);
+    const firstId = itemsBefore[0].getAttribute('data-testid')!.replace('live-session-item-', '');
+    fireEvent.click(screen.getByTestId(`live-session-delete-${firstId}`));
+    await waitFor(() => {
+      expect(screen.getAllByTestId(/^live-session-item-/).length).toBe(itemsBefore.length - 1);
+    });
+
+    // Collapse & re-open the sidebar
+    fireEvent.click(screen.getByTestId('live-sessions-toggle-btn'));
+    expect(screen.queryByTestId('live-sessions-sidebar')).toBeNull();
+    fireEvent.click(screen.getByTestId('live-sessions-toggle-btn'));
+    expect(screen.getByTestId('live-sessions-sidebar')).toBeTruthy();
   });
 });

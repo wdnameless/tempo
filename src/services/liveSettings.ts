@@ -26,6 +26,14 @@ export interface LiveSettings {
   endpointingMs: number;
   /** Barge-in source: server signal only, or also local mic onset. */
   interruptionMode: 'server' | 'local';
+  /** Persist Live conversation sessions between calls. */
+  saveSessions: boolean;
+  /** Auto-prune saved sessions older than N days (0 = never). */
+  autoCleanupDays: number;
+  /** Cap on stored Live sessions (oldest pruned first). */
+  maxSavedSessions: number;
+  /** Inject summary/recent turns from previous session into new Gemini Live calls. */
+  injectPreviousContext: boolean;
 }
 
 export const DEFAULT_LIVE_SETTINGS: LiveSettings = {
@@ -37,6 +45,10 @@ export const DEFAULT_LIVE_SETTINGS: LiveSettings = {
   accessLevel: 'ask',
   endpointingMs: 800,
   interruptionMode: 'server',
+  saveSessions: true,
+  autoCleanupDays: 30,
+  maxSavedSessions: 30,
+  injectPreviousContext: true,
 };
 
 const FIELD_TO_PREF: Record<keyof LiveSettings, string> = {
@@ -48,6 +60,10 @@ const FIELD_TO_PREF: Record<keyof LiveSettings, string> = {
   accessLevel: 'tempo_live_access_level',
   endpointingMs: 'tempo_live_endpointing_ms',
   interruptionMode: 'tempo_live_interruption_mode',
+  saveSessions: 'tempo_live_save_sessions',
+  autoCleanupDays: 'tempo_live_auto_cleanup_days',
+  maxSavedSessions: 'tempo_live_max_saved_sessions',
+  injectPreviousContext: 'tempo_live_inject_previous_context',
 };
 
 /** Live voices offered in Settings and in the Live panel. Single source. */
@@ -105,6 +121,20 @@ function parseInterruptionMode(
   return fallback;
 }
 
+function parseBoolean(val: unknown, fallback: boolean): boolean {
+  return typeof val === 'boolean' ? val : fallback;
+}
+
+function parseCleanupDays(val: unknown, fallback: number): number {
+  const n = typeof val === 'number' ? val : typeof val === 'string' ? Number(val) : NaN;
+  return Number.isFinite(n) ? Math.max(0, Math.min(365, Math.round(n))) : fallback;
+}
+
+function parseMaxSessions(val: unknown, fallback: number): number {
+  const n = typeof val === 'number' ? val : typeof val === 'string' ? Number(val) : NaN;
+  return Number.isFinite(n) ? Math.max(5, Math.min(100, Math.round(n))) : fallback;
+}
+
 export function loadLiveSettings(): LiveSettings {
   return {
     model: parseString(getPref(FIELD_TO_PREF.model, DEFAULT_LIVE_SETTINGS.model), DEFAULT_LIVE_SETTINGS.model),
@@ -133,6 +163,22 @@ export function loadLiveSettings(): LiveSettings {
       getPref(FIELD_TO_PREF.interruptionMode, DEFAULT_LIVE_SETTINGS.interruptionMode),
       DEFAULT_LIVE_SETTINGS.interruptionMode,
     ),
+    saveSessions: parseBoolean(
+      getPref(FIELD_TO_PREF.saveSessions, DEFAULT_LIVE_SETTINGS.saveSessions),
+      DEFAULT_LIVE_SETTINGS.saveSessions,
+    ),
+    autoCleanupDays: parseCleanupDays(
+      getPref(FIELD_TO_PREF.autoCleanupDays, DEFAULT_LIVE_SETTINGS.autoCleanupDays),
+      DEFAULT_LIVE_SETTINGS.autoCleanupDays,
+    ),
+    maxSavedSessions: parseMaxSessions(
+      getPref(FIELD_TO_PREF.maxSavedSessions, DEFAULT_LIVE_SETTINGS.maxSavedSessions),
+      DEFAULT_LIVE_SETTINGS.maxSavedSessions,
+    ),
+    injectPreviousContext: parseBoolean(
+      getPref(FIELD_TO_PREF.injectPreviousContext, DEFAULT_LIVE_SETTINGS.injectPreviousContext),
+      DEFAULT_LIVE_SETTINGS.injectPreviousContext,
+    ),
   };
 }
 
@@ -158,10 +204,24 @@ export async function saveLiveSettings(patch: Partial<LiveSettings>): Promise<Li
       patch.interruptionMode !== undefined
         ? parseInterruptionMode(patch.interruptionMode, current.interruptionMode)
         : current.interruptionMode,
+    saveSessions:
+      patch.saveSessions !== undefined ? parseBoolean(patch.saveSessions, current.saveSessions) : current.saveSessions,
+    autoCleanupDays:
+      patch.autoCleanupDays !== undefined
+        ? parseCleanupDays(patch.autoCleanupDays, current.autoCleanupDays)
+        : current.autoCleanupDays,
+    maxSavedSessions:
+      patch.maxSavedSessions !== undefined
+        ? parseMaxSessions(patch.maxSavedSessions, current.maxSavedSessions)
+        : current.maxSavedSessions,
+    injectPreviousContext:
+      patch.injectPreviousContext !== undefined
+        ? parseBoolean(patch.injectPreviousContext, current.injectPreviousContext)
+        : current.injectPreviousContext,
   };
 
   // Backend owns `volume` (not `agentVolume`) and rejects `mcpServers` while
-  // a session is active. Forward only normalized patch fields, and persist
+  // a session is active. Forward only normalized backend patch fields, and persist
   // only after a successful save — never local prefs the backend refused.
   const backendPatch: Partial<LiveSettings> = {};
   if (patch.model !== undefined) backendPatch.model = merged.model;
@@ -175,11 +235,12 @@ export async function saveLiveSettings(patch: Partial<LiveSettings>): Promise<Li
 
   let result = merged;
   let invokeFailed = false;
-  if (isTauri()) {
+  if (isTauri() && Object.keys(backendPatch).length > 0) {
     try {
       const back = await invoke<Record<string, unknown>>('live_settings_set', { patch: backendPatch });
       if (back && typeof back === 'object') {
         result = {
+          ...merged,
           model: parseString(back.model, merged.model),
           voice: parseString(back.voice, merged.voice),
           language: parseString(back.language, merged.language),
@@ -210,6 +271,10 @@ export async function saveLiveSettings(patch: Partial<LiveSettings>): Promise<Li
       setPref(FIELD_TO_PREF.accessLevel, result.accessLevel),
       setPref(FIELD_TO_PREF.endpointingMs, result.endpointingMs),
       setPref(FIELD_TO_PREF.interruptionMode, result.interruptionMode),
+      setPref(FIELD_TO_PREF.saveSessions, result.saveSessions),
+      setPref(FIELD_TO_PREF.autoCleanupDays, result.autoCleanupDays),
+      setPref(FIELD_TO_PREF.maxSavedSessions, result.maxSavedSessions),
+      setPref(FIELD_TO_PREF.injectPreviousContext, result.injectPreviousContext),
     ]);
   }
 

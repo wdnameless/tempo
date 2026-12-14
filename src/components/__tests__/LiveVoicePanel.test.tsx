@@ -3,6 +3,7 @@ import { render, screen, fireEvent, act } from '@testing-library/react';
 import { LiveVoicePanel } from '../LiveVoicePanel';
 import { LiveVoice, type LiveStatus, type LiveTurn, type LiveJob } from '../../services/liveVoice';
 import { resetSettingsCacheForTesting } from '../../services/settings';
+import { clearAllLiveSessions } from '../../services/liveSessions';
 import * as liveTools from '../../services/liveTools';
 
 let emitLiveStatus: (s: LiveStatus) => void = () => {};
@@ -40,6 +41,7 @@ vi.mock('../../services/liveVoice', () => ({
     ]),
     setVisionTarget: vi.fn(async () => {}),
     setMicMuted: vi.fn(async (muted: boolean) => muted),
+    sendText: vi.fn(async () => {}),
     subscribe: vi.fn((cb: (s: LiveStatus) => void) => {
       emitLiveStatus = cb;
       return () => {
@@ -72,6 +74,7 @@ describe('LiveVoicePanel', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     resetSettingsCacheForTesting();
+    clearAllLiveSessions();
     HTMLCanvasElement.prototype.getContext = vi.fn(() => ({
       scale: vi.fn(),
       clearRect: vi.fn(),
@@ -516,5 +519,22 @@ describe('LiveVoicePanel', () => {
     expect(LiveVoice.setVisionTarget).toHaveBeenCalledWith(2);
     fireEvent.change(select, { target: { value: 'auto' } });
     expect(LiveVoice.setVisionTarget).toHaveBeenCalledWith(null);
+  });
+
+  it('sends a text message via the chat composer and appends user turn', async () => {
+    const onEnsureLiveStarted = vi.fn(async () => true);
+    render(<LiveVoicePanel onEnsureLiveStarted={onEnsureLiveStarted} />);
+    const input = screen.getByTestId('live-chat-input') as HTMLTextAreaElement;
+    fireEvent.change(input, { target: { value: 'Проверь git статус' } });
+    fireEvent.click(screen.getByTestId('live-chat-send-btn'));
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(onEnsureLiveStarted).toHaveBeenCalledTimes(1);
+    expect(LiveVoice.sendText).toHaveBeenCalledWith('Проверь git статус');
+    const turns = screen.getAllByTestId('live-turn-text');
+    expect(turns.some((el) => el.textContent === 'Проверь git статус')).toBe(true);
   });
 });

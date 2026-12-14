@@ -741,4 +741,27 @@ describe('SettingsView Component', () => {
     expect(loadLiveSettings().mcpServers).toEqual([]);
   });
 
+  it('voice tab manages persistent Live session memory and auto-cleanup settings', async () => {
+    render(<SettingsView />);
+    fireEvent.click(screen.getByRole('tab', { name: t.settingsVoiceTab }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('voice-session-memory-section')).toBeTruthy();
+    });
+
+    const saveToggle = screen.getByTestId('voice-save-sessions-toggle') as HTMLInputElement;
+    expect(saveToggle.checked).toBe(true);
+    fireEvent.click(saveToggle);
+    await waitFor(() => expect(loadLiveSettings().saveSessions).toBe(false));
+
+    const injectToggle = screen.getByTestId('voice-inject-context-toggle') as HTMLInputElement;
+    expect(injectToggle.checked).toBe(true);
+    fireEvent.click(injectToggle);
+    await waitFor(() => expect(loadLiveSettings().injectPreviousContext).toBe(false));
+
+    const cleanupSelect = screen.getByTestId('voice-cleanup-days-select') as HTMLSelectElement;
+    fireEvent.change(cleanupSelect, { target: { value: '7' } });
+    await waitFor(() => expect(loadLiveSettings().autoCleanupDays).toBe(7));
+  });
+
 });

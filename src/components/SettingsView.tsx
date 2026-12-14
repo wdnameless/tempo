@@ -91,6 +91,12 @@ import {
   LIVE_VOICES,
   type LiveSettings,
 } from '../services/liveSettings';
+import {
+  loadLiveSessions,
+  pruneExpiredLiveSessionsNow,
+  clearAllLiveSessions,
+  subscribeLiveSessions,
+} from '../services/liveSessions';
 import { LiveVoice } from '../services/liveVoice';
 import { LiveModelPicker } from './LiveModelPicker';
 export interface SettingsViewProps {
@@ -259,6 +265,11 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
 
   // Live Voice Settings
   const [liveSettings, setLiveSettings] = useState<LiveSettings>(() => loadLiveSettings());
+  const [liveSessionCount, setLiveSessionCount] = useState<number>(() => loadLiveSessions().length);
+
+  useEffect(() => {
+    return subscribeLiveSessions((list) => setLiveSessionCount(list.length));
+  }, []);
   const [googleKeyInput, setGoogleKeyInput] = useState('');
   const [isSavingGoogleKey, setIsSavingGoogleKey] = useState(false);
   const [googleKeySaved, setGoogleKeySaved] = useState(false);
@@ -1522,6 +1533,131 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
                   <option value="ru-RU">Русский (ru-RU)</option>
                   <option value="en-US">English (en-US)</option>
                 </select>
+              </div>
+
+              {/* Persistent session memory & auto-cleanup controls */}
+              <div
+                data-testid="voice-session-memory-section"
+                className="space-y-3 pt-3 border-t border-[var(--border)]"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold" style={{ color: 'var(--text)' }}>
+                    {t.settingsVoiceMemoryTitle}
+                  </span>
+                  <span
+                    data-testid="voice-sessions-count"
+                    className="text-[11px] font-mono"
+                    style={{ color: 'var(--text-muted)' }}
+                  >
+                    {t.settingsVoiceSessionsSavedCount.replace('{count}', String(liveSessionCount))}
+                  </span>
+                </div>
+
+                <label className="flex items-start justify-between gap-3 cursor-pointer">
+                  <div>
+                    <div className="text-xs font-medium" style={{ color: 'var(--text)' }}>
+                      {t.settingsVoiceSaveSessions}
+                    </div>
+                    <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                      {t.settingsVoiceSaveSessionsHint}
+                    </div>
+                  </div>
+                  <input
+                    data-testid="voice-save-sessions-toggle"
+                    type="checkbox"
+                    checked={liveSettings.saveSessions}
+                    onChange={async (e) => {
+                      const updated = await saveLiveSettings({ saveSessions: e.target.checked });
+                      setLiveSettings(updated);
+                    }}
+                    className="mt-0.5 h-4 w-4 accent-[var(--accent)] cursor-pointer"
+                  />
+                </label>
+
+                <label className="flex items-start justify-between gap-3 cursor-pointer">
+                  <div>
+                    <div className="text-xs font-medium" style={{ color: 'var(--text)' }}>
+                      {t.settingsVoiceInjectContext}
+                    </div>
+                    <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                      {t.settingsVoiceInjectContextHint}
+                    </div>
+                  </div>
+                  <input
+                    data-testid="voice-inject-context-toggle"
+                    type="checkbox"
+                    checked={liveSettings.injectPreviousContext}
+                    onChange={async (e) => {
+                      const updated = await saveLiveSettings({ injectPreviousContext: e.target.checked });
+                      setLiveSettings(updated);
+                    }}
+                    className="mt-0.5 h-4 w-4 accent-[var(--accent)] cursor-pointer"
+                  />
+                </label>
+
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
+                    {t.settingsVoiceAutoCleanup}
+                  </label>
+                  <select
+                    data-testid="voice-cleanup-days-select"
+                    value={liveSettings.autoCleanupDays}
+                    onChange={async (e) => {
+                      const days = Number(e.target.value);
+                      const updated = await saveLiveSettings({ autoCleanupDays: days });
+                      setLiveSettings(updated);
+                      const res = pruneExpiredLiveSessionsNow();
+                      setLiveSessionCount(res.remainingCount);
+                    }}
+                    className="w-full px-3 py-2 rounded-md border text-sm cursor-pointer"
+                    style={{
+                      backgroundColor: 'var(--elevated)',
+                      borderColor: 'var(--border)',
+                      color: 'var(--text)',
+                    }}
+                  >
+                    <option value={0}>{t.settingsVoiceCleanupNever}</option>
+                    <option value={7}>{t.settingsVoiceCleanupDays.replace('{days}', '7')}</option>
+                    <option value={14}>{t.settingsVoiceCleanupDays.replace('{days}', '14')}</option>
+                    <option value={30}>{t.settingsVoiceCleanupDays.replace('{days}', '30')}</option>
+                    <option value={90}>{t.settingsVoiceCleanupDays.replace('{days}', '90')}</option>
+                  </select>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    data-testid="voice-prune-sessions-btn"
+                    onClick={() => {
+                      const res = pruneExpiredLiveSessionsNow();
+                      setLiveSessionCount(res.remainingCount);
+                    }}
+                    className="px-3 py-1.5 rounded-md border text-xs font-medium cursor-pointer"
+                    style={{
+                      backgroundColor: 'var(--elevated)',
+                      borderColor: 'var(--border)',
+                      color: 'var(--text)',
+                    }}
+                  >
+                    {t.settingsVoicePruneNow}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="voice-clear-sessions-btn"
+                    onClick={() => {
+                      clearAllLiveSessions();
+                      setLiveSessionCount(0);
+                    }}
+                    className="px-3 py-1.5 rounded-md border text-xs font-medium cursor-pointer"
+                    style={{
+                      backgroundColor: 'var(--danger-soft)',
+                      borderColor: 'var(--danger-border)',
+                      color: 'var(--danger)',
+                    }}
+                  >
+                    {t.settingsVoiceClearSessions}
+                  </button>
+                </div>
               </div>
 
               {/* Screen visibility has no settings default: it is granted

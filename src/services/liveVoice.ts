@@ -5,6 +5,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { isTauri } from './platform';
 import { pushLiveSettingsToBackend } from './liveSettings';
+import { buildPreviousSessionContext } from './liveSessions';
 
 export type LiveState = 'idle' | 'connecting' | 'listening' | 'thinking' | 'speaking' | 'reconnecting' | 'error';
 export type LiveErrorCode = 'no_key' | 'no_mic' | 'auth' | 'quota' | 'network' | 'protocol' | 'busy' | 'unknown';
@@ -147,7 +148,7 @@ function bindListener<T>(eventName: string, cb: (payload: T) => void): () => voi
 }
 
 export class LiveVoice {
-  static async start(): Promise<LiveStatus> {
+  static async start(resumeContext?: string): Promise<LiveStatus> {
     // SAFETY: In browser dev mode without Tauri IPC, return default idle status
     if (!isTauri()) return DEV_IDLE_STATUS;
     // Initialize the backend fleet/settings from persisted prefs before the
@@ -155,7 +156,8 @@ export class LiveVoice {
     // aborts the start: never swallow it and call live_start again on top of
     // a session/fleet state the backend just refused to reconcile.
     await pushLiveSettingsToBackend();
-    const s = await invoke<LiveStatus>('live_start');
+    const ctx = resumeContext !== undefined ? resumeContext : buildPreviousSessionContext();
+    const s = await invoke<LiveStatus>('live_start', ctx ? { resumeContext: ctx } : {});
     cachedStatus = s;
     return s;
   }
