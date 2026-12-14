@@ -1,6 +1,6 @@
 [package]
 name = "tempo"
-version = "0.29.0"
+version = "0.30.0"
 description = "Tempo backend: alarm scheduler, countdown timer, alarm audio and AI gateway"
 authors = ["Tempo"]
 edition = "2021"
@@ -38,7 +38,7 @@ cpal = "0.15.3"
 hound = "3.5"
 # Local speech-to-text: transcribe.cpp is the engine the reference uses, and it
 # is whisper.cpp-compatible without pulling the whole whisper-rs tree.
-transcribe-cpp = "0.2"
+transcribe-cpp = "0.6.0"
 tauri-plugin-opener = "2"
 tauri-plugin-notification = "2"
 tauri-plugin-dialog = "2"

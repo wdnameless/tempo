@@ -199,7 +199,17 @@ fn run_stream_worker(
         }
     };
 
-    if !loaded_model.capabilities().supports_streaming {
+    let loaded_caps = match loaded_model.capabilities() {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("[stt/streaming] Failed to query model capabilities: {e}");
+            clear_open_if_current(&open_flag, &session_counter, session_id);
+            drain_until_finalize(rx);
+            return;
+        }
+    };
+
+    if !loaded_caps.supports_streaming {
         eprintln!("[stt/streaming] Model does not support streaming: {}", model.path.display());
         clear_open_if_current(&open_flag, &session_counter, session_id);
         drain_until_finalize(rx);
@@ -229,21 +239,20 @@ fn run_stream_worker(
         }
     }
     // Same Handy gate as batch: Translate only when advertised and non-English.
-    crate::stt::engine::gate_translate_task(&mut run_options, loaded_model.capabilities().supports_translate);
+    crate::stt::engine::gate_translate_task(&mut run_options, loaded_caps.supports_translate);
 
     // Streaming rejects short codes: `stream begin` answers "unsupported
     // language (status 10)" for "ru" while accepting "ru-RU". The batch API is
     // lenient, so this only ever broke live text. Canonicalise against the model's
     // own list, and drop an unknown hint instead of failing the whole stream.
     if let Some(lang) = run_options.language.clone() {
-        let caps = loaded_model.capabilities();
-        let canonical = caps
+        let canonical = loaded_caps
             .languages
             .iter()
             .find(|l| l.eq_ignore_ascii_case(&lang))
             .or_else(|| {
                 let base = lang.split(['-', '_']).next().unwrap_or(&lang);
-                caps.languages.iter().find(|l| {
+                loaded_caps.languages.iter().find(|l| {
                     l.split(['-', '_'])
                         .next()
                         .is_some_and(|b| b.eq_ignore_ascii_case(base))

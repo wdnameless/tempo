@@ -184,7 +184,14 @@ impl EngineManager {
             }
             _ => (Backend::Auto, None),
         };
-        let model = Model::load_with(path_str, &ModelOptions { backend, device })
+        let model = Model::load_with(
+            path_str,
+            &ModelOptions {
+                backend,
+                device,
+                ..Default::default()
+            },
+        )
             .map_err(|e| format!("Failed to load transcribe-cpp model: {e}"))?;
         let arc_model = Arc::new(model);
         state.session = None;
@@ -286,7 +293,11 @@ impl EngineManager {
                     _ => (Backend::Auto, None),
                 };
 
-                let model_options = ModelOptions { backend, device };
+                let model_options = ModelOptions {
+                    backend,
+                    device,
+                    ..Default::default()
+                };
                 let model = Model::load_with(path_str, &model_options)
                     .map_err(|e| format!("Failed to load {label} model: {e}"))?;
                 let arc_model = Arc::new(model);
@@ -321,37 +332,42 @@ impl EngineManager {
         }
 
         // Reconcile language with model capabilities if specified.
-        gate_translate_task(&mut run_options, session.model().capabilities().supports_translate);
+        let model_caps = session.model().capabilities().ok();
+        gate_translate_task(
+            &mut run_options,
+            model_caps.as_ref().is_some_and(|c| c.supports_translate),
+        );
         if let Some(lang) = &run_options.language {
-            let caps = session.model().capabilities();
-            if !caps.languages.is_empty() {
-                let trimmed = lang.trim();
-                let exact = caps.languages.iter().find(|l| l.eq_ignore_ascii_case(trimmed));
-                if let Some(matched) = exact {
-                    run_options.language = Some(matched.clone());
-                } else {
-                    let base = trimmed.split(&['-', '_'][..]).next().unwrap_or(trimmed);
-                    let prefix_match = caps.languages.iter().find(|l| {
-                        let l_base = l.split(&['-', '_'][..]).next().unwrap_or(l.as_str());
-                        l_base.eq_ignore_ascii_case(base)
-                    });
-                    if let Some(matched) = prefix_match {
+            if let Some(caps) = model_caps.as_ref() {
+                if !caps.languages.is_empty() {
+                    let trimmed = lang.trim();
+                    let exact = caps.languages.iter().find(|l| l.eq_ignore_ascii_case(trimmed));
+                    if let Some(matched) = exact {
                         run_options.language = Some(matched.clone());
-                    } else if caps.supports_language_detect {
-                        run_options.language = None;
                     } else {
-                        // Handy parity: no detect + unusable intent → concrete
-                        // language (prefer English), never hand the engine junk.
-                        let en = caps
-                            .languages
-                            .iter()
-                            .find(|l| {
-                                l.split(&['-', '_'][..])
-                                    .next()
-                                    .is_some_and(|b| b.eq_ignore_ascii_case("en"))
-                            });
-                        if let Some(matched) = en.or_else(|| caps.languages.first()) {
+                        let base = trimmed.split(&['-', '_'][..]).next().unwrap_or(trimmed);
+                        let prefix_match = caps.languages.iter().find(|l| {
+                            let l_base = l.split(&['-', '_'][..]).next().unwrap_or(l.as_str());
+                            l_base.eq_ignore_ascii_case(base)
+                        });
+                        if let Some(matched) = prefix_match {
                             run_options.language = Some(matched.clone());
+                        } else if caps.supports_language_detect {
+                            run_options.language = None;
+                        } else {
+                            // Handy parity: no detect + unusable intent → concrete
+                            // language (prefer English), never hand the engine junk.
+                            let en = caps
+                                .languages
+                                .iter()
+                                .find(|l| {
+                                    l.split(&['-', '_'][..])
+                                        .next()
+                                        .is_some_and(|b| b.eq_ignore_ascii_case("en"))
+                                });
+                            if let Some(matched) = en.or_else(|| caps.languages.first()) {
+                                run_options.language = Some(matched.clone());
+                            }
                         }
                     }
                 }
@@ -607,7 +623,7 @@ impl EngineManager {
             let state = self.inner.lock().await;
             if let (Some(loaded_path), Some(model)) = (&state.loaded_model_path, &state.model) {
                 if loaded_path == &model_path {
-                    return Ok(model.capabilities().supports_streaming);
+                    return Ok(model.capabilities().map(|c| c.supports_streaming).unwrap_or(false));
                 }
             }
         }
@@ -616,7 +632,7 @@ impl EngineManager {
         // the probe used to reload the full model only to throw it away, then
         // the stream worker loaded it yet again.
         match self.get_or_load_transcribe_cpp_model(&model_path).await {
-            Ok(m) => Ok(m.capabilities().supports_streaming),
+            Ok(m) => Ok(m.capabilities().map(|c| c.supports_streaming).unwrap_or(false)),
             Err(_) => Ok(false),
         }
     }

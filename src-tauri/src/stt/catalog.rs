@@ -205,7 +205,15 @@ mod tests {
 
     #[test]
     fn catalog_loads_and_meets_invariants() {
-        assert_eq!(CATALOG.len(), 75, "expected 75 models in catalog (69 handy + 6 onnx extras)");
+        assert_eq!(CATALOG.len(), 84, "expected 84 models in catalog (78 handy ASR + 6 onnx extras)");
+        for slug in [
+            "gigaam-v4-e2e-rnnt",
+            "cohere-transcribe-2.0",
+            "nemotron-labs-unified-asr-0.6b",
+            "parakeet-ultra",
+        ] {
+            assert!(find(slug).is_some(), "expected Handy v0.10.3 model '{slug}' in catalog");
+        }
 
         let mut seen_ids = HashSet::new();
         let mut total_quants = 0;
