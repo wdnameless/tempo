@@ -108,6 +108,12 @@ pub enum GuardClass {
     OsArmed,
     OsSafe,
     Mcp,
+    /// Read-only dev tools (`dev_list_*`, `dev_inspect_session`): always run.
+    DevSafe,
+    /// Dev write tools (`dev_start_task`, `dev_send_followup`,
+    /// `dev_stop_session`): like Hermes — confirm at Ask (or Allow when
+    /// auto-approved), denied at Apps, allowed at Full.
+    DevWrite,
 }
 
 /// Single guard decision: access level × auto_approve × tool class.
@@ -128,8 +134,11 @@ pub enum GuardClass {
 pub fn guard(level: AccessLevel, auto_approve: bool, class: GuardClass) -> GuardVerdict {
     let base = match (level, class) {
         (AccessLevel::Apps, GuardClass::Hermes) => GuardVerdict::Deny,
+        (AccessLevel::Apps, GuardClass::DevWrite) => GuardVerdict::Deny,
         (AccessLevel::Full, GuardClass::Hermes) => GuardVerdict::Allow,
+        (AccessLevel::Full, GuardClass::DevWrite) => GuardVerdict::Allow,
         (AccessLevel::Full, GuardClass::Mcp) => GuardVerdict::Allow,
+        (_, GuardClass::DevSafe) => GuardVerdict::Allow,
         (_, GuardClass::OsSafe) => GuardVerdict::Allow,
         (_, GuardClass::OsArmed) => GuardVerdict::Allow,
         _ => GuardVerdict::Confirm,
@@ -250,6 +259,15 @@ pub enum CancelScope {
 /// Tier 0 (dedicated modules: window mgmt, launch, volume). Dynamic tools
 /// registered by Slice D land in Tier 0 too, via the webview host.
 pub fn route_tool_call(name: &str) -> (Tier, CancelScope) {
+    match name {
+        "dev_list_projects" | "dev_list_sessions" | "dev_inspect_session" => {
+            return (Tier::Internal, CancelScope::Abandon);
+        }
+        "dev_start_task" | "dev_send_followup" | "dev_stop_session" => {
+            return (Tier::Internal, CancelScope::Survive);
+        }
+        _ => {}
+    }
     if name == "hermes_dispatch" || name == "hermes_task" || name == "hermes_status" {
         return (Tier::Internal, CancelScope::Survive);
     }
@@ -319,6 +337,8 @@ impl Drop for WorkerHandle {
 pub enum LiveJobKind {
     Hermes,
     Mcp,
+    #[serde(rename = "paseo")]
+    Paseo,
 }
 
 /// Lifecycle status of a tracked job. `interrupted` Hermes runs map to
@@ -740,6 +760,35 @@ mod tests {
         }))
         .unwrap();
         assert!(camel.auto_approve);
+    }
+
+    #[test]
+    fn test_dev_guard_route_and_job_kind() {
+        use AccessLevel::{Apps, Ask, Full};
+        use GuardClass::{DevSafe, DevWrite};
+        use GuardVerdict::{Allow, Confirm, Deny};
+        // DevSafe always allows, at every level and auto_approve setting.
+        for level in [Ask, Apps, Full] {
+            for auto in [false, true] {
+                assert_eq!(guard(level, auto, DevSafe), Allow);
+            }
+        }
+        // DevWrite mirrors Hermes: Ask confirms (auto-approve allows),
+        // Apps denies even with auto_approve, Full allows.
+        assert_eq!(guard(Ask, false, DevWrite), Confirm);
+        assert_eq!(guard(Ask, true, DevWrite), Allow);
+        assert_eq!(guard(Apps, false, DevWrite), Deny);
+        assert_eq!(guard(Apps, true, DevWrite), Deny);
+        assert_eq!(guard(Full, false, DevWrite), Allow);
+        // Routing: reads abandon with the turn, writes survive like Hermes.
+        for n in ["dev_list_projects", "dev_list_sessions", "dev_inspect_session"] {
+            assert_eq!(route_tool_call(n), (Tier::Internal, CancelScope::Abandon), "{n}");
+        }
+        for n in ["dev_start_task", "dev_send_followup", "dev_stop_session"] {
+            assert_eq!(route_tool_call(n), (Tier::Internal, CancelScope::Survive), "{n}");
+        }
+        let v = serde_json::to_value(LiveJobKind::Paseo).unwrap();
+        assert_eq!(v, serde_json::json!("paseo"));
     }
 
     #[test]
