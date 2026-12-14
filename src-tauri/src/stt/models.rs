@@ -1212,6 +1212,20 @@ async fn download_one_url(
         ));
     }
 
+    if let Some(sha) = expected_sha256 {
+        let verify_path = partial_path.to_path_buf();
+        let expected_owned = sha.to_string();
+        let verification = tokio::task::spawn_blocking(move || verify_sha256(&verify_path, &expected_owned))
+            .await
+            .map_err(|e| format!("verify_error: sha256 task failed: {e}"))?;
+        if let Err(e) = verification {
+            // Remove corrupt partial file so the next mirror URL starts clean
+            // (mirrors Handy's trust-anchor verification in download.rs).
+            let _ = fs::remove_file(partial_path);
+            return Err(format!("verify_error: {e}"));
+        }
+    }
+
     Ok(DownloadOutcome::Completed)
 }
 
@@ -1655,5 +1669,66 @@ mod tests {
             "expected Russian transcription, got: {:?}",
             text
         );
+    }
+
+    #[tokio::test]
+    async fn download_resumable_verifies_sha256_and_falls_back_to_mirror_on_corruption() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let good_body = b"verified handy model bytes payload";
+        let bad_body = b"corrupted mirror bytes payload!!!!"; // same length, wrong hash
+        assert_eq!(good_body.len(), bad_body.len());
+
+        let mut hasher = Sha256::new();
+        hasher.update(good_body);
+        let expected_sha = format!("{:x}", hasher.finalize());
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = tokio::spawn(async move {
+            for _ in 0..2 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut req_buf = [0u8; 1024];
+                let n = socket.read(&mut req_buf).await.unwrap();
+                let req = String::from_utf8_lossy(&req_buf[..n]);
+                let body: &[u8] = if req.starts_with("GET /bad ") {
+                    bad_body
+                } else {
+                    good_body
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                socket.write_all(resp.as_bytes()).await.unwrap();
+                socket.write_all(body).await.unwrap();
+                let _ = socket.shutdown().await;
+            }
+        });
+
+        let dir = tempdir().unwrap();
+        let partial = dir.path().join("model.gguf.part");
+        let urls = vec![
+            format!("http://{addr}/bad"),
+            format!("http://{addr}/good"),
+        ];
+        let cancel = AtomicBool::new(false);
+
+        let outcome = download_resumable(
+            &urls,
+            &partial,
+            Some(good_body.len() as u64),
+            Some(&expected_sha),
+            &cancel,
+            &|_, _| {},
+        )
+        .await
+        .expect("should fall back to good mirror after sha256 mismatch");
+
+        assert_eq!(outcome, DownloadOutcome::Completed);
+        assert_eq!(fs::read(&partial).unwrap(), good_body);
+        server.await.unwrap();
     }
 }
