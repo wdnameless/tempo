@@ -8,6 +8,7 @@ import {
 } from '../../services/speechSettings';
 import { setEngine, sttErrorKey, type SttEngineKind } from '../../services/stt';
 import { onSttEvent } from '../../services/sttEvents';
+import { LiveVoice } from '../../services/liveVoice';
 import { I18nService, type Translations } from '../../services/i18n';
 import { Toggle } from '../ui/Toggle';
 import { Segmented } from '../ui/Segmented';
@@ -122,6 +123,25 @@ export const SpeechPanel: React.FC<SpeechPanelProps> = ({
   const [prevOnboarded, setPrevOnboarded] = useState(config.onboarded);
   const [dismissedOnboarding, setDismissedOnboarding] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [liveActive, setLiveActive] = useState<boolean>(() => {
+    try {
+      const s = LiveVoice.status?.()?.state;
+      return s !== undefined && s !== 'idle' && s !== 'error';
+    } catch {
+      return false;
+    }
+  });
+
+  useEffect(() => {
+    if (typeof LiveVoice.subscribe !== 'function') return undefined;
+    try {
+      return LiveVoice.subscribe((next) => {
+        setLiveActive(next.state !== 'idle' && next.state !== 'error');
+      });
+    } catch {
+      return undefined;
+    }
+  }, []);
 
   if (config.onboarded !== prevOnboarded) {
     setPrevOnboarded(config.onboarded);
@@ -279,6 +299,30 @@ export const SpeechPanel: React.FC<SpeechPanelProps> = ({
           className="flex-1 overflow-y-auto p-7 min-w-0 space-y-7"
           style={{ backgroundColor: 'var(--bg)' }}
         >
+          {/* Live Voice Conflict Notice */}
+          {liveActive && (
+            <div
+              data-testid="speech-live-conflict-banner"
+              role="status"
+              className="p-3.5 rounded-xl border border-amber-500/30 bg-amber-500/10 text-xs flex items-center justify-between gap-3"
+            >
+              <div className="min-w-0 space-y-0.5">
+                <div className="font-semibold text-[var(--text)]">{t.sttLivePausedTitle}</div>
+                <div className="text-[11px] text-[var(--text-muted)]">{t.sttLivePausedHint}</div>
+              </div>
+              <button
+                type="button"
+                data-testid="speech-stop-live-btn"
+                onClick={() => {
+                  void LiveVoice.stop?.();
+                }}
+                className="px-3 py-1.5 rounded-lg border border-amber-500/40 bg-[var(--surface)] text-[11px] font-semibold text-[var(--text)] hover:bg-[var(--elevated)] transition-colors cursor-pointer shrink-0"
+              >
+                {t.sttLivePausedStopBtn}
+              </button>
+            </div>
+          )}
+
           {/* Action Error Banner */}
           {actionError && (
             <div

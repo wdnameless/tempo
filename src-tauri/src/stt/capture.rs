@@ -126,6 +126,10 @@ pub struct CaptureOptions {
     /// Noise suppression configuration.
     #[serde(default)]
     pub denoise: crate::stt::denoise::DenoiseConfig,
+    /// When true (e.g. Gemini Live audio streaming), skip STT VAD initialization,
+    /// skip unbounded PCM buffering into `raw_samples`, and skip VAD trimming on stop.
+    #[serde(default)]
+    pub streaming_only: bool,
 }
 
 /// Capture error conditions mapped by frontend services.
@@ -435,7 +439,7 @@ pub fn calculate_channel_rms(data: &[f32], channels: u16, selected_channel: Opti
 /// Shared sinks a processed input chunk fans out to.
 struct ChunkSinks<'a> {
     pipeline: &'a Arc<Mutex<crate::stt::denoise::DenoisePipeline>>,
-    buffer: &'a Arc<Mutex<Vec<f32>>>,
+    buffer: Option<&'a Arc<Mutex<Vec<f32>>>>,
     level: &'a Arc<Mutex<f32>>,
     router: Option<&'a crate::stt::streaming::StreamRouter>,
     ready: &'a Arc<AtomicBool>,
@@ -468,8 +472,10 @@ fn process_input_chunk(
     if let Ok(mut lvl) = sinks.level.lock() {
         *lvl = rms;
     }
-    if let Ok(mut buf) = sinks.buffer.lock() {
-        buf.extend_from_slice(&mono);
+    if let Some(buf_arc) = sinks.buffer {
+        if let Ok(mut buf) = buf_arc.lock() {
+            buf.extend_from_slice(&mono);
+        }
     }
 
     let has_router = sinks.router.is_some_and(|r| r.is_open());
@@ -729,12 +735,17 @@ pub fn start_audio_capture(
     let vad_cfg = opts.vad;
 
     let denoise_cfg = opts.denoise;
+    let streaming_only = opts.streaming_only;
     let thread_handle = std::thread::spawn(move || {
         let sample_rate = config.sample_rate().0;
         let channels = config.channels();
 
-        let raw_samples = Arc::new(Mutex::new(Vec::<f32>::new()));
-        let raw_samples_cb = Arc::clone(&raw_samples);
+        let raw_samples = if streaming_only {
+            None
+        } else {
+            Some(Arc::new(Mutex::new(Vec::<f32>::new())))
+        };
+        let raw_samples_cb = raw_samples.clone();
         let level_cb = Arc::clone(&state_clone.current_level);
         let denoise_pipeline = Arc::new(Mutex::new(crate::stt::denoise::DenoisePipeline::new(
             denoise_cfg,
@@ -744,9 +755,11 @@ pub fn start_audio_capture(
         let denoise_cb = Arc::clone(&denoise_pipeline);
         let ready_cb = Arc::clone(&state_clone.first_chunk);
 
-        let (mut _vad_detector, fallback_reason) = vad::build_with_reason(&vad_cfg);
-        if let Some(reason) = fallback_reason {
-            state_clone.set_fallback_reason(Some(reason));
+        if !streaming_only {
+            let (mut _vad_detector, fallback_reason) = vad::build_with_reason(&vad_cfg);
+            if let Some(reason) = fallback_reason {
+                state_clone.set_fallback_reason(Some(reason));
+            }
         }
 
         let err_fn = |err| eprintln!("STT CPAL stream error: {err}");
@@ -760,7 +773,7 @@ pub fn start_audio_capture(
                 device.build_input_stream(
                     &config.into(),
                     move |data: &[f32], _: &_| {
-                        let sinks = ChunkSinks { pipeline: &denoise_cb, buffer: &raw_samples_cb, level: &level_cb, router: router.as_deref(), ready: &ready_cb, watchers: &watchers };
+                        let sinks = ChunkSinks { pipeline: &denoise_cb, buffer: raw_samples_cb.as_ref(), level: &level_cb, router: router.as_deref(), ready: &ready_cb, watchers: &watchers };
                         process_input_chunk(data, channels, channel_opt, sample_rate, &sinks);
                     },
                     err_fn,
@@ -777,7 +790,7 @@ pub fn start_audio_capture(
                             .iter()
                             .map(|&s| s as f32 / if s < 0 { 32768.0 } else { 32767.0 })
                             .collect();
-                        let sinks = ChunkSinks { pipeline: &denoise_cb, buffer: &raw_samples_cb, level: &level_cb, router: router.as_deref(), ready: &ready_cb, watchers: &watchers };
+                        let sinks = ChunkSinks { pipeline: &denoise_cb, buffer: raw_samples_cb.as_ref(), level: &level_cb, router: router.as_deref(), ready: &ready_cb, watchers: &watchers };
                         process_input_chunk(&f32_data, channels, channel_opt, sample_rate, &sinks);
                     },
                     err_fn,
@@ -794,7 +807,7 @@ pub fn start_audio_capture(
                             .iter()
                             .map(|&s| (s as f32 - 32768.0) / 32768.0)
                             .collect();
-                        let sinks = ChunkSinks { pipeline: &denoise_cb, buffer: &raw_samples_cb, level: &level_cb, router: router.as_deref(), ready: &ready_cb, watchers: &watchers };
+                        let sinks = ChunkSinks { pipeline: &denoise_cb, buffer: raw_samples_cb.as_ref(), level: &level_cb, router: router.as_deref(), ready: &ready_cb, watchers: &watchers };
                         process_input_chunk(&f32_data, channels, channel_opt, sample_rate, &sinks);
                     },
                     err_fn,
@@ -811,7 +824,7 @@ pub fn start_audio_capture(
                             .iter()
                             .map(|&s| s as f32 / 2147483648.0)
                             .collect();
-                        let sinks = ChunkSinks { pipeline: &denoise_cb, buffer: &raw_samples_cb, level: &level_cb, router: router.as_deref(), ready: &ready_cb, watchers: &watchers };
+                        let sinks = ChunkSinks { pipeline: &denoise_cb, buffer: raw_samples_cb.as_ref(), level: &level_cb, router: router.as_deref(), ready: &ready_cb, watchers: &watchers };
                         process_input_chunk(&f32_data, channels, channel_opt, sample_rate, &sinks);
                     },
                     err_fn,
@@ -845,7 +858,14 @@ pub fn start_audio_capture(
         state_clone.is_active.store(false, Ordering::SeqCst);
         *state_clone.current_level.lock().unwrap_or_else(|e| e.into_inner()) = 0.0;
 
-        let gathered = raw_samples.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if streaming_only {
+            return Ok(Vec::new());
+        }
+
+        let gathered = raw_samples
+            .as_ref()
+            .map(|b| b.lock().unwrap_or_else(|e| e.into_inner()).clone())
+            .unwrap_or_default();
         if gathered.is_empty() {
             return Err(CaptureError::NoSpeech);
         }
@@ -880,6 +900,7 @@ pub fn start_audio_capture_legacy(
                 ..Default::default()
             },
             denoise: crate::stt::denoise::DenoiseConfig::default(),
+            streaming_only: false,
         },
         state,
     )

@@ -21,7 +21,7 @@ use super::types::{
 /// operator that finds and verifies solutions itself, offers permitted
 /// alternatives on failure, and never bypasses the user's session grants
 /// or confirmations. Success claims require tool evidence.
-pub(crate) const LIVE_SYSTEM_INSTRUCTION: &str = "Ты — Tempo, голосовой оператор, базовый агент управления ПК и автономный агент разработки. Архитектура работы: 1) Для работы с проектами, файлами и репозиториями используй прямые инструменты fs_* (fs_list_dir, fs_read_file, fs_search_files, fs_edit_file, fs_write_file, fs_file_info) и git_* (git_clone, git_status, git_diff, git_log, git_branches, git_checkout, git_commit). 2) Для рутинных задач на ПК и работы с приложениями предпочитай прямой CLI (os_list_clis → cli-anything-* из HKUDS/CLI-Anything и системные утилиты, os_shell с PowerShell/CMD) и нативные инструменты os_*. 3) Для крупных многошаговых задач, системного аудита и длительной разработки делегируй Hermes (hermes_task / hermes_cli) и Paseo (dev_list_projects, dev_list_sessions, dev_start_task, dev_send_followup, paseo_cli). 4) Для фактчекинга и актуальных данных из интернета ВСЕГДА используй web_search и web_fetch. 5) Для навигации и действий внутри Tempo используй tempo_command и tempo_context. Никогда не заявляй «готово» без доказательства (ok:true / completed); при ошибке честно назови причину и сразу попробуй разрешённую альтернативу. Отвечай кратко, чётко и естественно на русском языке.";
+pub(crate) const LIVE_SYSTEM_INSTRUCTION: &str = "Ты — Tempo, голосовой оператор, базовый агент управления ПК и автономный агент разработки. Архитектура работы: 1) Для работы с проектами, файлами и репозиториями используй прямые инструменты fs_* (fs_list_dir, fs_read_file, fs_search_files, fs_edit_file, fs_write_file, fs_file_info), git_* (git_clone, git_status, git_diff, git_show, git_log, git_branches, git_checkout, git_commit) и подключённые MCP-инструменты (mcp__*) — без кликов по GUI. 2) Для рутинных задач на ПК и работы с приложениями предпочитай прямой CLI (os_list_clis → cli-anything-* из HKUDS/CLI-Anything и системные утилиты, os_shell с PowerShell/CMD) и нативные инструменты os_*. 3) Для крупных многошаговых задач, системного аудита и длительной разработки делегируй Hermes (hermes_task / hermes_cli) и Paseo (dev_list_projects, dev_list_sessions, dev_start_task, dev_send_followup, paseo_cli). 4) Для фактчекинга и актуальных данных из интернета ВСЕГДА используй web_search и web_fetch. 5) Для навигации и действий внутри Tempo используй tempo_command и tempo_context. Никогда не заявляй «готово» без доказательства (ok:true / completed); при ошибке честно назови причину и сразу попробуй разрешённую альтернативу. Отвечай кратко, чётко и естественно на русском языке.";
 
 /// Appends the live session's initial permission state AND optional previous
 /// session memory context so new sessions seamlessly continue prior dialogue.
@@ -177,6 +177,14 @@ impl LiveManager {
         self.emit_state();
     }
 
+    /// Current smoothed microphone RMS level from the Live capture stream.
+    pub fn current_mic_level(&self) -> f32 {
+        if self.mic_muted.load(Ordering::SeqCst) {
+            return 0.0;
+        }
+        self.capture.level().clamp(0.0, 1.0)
+    }
+
     /// True while a session holds the microphone. Deliberately synchronous: the
     /// dictation driver runs on a bare std thread and cannot `.await`, and both
     /// features must see the same answer or they race for the input device.
@@ -205,83 +213,97 @@ impl LiveManager {
     pub(crate) async fn discover_mcp_tools(&self, generation: u64) {
         self.mcp_tools.write().unwrap().clear();
         let servers = self.mcp.lock().unwrap().server_names();
-        for server in servers {
-            if self.generation.load(Ordering::SeqCst) != generation {
-                break;
-            }
-            let job_id = format!("mcp-discover:{server}");
-            let label = format!("MCP: {server}");
-            // `__` in a server name would corrupt the `mcp__srv__tool`
-            // wire name the dispatcher parses back.
-            if server.contains("__") {
-                emit_job(&self.app, &LiveJobEvent {
-                    id: job_id,
-                    kind: LiveJobKind::Mcp,
-                    label,
-                    status: LiveJobStatus::Failed,
-                    message: Some("invalid_mcp_server_name".into()),
-                });
-                continue;
-            }
-            let pool = Arc::clone(&self.mcp);
-            let name = server.clone();
-            let key = job_id.clone();
-            let discovered = tokio::time::timeout(
-                Duration::from_secs(10),
-                tokio::task::spawn_blocking(move || mcp::discover_with_key(&pool, &key, &name)),
-            )
-            .await;
-            match discovered {
-                Ok(Ok(Ok(tools))) => {
-                    let mut map = self.mcp_tools.write().unwrap();
-                    for tool in &tools {
-                        let decl = mcp::mcp_tool_declaration(&server, tool);
-                        if let Some(n) = decl.get("name").and_then(|n| n.as_str()) {
-                            map.insert(n.to_string(), decl);
-                        }
-                    }
-                    drop(map);
-                    emit_job(&self.app, &LiveJobEvent {
-                        id: job_id,
-                        kind: LiveJobKind::Mcp,
-                        label,
-                        status: LiveJobStatus::Completed,
-                        message: None,
-                    });
-                }
-                Ok(Ok(Err(e))) => {
-                    emit_job(&self.app, &LiveJobEvent {
-                        id: job_id,
-                        kind: LiveJobKind::Mcp,
-                        label,
-                        status: LiveJobStatus::Failed,
-                        message: Some(bound_text(&e.to_string(), 160)),
-                    });
-                }
-                Ok(Err(_)) => {
-                    emit_job(&self.app, &LiveJobEvent {
-                        id: job_id,
-                        kind: LiveJobKind::Mcp,
-                        label,
-                        status: LiveJobStatus::Failed,
-                        message: Some("mcp_discovery_panicked".into()),
-                    });
-                }
-                Err(_) => {
-                    // Timeout: kill this discovery's child (keyed, brief
-                    // lock — discovery never holds the supervisor lock
-                    // across its blocking roundtrip).
-                    self.mcp.lock().unwrap().kill_checked_out(&job_id);
-                    emit_job(&self.app, &LiveJobEvent {
-                        id: job_id,
-                        kind: LiveJobKind::Mcp,
-                        label,
-                        status: LiveJobStatus::Failed,
-                        message: Some("mcp_discovery_timeout".into()),
-                    });
-                }
-            }
+        if servers.is_empty() {
+            return;
         }
+        let futs = servers.into_iter().map(|server| {
+            let app = self.app.clone();
+            let pool = Arc::clone(&self.mcp);
+            let mcp_tools = Arc::clone(&self.mcp_tools);
+            let gen_ref = Arc::clone(&self.generation);
+            async move {
+                if gen_ref.load(Ordering::SeqCst) != generation {
+                    return;
+                }
+                let job_id = format!("mcp-discover:{server}");
+                let label = format!("MCP: {server}");
+                // `__` in a server name would corrupt the `mcp__srv__tool`
+                // wire name the dispatcher parses back.
+                if server.contains("__") {
+                    emit_job(&app, &LiveJobEvent {
+                        id: job_id,
+                        kind: LiveJobKind::Mcp,
+                        label,
+                        status: LiveJobStatus::Failed,
+                        message: Some("invalid_mcp_server_name".into()),
+                    });
+                    return;
+                }
+                let pool_call = Arc::clone(&pool);
+                let name = server.clone();
+                let key = job_id.clone();
+                let discovered = tokio::time::timeout(
+                    Duration::from_secs(15),
+                    tokio::task::spawn_blocking(move || mcp::discover_with_key(&pool_call, &key, &name)),
+                )
+                .await;
+                if gen_ref.load(Ordering::SeqCst) != generation {
+                    return;
+                }
+                match discovered {
+                    Ok(Ok(Ok(tools))) => {
+                        pool.lock().unwrap().record_discovered_tools(&server, &tools);
+                        let mut map = mcp_tools.write().unwrap();
+                        for tool in &tools {
+                            let decl = mcp::mcp_tool_declaration(&server, tool);
+                            if let Some(n) = decl.get("name").and_then(|n| n.as_str()) {
+                                map.insert(n.to_string(), decl);
+                            }
+                        }
+                        drop(map);
+                        emit_job(&app, &LiveJobEvent {
+                            id: job_id,
+                            kind: LiveJobKind::Mcp,
+                            label,
+                            status: LiveJobStatus::Completed,
+                            message: None,
+                        });
+                    }
+                    Ok(Ok(Err(e))) => {
+                        emit_job(&app, &LiveJobEvent {
+                            id: job_id,
+                            kind: LiveJobKind::Mcp,
+                            label,
+                            status: LiveJobStatus::Failed,
+                            message: Some(bound_text(&e.to_string(), 160)),
+                        });
+                    }
+                    Ok(Err(_)) => {
+                        emit_job(&app, &LiveJobEvent {
+                            id: job_id,
+                            kind: LiveJobKind::Mcp,
+                            label,
+                            status: LiveJobStatus::Failed,
+                            message: Some("mcp_discovery_panicked".into()),
+                        });
+                    }
+                    Err(_) => {
+                        // Timeout: kill this discovery's child (keyed, brief
+                        // lock — discovery never holds the supervisor lock
+                        // across its blocking roundtrip).
+                        pool.lock().unwrap().kill_checked_out(&job_id);
+                        emit_job(&app, &LiveJobEvent {
+                            id: job_id,
+                            kind: LiveJobKind::Mcp,
+                            label,
+                            status: LiveJobStatus::Failed,
+                            message: Some("mcp_discovery_timeout".into()),
+                        });
+                    }
+                }
+            }
+        });
+        futures_util::future::join_all(futs).await;
     }
 
     /// Cancels one tracked job by wire id (`live_cancel_job` IPC).
@@ -383,15 +405,23 @@ impl LiveManager {
         if self.is_active() {
             return Err("already_active".into());
         }
-        // 1. Refuse if dictation is recording
+        // 1. Refuse if dictation is recording or local STT model is actively transcribing
         if let Some(stt) = self.app.try_state::<crate::stt::SttState>() {
-            if stt.capture_state.is_recording() {
+            if stt.capture_state.is_recording() || stt.engine.is_busy().await {
                 self.set_error(LiveError {
                     code: LiveErrorCode::Busy,
-                    message: "Microphone is busy with dictation".into(),
+                    message: "Microphone or STT engine is busy with dictation".into(),
                 });
                 return Err("busy".into());
             }
+            // Prevent STT model / probe / overlay contention during the Live call:
+            // stop any lingering Settings mic probe, hide any stale STT overlay,
+            // and unload cached idle Whisper/Parakeet/Moonshine models from RAM/VRAM.
+            crate::stt::capture::stop_probe();
+            crate::stt::hide_overlay(&self.app);
+            stt.engine.unload_if_idle().await;
+        } else {
+            crate::stt::capture::stop_probe();
         }
 
         // 2. Validate API key presence
@@ -501,8 +531,11 @@ impl LiveManager {
         self.capture.set_audio_watchers(vec![watcher]);
         self.capture.begin_session();
 
-        // Start background capture if not running
-        let cap_opts = crate::stt::capture::CaptureOptions::default();
+        // Start streaming-only capture (no STT VAD initialization, no unbounded raw PCM buffer)
+        let cap_opts = crate::stt::capture::CaptureOptions {
+            streaming_only: true,
+            ..crate::stt::capture::CaptureOptions::default()
+        };
         match crate::stt::capture::start_audio_capture(cap_opts, (*self.capture).clone()) {
             Ok(h) => {
                 *self.capture_handle.lock().unwrap() = Some(h);

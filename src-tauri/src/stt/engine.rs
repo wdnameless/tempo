@@ -597,6 +597,35 @@ impl EngineManager {
             state.loaded_engine = None;
         }
     }
+
+    /// True while a local STT transcription is actively executing on CPU/GPU.
+    pub async fn is_busy(&self) -> bool {
+        let state = self.inner.lock().await;
+        state.active_cancel.is_some()
+    }
+
+    /// Immediately unloads any cached STT model from RAM/VRAM when no
+    /// transcription is in flight (e.g. when a Gemini Live voice session starts).
+    /// Returns true if a loaded model was released.
+    pub async fn unload_if_idle(&self) -> bool {
+        let mut state = self.inner.lock().await;
+        if state.active_cancel.is_some() {
+            return false;
+        }
+        let is_loaded = state.loaded_model_path.is_some()
+            || state.session.is_some()
+            || state.model.is_some()
+            || state.onnx_model.is_some();
+        if !is_loaded {
+            return false;
+        }
+        state.session = None;
+        state.model = None;
+        state.onnx_model = None;
+        state.loaded_model_path = None;
+        state.loaded_engine = None;
+        true
+    }
     /// Returns the cached accelerator preference and GPU device synchronously.
     pub fn get_accelerator(&self) -> (String, Option<String>) {
         if let Ok(guard) = self.accel_cache.read() {
@@ -1050,6 +1079,35 @@ mod tests {
             "local",
         );
         assert_eq!(read_engine, "transcribecpp");
+    }
+
+    #[tokio::test]
+    async fn test_unload_if_idle_and_busy_guard() {
+        let engine = EngineManager::new();
+        assert!(!engine.is_busy().await);
+        // Nothing loaded yet -> false
+        assert!(!engine.unload_if_idle().await);
+
+        // Simulate a loaded idle model path
+        {
+            let mut st = engine.inner.lock().await;
+            st.loaded_model_path = Some(PathBuf::from("whisper-large.bin"));
+            st.loaded_engine = Some("whisper".to_string());
+        }
+        assert!(engine.loaded_model().await.is_some());
+        // Unload succeeds when idle
+        assert!(engine.unload_if_idle().await);
+        assert!(engine.loaded_model().await.is_none());
+
+        // Simulate an active transcription -> unload_if_idle must refuse and is_busy must be true
+        {
+            let mut st = engine.inner.lock().await;
+            st.loaded_model_path = Some(PathBuf::from("whisper-large.bin"));
+            st.active_cancel = Some(CancelToken::new());
+        }
+        assert!(engine.is_busy().await);
+        assert!(!engine.unload_if_idle().await);
+        assert!(engine.loaded_model().await.is_some());
     }
 
     #[tokio::test]

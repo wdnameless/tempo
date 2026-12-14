@@ -1107,6 +1107,7 @@ impl DictationDriver for TempoDictationDriver {
                 denoise_agc: cfg.denoise_agc,
                 denoise_agc_target_db: cfg.denoise_agc_target_db,
             },
+            streaming_only: false,
         };
 
         // Begin the live stream BEFORE capture starts. The audio callback reads
@@ -1818,6 +1819,11 @@ pub async fn stt_transcribe_file(
     state: State<'_, SttState>,
     path: String,
 ) -> Result<TranscribeFileResult, String> {
+    if let Some(live) = app.try_state::<crate::live::LiveManager>() {
+        if live.is_active() {
+            return Err("busy".into());
+        }
+    }
     let p = Path::new(&path);
     if !p.is_file() {
         return Err(format!("no_speech: File '{path}' not found"));
@@ -2243,13 +2249,39 @@ pub fn resolve_mic_level(
     }
 }
 
+pub fn resolve_mic_level_with_live(
+    is_recording: bool,
+    recording_level: f32,
+    live_active: bool,
+    live_level: f32,
+    stop_probe_fn: impl FnOnce(),
+    probe_fn: impl FnOnce() -> Result<f32, String>,
+) -> Result<f32, String> {
+    if live_active {
+        // Live session already owns the microphone: never spawn a competing
+        // CPAL probe stream; tear down any lingering probe and mirror Live's RMS.
+        stop_probe_fn();
+        return Ok(live_level);
+    }
+    resolve_mic_level(is_recording, recording_level, probe_fn)
+}
+
 #[tauri::command]
 pub async fn stt_mic_level(state: State<'_, SttState>, app: AppHandle) -> Result<f32, String> {
-    let denoise = crate::stt::denoise::read_denoise_preference(&app);
-    capture::set_probe_denoise_config(denoise);
-    resolve_mic_level(
+    let (live_active, live_level) = app
+        .try_state::<crate::live::LiveManager>()
+        .map(|live| (live.is_active(), live.current_mic_level()))
+        .unwrap_or((false, 0.0));
+    if !live_active {
+        let denoise = crate::stt::denoise::read_denoise_preference(&app);
+        capture::set_probe_denoise_config(denoise);
+    }
+    resolve_mic_level_with_live(
         state.capture_state.is_recording(),
         state.capture_state.level(),
+        live_active,
+        live_level,
+        capture::stop_probe,
         capture::mic_level,
     )
 }
@@ -2469,6 +2501,25 @@ mod tests {
         .unwrap();
         assert!(probe_called.load(Ordering::SeqCst));
         assert_eq!(probe_res, 0.42);
+
+        // During active Gemini Live session: never spawns STT probe, stops any lingering probe, mirrors Live RMS
+        let live_probe_called = std::sync::atomic::AtomicBool::new(false);
+        let probe_stopped = std::sync::atomic::AtomicBool::new(false);
+        let live_res = resolve_mic_level_with_live(
+            false,
+            0.0,
+            true,
+            0.61,
+            || probe_stopped.store(true, Ordering::SeqCst),
+            || {
+                live_probe_called.store(true, Ordering::SeqCst);
+                Ok(0.99)
+            },
+        )
+        .unwrap();
+        assert!(probe_stopped.load(Ordering::SeqCst));
+        assert!(!live_probe_called.load(Ordering::SeqCst));
+        assert_eq!(live_res, 0.61);
     }
 
     #[test]
