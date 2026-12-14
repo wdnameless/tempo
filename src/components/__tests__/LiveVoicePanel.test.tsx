@@ -537,4 +537,20 @@ describe('LiveVoicePanel', () => {
     const turns = screen.getAllByTestId('live-turn-text');
     expect(turns.some((el) => el.textContent === 'Проверь git статус')).toBe(true);
   });
+
+  it('hides secondary controls behind the context popover until opened and closes on Escape', () => {
+    render(<LiveVoicePanel />);
+    const popover = screen.getByTestId('live-controls-popover');
+    const trigger = screen.getByTestId('live-controls-menu-btn');
+
+    expect(popover.getAttribute('aria-hidden')).toBe('true');
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+
+    fireEvent.click(trigger);
+    expect(popover.getAttribute('aria-hidden')).toBe('false');
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(popover.getAttribute('aria-hidden')).toBe('true');
+  });
 });

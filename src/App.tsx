@@ -648,17 +648,17 @@ function MainShell() {
         <div className="flex flex-1 overflow-hidden relative">
           <aside
             data-testid="sidebar"
-            className={`border-r border-[var(--border)] bg-[var(--surface)]/80 flex flex-col justify-between transition-[width] duration-200 shrink-0 select-none z-30 ${
-              sidebarCollapsed ? 'w-12' : 'w-[192px]'
+            className={`border-r border-[var(--border)]/60 bg-[var(--surface)]/50 flex flex-col justify-between transition-[width] duration-200 shrink-0 select-none z-30 ${
+              sidebarCollapsed ? 'w-12' : 'w-[180px]'
             }`}
           >
-            <nav aria-label={t.navSidebarLabel} className="flex flex-col px-2 py-1.5 flex-1 min-h-0 overflow-y-auto">
+            <nav aria-label={t.navSidebarLabel} className="flex flex-col px-2 py-2 flex-1 min-h-0 overflow-y-auto">
               {navGroups.map((group, gi) => (
-                <div key={group.label} className={gi > 0 ? 'mt-1.5' : undefined}>
+                <div key={group.label} className={gi > 0 ? 'mt-2.5' : undefined}>
                   {sidebarCollapsed ? (
-                    gi > 0 && <div aria-hidden="true" className="mx-2 mb-1.5 border-t border-[var(--border)]" />
+                    gi > 0 && <div aria-hidden="true" className="mx-2 mb-2 border-t border-[var(--border)]/60" />
                   ) : (
-                    <div aria-hidden="true" className="px-2.5 pb-0.5 pt-1 text-[10px] leading-[14px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                    <div aria-hidden="true" className="px-2.5 pb-1 pt-0.5 text-[10px] leading-[14px] font-medium uppercase tracking-wider text-[var(--text-muted)]/60">
                       {group.label}
                     </div>
                   )}
@@ -667,7 +667,7 @@ function MainShell() {
               ))}
             </nav>
 
-            <div className="px-2 py-1.5 border-t border-[var(--border)] flex flex-col gap-0.5">
+            <div className="px-2 py-2 border-t border-[var(--border)]/60 flex flex-col gap-0.5">
               {renderNavButton(settingsSection)}
               <button
                 data-testid="sidebar-collapse-button"

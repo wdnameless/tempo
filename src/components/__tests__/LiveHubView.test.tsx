@@ -157,8 +157,13 @@ describe('LiveHubView', () => {
     await waitFor(() => expect(pcBtn.getAttribute('aria-pressed')).toBe('true'));
   });
 
-  it('creates, toggles, and deletes persistent sessions in the history sidebar', async () => {
+  it('keeps sessions rail collapsed by default and opens, creates, and deletes sessions on demand', async () => {
     render(<LiveHubView onOpenSettings={vi.fn()} />);
+    // Minimalist Claude Desktop layout: collapsed by default so chat has full focus
+    expect(screen.queryByTestId('live-sessions-sidebar')).toBeNull();
+
+    // Open sessions rail
+    fireEvent.click(screen.getByTestId('live-sessions-toggle-btn'));
     expect(screen.getByTestId('live-sessions-sidebar')).toBeTruthy();
 
     // Create a second session
@@ -175,10 +180,8 @@ describe('LiveHubView', () => {
       expect(screen.getAllByTestId(/^live-session-item-/).length).toBe(itemsBefore.length - 1);
     });
 
-    // Collapse & re-open the sidebar
+    // Collapse the sidebar again
     fireEvent.click(screen.getByTestId('live-sessions-toggle-btn'));
     expect(screen.queryByTestId('live-sessions-sidebar')).toBeNull();
-    fireEvent.click(screen.getByTestId('live-sessions-toggle-btn'));
-    expect(screen.getByTestId('live-sessions-sidebar')).toBeTruthy();
   });
 });

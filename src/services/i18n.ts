@@ -1546,6 +1546,12 @@ export interface Translations {
   liveChatPlaceholder: string;
   liveChatSend: string;
   liveControlsToggle: string;
+  liveControlsSectionVoice: string;
+  liveControlsSectionScreen: string;
+  liveEmptyGreeting: string;
+  sttLivePausedTitle: string;
+  sttLivePausedHint: string;
+  sttLivePausedStopBtn: string;
   settingsVoiceMemoryTitle: string;
   settingsVoiceSaveSessions: string;
   settingsVoiceSaveSessionsHint: string;
@@ -3138,6 +3144,12 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     liveChatPlaceholder: 'Напишите агенту или говорите в микрофон…',
     liveChatSend: 'Отправить',
     liveControlsToggle: 'Параметры',
+    liveControlsSectionVoice: 'Голос и звук',
+    liveControlsSectionScreen: 'Экран и управление ПК',
+    liveEmptyGreeting: 'Чем помочь?',
+    sttLivePausedTitle: 'Диктовка временно приостановлена — активен Live-агент',
+    sttLivePausedHint: 'Микрофон и аудиопоток заняты разговором с Live-агентом; локальные STT-модели выгружены из памяти во избежание конфликта.',
+    sttLivePausedStopBtn: 'Остановить Live',
     settingsVoiceMemoryTitle: 'Память и история сессий Live',
     settingsVoiceSaveSessions: 'Сохранять сессии Live',
     settingsVoiceSaveSessionsHint: 'Хранить историю диалогов и восстанавливать её после перезапуска.',
@@ -4723,6 +4735,12 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     liveChatPlaceholder: 'Message the operator or speak into your mic…',
     liveChatSend: 'Send',
     liveControlsToggle: 'Controls',
+    liveControlsSectionVoice: 'Voice & audio',
+    liveControlsSectionScreen: 'Screen & PC control',
+    liveEmptyGreeting: 'How can I help?',
+    sttLivePausedTitle: 'Dictation paused while Live agent is active',
+    sttLivePausedHint: 'The microphone is owned by the Live voice session and idle local STT models are unloaded to prevent audio/VRAM conflicts.',
+    sttLivePausedStopBtn: 'Stop Live',
     settingsVoiceMemoryTitle: 'Live Session Memory & History',
     settingsVoiceSaveSessions: 'Save Live sessions',
     settingsVoiceSaveSessionsHint: 'Persist conversation history across restarts.',
