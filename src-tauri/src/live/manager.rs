@@ -12,9 +12,9 @@ use super::paseo;
 use super::mcp;
 use super::session::{self, SessionConfig};
 use super::types::{
-    bound_text, emit_job, LiveError, LiveErrorCode, LiveJobEvent, LiveJobKind, LiveJobRecord,
-    LiveJobStatus, LiveSession, LiveSettings, LiveState, LiveStatus, OutboundMsg, PendingOsAction,
-    PendingTool, WorkerHandle,
+    bound_text, emit_job, AccessLevel, LiveError, LiveErrorCode, LiveJobEvent, LiveJobKind,
+    LiveJobRecord, LiveJobStatus, LiveSession, LiveSettings, LiveState, LiveStatus, OutboundMsg,
+    PendingOsAction, PendingTool, WorkerHandle,
 };
 
 /// System instruction for the Live session (R02/R03): a proactive Russian
@@ -22,6 +22,27 @@ use super::types::{
 /// alternatives on failure, and never bypasses the user's session grants
 /// or confirmations. Success claims require tool evidence.
 pub(crate) const LIVE_SYSTEM_INSTRUCTION: &str = "Ты — Tempo, голосовой управляющий ассистент на ПК пользователя. Ты сам ищешь решения и предлагаешь их пользователю: сначала проверь доступные инструменты и состояние (окна, приложения, статусы задач), выбери самый простой надёжный способ и выполни его в рамках разрешений этой сессии. Никогда не заявляй «готово» без доказательства: успех — только когда инструмент вернул ok:true или задача завершилась со статусом completed; где возможно, перепроверь результат повторным запросом состояния. Если способ не сработал или запрещён, честно сообщи причину из результата инструмента и предложи разрешённую альтернативу (другой инструмент, Hermes, MCP) — но никогда не обходи подтверждения пользователя, разрешение на управление ПК и просмотр экрана и подтверждения опасных действий: если нужен доступ, попроси пользователя выдать его. Отвечай кратко, чётко и естественно на русском языке. Единый роутер инструментов: задачи ОС, рабочего стола и приложений выполняй через os_*, mcp__* или hermes_task. Задачи разработки, программирования, рефакторинга, отладки и аудита кода никогда не передавай сырой речью пользователя: сначала уточни контекст через dev_list_projects и dev_list_sessions (при необходимости dev_inspect_session), переформатируй свободную речь пользователя в чёткий структурированный инженерный промпт (goal, context, constraints, acceptance, tier) и запусти через dev_start_task, а существующую сессию веди через dev_send_followup. Перед запуском в 1–2 предложениях по-русски кратко назови выбранный проект и сформулированную задачу.";
+
+/// Appends the live session's initial permission state to the system prompt so
+/// Gemini knows immediately whether PC control and screen vision are already
+/// granted (instead of asking for permissions the user already enabled).
+pub(crate) fn build_live_system_instruction(
+    os_armed: bool,
+    vision: VisionMode,
+) -> String {
+    let grant_note = match (os_armed, vision) {
+        (true, VisionMode::Continuous) => {
+            " Состояние разрешений этой сессии: управление ПК (окна, запуск приложений, мышь, клавиатура, громкость) УЖЕ РАЗРЕШЕНО (os_armed=true), непрерывный просмотр экрана УЖЕ ВКЛЮЧЁН (vision=continuous). Не проси выдать доступ повторно — сразу действуй через инструменты os_*."
+        }
+        (true, _) => {
+            " Состояние разрешений этой сессии: управление ПК УЖЕ РАЗРЕШЕНО (os_armed=true), просмотр экрана пока выключен (vision=off). Выполняй команды окнами, приложениями, клавиатурой и громкостью сразу; для кликов по координатам попроси пользователя включить «Экран» или «Управление ПК»."
+        }
+        (false, _) => {
+            " Состояние разрешений этой сессии: управление ПК пока выключено (os_armed=false). Когда пользователь просит действие на ПК, вызови нужный инструмент os_* (чтобы в интерфейсе появилась кнопка выдачи прав) и коротко попроси нажать кнопку «Управление ПК»."
+        }
+    };
+    format!("{LIVE_SYSTEM_INSTRUCTION}{grant_note}")
+}
 use super::vision::{MonitorRect, VisionMode};
 
 pub struct LiveManager {
@@ -384,9 +405,19 @@ impl LiveManager {
             return Err("no_mic".into());
         }
 
-        // Reset session flags
-        self.os_armed.store(false, Ordering::SeqCst);
+        let cfg_snap = self.settings.read().unwrap().clone();
+        // Reset session flags: Full access explicitly opts into voice PC control
+        // + screen vision at session start; Ask/Apps stay safely unarmed until
+        // the user arms them in-session.
+        let start_armed = cfg_snap.access_level == AccessLevel::Full;
+        let start_vision = if start_armed {
+            VisionMode::Continuous
+        } else {
+            VisionMode::Off
+        };
+        self.os_armed.store(start_armed, Ordering::SeqCst);
         self.awaiting_arm.store(false, Ordering::SeqCst);
+        *self.vision_mode.write().unwrap() = start_vision;
         self.mic_muted.store(false, Ordering::SeqCst);
         self.jobs.lock().await.clear();
         *self.last_error.write().unwrap() = None;
@@ -398,11 +429,10 @@ impl LiveManager {
         self.since_ms.store(now_ms, Ordering::SeqCst);
         self.set_state(LiveState::Connecting);
 
-        let cfg_snap = self.settings.read().unwrap().clone();
         let session_cfg = SessionConfig {
             model: cfg_snap.model,
             voice: cfg_snap.voice,
-            system_instruction: LIVE_SYSTEM_INSTRUCTION.into(),
+            system_instruction: build_live_system_instruction(start_armed, start_vision),
             language_hint: cfg_snap.language,
         };
         // Tier 1 fleet follows settings: register the configured sidecars now
@@ -611,6 +641,25 @@ impl LiveManager {
         }
 
         Ok(self.status())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn build_live_system_instruction_reflects_initial_grants() {
+        let full = build_live_system_instruction(true, VisionMode::Continuous);
+        assert!(full.contains("os_armed=true"));
+        assert!(full.contains("vision=continuous"));
+
+        let armed_only = build_live_system_instruction(true, VisionMode::Off);
+        assert!(armed_only.contains("os_armed=true"));
+        assert!(armed_only.contains("vision=off"));
+
+        let unarmed = build_live_system_instruction(false, VisionMode::Off);
+        assert!(unarmed.contains("os_armed=false"));
     }
 }
 

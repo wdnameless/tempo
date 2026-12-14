@@ -128,4 +128,29 @@ describe('LiveHubView', () => {
     await waitFor(() => expect(vi.mocked(LiveVoice.start).mock.calls.length).toBe(2));
     await waitFor(() => expect(screen.queryByTestId('live-start-error')).toBeNull());
   });
+
+  it('toggles full PC control (persisted + arms OS & vision when active)', async () => {
+    render(<LiveHubView onOpenSettings={vi.fn()} />);
+    const pcBtn = screen.getByTestId('live-hub-pc-control-btn');
+    expect(pcBtn.getAttribute('aria-pressed')).toBe('false');
+
+    // Start live first, then grant full PC control in one click
+    fireEvent.click(screen.getByTestId('live-hub-toggle-btn'));
+    await waitFor(() => expect(LiveVoice.start).toHaveBeenCalled());
+
+    vi.mocked(LiveVoice.setVision).mockResolvedValueOnce({
+      state: 'listening',
+      model: 'gemini-3.1-flash-live-preview',
+      vision: 'continuous',
+      osArmed: true,
+      awaitingArm: false,
+      sinceMs: null,
+      error: null,
+    } as never);
+
+    fireEvent.click(pcBtn);
+    await waitFor(() => expect(LiveVoice.armOs).toHaveBeenCalledWith(true));
+    await waitFor(() => expect(LiveVoice.setVision).toHaveBeenCalledWith('continuous'));
+    await waitFor(() => expect(pcBtn.getAttribute('aria-pressed')).toBe('true'));
+  });
 });

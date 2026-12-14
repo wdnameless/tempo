@@ -17,7 +17,7 @@ use crate::live::mcp;
 use crate::live::paseo;
 use crate::live::session::{self, ServerEvent, SessionConfig};
 use crate::live::types::{
-    bound_text, emit_job, InterruptionMode, LiveError, LiveErrorCode, LiveJobEvent,
+    bound_text, emit_job, AccessLevel, InterruptionMode, LiveError, LiveErrorCode, LiveJobEvent,
     LiveJobKind, LiveJobStatus, LiveJobs, LiveSession, LiveSettings, LiveState, LiveStatus,
     OutboundMsg, PendingOsAction, PendingTool, WorkerHandle,
 };
@@ -905,13 +905,18 @@ pub(crate) fn spawn_session_loop(
                             let (new_sink, new_src) = stream.split();
                             ws_sink = new_sink;
                             ws_src = new_src;
-                            // A new connection is a new grant: computer control
-                            // must be re-authorised by the human, never inherited.
-                            // Same for screen vision: neither the arm nor the
-                            // vision grant (nor a continuous pump) survives
-                            // into the resumed connection.
-                            os_armed.store(false, Ordering::SeqCst);
-                            *vision_mode.write().unwrap() = VisionMode::Off;
+                            // Restore session grants according to the user's
+                            // persisted access level: Full keeps voice PC
+                            // control + vision active across reconnects;
+                            // Ask/Apps require re-authorising after reconnect.
+                            let full_access =
+                                settings.read().unwrap().access_level == AccessLevel::Full;
+                            os_armed.store(full_access, Ordering::SeqCst);
+                            *vision_mode.write().unwrap() = if full_access {
+                                VisionMode::Continuous
+                            } else {
+                                VisionMode::Off
+                            };
                             *last_monitor.write().unwrap() = None;
                             *state.write().unwrap() = LiveState::Listening;
                             continue 'read;

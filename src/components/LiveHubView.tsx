@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Monitor, Code2, Keyboard, Play, Square, Settings } from 'lucide-react';
+import { Monitor, Code2, Keyboard, Play, Square, Settings, ShieldCheck, ShieldAlert } from 'lucide-react';
 import { LiveVoice, type LiveStatus } from '../services/liveVoice';
+import { loadLiveSettings, saveLiveSettings, subscribeLiveSettings } from '../services/liveSettings';
 import { I18nService } from '../services/i18n';
 import { LiveVoicePanel } from './LiveVoicePanel';
 
@@ -22,6 +23,13 @@ export const LiveHubView: React.FC<LiveHubViewProps> = ({ onOpenSettings }) => {
   const t = I18nService.t();
   const [status, setStatus] = useState<LiveStatus>(() => LiveVoice.status() ?? IDLE_STATUS);
   const [startError, setStartError] = useState<string | null>(null);
+  const [fullAccess, setFullAccess] = useState<boolean>(() => loadLiveSettings().accessLevel === 'full');
+
+  useEffect(() => {
+    return subscribeLiveSettings((next) => {
+      setFullAccess(next.accessLevel === 'full');
+    });
+  }, []);
 
   useEffect(() => {
     if (typeof LiveVoice.subscribe !== 'function') return undefined;
@@ -54,6 +62,28 @@ export const LiveHubView: React.FC<LiveHubViewProps> = ({ onOpenSettings }) => {
 
   const state = status.state ?? 'idle';
   const isActive = state !== 'idle' && state !== 'error';
+  // Active session reflects live grants; idle reflects persisted Full Access so
+  // one click arms both the current call and future sessions.
+  const pcControlEnabled = isActive
+    ? Boolean(status.osArmed) && status.vision === 'continuous'
+    : fullAccess;
+
+  const handleTogglePcControl = useCallback(async () => {
+    const enable = !pcControlEnabled;
+    try {
+      setStartError(null);
+      await saveLiveSettings({ accessLevel: enable ? 'full' : 'ask' });
+      setFullAccess(enable);
+      if (isActive) {
+        const armedStatus = await LiveVoice.armOs(enable);
+        if (armedStatus) setStatus((prev) => ({ ...prev, ...armedStatus }));
+        const visionStatus = await LiveVoice.setVision(enable ? 'continuous' : 'off');
+        if (visionStatus) setStatus((prev) => ({ ...prev, ...visionStatus }));
+      }
+    } catch (e) {
+      setStartError(e instanceof Error ? e.message : String(e));
+    }
+  }, [isActive, pcControlEnabled]);
   const stateLabel =
     state === 'connecting'
       ? t.liveStateConnecting
@@ -104,6 +134,21 @@ export const LiveHubView: React.FC<LiveHubViewProps> = ({ onOpenSettings }) => {
         >
           {isActive ? <Square size={15} /> : <Play size={15} />}
           {isActive ? t.liveStop : t.liveHubStart}
+        </button>
+        <button
+          type="button"
+          data-testid="live-hub-pc-control-btn"
+          aria-pressed={pcControlEnabled}
+          onClick={() => void handleTogglePcControl()}
+          title={pcControlEnabled ? t.livePcControlEnabled : t.livePcControlDisabled}
+          className={`inline-flex items-center gap-2 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors cursor-pointer ${
+            pcControlEnabled
+              ? 'border-emerald-500/60 bg-emerald-500/15 text-emerald-500 hover:bg-emerald-500/20'
+              : 'border-[var(--border)] bg-[var(--elevated)] text-[var(--text)] hover:bg-[var(--surface)]'
+          }`}
+        >
+          {pcControlEnabled ? <ShieldCheck size={14} /> : <ShieldAlert size={14} />}
+          {t.livePcControl}: {pcControlEnabled ? t.liveOsGrantGranted : t.liveOsGrantNotGranted}
         </button>
         <button
           type="button"

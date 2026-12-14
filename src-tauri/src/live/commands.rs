@@ -587,6 +587,13 @@ pub async fn live_set_vision(
             // must not resolve against a stale frame's geometry. Clearing
             // the monitor makes `os::execute` answer `vision_required`.
             *manager.last_monitor.write().unwrap() = None;
+            if let Some(tx) = manager.outbound_tx.lock().await.as_ref() {
+                let _ = tx
+                    .send(OutboundMsg::ContextInject(
+                        "[Система] Пользователь выключил просмотр экрана (vision=off).".into(),
+                    ))
+                    .await;
+            }
         }
         VisionMode::Once => {
             // Exactly one real frame via this call, then back to Off.
@@ -624,12 +631,20 @@ pub async fn live_set_vision(
             // sending ~1/s afterwards and retries capture each tick, so
             // a transient failure here is not fatal to the mode.
             let target = *manager.vision_target.read().unwrap();
+            let tx_opt = manager.outbound_tx.lock().await.clone();
             if let Ok(frame) = capture_frame_throttled(target) {
                 *manager.last_monitor.write().unwrap() = Some(frame.monitor);
                 let b64 = base64::engine::general_purpose::STANDARD.encode(&frame.jpeg);
-                if let Some(tx) = manager.outbound_tx.lock().await.as_ref() {
+                if let Some(ref tx) = tx_opt {
                     let _ = tx.send(OutboundMsg::Video(b64)).await;
                 }
+            }
+            if let Some(tx) = tx_opt {
+                let _ = tx
+                    .send(OutboundMsg::ContextInject(
+                        "[Система] Пользователь включил непрерывный просмотр экрана (vision=continuous). Теперь можно вызывать os_look_at_screen и кликать по экрану.".into(),
+                    ))
+                    .await;
             }
         }
     }
@@ -648,6 +663,16 @@ pub async fn live_arm_os(
         manager.awaiting_arm.store(false, Ordering::SeqCst);
     }
     manager.emit_state();
+    // Notify the running Gemini session immediately so it stops refusing
+    // actions after an earlier `os_not_armed` response.
+    if let Some(tx) = manager.outbound_tx.lock().await.as_ref().cloned() {
+        let note = if armed {
+            "[Система] Пользователь РАЗРЕШИЛ управление компьютером (os_armed=true). Теперь ты можешь сразу выполнять действия os_* (окна, запуск приложений, мышь, клавиатура, громкость) — не проси выдать доступ повторно."
+        } else {
+            "[Система] Пользователь отозвал разрешение на управление компьютером (os_armed=false)."
+        };
+        let _ = tx.send(OutboundMsg::ContextInject(note.into())).await;
+    }
     Ok(manager.status())
 }
 

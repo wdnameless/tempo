@@ -246,6 +246,9 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
     try {
       setActionError(null);
       await LiveVoice.armOs(true);
+      if (status.vision === 'off') {
+        await LiveVoice.setVision('continuous');
+      }
     } catch (e) {
       reportAction(e);
     }

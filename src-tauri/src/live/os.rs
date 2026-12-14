@@ -411,21 +411,98 @@ pub fn parse_apps_allowlist(json_str: &str) -> Result<HashMap<String, String>, S
     Ok(map)
 }
 
+/// Walks a Windows Start Menu directory (up to `depth` levels) and collects
+/// `.lnk` application shortcuts as `lowercase_stem -> full_path`.
+fn collect_lnk_shortcuts(dir: &Path, depth: u8, out: &mut HashMap<String, String>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            if depth > 0 {
+                collect_lnk_shortcuts(&path, depth - 1, out);
+            }
+            continue;
+        }
+        let is_lnk = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("lnk"));
+        if !is_lnk {
+            continue;
+        }
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        let key = stem.trim().to_lowercase();
+        if key.is_empty() || key.contains("uninstall") || key.contains("удалить") {
+            continue;
+        }
+        out.entry(key)
+            .or_insert_with(|| path.to_string_lossy().to_string());
+    }
+}
+
+/// Discovers installed Start Menu `.lnk` shortcuts on Windows so `os_list_apps`
+/// and `os_launch_app` cover the user's real applications (browsers, IDEs,
+/// messengers) in addition to `apps.json`.
+fn discover_start_menu_apps() -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    for env_var in ["APPDATA", "ProgramData"] {
+        if let Some(base) = std::env::var_os(env_var) {
+            let programs = std::path::PathBuf::from(base)
+                .join("Microsoft")
+                .join("Windows")
+                .join("Start Menu")
+                .join("Programs");
+            collect_lnk_shortcuts(&programs, 3, &mut map);
+        }
+    }
+    map
+}
+
+/// Resolves an app query against the allowlist: exact lowercase match first,
+/// then prefix/substring match (preferring the shortest matching name).
+pub(crate) fn resolve_app_target(
+    allowlist: &HashMap<String, String>,
+    query: &str,
+) -> Option<String> {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return None;
+    }
+    if let Some(exact) = allowlist.get(&q) {
+        return Some(exact.clone());
+    }
+    let mut matches: Vec<(&String, &String)> = allowlist
+        .iter()
+        .filter(|(k, _)| k.contains(&q) || q.contains(k.as_str()))
+        .collect();
+    matches.sort_by_key(|(k, _)| k.len());
+    matches.first().map(|(_, v)| (*v).clone())
+}
+
 pub fn load_allowlist(app: &tauri::AppHandle) -> HashMap<String, String> {
+    let mut map = discover_start_menu_apps();
     let root = match crate::app_data_root(app) {
         Ok(r) => r,
-        Err(_) => return HashMap::new(),
+        Err(_) => return map,
     };
     let apps_path = root.join("apps.json");
     if !apps_path.exists() {
         let default_content = include_str!("apps.default.json");
         let _ = std::fs::write(&apps_path, default_content);
     }
-    let content = match std::fs::read_to_string(&apps_path) {
-        Ok(c) => c,
-        Err(_) => return HashMap::new(),
-    };
-    parse_apps_allowlist(&content).unwrap_or_default()
+    if let Ok(content) = std::fs::read_to_string(&apps_path) {
+        if let Ok(explicit) = parse_apps_allowlist(&content) {
+            // Explicit entries from apps.json take priority over Start Menu shortcuts.
+            for (k, v) in explicit {
+                map.insert(k, v);
+            }
+        }
+    }
+    map
 }
 
 fn is_inside_home(path_str: &str) -> bool {
@@ -457,8 +534,8 @@ pub fn execute(
             let mut allowed_keys: Vec<String> = allowlist.keys().cloned().collect();
             allowed_keys.sort();
 
-            let target_path = match allowlist.get(&name.trim().to_lowercase()) {
-                Some(p) => p.clone(),
+            let target_path = match resolve_app_target(&allowlist, &name) {
+                Some(p) => p,
                 None => {
                     return Ok(serde_json::json!({
                         "ok": false,
@@ -470,13 +547,25 @@ pub fn execute(
 
             const CREATE_NO_WINDOW: u32 = 0x08000000;
             use std::os::windows::process::CommandExt;
-            let child = std::process::Command::new(&target_path)
-                .creation_flags(CREATE_NO_WINDOW)
-                .spawn()
-                .map_err(|e| LiveError {
-                    code: LiveErrorCode::Unknown,
-                    message: format!("Failed to spawn {target_path}: {e}"),
-                })?;
+            let is_shortcut = Path::new(&target_path)
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("lnk"));
+            let child = if is_shortcut {
+                // Explorer opens .lnk shortcuts directly with zero shell parsing.
+                std::process::Command::new("explorer.exe")
+                    .arg(&target_path)
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .spawn()
+            } else {
+                std::process::Command::new(&target_path)
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .spawn()
+            }
+            .map_err(|e| LiveError {
+                code: LiveErrorCode::Unknown,
+                message: format!("Failed to spawn {target_path}: {e}"),
+            })?;
 
             Ok(serde_json::json!({
                 "ok": true,
@@ -1292,6 +1381,18 @@ mod tests {
         let map = parse_apps_allowlist(json).unwrap();
         assert_eq!(map.get("notepad"), Some(&"notepad.exe".to_string()));
         assert_eq!(map.get("calc"), Some(&"calc.exe".to_string()));
+
+        let mut extended = map.clone();
+        extended.insert("google chrome".into(), r"C:\Start\Google Chrome.lnk".into());
+        assert_eq!(
+            resolve_app_target(&extended, "Chrome"),
+            Some(r"C:\Start\Google Chrome.lnk".into())
+        );
+        assert_eq!(
+            resolve_app_target(&extended, "notepad"),
+            Some("notepad.exe".into())
+        );
+        assert_eq!(resolve_app_target(&extended, "nonexistent-xyz"), None);
     }
 
     fn terminal_fg() -> ForegroundWindowInfo {
