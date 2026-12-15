@@ -719,12 +719,23 @@ describe('SettingsView Component', () => {
     fireEvent.change(screen.getByTestId('voice-mcp-args-0'), {
       target: { value: 'server.js\n--root\nmy dir' },
     });
+    // Env as KEY=VALUE lines; entries without '=' are ignored.
+    fireEvent.change(screen.getByTestId('voice-mcp-env-0'), {
+      target: { value: 'API_KEY=secret\nVERBOSE=1\nNOEQUALS' },
+    });
     fireEvent.click(screen.getByTestId('voice-mcp-save'));
 
     expect(await screen.findByTestId('voice-mcp-saved')).toBeTruthy();
     expect(loadLiveSettings().mcpServers).toEqual([
-      { name: 'fs', program: 'node', args: ['server.js', '--root', 'my dir'] },
+      {
+        name: 'fs',
+        program: 'node',
+        args: ['server.js', '--root', 'my dir'],
+        env: { API_KEY: 'secret', VERBOSE: '1' },
+      },
     ]);
+    // Saved env round-trips back into the editor.
+    expect((screen.getByTestId('voice-mcp-env-0') as HTMLTextAreaElement).value).toContain('API_KEY=secret');
 
     fireEvent.click(screen.getByTestId('voice-mcp-remove-0'));
     fireEvent.click(screen.getByTestId('voice-mcp-save'));

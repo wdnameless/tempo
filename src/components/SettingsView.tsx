@@ -272,12 +272,13 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
   // MCP fleet draft: local until Save, then one validated `mcpServers` patch.
   // Args are edited one per line so an arg containing spaces survives intact.
   const [mcpDraft, setMcpDraft] = useState<
-    { name: string; program: string; argsText: string; cwd?: string; env?: Record<string, string>; readOnlyTools?: string[] }[]
+    { name: string; program: string; argsText: string; envText: string; cwd?: string; env?: Record<string, string>; readOnlyTools?: string[] }[]
   >(() =>
     loadLiveSettings().mcpServers.map((s) => ({
       name: s.name,
       program: s.program,
       argsText: s.args.join('\n'),
+      envText: s.env ? Object.entries(s.env).map(([k, v]) => `${k}=${v}`).join('\n') : '',
       ...(s.cwd ? { cwd: s.cwd } : {}),
       ...(s.env ? { env: s.env } : {}),
       ...(s.readOnlyTools ? { readOnlyTools: s.readOnlyTools } : {}),
@@ -303,6 +304,7 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
           name: s.name,
           program: s.program,
           argsText: s.args.join('\n'),
+          envText: s.env ? Object.entries(s.env).map(([k, v]) => `${k}=${v}`).join('\n') : '',
           ...(s.cwd ? { cwd: s.cwd } : {}),
           ...(s.env ? { env: s.env } : {}),
           ...(s.readOnlyTools ? { readOnlyTools: s.readOnlyTools } : {}),
@@ -320,17 +322,27 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
     }
     try {
       const updated = await saveLiveSettings({
-        mcpServers: mcpDraft.map((r) => ({
-          name: r.name.trim(),
-          program: r.program.trim(),
-          args: r.argsText
-            .split(/\r?\n/)
-            .map((l) => l.trim())
-            .filter((l) => l.length > 0),
-          ...(r.cwd ? { cwd: r.cwd } : {}),
-          ...(r.env ? { env: r.env } : {}),
-          ...(r.readOnlyTools ? { readOnlyTools: r.readOnlyTools } : {}),
-        })),
+        mcpServers: mcpDraft.map((r) => {
+          const env: Record<string, string> = {};
+          for (const line of r.envText.split(/\r?\n/)) {
+            const eq = line.indexOf('=');
+            if (eq > 0) {
+              const k = line.slice(0, eq).trim();
+              if (k) env[k] = line.slice(eq + 1);
+            }
+          }
+          return {
+            name: r.name.trim(),
+            program: r.program.trim(),
+            args: r.argsText
+              .split(/\r?\n/)
+              .map((l) => l.trim())
+              .filter((l) => l.length > 0),
+            ...(r.cwd ? { cwd: r.cwd } : {}),
+            ...(Object.keys(env).length > 0 ? { env } : {}),
+            ...(r.readOnlyTools ? { readOnlyTools: r.readOnlyTools } : {}),
+          };
+        }),
       });
       setLiveSettings(updated);
       setMcpSaved(true);
@@ -1695,6 +1707,19 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
                       style={{ backgroundColor: 'var(--elevated)', borderColor: 'var(--border)', color: 'var(--text)' }}
                     />
                     <textarea
+                      data-testid={`voice-mcp-env-${i}`}
+                      aria-label={t.settingsVoiceMcpEnv}
+                      rows={2}
+                      value={row.envText}
+                      placeholder={t.settingsVoiceMcpEnv}
+                      onChange={(e) => {
+                        setMcpSaved(false);
+                        setMcpDraft((d) => d.map((r, j) => (j === i ? { ...r, envText: e.target.value } : r)));
+                      }}
+                      className="flex-1 basis-36 min-w-0 px-2 py-1.5 rounded-md border text-sm font-mono"
+                      style={{ backgroundColor: 'var(--elevated)', borderColor: 'var(--border)', color: 'var(--text)' }}
+                    />
+                    <textarea
                       data-testid={`voice-mcp-args-${i}`}
                       aria-label={t.settingsVoiceMcpArgs}
                       rows={2}
@@ -1724,13 +1749,13 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
                   </div>
                 ))}
                 <div className="flex items-center gap-2 pt-1">
-                  <button
-                    type="button"
-                    data-testid="voice-mcp-add"
-                    onClick={() => {
-                      setMcpSaved(false);
-                      setMcpDraft((d) => [...d, { name: '', program: '', argsText: '' }]);
-                    }}
+                    <button
+                      type="button"
+                      data-testid="voice-mcp-add"
+                      onClick={() => {
+                        setMcpSaved(false);
+                        setMcpDraft((d) => [...d, { name: '', program: '', argsText: '', envText: '' }]);
+                      }}
                     className="px-3 py-1.5 rounded-md border text-xs font-medium cursor-pointer flex items-center gap-1"
                     style={{ borderColor: 'var(--border)', color: 'var(--text)' }}
                   >

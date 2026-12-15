@@ -341,15 +341,31 @@ pub fn parse_mcp_spec_from_args(args: &Value) -> Result<McpServerSpec, String> {
         .filter(|s| !s.is_empty())
         .map(|s| s.to_string());
 
+    // Object form (stored configs, direct callers) plus KEY=VALUE array form.
+    // The array exists because Gemini function schemas cannot express a
+    // free-form string map, so the agent-facing declarations pass env as a
+    // string list. Values keep everything after the first '=' verbatim.
     let mut env = HashMap::new();
-    if let Some(obj) = args.get("env").and_then(|v| v.as_object()) {
-        for (k, v) in obj {
-            if let Some(val) = v.as_str() {
-                if !k.trim().is_empty() {
-                    env.insert(k.trim().to_string(), val.to_string());
+    match args.get("env") {
+        Some(Value::Object(obj)) => {
+            for (k, v) in obj {
+                if let Some(val) = v.as_str() {
+                    if !k.trim().is_empty() {
+                        env.insert(k.trim().to_string(), val.to_string());
+                    }
                 }
             }
         }
+        Some(Value::Array(arr)) => {
+            for item in arr.iter().filter_map(|x| x.as_str()) {
+                if let Some((k, v)) = item.split_once('=') {
+                    if !k.trim().is_empty() {
+                        env.insert(k.trim().to_string(), v.to_string());
+                    }
+                }
+            }
+        }
+        _ => {}
     }
 
     let read_only_tools: Vec<String> = args
@@ -954,6 +970,19 @@ mod tests {
         .unwrap();
         assert_eq!(spec.name, "git_local");
         assert_eq!(spec.read_only_tools, vec!["git_status", "git_diff"]);
+
+        // KEY=VALUE array form for agent calls (Gemini schemas lack free-form maps)
+        let arr_spec = parse_mcp_spec_from_args(&json!({
+            "name": "obsidian",
+            "program": "npx",
+            "args": ["-y", "mcp-obsidian"],
+            "env": ["OBSIDIAN_API_KEY=secret", "VERBOSE=1", "  SPACED = kept verbatim ", "NOEQUALS"]
+        }))
+        .unwrap();
+        assert_eq!(arr_spec.env.get("OBSIDIAN_API_KEY").map(String::as_str), Some("secret"));
+        assert_eq!(arr_spec.env.get("VERBOSE").map(String::as_str), Some("1"));
+        assert_eq!(arr_spec.env.get("SPACED").map(String::as_str), Some(" kept verbatim "));
+        assert!(!arr_spec.env.contains_key("NOEQUALS"));
 
         // Double underscore corrupts wire name mcp__<server>__<tool>
         assert!(parse_mcp_spec_from_args(&json!({

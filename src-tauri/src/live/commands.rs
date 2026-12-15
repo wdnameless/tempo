@@ -319,6 +319,7 @@ fn self_config_tool_declarations() -> Vec<serde_json::Value> {
                     "program": { "type": "STRING", "description": "Исполняемый файл (например node, npx, uvx, python)" },
                     "args": { "type": "ARRAY", "items": { "type": "STRING" }, "description": "Аргументы запуска" },
                     "cwd": { "type": "STRING", "description": "Необязательный рабочий каталог" },
+                    "env": { "type": "ARRAY", "items": { "type": "STRING" }, "description": "Переменные окружения KEY=VALUE (например [\"OBSIDIAN_API_KEY=...\"]). Обязательно для серверов с API-ключами." },
                     "readOnlyTools": { "type": "ARRAY", "items": { "type": "STRING" }, "description": "Имена read-only инструментов сервера" }
                 }
             }
@@ -333,6 +334,7 @@ fn self_config_tool_declarations() -> Vec<serde_json::Value> {
                     "program": { "type": "STRING", "description": "Исполняемый файл (node, npx, uvx, python, путь к .exe)" },
                     "args": { "type": "ARRAY", "items": { "type": "STRING" }, "description": "Аргументы запуска" },
                     "cwd": { "type": "STRING", "description": "Необязательный рабочий каталог" },
+                    "env": { "type": "ARRAY", "items": { "type": "STRING" }, "description": "Переменные окружения KEY=VALUE (например [\"OBSIDIAN_API_KEY=...\"]). Обязательно для серверов с API-ключами." },
                     "readOnlyTools": { "type": "ARRAY", "items": { "type": "STRING" }, "description": "Явный список read-only инструментов сервера" },
                     "test_first": { "type": "BOOLEAN", "description": "Протестировать tools/list перед сохранением (по умолчанию true)" }
                 },

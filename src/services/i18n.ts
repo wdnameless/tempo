@@ -1497,6 +1497,7 @@ export interface Translations {
   settingsVoiceMcpName: string;
   settingsVoiceMcpProgram: string;
   settingsVoiceMcpArgs: string;
+  settingsVoiceMcpEnv: string;
   settingsVoiceMcpAdd: string;
   settingsVoiceMcpRemove: string;
   settingsVoiceMcpSave: string;
@@ -3089,6 +3090,7 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     settingsVoiceMcpName: 'Имя',
     settingsVoiceMcpProgram: 'Программа',
     settingsVoiceMcpArgs: 'Аргументы (по одному на строку)',
+    settingsVoiceMcpEnv: 'Переменные окружения KEY=VALUE (по одной на строку)',
     settingsVoiceMcpAdd: 'Добавить сервер',
     settingsVoiceMcpRemove: 'Удалить',
     settingsVoiceMcpSave: 'Сохранить MCP-серверы',
@@ -4672,6 +4674,7 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     settingsVoiceMcpName: 'Name',
     settingsVoiceMcpProgram: 'Program',
     settingsVoiceMcpArgs: 'Args (one per line)',
+    settingsVoiceMcpEnv: 'Environment KEY=VALUE (one per line)',
     settingsVoiceMcpAdd: 'Add server',
     settingsVoiceMcpRemove: 'Remove',
     settingsVoiceMcpSave: 'Save MCP servers',
