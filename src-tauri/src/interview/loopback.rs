@@ -625,25 +625,6 @@ pub fn is_loopback_running() -> bool {
 pub fn interview_loopback_status() -> bool {
     is_loopback_running()
 }
-/// Helper to toggle loopback state. Used by keyboard shortcuts and UI triggers.
-pub async fn toggle_loopback(app: &AppHandle) -> Result<bool, String> {
-    #[cfg(windows)]
-    {
-        if is_loopback_running() {
-            interview_loopback_stop(app.clone()).await?;
-            Ok(false)
-        } else {
-            interview_loopback_start(app.clone(), None).await?;
-            Ok(true)
-        }
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = app;
-        Err("unsupported".to_string())
-    }
-}
-
 /// Pre-warms the AI provider connection using the configured AI baseUrl.
 /// Discards response, logs errors on failure, but never fails hard (always returns Ok(())).
 #[tauri::command]

@@ -25,8 +25,6 @@ export interface TurnRecord {
   created_at: number;
 }
 
-export type Turn = TurnRecord;
-
 export interface SessionDetail {
   session: SessionRecord;
   turns: TurnRecord[];
@@ -404,8 +402,3 @@ export async function jobActivate(
   return invoker<void>('interview_jobprofile_activate', { id: id ?? null });
 }
 
-// Aliases
-export const listJobs = jobList;
-export const saveJob = jobSave;
-export const deleteJob = jobDelete;
-export const activateJob = jobActivate;

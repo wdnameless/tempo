@@ -1,6 +1,8 @@
 // src/services/interview/livecode.ts
 // Answer mode parsers for thought traces and livecode blocks.
 
+import type { AnswerMode } from './answerMode';
+
 export interface ThoughtSplit {
   thought: string;
   spoken: string;
@@ -72,13 +74,11 @@ export function parseLivecode(text: string): ParsedLivecode {
   return { plan, code, language, narration };
 }
 
-export type DetectedAnswerMode = 'thought' | 'livecode' | 'interview';
-
 /**
  * Detects the answer mode of stored text by inspecting thought tags and code fences.
  * If thought part is non-empty -> 'thought'; elif code fence present -> 'livecode'; else 'interview'.
  */
-export function detectAnswerMode(text: string): DetectedAnswerMode {
+export function detectAnswerMode(text: string): AnswerMode {
   if (!text) return 'interview';
   const { thought } = splitThought(text);
   if (thought.trim().length > 0) {

@@ -5,6 +5,7 @@ import { AIGateway } from '../aiGateway';
 import { StoreService } from '../store';
 import { DEFAULT_AI_SETTINGS } from '../store';
 import { SCENARIO_PROFILES, type Scenario, type TurnRole } from './session';
+import type { AnswerMode } from './answerMode';
 
 export interface Turn {
   role: TurnRole;
@@ -18,7 +19,7 @@ export interface RuleInputItem {
 }
 
 export type PromptRule = string | RuleInputItem;
-export type AnswerMode = 'interview' | 'thought' | 'livecode';
+export type { AnswerMode };
 export type LengthPreset = 'auto' | 'short' | 'medium' | 'long';
 
 export const LENGTH_PRESET_MAP: Record<LengthPreset, number | null> = {

@@ -1,15 +1,6 @@
 // src/services/interview/vocab.ts
 // Vocabulary corrections client and text replacement helpers for the interview module.
 
-import {
-  listVocab,
-  saveVocab,
-  deleteVocab,
-  type VocabRecord,
-} from './history';
-
-export { listVocab, saveVocab, deleteVocab, type VocabRecord };
-
 export interface VocabCorrection {
   wrong: string;
   right: string;

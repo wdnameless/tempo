@@ -227,9 +227,6 @@ export const PillBar: React.FC<PillBarProps> = ({
 
   const handleCodeModeClick = () => {
     onToggleCodeMode();
-    if (typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('pill://code-mode'));
-    }
   };
 
   return (

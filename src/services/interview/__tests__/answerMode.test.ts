@@ -4,12 +4,11 @@ import {
   getAnswerMode,
   setAnswerMode,
   subscribeAnswerMode,
-  resetAnswerMode,
 } from '../answerMode';
 
 describe('answerMode store', () => {
   beforeEach(() => {
-    resetAnswerMode();
+    setAnswerMode('interview');
   });
 
   it('defaults to interview mode', () => {
@@ -38,10 +37,4 @@ describe('answerMode store', () => {
     expect(received).toEqual(['thought', 'livecode']);
   });
 
-  it('resetAnswerMode reverts to interview', () => {
-    setAnswerMode('livecode');
-    expect(getAnswerMode()).toBe('livecode');
-    resetAnswerMode();
-    expect(getAnswerMode()).toBe('interview');
-  });
 });

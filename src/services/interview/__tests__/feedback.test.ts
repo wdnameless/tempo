@@ -35,7 +35,6 @@ describe('interview feedback service', () => {
     it('returns empty string if neither note nor reasons are provided', () => {
       expect(composeFeedbackRule()).toBe('');
       expect(composeFeedbackRule('', [])).toBe('');
-      expect(composeFeedbackRule([], '')).toBe('');
       expect(composeFeedbackRule(null, [])).toBe('');
     });
 
@@ -49,12 +48,10 @@ describe('interview feedback service', () => {
       );
     });
 
-    it('tolerates reasons first or ruleText first', () => {
-      const formA = composeFeedbackRule('Only use bullet points', ['verbosity']);
-      const formB = composeFeedbackRule(['verbosity'], 'Only use bullet points');
-
-      expect(formA).toBe(`${REASON_DIRECTIVES['verbosity']}. Note: Only use bullet points`);
-      expect(formB).toBe(formA);
+    it('combines ruleText and reasons', () => {
+      expect(composeFeedbackRule('Only use bullet points', ['verbosity'])).toBe(
+        `${REASON_DIRECTIVES['verbosity']}. Note: Only use bullet points`,
+      );
     });
 
     it('returns only note when reasons are empty', () => {

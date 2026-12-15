@@ -1,8 +1,6 @@
 // src/services/interview/feedback.ts
 // Pure compose helpers and persistence for answer dislike reasons and style preferences.
 
-import { invoke } from '@tauri-apps/api/core';
-import { isTauri } from '../platform';
 import { saveRule, type Invoker } from './history';
 
 export interface DislikeReason {
@@ -41,30 +39,14 @@ export const REASON_DIRECTIVES: Record<string, string> = {
 };
 
 /**
- * Pure function: composes a single cohesive rule text from selected reason IDs
- * and an optional user note. Tolerates arguments in either (ruleText, reasonIds)
- * or (reasonIds, ruleText) order.
+ * Pure function: composes a single cohesive rule text from an optional user
+ * note and selected reason IDs.
  */
 export function composeFeedbackRule(
-  arg1?: string | null | string[],
-  arg2?: string | null | string[],
+  ruleTextInput?: string | null,
+  reasonIds: string[] = [],
 ): string {
-  let ruleText = '';
-  let reasonIds: string[] = [];
-
-  if (Array.isArray(arg1)) {
-    reasonIds = arg1;
-    if (typeof arg2 === 'string') {
-      ruleText = arg2.trim();
-    }
-  } else {
-    if (typeof arg1 === 'string') {
-      ruleText = arg1.trim();
-    }
-    if (Array.isArray(arg2)) {
-      reasonIds = arg2;
-    }
-  }
+  const ruleText = ruleTextInput?.trim() ?? '';
 
   const directives: string[] = [];
   for (const id of reasonIds) {
@@ -91,55 +73,16 @@ export function composeFeedbackRule(
 
 /**
  * Persists a feedback rule via saveRule with source='feedback'.
- * Supports (invoker, ruleText, reasonIds) or (ruleText, reasonIds) in Tauri.
+ * Returns null without saving when the composed rule is empty.
  */
 export async function recordFeedback(
-  invokerOrText?: Invoker | string | null,
-  arg2?: string | null | string[],
-  arg3?: string[],
+  invoker: Invoker,
+  ruleText: string,
+  reasonIds: string[],
 ): Promise<string | null> {
-  let invoker: Invoker | null = null;
-  let ruleText = '';
-  let reasonIds: string[] = [];
-
-  if (typeof invokerOrText === 'function') {
-    // SAFETY: typeof check confirms invokerOrText is a callable function conforming to Invoker
-    invoker = invokerOrText as Invoker;
-    if (typeof arg2 === 'string') {
-      ruleText = arg2;
-    } else if (Array.isArray(arg2)) {
-      reasonIds = arg2;
-    }
-    if (Array.isArray(arg3)) {
-      reasonIds = arg3;
-    }
-  } else {
-    if (typeof invokerOrText === 'string') {
-      ruleText = invokerOrText;
-    }
-    if (Array.isArray(arg2)) {
-      reasonIds = arg2;
-    } else if (typeof arg2 === 'string') {
-      ruleText = arg2;
-    }
-    if (Array.isArray(arg3)) {
-      reasonIds = arg3;
-    }
-    if (isTauri()) {
-      // SAFETY: Tauri invoke function is compatible with Invoker signature
-      invoker = (cmd: string, args?: Record<string, unknown>) => invoke(cmd, args);
-    }
-  }
-
   const composed = composeFeedbackRule(ruleText, reasonIds);
   if (!composed) {
     return null;
   }
-
-  if (!invoker) {
-    // Non-Tauri fallback / test mode without invoker
-    return `mock_rule_${Date.now()}`;
-  }
-
   return saveRule(invoker, composed, 'feedback');
 }

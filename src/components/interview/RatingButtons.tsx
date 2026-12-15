@@ -60,9 +60,10 @@ export function RatingButtons({
     }
     setIsSaving(true);
     try {
-      // SAFETY: invoker or Tauri invoke is passed to typed recordFeedback
       const activeInvoker = invoker ?? (isTauri() ? ((cmd, args) => invoke(cmd, args)) : undefined);
-      const ruleId = await recordFeedback(activeInvoker, note.trim(), selectedReasons);
+      const ruleId = activeInvoker
+        ? await recordFeedback(activeInvoker, note.trim(), selectedReasons)
+        : null;
 
       setDownVoted(true);
       setUpVoted(false);

@@ -8,10 +8,12 @@ import { listen } from '@tauri-apps/api/event';
 import { isTauri } from '../../../services/platform';
 import { onSttEvent } from '../../../services/sttEvents';
 import {
-  pillModeState,
+  getPillMode,
+  subscribePillMode,
   switchMode,
   type PillMode,
 } from '../../../services/interview/pillMode';
+import { setAnswerMode } from '../../../services/interview/answerMode';
 import { PillBar, type PillStatus } from './PillBar';
 import { PillPanel } from './PillPanel';
 
@@ -20,7 +22,7 @@ const DEFAULT_PANEL_HEIGHT = 360;
 const GAP = 6;
 
 export const PillRoot: React.FC = () => {
-  const [mode, setMode] = useState<PillMode>(() => pillModeState.mode);
+  const [mode, setMode] = useState<PillMode>(() => getPillMode());
   const [status, setStatus] = useState<PillStatus>('idle');
   const [isMeActive, setIsMeActive] = useState(false);
   const [isThemActive, setIsThemActive] = useState(false);
@@ -29,7 +31,7 @@ export const PillRoot: React.FC = () => {
 
   // Subscribe to pill mode changes (single source of truth with loopback)
   useEffect(() => {
-    return pillModeState.subscribe((m) => {
+    return subscribePillMode((m) => {
       setMode(m);
     });
   }, []);
@@ -131,7 +133,10 @@ export const PillRoot: React.FC = () => {
     });
     return () => unsub();
   }, [triggerMeActive]);
-  const handleToggleCodeMode = useCallback(() => setCodeMode((prev) => !prev), []);
+  const handleToggleCodeMode = useCallback(() => {
+    setCodeMode((prev) => !prev);
+    setAnswerMode(codeMode ? 'interview' : 'livecode');
+  }, [codeMode]);
   const handleTogglePin = useCallback(() => setIsPinned((prev) => !prev), []);
   const handleToggleStealth = useCallback(() => setIsStealth((prev) => !prev), []);
   const handleOpacityChange = useCallback((val: number) => setOpacity(val), []);
@@ -163,7 +168,6 @@ export const PillRoot: React.FC = () => {
 
       {isExpanded && (
         <PillPanel
-          mode={mode}
           opacity={opacity}
           height={panelHeight}
           onHeightChange={handlePanelHeightChange}

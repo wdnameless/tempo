@@ -890,27 +890,11 @@ pub fn jobprofile_save(
     Ok(target_id)
 }
 
-/// Alias for jobprofile_save to match store convention.
-pub fn save_job_profile(
-    conn: &Connection,
-    name: &str,
-    resume_doc_id: Option<&str>,
-    vacancy_doc_id: Option<&str>,
-    id: Option<&str>,
-) -> Result<String, String> {
-    jobprofile_save(conn, name, resume_doc_id, vacancy_doc_id, id)
-}
-
 /// Deletes a job profile by ID.
 pub fn jobprofile_delete(conn: &Connection, id: &str) -> Result<(), String> {
     conn.execute("DELETE FROM interview_job_profiles WHERE id = ?1", params![id])
         .map_err(|e| format!("Failed to delete job profile: {e}"))?;
     Ok(())
-}
-
-/// Alias for jobprofile_delete to match store convention.
-pub fn delete_job_profile(conn: &Connection, id: &str) -> Result<(), String> {
-    jobprofile_delete(conn, id)
 }
 
 /// Activates a single job profile (is_active = 1), clearing active flag from all other profiles.
@@ -947,10 +931,6 @@ pub fn jobprofile_activate(conn: &Connection, id: Option<&str>) -> Result<(), St
     Ok(())
 }
 
-/// Alias for jobprofile_activate to match store convention.
-pub fn activate_job_profile(conn: &Connection, id: Option<&str>) -> Result<(), String> {
-    jobprofile_activate(conn, id)
-}
 
 #[cfg(test)]
 mod tests {

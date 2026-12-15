@@ -1,14 +1,14 @@
 // src/services/interview/session.ts
 // Pure speech transcript assembler for the TEMPO interview module.
 
+import { applyCorrections as applyVocabCorrections, type VocabCorrection } from './vocab';
+
+export type { VocabCorrection };
+
 export type Scenario = 'interview' | 'chat' | 'code';
 export type TurnRole = 'question' | 'answer' | 'note';
 
 
-export interface VocabCorrection {
-  wrong: string;
-  right: string;
-}
 export interface ScenarioProfile {
   flushMs: number;
   maxHistory: number;
@@ -82,14 +82,7 @@ export class InterviewAssembler {
   }
 
   public applyCorrections(text: string): string {
-    if (!text || this.corrections.length === 0) return text;
-    let res = text;
-    for (const { wrong, right } of this.corrections) {
-      if (!wrong || !wrong.trim()) continue;
-      const escaped = wrong.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      res = res.replace(new RegExp(escaped, 'gi'), right);
-    }
-    return res;
+    return applyVocabCorrections(text, this.corrections);
   }
 
   public getProfile(): ScenarioProfile {

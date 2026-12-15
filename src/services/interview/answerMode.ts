@@ -40,9 +40,3 @@ export function subscribeAnswerMode(listener: Listener): () => void {
   };
 }
 
-/**
- * Resets answer mode back to default 'interview'.
- */
-export function resetAnswerMode(): void {
-  setAnswerMode('interview');
-}

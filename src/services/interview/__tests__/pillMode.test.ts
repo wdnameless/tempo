@@ -11,7 +11,6 @@ import {
   setPillMode,
   switchMode,
   subscribePillMode,
-  pillModeState,
   resetPillModeForTesting,
 } from '../pillMode';
 
@@ -58,9 +57,8 @@ describe('pillMode store', () => {
     resetPillModeForTesting('dictation');
   });
 
-  it('exposes initial dictation mode via getPillMode and state object', () => {
+  it('exposes initial dictation mode via getPillMode', () => {
     expect(getPillMode()).toBe('dictation');
-    expect(pillModeState.mode).toBe('dictation');
   });
 
   it('notifies subscribers when mode is updated', () => {
@@ -70,7 +68,6 @@ describe('pillMode store', () => {
     setPillMode('meeting');
     expect(subscriber).toHaveBeenCalledWith('meeting');
     expect(getPillMode()).toBe('meeting');
-    expect(pillModeState.mode).toBe('meeting');
 
     unsub();
     setPillMode('dictation');
@@ -84,15 +81,15 @@ describe('pillMode store', () => {
 
     try {
       const seen: string[] = [];
-      const unsub = pillModeState.subscribe((m) => seen.push(m));
+      const unsub = subscribePillMode((m) => seen.push(m));
 
       await switchMode('meeting');
       expect(seen).toContain('meeting');
-      expect(pillModeState.mode).toBe('meeting');
+      expect(getPillMode()).toBe('meeting');
 
       await switchMode('dictation');
       expect(seen).toContain('dictation');
-      expect(pillModeState.mode).toBe('dictation');
+      expect(getPillMode()).toBe('dictation');
 
       unsub();
     } finally {

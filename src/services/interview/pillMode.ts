@@ -8,12 +8,6 @@ import { isTauri } from '../platform';
 
 export type PillMode = 'dictation' | 'meeting';
 
-export interface PillModeState {
-  readonly mode: PillMode;
-  setMode: (mode: PillMode) => void;
-  subscribe: (listener: (mode: PillMode) => void) => () => void;
-}
-
 /**
  * Resolves pill mode from loopback capturing state.
  * Single source of truth: mode = capturing ? 'meeting' : 'dictation'.
@@ -68,7 +62,7 @@ export function setPillMode(mode: PillMode): void {
 /**
  * Queries the current loopback status from Tauri backend.
  */
-export async function refreshLoopbackStatus(): Promise<PillMode> {
+async function refreshLoopbackStatus(): Promise<PillMode> {
   if (!isTauri()) return currentMode;
   try {
     const capturing = await invoke<boolean>('interview_loopback_status');
@@ -117,7 +111,7 @@ export async function switchMode(next: PillMode): Promise<void> {
 /**
  * Initializes Tauri listener for interview://loopback-state and performs initial status check.
  */
-export function initPillMode(): () => void {
+function initPillMode(): () => void {
   if (isListening) return () => {};
   isListening = true;
 
@@ -167,19 +161,6 @@ export function subscribePillMode(listener: (mode: PillMode) => void): () => voi
     listeners.delete(listener);
   };
 }
-
-/**
- * Default PillModeState object implementation.
- */
-export const pillModeState: PillModeState = {
-  get mode() {
-    return currentMode;
-  },
-  setMode: (mode: PillMode) => {
-    void switchMode(mode);
-  },
-  subscribe: subscribePillMode,
-};
 
 /**
  * Resets store state for unit testing.

@@ -1,12 +1,7 @@
 // src/services/interview/__tests__/vocab.test.ts
 import { describe, it, expect, vi } from 'vitest';
-import {
-  applyCorrections,
-  listVocab,
-  saveVocab,
-  deleteVocab,
-  type VocabRecord,
-} from '../vocab';
+import { applyCorrections } from '../vocab';
+import { listVocab, saveVocab, deleteVocab, type VocabRecord } from '../history';
 
 describe('applyCorrections', () => {
   it('replaces wrong terms with right terms case-insensitively', () => {
