@@ -71,7 +71,8 @@ pub enum AccessLevel {
     Ask,
     /// Allow-listed apps only; hermes_dispatch is denied with a typed error.
     Apps,
-    /// Hermes + OS tools without per-call confirm (shell/close keep theirs).
+    /// Hermes + OS tools without per-call confirm (shell/close included:
+    /// Full means the user trusts the agent with the machine).
     Full,
 }
 
@@ -129,12 +130,12 @@ pub enum GuardClass {
 /// |-------|--------|-----------|---------|--------|-----|
 /// | ask   | Confirm| Confirm   | Allow*  | Allow  | Confirm |
 /// | apps  | Deny   | Confirm   | Allow*  | Allow  | Confirm |
-/// | full  | Allow  | Confirm   | Allow   | Allow  | Allow |
+/// | full  | Allow  | Allow     | Allow   | Allow  | Allow |
 ///
 /// `Allow*` = Allow-with-arm: the Armed check (`os_armed`, awaiting_arm
 /// state, `os_not_armed` error) still applies downstream — the guard does
-/// not bypass the session grant. OsConfirm never auto-allows: shell, window
-/// close, and recycle always show a card, at every level.
+/// not bypass the session grant. Below Full, shell, window close, and
+/// recycle always show a card.
 pub fn guard(level: AccessLevel, auto_approve: bool, class: GuardClass) -> GuardVerdict {
     let base = match (level, class) {
         (AccessLevel::Apps, GuardClass::Hermes) => GuardVerdict::Deny,
@@ -142,6 +143,7 @@ pub fn guard(level: AccessLevel, auto_approve: bool, class: GuardClass) -> Guard
         (AccessLevel::Full, GuardClass::Hermes) => GuardVerdict::Allow,
         (AccessLevel::Full, GuardClass::DevWrite) => GuardVerdict::Allow,
         (AccessLevel::Full, GuardClass::Mcp) => GuardVerdict::Allow,
+        (AccessLevel::Full, GuardClass::OsConfirm) => GuardVerdict::Allow,
         (_, GuardClass::McpRead) => GuardVerdict::Allow,
         (_, GuardClass::DevSafe) => GuardVerdict::Allow,
         (_, GuardClass::OsSafe) => GuardVerdict::Allow,
@@ -777,10 +779,10 @@ mod tests {
             (Apps, false, OsSafe, Allow),
             (Full, false, Hermes, Allow),
             (Full, false, Mcp, Allow),
-            (Full, false, OsConfirm, Confirm),
+            (Full, false, OsConfirm, Allow),
             (Full, false, OsArmed, Allow),
             (Full, false, OsSafe, Allow),
-            // auto_approve flips Confirm->Allow except OsConfirm.
+            // auto_approve flips Confirm->Allow except OsConfirm (below Full).
             (Ask, true, Hermes, Allow),
             (Ask, true, Mcp, Allow),
             (Ask, true, OsConfirm, Confirm),
@@ -789,7 +791,7 @@ mod tests {
             (Apps, true, OsConfirm, Confirm),
             (Full, true, Hermes, Allow),
             (Full, true, Mcp, Allow),
-            (Full, true, OsConfirm, Confirm),
+            (Full, true, OsConfirm, Allow),
         ];
         for (level, auto, class, want) in cases {
             assert_eq!(

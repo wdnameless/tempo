@@ -333,7 +333,10 @@ export const LiveTasksDrawer: React.FC<LiveTasksDrawerProps> = (props) => {
                 Очистить
               </button>
             )}
-            <label className="flex items-center gap-1 text-[11px] text-[var(--text-muted)] cursor-pointer">
+            <label
+              title="Дублировать задачи Live в общий список «Агент»: там их видно и без открытой Live-сессии"
+              className="flex items-center gap-1 text-[11px] text-[var(--text-muted)] cursor-pointer hover:text-[var(--text)]"
+            >
               <input
                 type="checkbox"
                 data-testid="live-tasks-mirror-toggle"
