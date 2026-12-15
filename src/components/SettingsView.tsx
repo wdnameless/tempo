@@ -363,6 +363,12 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
     setLiveSettings(updated);
   };
 
+  // Free-form voice for names outside the prebuilt list (e.g. Gemini 4 voices).
+  const [customVoice, setCustomVoice] = useState(() => {
+    const current = loadLiveSettings().voice;
+    return LIVE_VOICES.includes(current) ? '' : current;
+  });
+
   const handleLiveAccessChange = async (accessLevel: LiveSettings['accessLevel']) => {
     const updated = await saveLiveSettings({ accessLevel });
     setLiveSettings(updated);
@@ -1434,8 +1440,8 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
                 </label>
                 <select
                   data-testid="voice-voice-select"
-                  value={liveSettings.voice}
-                  onChange={(e) => handleLiveVoiceChange(e.target.value)}
+                  value={LIVE_VOICES.includes(liveSettings.voice) ? liveSettings.voice : 'custom'}
+                  onChange={(e) => handleLiveVoiceChange(e.target.value === 'custom' ? customVoice : e.target.value)}
                   className="w-full px-3 py-2 rounded-md border text-sm cursor-pointer"
                   style={{
                     backgroundColor: 'var(--elevated)',
@@ -1448,7 +1454,29 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
                       {v}
                     </option>
                   ))}
+                  {customVoice && !LIVE_VOICES.includes(customVoice) && (
+                    <option key="custom" value="custom">
+                      {customVoice} ({t.settingsVoiceCustomVoice})
+                    </option>
+                  )}
                 </select>
+                <input
+                  data-testid="voice-voice-custom"
+                  aria-label={t.settingsVoiceCustomVoice}
+                  type="text"
+                  value={customVoice}
+                  placeholder={t.settingsVoiceCustomVoice}
+                  onChange={(e) => {
+                    setCustomVoice(e.target.value);
+                    if (e.target.value.trim()) handleLiveVoiceChange(e.target.value.trim());
+                  }}
+                  className="w-full px-3 py-2 rounded-md border text-sm font-mono"
+                  style={{
+                    backgroundColor: 'var(--elevated)',
+                    borderColor: 'var(--border)',
+                    color: 'var(--text)',
+                  }}
+                />
               </div>
 
               {/* Access level select */}

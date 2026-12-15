@@ -695,6 +695,24 @@ describe('SettingsView Component', () => {
     });
   });
 
+  it('voice tab offers the full prebuilt voice library plus a custom voice', async () => {
+    render(<SettingsView />);
+    fireEvent.click(screen.getByRole('tab', { name: t.settingsVoiceTab }));
+    await waitFor(() => {
+      expect(screen.getByTestId('voice-voice-select')).toBeTruthy();
+    });
+    const select = screen.getByTestId('voice-voice-select') as HTMLSelectElement;
+    const options = Array.from(select.options).map((o) => o.value);
+    for (const voice of ['Zephyr', 'Autonoe', 'Enceladus', 'Puck', 'Kore']) {
+      expect(options).toContain(voice);
+    }
+    expect(options.length).toBeGreaterThanOrEqual(30);
+    fireEvent.change(screen.getByTestId('voice-voice-custom'), { target: { value: 'MyCustomVoice' } });
+    await waitFor(() => {
+      expect(loadLiveSettings().voice).toBe('MyCustomVoice');
+    });
+  });
+
   it('voice tab configures explicit MCP servers and shows no stale Live hotkey', async () => {
     render(<SettingsView />);
 

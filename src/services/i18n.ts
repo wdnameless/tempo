@@ -1481,6 +1481,7 @@ export interface Translations {
   liveModelsSaved: string;
   liveModelsDesktopRequired: string;
   settingsVoiceVoice: string;
+  settingsVoiceCustomVoice: string;
   settingsVoiceAccess: string;
   settingsVoiceAccessAsk: string;
   settingsVoiceAccessApps: string;
@@ -3074,6 +3075,7 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     liveModelsSaved: 'сохранённая',
     liveModelsDesktopRequired: 'Список моделей Live доступен только в десктопной версии.',
     settingsVoiceVoice: 'Голос',
+    settingsVoiceCustomVoice: 'Свой голос (например, для Gemini 4)',
     settingsVoiceAccess: 'Доступ к компьютеру',
     settingsVoiceAccessAsk: 'Спрашивать (Hermes — по подтверждению)',
     settingsVoiceAccessApps: 'Только приложения из списка',
@@ -4658,6 +4660,7 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     liveModelsSaved: 'saved',
     liveModelsDesktopRequired: 'The Live model list is available in the desktop app only.',
     settingsVoiceVoice: 'Voice',
+    settingsVoiceCustomVoice: 'Custom voice (e.g. for Gemini 4)',
     settingsVoiceAccess: 'Computer access',
     settingsVoiceAccessAsk: 'Ask (Hermes needs confirmation)',
     settingsVoiceAccessApps: 'Allow-listed apps only',

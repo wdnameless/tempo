@@ -69,8 +69,16 @@ const FIELD_TO_PREF: Record<keyof LiveSettings, string> = {
   injectPreviousContext: 'tempo_live_inject_previous_context',
 };
 
-/** Live voices offered in Settings and in the Live panel. Single source. */
-export const LIVE_VOICES: readonly string[] = ['Puck', 'Charon', 'Kore', 'Fenrir', 'Aoede'];
+/** Full prebuilt voice library for Gemini 2.5/3.x Live models (30 voices).
+ * Gemini 4 Live has 2000+ voices — any name is accepted, the UI also takes
+ * a custom value so new voices work without an app update. */
+export const LIVE_VOICES: readonly string[] = [
+  'Achernar', 'Achird', 'Algenib', 'Algieba', 'Alnilam', 'Aoede',
+  'Autonoe', 'Callirrhoe', 'Charon', 'Despina', 'Enceladus', 'Erinome',
+  'Fenrir', 'Gacrux', 'Iapetus', 'Kore', 'Laomedeia', 'Leda',
+  'Orus', 'Puck', 'Pulcherrima', 'Rasalgethi', 'Sadachbia', 'Sadaltager',
+  'Schedar', 'Sulafat', 'Umbriel', 'Vindemiatrix', 'Zephyr', 'Zubenelgenubi',
+];
 
 function parseVolume(val: unknown, fallback: number): number {
   const n = typeof val === 'number' ? val : typeof val === 'string' ? Number(val) : NaN;

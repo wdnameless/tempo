@@ -993,6 +993,8 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
                       aria-label={t.settingsVoiceVoice}
                       value={liveCfg.voice}
                       onChange={(e) => void switchConfig({ voice: e.target.value })}
+                      // Preserve a saved custom voice (Gemini 4 names) even
+                      // though it is not in the prebuilt list.
                       style={{ backgroundColor: 'var(--bg)', color: 'var(--text)' }}
                       className="w-32 text-xs border border-[var(--border)] rounded-lg px-2 py-1 cursor-pointer truncate"
                     >
@@ -1001,6 +1003,11 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
                           {v}
                         </option>
                       ))}
+                      {!LIVE_VOICES.includes(liveCfg.voice) && (
+                        <option key="custom" value={liveCfg.voice} style={{ backgroundColor: 'var(--surface)', color: 'var(--text)' }}>
+                          {liveCfg.voice}
+                        </option>
+                      )}
                     </select>
                   </div>
 
