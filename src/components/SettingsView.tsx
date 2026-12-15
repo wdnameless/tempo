@@ -69,7 +69,6 @@ import {
   type ModelInfo,
 } from '../services/stt';
 import { listShortcuts, type ShortcutDef } from '../services/shortcuts';
-import { SelectionActionsSettings } from './selection/SelectionActionsSettings';
 import { assetUsage, assetPrune, DEFAULT_MEDIA_LIMIT_BYTES, type AssetUsage } from '../services/assets';
 // Settings services
 import {
@@ -2451,7 +2450,6 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
         {/* ========================================================================= */}
         {activeSection === 'shortcuts' && (
           <section id="section-shortcuts" role="tabpanel" aria-label={t.settingsShortcutsTab} className="space-y-7">
-            <SelectionActionsSettings />
             <div
               className="p-5 rounded-xl border space-y-4"
               style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}

@@ -20,7 +20,6 @@ pub mod sync;
 pub mod vault;
 pub mod translate;
 pub mod screenshot;
-mod selection;
 pub mod live;
 pub mod interview;
 pub mod extensions;
@@ -1386,7 +1385,6 @@ pub fn run() {
             timer::timer_skip_phase,
             timer::timer_get_state,
             register_shortcuts,
-            selection::selection_set_config,
             toggle_mini_overlay,
             storage::db_path,
             storage::db_ready,
@@ -1496,7 +1494,6 @@ pub fn run() {
             pick_document_file,
             screenshot::screenshot_list_sources,
             screenshot::screenshot_capture,
-            screenshot::screenshot_ocr,
             screenshot::screenshot_copy_png,
             screenshot::screenshot_save_png,
             live::live_start,
@@ -1668,15 +1665,7 @@ pub fn run() {
                         let _ = crate::storage::with_db(app, |conn| {
                             crate::storage::repo::pref_set(conn, "tempo_global_hotkeys_enabled", if enabled { "false" } else { "true" })
                         });
-                        if enabled {
-                            stt::shortcuts::suspend(app);
-                            selection::suspend(app);
-                        } else {
-                            stt::shortcuts::resume(app);
-                            if let Err(error) = selection::resume(app) {
-                                eprintln!("[selection] {error}");
-                            }
-                        }
+                        if enabled { stt::shortcuts::suspend(app); } else { stt::shortcuts::resume(app); }
                     }
                     "quit" => {
                         app.exit(0);
@@ -1764,7 +1753,6 @@ pub fn run() {
                     eprintln!("[stt] Failed to register speech shortcuts on startup: {e}");
                 }
             }
-            selection::init(app.handle());
             // Kill-switch R03: user-disabled globals start suspended (no PTT bind).
             if !global_hotkeys_enabled(app.handle()) {
                 stt::shortcuts::suspend(app.handle());

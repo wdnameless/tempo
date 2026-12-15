@@ -157,14 +157,6 @@ pub struct SpeechConfig {
     pub cloud_base_url: String,
     #[serde(default)]
     pub cloud_model: String,
-    #[serde(default)]
-    pub capitalize_sentences: bool,
-    #[serde(default)]
-    pub fix_double_initial_capitals: bool,
-    #[serde(default)]
-    pub phrase_expansions: Vec<dictation::PhraseExpansion>,
-    #[serde(default)]
-    pub apply_interview_vocab_corrections: bool,
 }
 impl Default for SpeechConfig {
     fn default() -> Self {
@@ -223,10 +215,6 @@ impl Default for SpeechConfig {
             cloud_provider: "openai".to_string(),
             cloud_base_url: "https://api.openai.com/v1".to_string(),
             cloud_model: "whisper-1".to_string(),
-            capitalize_sentences: false,
-            fix_double_initial_capitals: false,
-            phrase_expansions: Vec::new(),
-            apply_interview_vocab_corrections: false,
         }
     }
 }
@@ -305,10 +293,6 @@ pub struct SpeechConfigPatch {
     pub cloud_provider: Option<String>,
     pub cloud_base_url: Option<String>,
     pub cloud_model: Option<String>,
-    pub capitalize_sentences: Option<bool>,
-    pub fix_double_initial_capitals: Option<bool>,
-    pub phrase_expansions: Option<Vec<dictation::PhraseExpansion>>,
-    pub apply_interview_vocab_corrections: Option<bool>,
 }
 
 pub struct SttState {
@@ -584,10 +568,6 @@ pub fn load_speech_config(app: &AppHandle) -> SpeechConfig {
             "https://api.openai.com/v1",
         );
         let cloud_model = pref_read_string(conn, "tempo_speech_cloud_model", None, "whisper-1");
-        let capitalize_sentences: bool = pref_read(conn, "tempo_speech_capitalize_sentences", None, false);
-        let fix_double_initial_capitals: bool = pref_read(conn, "tempo_speech_fix_double_initial_capitals", None, false);
-        let phrase_expansions: Vec<dictation::PhraseExpansion> = pref_read(conn, "tempo_speech_phrase_expansions", None, Vec::new());
-        let apply_interview_vocab_corrections: bool = pref_read(conn, "tempo_speech_apply_interview_vocab_corrections", None, false);
 
         // Resolved before the struct literal: the reason is derived from the backend
         // value that the literal moves into the config.
@@ -658,10 +638,6 @@ pub fn load_speech_config(app: &AppHandle) -> SpeechConfig {
             cloud_provider,
             cloud_base_url,
             cloud_model,
-            capitalize_sentences,
-            fix_double_initial_capitals,
-            phrase_expansions,
-            apply_interview_vocab_corrections,
         })
     })
     .unwrap_or_default()
@@ -1613,24 +1589,6 @@ impl DictationDriver for TempoDictationDriver {
                 cleaned_text
             };
 
-            let mut final_text = final_text;
-            if !cfg.phrase_expansions.is_empty() {
-                final_text = dictation::apply_phrase_expansions(&final_text, &cfg.phrase_expansions);
-            }
-            if cfg.apply_interview_vocab_corrections {
-                if let Ok(records) = crate::storage::with_db(&app_handle, crate::interview::store::list_vocab) {
-                    if !records.is_empty() {
-                        final_text = dictation::apply_vocabulary_corrections(&final_text, &records);
-                    }
-                }
-            }
-            if cfg.capitalize_sentences {
-                final_text = dictation::capitalize_sentences(&final_text);
-            }
-            if cfg.fix_double_initial_capitals {
-                final_text = dictation::fix_double_initial_capitals(&final_text);
-            }
-
             // Text injection
             let method = match cfg.paste_method.to_ascii_lowercase().as_str() {
                 "shift_insert" | "shiftinsert" => PasteMethod::ShiftInsert,
@@ -2321,18 +2279,6 @@ pub async fn stt_apply_speech_settings(
         if let Some(v) = &patch.cloud_model {
             pref_write(conn, "tempo_speech_cloud_model", v)?;
         }
-        if let Some(v) = patch.capitalize_sentences {
-            pref_write(conn, "tempo_speech_capitalize_sentences", &v)?;
-        }
-        if let Some(v) = patch.fix_double_initial_capitals {
-            pref_write(conn, "tempo_speech_fix_double_initial_capitals", &v)?;
-        }
-        if let Some(v) = &patch.phrase_expansions {
-            pref_write(conn, "tempo_speech_phrase_expansions", v)?;
-        }
-        if let Some(v) = patch.apply_interview_vocab_corrections {
-            pref_write(conn, "tempo_speech_apply_interview_vocab_corrections", &v)?;
-        }
         if patch.gpu_device.is_some() {
             pref_write(conn, "tempo_speech_gpu_device", &patch.gpu_device)?;
         }
@@ -2440,7 +2386,6 @@ fn validate_field_is_transcribe(field: Option<&str>) -> Result<bool, String> {
 #[tauri::command]
 pub async fn stt_suspend_shortcuts(app: AppHandle) -> Result<(), String> {
     shortcuts::suspend(&app);
-    crate::selection::suspend(&app);
     Ok(())
 }
 
@@ -2450,7 +2395,7 @@ pub async fn stt_resume_shortcuts(app: AppHandle) -> Result<(), String> {
         return Ok(());
     }
     shortcuts::resume(&app);
-    crate::selection::resume(&app)
+    Ok(())
 }
 
 #[tauri::command]

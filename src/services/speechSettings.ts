@@ -71,15 +71,6 @@ export interface SpeechConfig {
   cloudProvider?: string;
   cloudBaseUrl?: string;
   cloudModel?: string;
-  capitalizeSentences: boolean;
-  fixDoubleInitialCapitals: boolean;
-  phraseExpansions: PhraseExpansion[];
-  applyInterviewVocabCorrections: boolean;
-}
-
-export interface PhraseExpansion {
-  trigger: string;
-  replacement: string;
 }
 
 export interface CloudSttPreset {
@@ -183,10 +174,6 @@ export const DEFAULT_SPEECH_CONFIG: SpeechConfig = {
   cloudProvider: 'openai',
   cloudBaseUrl: 'https://api.openai.com/v1',
   cloudModel: 'whisper-1',
-  capitalizeSentences: false,
-  fixDoubleInitialCapitals: false,
-  phraseExpansions: [],
-  applyInterviewVocabCorrections: false,
 };
 
 export const DEFAULT_SPEECH_SETTINGS: SpeechSettings = DEFAULT_SPEECH_CONFIG;
@@ -254,28 +241,6 @@ function parseStringArray(val: unknown, fallback: string[]): string[] {
       }
     }
     return val.split(/[,;\n]+/).map((s) => s.trim()).filter(Boolean);
-  }
-  return fallback;
-}
-
-function parsePhraseExpansions(val: unknown, fallback: PhraseExpansion[]): PhraseExpansion[] {
-  if (Array.isArray(val)) {
-    return val.flatMap((item) => {
-      if (item && typeof item === 'object') {
-        const record = item as Record<string, unknown>;
-        const trigger = typeof record.trigger === 'string' ? record.trigger.trim() : '';
-        const replacement = typeof record.replacement === 'string' ? record.replacement : '';
-        return trigger ? [{ trigger, replacement }] : [];
-      }
-      return [];
-    });
-  }
-  if (typeof val === 'string' && val.trim().startsWith('[')) {
-    try {
-      return parsePhraseExpansions(JSON.parse(val), fallback);
-    } catch {
-      return fallback;
-    }
   }
   return fallback;
 }
@@ -515,22 +480,6 @@ export function loadSpeechConfig(): SpeechConfig {
       getSpeechPref('cloud_model', DEFAULT_SPEECH_CONFIG.cloudModel ?? 'whisper-1'),
       DEFAULT_SPEECH_CONFIG.cloudModel ?? 'whisper-1',
     ),
-    capitalizeSentences: parseBoolean(
-      getSpeechPref('capitalize_sentences', DEFAULT_SPEECH_CONFIG.capitalizeSentences),
-      DEFAULT_SPEECH_CONFIG.capitalizeSentences,
-    ),
-    fixDoubleInitialCapitals: parseBoolean(
-      getSpeechPref('fix_double_initial_capitals', DEFAULT_SPEECH_CONFIG.fixDoubleInitialCapitals),
-      DEFAULT_SPEECH_CONFIG.fixDoubleInitialCapitals,
-    ),
-    phraseExpansions: parsePhraseExpansions(
-      getSpeechPref('phrase_expansions', DEFAULT_SPEECH_CONFIG.phraseExpansions),
-      DEFAULT_SPEECH_CONFIG.phraseExpansions,
-    ),
-    applyInterviewVocabCorrections: parseBoolean(
-      getSpeechPref('apply_interview_vocab_corrections', DEFAULT_SPEECH_CONFIG.applyInterviewVocabCorrections),
-      DEFAULT_SPEECH_CONFIG.applyInterviewVocabCorrections,
-    ),
   };
 }
 
@@ -662,22 +611,6 @@ export function mergeSpeechConfig(base: SpeechConfig, patch: Partial<SpeechConfi
       patch.cloudModel !== undefined
         ? parseString(patch.cloudModel, base.cloudModel ?? 'whisper-1')
         : (base.cloudModel ?? 'whisper-1'),
-    capitalizeSentences:
-      patch.capitalizeSentences !== undefined
-        ? parseBoolean(patch.capitalizeSentences, base.capitalizeSentences)
-        : base.capitalizeSentences,
-    fixDoubleInitialCapitals:
-      patch.fixDoubleInitialCapitals !== undefined
-        ? parseBoolean(patch.fixDoubleInitialCapitals, base.fixDoubleInitialCapitals)
-        : base.fixDoubleInitialCapitals,
-    phraseExpansions:
-      patch.phraseExpansions !== undefined
-        ? parsePhraseExpansions(patch.phraseExpansions, base.phraseExpansions)
-        : base.phraseExpansions,
-    applyInterviewVocabCorrections:
-      patch.applyInterviewVocabCorrections !== undefined
-        ? parseBoolean(patch.applyInterviewVocabCorrections, base.applyInterviewVocabCorrections)
-        : base.applyInterviewVocabCorrections,
     overlayStyle:
       patch.overlayStyle !== undefined
         ? parseEnum(patch.overlayStyle, ['none', 'minimal', 'live'] as const, base.overlayStyle)
@@ -768,10 +701,6 @@ const FIELD_TO_PREF: Record<keyof SpeechConfig, string> = {
   cloudProvider: 'tempo_speech_cloud_provider',
   cloudBaseUrl: 'tempo_speech_cloud_base_url',
   cloudModel: 'tempo_speech_cloud_model',
-  capitalizeSentences: 'tempo_speech_capitalize_sentences',
-  fixDoubleInitialCapitals: 'tempo_speech_fix_double_initial_capitals',
-  phraseExpansions: 'tempo_speech_phrase_expansions',
-  applyInterviewVocabCorrections: 'tempo_speech_apply_interview_vocab_corrections',
 };
 
 async function persistToLocalPrefs(config: SpeechConfig, patch: Partial<SpeechConfig>): Promise<void> {
