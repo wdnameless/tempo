@@ -17,6 +17,9 @@ import {
   SlidersHorizontal,
   Play,
   BookMarked,
+  Brain,
+  Zap,
+  Sparkles,
 } from 'lucide-react';
 import {
   LiveVoice,
@@ -26,6 +29,9 @@ import {
   type LiveJob,
   type LiveJobStatus,
   type LiveMonitorInfo,
+  type LiveTelemetrySnapshot,
+  type LiveActionLogEvent,
+  type HindsightMemoryItem,
 } from '../services/liveVoice';
 import { I18nService } from '../services/i18n';
 import { setCurrentScreen } from '../services/liveTools';
@@ -169,8 +175,24 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
   });
   const [liveCfg, setLiveCfg] = useState(() => {
     const s = loadLiveSettings();
-    return { model: s.model, voice: s.voice };
+    return {
+      model: s.model,
+      voice: s.voice,
+      voiceTransport: s.voiceTransport,
+      executorMode: s.executorMode,
+      executorModel: s.executorModel,
+      hindsightEnabled: s.hindsightEnabled,
+    };
   });
+  const [telemetry, setTelemetry] = useState<LiveTelemetrySnapshot | null>(null);
+  const [actionLog, setActionLog] = useState<LiveActionLogEvent[]>([]);
+  const [memoryOpen, setMemoryOpen] = useState(false);
+  const [memoryQuery, setMemoryQuery] = useState('');
+  const [memoryNote, setMemoryNote] = useState('');
+  const [memoryResults, setMemoryResults] = useState<HindsightMemoryItem[]>([]);
+  const [memoryReflectText, setMemoryReflectText] = useState<string | null>(null);
+  const [memoryBusy, setMemoryBusy] = useState(false);
+  const [memoryFeedback, setMemoryFeedback] = useState<string | null>(null);
   const [monitors, setMonitors] = useState<LiveMonitorInfo[]>([]);
   const [selectedMonitor, setSelectedMonitor] = useState<string>('auto');
 
@@ -305,6 +327,24 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
           })
         : () => {};
 
+    const unsubTelemetry =
+      typeof LiveVoice.subscribeTelemetry === 'function'
+        ? LiveVoice.subscribeTelemetry((snap) => setTelemetry(snap))
+        : () => {};
+
+    const unsubActionLog =
+      typeof LiveVoice.subscribeActionLog === 'function'
+        ? LiveVoice.subscribeActionLog((ev) => {
+            setActionLog((prev) => [...prev.slice(-5), ev]);
+          })
+        : () => {};
+
+    if (typeof LiveVoice.telemetryGet === 'function') {
+      void LiveVoice.telemetryGet()
+        .then((snap) => setTelemetry(snap))
+        .catch(() => {});
+    }
+
     return () => {
       if (activeScreen) {
         setCurrentScreen(null);
@@ -314,6 +354,8 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
       unsubCursor();
       unsubJobs();
       unsubTakeover();
+      unsubTelemetry();
+      unsubActionLog();
       if (cursorTimerRef.current !== null) {
         window.clearTimeout(cursorTimerRef.current);
         cursorTimerRef.current = null;
@@ -323,7 +365,14 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
 
   useEffect(() => {
     return subscribeLiveSettings((next) => {
-      setLiveCfg({ model: next.model, voice: next.voice });
+      setLiveCfg({
+        model: next.model,
+        voice: next.voice,
+        voiceTransport: next.voiceTransport,
+        executorMode: next.executorMode,
+        executorModel: next.executorModel,
+        hindsightEnabled: next.hindsightEnabled,
+      });
       setAgentVolume(next.agentVolume);
     });
   }, []);
@@ -470,7 +519,14 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
   const switchConfig = async (patch: { model?: string; voice?: string }) => {
     const isLive = status.state !== 'idle' && status.state !== 'error';
     const next = await saveLiveSettings(patch);
-    setLiveCfg({ model: next.model, voice: next.voice });
+    setLiveCfg({
+      model: next.model,
+      voice: next.voice,
+      voiceTransport: next.voiceTransport,
+      executorMode: next.executorMode,
+      executorModel: next.executorModel,
+      hindsightEnabled: next.hindsightEnabled,
+    });
     if (!isLive) return;
     try {
       setActionError(null);
@@ -609,6 +665,188 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
             </span>
           )}
         </div>
+      </div>
+
+      {/* Skydive Telemetry, Multi-Role Pills & Live Action Timeline */}
+      <div
+        data-testid="live-telemetry-strip"
+        className="px-4 py-1.5 border-b border-[var(--border)]/35 bg-[var(--surface)]/45 shrink-0"
+      >
+        <div className="max-w-3xl mx-auto w-full flex flex-wrap items-center justify-between gap-2 text-[11px]">
+          <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-[var(--border)]/70 bg-[var(--elevated)]/70 text-[var(--text)] font-medium">
+              <Sparkles className="w-3 h-3 text-[var(--accent)]" />
+              {liveCfg.voiceTransport === 'local_stt' ? 'Local STT ($0 idle)' : liveCfg.model.split('/').pop()}
+            </span>
+            {liveCfg.executorMode === 'external' && (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-indigo-500/35 bg-indigo-500/10 text-indigo-500 dark:text-indigo-300 font-mono">
+                Exec: {liveCfg.executorModel}
+              </span>
+            )}
+            {telemetry &&
+              (telemetry.fastCommandsHit + telemetry.uiaHits + telemetry.ocrHits > 0 ||
+                telemetry.estimatedSavedUsd > 0) && (
+                <span
+                  data-testid="live-telemetry-savings"
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-emerald-500/35 bg-emerald-500/10 text-emerald-600 dark:text-emerald-300 font-mono"
+                >
+                  <Zap className="w-3 h-3" />
+                  <span>
+                    UIA:{telemetry.uiaHits ?? 0} OCR:{telemetry.ocrHits ?? 0} Fast:{telemetry.fastCommandsHit ?? 0} · −$
+                    {(telemetry.estimatedSavedUsd ?? 0).toFixed(3)} {t.liveTelemetrySaved}
+                  </span>
+                </span>
+              )}
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            {liveCfg.hindsightEnabled && (
+              <button
+                type="button"
+                data-testid="live-memory-drawer-toggle"
+                onClick={() => setMemoryOpen((v) => !v)}
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[11px] font-medium transition-colors cursor-pointer ${
+                  memoryOpen
+                    ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                    : 'border-[var(--border)] bg-[var(--elevated)]/70 text-[var(--text-muted)] hover:text-[var(--text)]'
+                }`}
+              >
+                <Brain className="w-3 h-3" />
+                <span>{t.liveMemoryTitle}</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {actionLog.length > 0 && (
+          <div
+            data-testid="live-action-timeline"
+            className="max-w-3xl mx-auto w-full mt-1.5 flex items-center gap-1.5 overflow-x-auto pb-0.5"
+          >
+            {actionLog.map((ev) => (
+              <span
+                key={ev.id}
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-mono shrink-0 ${
+                  ev.ok
+                    ? 'border-[var(--border)]/70 bg-[var(--bg)]/80 text-[var(--text-muted)]'
+                    : 'border-[var(--danger)]/40 bg-[var(--danger)]/10 text-[var(--danger)]'
+                }`}
+                title={`${ev.label}: ${ev.detail}`}
+              >
+                <span className="uppercase font-semibold text-[var(--accent)]">{ev.source}</span>
+                <span className="max-w-[140px] truncate">{ev.detail}</span>
+                <span className="opacity-65">{ev.durationMs}ms</span>
+              </span>
+            ))}
+          </div>
+        )}
+
+        {memoryOpen && liveCfg.hindsightEnabled && (
+          <div
+            data-testid="live-memory-drawer"
+            className="max-w-3xl mx-auto w-full mt-2 p-2.5 rounded-xl border border-[var(--border)] bg-[var(--bg)] shadow-sm space-y-2"
+          >
+            <div className="flex gap-1.5">
+              <input
+                type="text"
+                value={memoryQuery}
+                onChange={(e) => setMemoryQuery(e.target.value)}
+                placeholder={t.liveMemoryPlaceholder}
+                className="flex-1 px-2.5 py-1 rounded-md border border-[var(--border)] bg-[var(--elevated)] text-xs text-[var(--text)]"
+              />
+              <button
+                type="button"
+                disabled={memoryBusy || !memoryQuery.trim()}
+                onClick={async () => {
+                  setMemoryBusy(true);
+                  setMemoryFeedback(null);
+                  setMemoryReflectText(null);
+                  try {
+                    const items = await LiveVoice.hindsightRecall(memoryQuery.trim(), 'mid');
+                    setMemoryResults(items);
+                    if (items.length === 0) setMemoryFeedback('Ничего не найдено');
+                  } catch (err) {
+                    setMemoryFeedback(String(err));
+                  } finally {
+                    setMemoryBusy(false);
+                  }
+                }}
+                className="px-2.5 py-1 rounded-md border border-[var(--border)] bg-[var(--elevated)] text-xs font-medium text-[var(--text)] hover:border-[var(--accent)] disabled:opacity-50 cursor-pointer"
+              >
+                {t.liveMemoryRecall}
+              </button>
+              <button
+                type="button"
+                disabled={memoryBusy || !memoryQuery.trim()}
+                onClick={async () => {
+                  setMemoryBusy(true);
+                  setMemoryFeedback(null);
+                  setMemoryResults([]);
+                  try {
+                    const ans = await LiveVoice.hindsightReflect(memoryQuery.trim(), 'mid');
+                    setMemoryReflectText(ans);
+                  } catch (err) {
+                    setMemoryFeedback(String(err));
+                  } finally {
+                    setMemoryBusy(false);
+                  }
+                }}
+                className="px-2.5 py-1 rounded-md border border-[var(--accent)]/50 bg-[var(--accent-soft)] text-xs font-medium text-[var(--accent)] disabled:opacity-50 cursor-pointer"
+              >
+                {t.liveMemoryReflect}
+              </button>
+            </div>
+            <div className="flex gap-1.5">
+              <input
+                type="text"
+                value={memoryNote}
+                onChange={(e) => setMemoryNote(e.target.value)}
+                placeholder={t.liveMemorySavePlaceholder}
+                className="flex-1 px-2.5 py-1 rounded-md border border-[var(--border)] bg-[var(--elevated)] text-xs text-[var(--text)]"
+              />
+              <button
+                type="button"
+                disabled={memoryBusy || !memoryNote.trim()}
+                onClick={async () => {
+                  setMemoryBusy(true);
+                  setMemoryFeedback(null);
+                  try {
+                    await LiveVoice.hindsightRetain(memoryNote.trim(), ['tempo-live'], 'user-note');
+                    setMemoryNote('');
+                    setMemoryFeedback('Сохранено в Hindsight ✓');
+                  } catch (err) {
+                    setMemoryFeedback(String(err));
+                  } finally {
+                    setMemoryBusy(false);
+                  }
+                }}
+                className="px-2.5 py-1 rounded-md border border-[var(--border)] bg-[var(--elevated)] text-xs font-medium text-[var(--text)] hover:border-emerald-500 disabled:opacity-50 cursor-pointer"
+              >
+                {t.liveMemorySave}
+              </button>
+            </div>
+            {memoryFeedback && <div className="text-[11px] text-[var(--text-muted)]">{memoryFeedback}</div>}
+            {memoryReflectText && (
+              <div className="text-xs leading-relaxed p-2 rounded-lg bg-[var(--surface)] border border-[var(--border)]/60 text-[var(--text)]">
+                {memoryReflectText}
+              </div>
+            )}
+            {memoryResults.length > 0 && (
+              <ul className="space-y-1 max-h-32 overflow-y-auto text-xs text-[var(--text)]">
+                {memoryResults.map((item, idx) => (
+                  <li key={idx} className="p-1.5 rounded bg-[var(--surface)] border border-[var(--border)]/50">
+                    {item.memoryType && (
+                      <span className="mr-1.5 text-[10px] font-mono uppercase text-[var(--accent)]">
+                        [{item.memoryType}]
+                      </span>
+                    )}
+                    {item.text}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
       </div>
 
       {(startError || actionError || takeoverNotice || (status.awaitingArm && !status.osArmed) || isError) && (

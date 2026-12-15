@@ -7,13 +7,19 @@ use base64::Engine as _;
 use tauri::{AppHandle, Manager, State};
 
 use super::annotate;
+use super::context;
+use super::escape_hook::EscapeHookGuard;
 use super::executor;
 use super::fast_commands;
+use super::hud;
+use super::local_voice;
 use super::manager::LiveManager;
+use super::memory::{self, HindsightConfig};
 use super::os::{self, ActionClass, ExecuteOptions};
+use super::telemetry::{emit_action_log, LiveTelemetrySnapshot};
 use super::types::{
     AccessLevel, ExecutorMode, ExecutorProvider, InterruptionMode, KeyCheck, LiveSettings,
-    LiveStatus, OutboundMsg,
+    LiveStatus, OutboundMsg, VoiceTransport,
 };
 use super::vision::{capture_frame_fresh, capture_frame_throttled, VisionMode};
 use tauri::Emitter;
@@ -36,6 +42,7 @@ pub fn is_reserved_tool_name(name: &str) -> bool {
         || name.starts_with("webhook_")
         || name.starts_with("dev_")
         || name.starts_with("web_")
+        || name.starts_with("memory_")
 }
 
 /// Validates webview-hosted tool declarations: each needs a string `name`
@@ -217,6 +224,7 @@ pub fn default_tool_declarations() -> Vec<serde_json::Value> {
     tools.extend(fs_and_git_tool_declarations());
     tools.extend(os_and_dev_tool_declarations());
     tools.extend(os_gui_pro_tool_declarations());
+    tools.extend(memory_and_context_tool_declarations());
     tools.extend(extensions_tool_declarations());
     tools.extend(self_config_tool_declarations());
     for tool in &mut tools {
@@ -747,6 +755,80 @@ fn os_gui_pro_tool_declarations() -> Vec<serde_json::Value> {
     .unwrap_or_default()
 }
 
+fn memory_and_context_tool_declarations() -> Vec<serde_json::Value> {
+    serde_json::json!([
+        {
+            "name": "os_ui_tree",
+            "description": "Получить дерево интерактивных контролов активного окна Windows через нативный UI Automation (IUIAutomation) за $0 без скриншота: кнопки, поля ввода, вкладки, меню с точными координатами 0..1000.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "query": { "type": "STRING", "description": "Необязательный фильтр по имени/типу элемента" }
+                }
+            }
+        },
+        {
+            "name": "os_get_context",
+            "description": "Получить мгновенный контекст рабочего стола: активное окно, процесс, является ли окно терминалом, список открытых окон и безопасное превью буфера обмена (без секретов).",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {}
+            }
+        },
+        {
+            "name": "fs_analyze_project",
+            "description": "Проанализировать структуру проекта/репозитория на диске: языки, количество файлов и строк (LOC), ключевые манифесты (Cargo.toml, package.json и т.д.), дерево верхнего уровня, ветка git, незакоммиченные изменения и последние коммиты.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "path": { "type": "STRING", "description": "Абсолютный путь к папке проекта или репозитория" }
+                },
+                "required": ["path"]
+            }
+        },
+        {
+            "name": "memory_recall",
+            "description": "Найти релевантные факты, предпочтения, решения и контекст в долгосрочной памяти Hindsight.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "query": { "type": "STRING", "description": "Поисковый запрос к памяти" },
+                    "budget": { "type": "STRING", "enum": ["low", "mid", "high"], "description": "Глубина поиска (по умолчанию mid)" }
+                },
+                "required": ["query"]
+            }
+        },
+        {
+            "name": "memory_retain",
+            "description": "Сохранить важный факт, предпочтение пользователя, архитектурное решение или итог работы в долгосрочную память Hindsight.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "content": { "type": "STRING", "description": "Содержимое для запоминания" },
+                    "context": { "type": "STRING", "description": "Короткий контекст/проект" },
+                    "tags": { "type": "ARRAY", "items": { "type": "STRING" }, "description": "Теги" }
+                },
+                "required": ["content"]
+            }
+        },
+        {
+            "name": "memory_reflect",
+            "description": "Синтезировать аналитический вывод или рекомендацию на основе накопленной долгосрочной памяти Hindsight.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "prompt": { "type": "STRING", "description": "Вопрос для синтеза по памяти" },
+                    "budget": { "type": "STRING", "enum": ["low", "mid", "high"] }
+                },
+                "required": ["prompt"]
+            }
+        }
+    ])
+    .as_array()
+    .cloned()
+    .unwrap_or_default()
+}
+
 fn os_and_dev_tool_declarations() -> Vec<serde_json::Value> {
     serde_json::json!([
         {
@@ -1219,6 +1301,9 @@ pub async fn live_send_text(
 ) -> Result<(), String> {
     let settings_snap = manager.settings.read().unwrap().clone();
 
+    // Restore previous external window focus if the user typed into the floating HUD
+    let _ = manager.focus_tracker.restore_previous();
+
     // Zero-LLM fast path: execute unambiguous short local desktop commands
     // (scroll, click, open app, press shortcut, type, label, screenshot)
     // in < 15 ms for $0 — even when no Live WebSocket session is active!
@@ -1235,6 +1320,12 @@ pub async fn live_send_text(
                 ActionClass::Confirm => false,
             };
             if allowed {
+                let started = std::time::Instant::now();
+                let _esc = EscapeHookGuard::arm(
+                    &app,
+                    settings_snap.global_escape_stop,
+                    std::sync::Arc::clone(&manager.gui_epoch),
+                );
                 let target_mon = *manager.vision_target.read().unwrap();
                 let mon = *manager.last_monitor.read().unwrap();
                 let opts = ExecuteOptions {
@@ -1256,6 +1347,17 @@ pub async fn live_send_text(
 
                 let ok = exec_res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
                 if ok {
+                    manager.telemetry.inc_fast_command();
+                    manager.telemetry.emit(&app, false);
+                    emit_action_log(
+                        &app,
+                        "fast",
+                        "Быстрая команда",
+                        text.trim(),
+                        "fast",
+                        started.elapsed().as_millis() as u64,
+                        true,
+                    );
                     let now_ms = std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
                         .unwrap_or_default()
@@ -1274,6 +1376,14 @@ pub async fn live_send_text(
                 }
             }
         }
+    }
+
+    // In Local STT transport mode, text commands run directly through the Executor pipeline
+    // without requiring a Gemini Live WebSocket!
+    if settings_snap.voice_transport == VoiceTransport::LocalStt {
+        let ctx = manager.local_turn_ctx();
+        let _ = local_voice::run_local_text_turn(&ctx, &text).await?;
+        return Ok(());
     }
 
     if !manager.is_active() {
@@ -1752,7 +1862,182 @@ pub fn live_settings_set(
     if let Some(b) = read_bool("fastLocalCommands", "fast_local_commands") {
         current.fast_local_commands = b;
     }
+    if let Some(b) = read_bool("speechGatedVision", "speech_gated_vision") {
+        current.speech_gated_vision = b;
+    }
+    if let Some(b) = read_bool("globalEscapeStop", "global_escape_stop") {
+        current.global_escape_stop = b;
+    }
+    if let Some(b) = read_bool("hindsightEnabled", "hindsight_enabled") {
+        current.hindsight_enabled = b;
+    }
+    if let Some(b) = read_bool("hindsightAutoRecall", "hindsight_auto_recall") {
+        current.hindsight_auto_recall = b;
+    }
+    if let Some(b) = read_bool("hindsightAutoRetain", "hindsight_auto_retain") {
+        current.hindsight_auto_retain = b;
+    }
+    if let Some(vt) = patch
+        .get("voiceTransport")
+        .or_else(|| patch.get("voice_transport"))
+        .and_then(|v| v.as_str())
+    {
+        current.voice_transport = VoiceTransport::parse(vt)?;
+    }
+    if let Some(cp) = patch
+        .get("coderProvider")
+        .or_else(|| patch.get("coder_provider"))
+        .and_then(|v| v.as_str())
+    {
+        current.coder_provider = cp.trim().to_string();
+    }
+    if let Some(cm) = patch
+        .get("coderModel")
+        .or_else(|| patch.get("coder_model"))
+        .and_then(|v| v.as_str())
+    {
+        current.coder_model = cm.trim().to_string();
+    }
+    if let Some(ci) = patch
+        .get("customInstructions")
+        .or_else(|| patch.get("custom_instructions"))
+        .and_then(|v| v.as_str())
+    {
+        current.custom_instructions = ci.chars().take(3000).collect();
+    }
+    if let Some(url) = patch
+        .get("hindsightBaseUrl")
+        .or_else(|| patch.get("hindsight_base_url"))
+        .and_then(|v| v.as_str())
+    {
+        current.hindsight_base_url = url.trim().to_string();
+    }
+    if let Some(bank) = patch
+        .get("hindsightBankId")
+        .or_else(|| patch.get("hindsight_bank_id"))
+        .and_then(|v| v.as_str())
+    {
+        let trimmed = bank.trim();
+        memory::validate_bank_id(trimmed)?;
+        current.hindsight_bank_id = trimmed.to_string();
+    }
     Ok(current.clone())
+}
+
+/// Stores the optional Hindsight API key in the OS credential store.
+#[tauri::command]
+pub async fn live_set_hindsight_key(key: String) -> Result<(), String> {
+    crate::credentials::set_live_hindsight(&key)
+}
+
+/// Returns whether a Hindsight API key is currently stored in the OS keyring.
+#[tauri::command]
+pub async fn live_has_hindsight_key() -> Result<bool, String> {
+    Ok(crate::credentials::has_live_hindsight())
+}
+
+/// Tests connectivity to the configured Hindsight server and returns bank stats.
+#[tauri::command]
+pub async fn live_hindsight_test(
+    base_url: Option<String>,
+    bank_id: Option<String>,
+    manager: State<'_, LiveManager>,
+) -> Result<memory::HindsightStats, String> {
+    let mut cfg = HindsightConfig::from_settings(&manager.settings.read().unwrap());
+    if let Some(u) = base_url.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+        cfg.base_url = u;
+    }
+    if let Some(b) = bank_id.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+        cfg.bank_id = b;
+    }
+    let key = crate::credentials::get_live_hindsight();
+    memory::check_stats(&cfg, key.as_deref()).await
+}
+
+/// Recalls persistent memories from Hindsight for UI drawer or agent inspection.
+#[tauri::command]
+pub async fn live_hindsight_recall(
+    query: String,
+    budget: Option<String>,
+    app: AppHandle,
+    manager: State<'_, LiveManager>,
+) -> Result<Vec<memory::HindsightMemoryItem>, String> {
+    let cfg = HindsightConfig::from_settings(&manager.settings.read().unwrap());
+    let key = crate::credentials::get_live_hindsight();
+    let items = memory::recall(&cfg, key.as_deref(), &query, budget.as_deref()).await?;
+    manager.telemetry.inc_memory_recall();
+    manager.telemetry.emit(&app, false);
+    Ok(items)
+}
+
+/// Retains a memory note directly into Hindsight.
+#[tauri::command]
+pub async fn live_hindsight_retain(
+    content: String,
+    tags: Option<Vec<String>>,
+    context: Option<String>,
+    app: AppHandle,
+    manager: State<'_, LiveManager>,
+) -> Result<serde_json::Value, String> {
+    let cfg = HindsightConfig::from_settings(&manager.settings.read().unwrap());
+    let key = crate::credentials::get_live_hindsight();
+    let res = memory::retain(
+        &cfg,
+        key.as_deref(),
+        &content,
+        &tags.unwrap_or_default(),
+        context.as_deref(),
+    )
+    .await?;
+    manager.telemetry.inc_memory_retain();
+    manager.telemetry.emit(&app, false);
+    Ok(res)
+}
+
+/// Runs a Hindsight reflective synthesis query.
+#[tauri::command]
+pub async fn live_hindsight_reflect(
+    prompt: String,
+    budget: Option<String>,
+    app: AppHandle,
+    manager: State<'_, LiveManager>,
+) -> Result<String, String> {
+    let cfg = HindsightConfig::from_settings(&manager.settings.read().unwrap());
+    let key = crate::credentials::get_live_hindsight();
+    let answer = memory::reflect(&cfg, key.as_deref(), &prompt, budget.as_deref()).await?;
+    manager.telemetry.inc_memory_recall();
+    manager.telemetry.emit(&app, false);
+    Ok(answer)
+}
+
+/// Returns current session cost, savings, and routing telemetry counters.
+#[tauri::command]
+pub fn live_telemetry_get(manager: State<'_, LiveManager>) -> LiveTelemetrySnapshot {
+    manager.telemetry.snapshot(manager.is_active())
+}
+
+/// Returns ambient desktop context (active window, process, open windows, scrubbed clipboard).
+#[tauri::command]
+pub async fn live_get_ambient_context() -> Result<context::AmbientContext, String> {
+    tokio::task::spawn_blocking(context::collect_ambient_context)
+        .await
+        .map_err(|_| "ambient_context_panicked".to_string())
+}
+
+/// Toggles or explicitly shows/hides the floating Skydive Live command HUD.
+#[tauri::command]
+pub fn live_toggle_hud(
+    open: Option<bool>,
+    app: AppHandle,
+    manager: State<'_, LiveManager>,
+) -> Result<bool, String> {
+    hud::toggle_hud(&app, open, &manager.focus_tracker)
+}
+
+/// Resizes the floating Skydive Live HUD height smoothly.
+#[tauri::command]
+pub fn live_hud_resize(height: u32, app: AppHandle) -> Result<(), String> {
+    hud::resize_hud(&app, height)
 }
 
 /// Stores the optional dedicated Executor model API key in the OS credential store.

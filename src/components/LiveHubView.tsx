@@ -7,6 +7,7 @@ import {
   PanelLeft,
   Trash2,
   Brain,
+  Sparkles,
 } from 'lucide-react';
 import { LiveVoice, type LiveStatus } from '../services/liveVoice';
 import { loadLiveSettings, saveLiveSettings, subscribeLiveSettings } from '../services/liveSettings';
@@ -281,6 +282,23 @@ export const LiveHubView: React.FC<LiveHubViewProps> = ({ onOpenSettings, childr
         </div>}
 
         <div className="ml-auto flex items-center gap-1.5 shrink-0">
+          {showLive && (
+            <button
+              type="button"
+              data-testid="live-hud-toggle-btn"
+              onClick={() => {
+                if (typeof LiveVoice.toggleHud === 'function') {
+                  void LiveVoice.toggleHud().catch(() => {});
+                }
+              }}
+              aria-label={t.liveHudToggle}
+              title={t.liveHudToggle}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium border border-[var(--border)]/70 bg-[var(--surface)] text-[var(--text-muted)] hover:text-[var(--text)] hover:border-[var(--accent)]/60 transition-colors cursor-pointer"
+            >
+              <Sparkles size={13} className="text-[var(--accent)]" />
+              <span className="hidden sm:inline">{t.liveHudToggle}</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={onOpenSettings}

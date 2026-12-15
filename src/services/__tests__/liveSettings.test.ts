@@ -182,4 +182,34 @@ describe('liveSettings mcpServers persistence', () => {
     expect(synced.frameDedup).toBe(false);
     expect(synced.ocrGrounding).toBe(false);
   });
+
+  it('persists voiceTransport, coder role, speechGatedVision, globalEscapeStop, and Hindsight config', async () => {
+    const saved = await saveLiveSettings({
+      voiceTransport: 'local_stt',
+      coderProvider: 'claude',
+      coderModel: 'claude-sonnet-4-6',
+      speechGatedVision: false,
+      globalEscapeStop: false,
+      customInstructions: 'Always run cargo clippy',
+      hindsightEnabled: true,
+      hindsightBaseUrl: 'http://127.0.0.1:8888',
+      hindsightBankId: 'work-bank',
+      hindsightAutoRecall: true,
+      hindsightAutoRetain: false,
+    });
+    expect(saved.voiceTransport).toBe('local_stt');
+    expect(saved.coderProvider).toBe('claude');
+    expect(saved.coderModel).toBe('claude-sonnet-4-6');
+    expect(saved.speechGatedVision).toBe(false);
+    expect(saved.globalEscapeStop).toBe(false);
+    expect(saved.customInstructions).toBe('Always run cargo clippy');
+    expect(saved.hindsightEnabled).toBe(true);
+    expect(saved.hindsightBankId).toBe('work-bank');
+    expect(saved.hindsightAutoRetain).toBe(false);
+
+    const reloaded = loadLiveSettings();
+    expect(reloaded.voiceTransport).toBe('local_stt');
+    expect(reloaded.hindsightEnabled).toBe(true);
+    expect(reloaded.hindsightBankId).toBe('work-bank');
+  });
 });

@@ -37,6 +37,7 @@ fn needs_approval(name: &str) -> bool {
             | "fs_list_dir"
             | "fs_search_files"
             | "fs_file_info"
+            | "fs_analyze_project"
             | "git_status"
             | "git_diff"
             | "git_show"
@@ -354,6 +355,14 @@ async fn run(
                 ),
                 "fs_file_info" => {
                     fs_tools::file_info(c_args.get("path").and_then(|v| v.as_str()).unwrap_or(""))
+                }
+                "fs_analyze_project" => {
+                    let target = c_args
+                        .get("path")
+                        .or_else(|| c_args.get("root"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    fs_tools::analyze_project(target)
                 }
                 _ => Err("unknown_fs_tool".into()),
             }?;
@@ -799,7 +808,17 @@ async fn run(
             provider: args
                 .get("provider")
                 .and_then(|v| v.as_str())
-                .map(|s| s.to_string()),
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string())
+                .or_else(|| {
+                    let configured = mgr.settings.read().unwrap().coder_provider.trim().to_string();
+                    if configured.is_empty() || configured.eq_ignore_ascii_case("auto") {
+                        None
+                    } else {
+                        Some(configured)
+                    }
+                }),
         };
         let missing = [
             ("project_path", &req.project_path),

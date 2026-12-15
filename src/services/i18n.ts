@@ -1503,6 +1503,37 @@ export interface Translations {
   settingsVoiceOcrGroundingHint: string;
   settingsVoiceFastLocal: string;
   settingsVoiceFastLocalHint: string;
+  settingsVoiceTransport: string;
+  settingsVoiceTransportGemini: string;
+  settingsVoiceTransportLocal: string;
+  settingsVoiceTransportHint: string;
+  settingsVoiceCoderProvider: string;
+  settingsVoiceCoderModel: string;
+  settingsVoiceCoderHint: string;
+  settingsVoiceSpeechGated: string;
+  settingsVoiceSpeechGatedHint: string;
+  settingsVoiceGlobalEsc: string;
+  settingsVoiceGlobalEscHint: string;
+  settingsVoiceCustomInstructions: string;
+  settingsVoiceCustomInstructionsHint: string;
+  settingsHindsightTitle: string;
+  settingsHindsightSubtitle: string;
+  settingsHindsightEnabled: string;
+  settingsHindsightBaseUrl: string;
+  settingsHindsightBankId: string;
+  settingsHindsightKey: string;
+  settingsHindsightKeySaved: string;
+  settingsHindsightTest: string;
+  settingsHindsightAutoRecall: string;
+  settingsHindsightAutoRetain: string;
+  liveHudToggle: string;
+  liveMemoryTitle: string;
+  liveMemoryPlaceholder: string;
+  liveMemoryRecall: string;
+  liveMemoryReflect: string;
+  liveMemorySavePlaceholder: string;
+  liveMemorySave: string;
+  liveTelemetrySaved: string;
   liveTakeoverNotice: string;
   liveModelsLoading: string;
   liveModelsError: string;
@@ -3128,6 +3159,37 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     settingsVoiceOcrGroundingHint: 'Оффлайн-поиск русских и английских кнопок за $0 и <150 мс',
     settingsVoiceFastLocal: 'Мгновенные локальные команды без LLM',
     settingsVoiceFastLocalHint: '«прокрути вниз», «открой калькулятор», «нажми ctrl+c», «скриншот» за <15 мс',
+    settingsVoiceTransport: 'Голосовой транспорт',
+    settingsVoiceTransportGemini: 'Gemini Live (реальное время WebSocket)',
+    settingsVoiceTransportLocal: 'Локальный STT + Исполнитель ($0 в простое)',
+    settingsVoiceTransportHint: 'Локальный режим использует Whisper/Parakeet оффлайн и вызывает модель исполнителя только на реальные фразы',
+    settingsVoiceCoderProvider: 'Провайдер агента разработки (OMP/Paseo)',
+    settingsVoiceCoderModel: 'Предпочитаемая модель кодера (опционально)',
+    settingsVoiceCoderHint: 'Используется по умолчанию при запуске задач разработки через dev_start_task',
+    settingsVoiceSpeechGated: 'Speech-Gated Vision (кадры только при речи)',
+    settingsVoiceSpeechGatedHint: 'Пропускает кадры экрана в тишине — экономит 80–90% стоимости видеопотока',
+    settingsVoiceGlobalEsc: 'Глобальная аварийная кнопка Esc',
+    settingsVoiceGlobalEscHint: 'Регистрируется только во время GUI-действий для мгновенной остановки',
+    settingsVoiceCustomInstructions: 'Персональные инструкции оператора',
+    settingsVoiceCustomInstructionsHint: 'Добавляются к системному промпту Live-агента и модели исполнителя',
+    settingsHindsightTitle: 'Долговременная память Hindsight',
+    settingsHindsightSubtitle: 'Персистентная память между сессиями: авто-вспоминание контекста, сохранение решений и аналитический reflect',
+    settingsHindsightEnabled: 'Включить память Hindsight',
+    settingsHindsightBaseUrl: 'URL сервера Hindsight',
+    settingsHindsightBankId: 'Bank ID памяти',
+    settingsHindsightKey: 'API-ключ Hindsight (опционально, хранится в OS Keyring)',
+    settingsHindsightKeySaved: 'Ключ сохранён в системном хранилище',
+    settingsHindsightTest: 'Проверить связь',
+    settingsHindsightAutoRecall: 'Автоматически подтягивать память при старте',
+    settingsHindsightAutoRetain: 'Разрешить авто-сохранение итогов в память',
+    liveHudToggle: 'Skydive HUD',
+    liveMemoryTitle: 'Память Hindsight',
+    liveMemoryPlaceholder: 'Найти в памяти или спросить reflect…',
+    liveMemoryRecall: 'Найти',
+    liveMemoryReflect: 'Синтез',
+    liveMemorySavePlaceholder: 'Запомнить факт или предпочтение…',
+    liveMemorySave: 'Запомнить',
+    liveTelemetrySaved: 'сэкономлено',
     liveTakeoverNotice: 'Пауза · Вы перехватили управление',
     liveModelsLoading: 'Загрузка моделей…',
     liveModelsError: 'Не удалось загрузить модели Live: {error}',
@@ -4744,6 +4806,37 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     settingsVoiceOcrGroundingHint: 'Offline RU/EN button coordinate lookup for $0 in <150 ms',
     settingsVoiceFastLocal: 'Zero-LLM fast local commands',
     settingsVoiceFastLocalHint: 'Runs “scroll down”, “open calc”, “press ctrl+c”, “screenshot” in <15 ms',
+    settingsVoiceTransport: 'Voice transport',
+    settingsVoiceTransportGemini: 'Gemini Live (realtime WebSocket)',
+    settingsVoiceTransportLocal: 'Local STT + Executor ($0 idle cost)',
+    settingsVoiceTransportHint: 'Local mode uses offline Whisper/Parakeet and invokes your Executor model only on spoken commands',
+    settingsVoiceCoderProvider: 'Coding subagent provider (OMP/Paseo)',
+    settingsVoiceCoderModel: 'Preferred coder model (optional)',
+    settingsVoiceCoderHint: 'Default provider used when delegating coding tasks via dev_start_task',
+    settingsVoiceSpeechGated: 'Speech-Gated Vision (frames only when speaking)',
+    settingsVoiceSpeechGatedHint: 'Skips periodic frames during silence — cuts video token spend by 80–90%',
+    settingsVoiceGlobalEsc: 'Global emergency Escape kill-switch',
+    settingsVoiceGlobalEscHint: 'Registered only while GUI actions run so Esc stops automation anywhere',
+    settingsVoiceCustomInstructions: 'Custom operator instructions',
+    settingsVoiceCustomInstructionsHint: 'Appended to both the Live Agent and Vision Executor prompts',
+    settingsHindsightTitle: 'Hindsight Persistent Memory',
+    settingsHindsightSubtitle: 'Cross-session memory bank: auto-recall context, retain facts/decisions, and reflective synthesis',
+    settingsHindsightEnabled: 'Enable Hindsight memory',
+    settingsHindsightBaseUrl: 'Hindsight server URL',
+    settingsHindsightBankId: 'Memory Bank ID',
+    settingsHindsightKey: 'Hindsight API key (optional, stored in OS Keyring)',
+    settingsHindsightKeySaved: 'Key saved in OS credential store',
+    settingsHindsightTest: 'Test connection',
+    settingsHindsightAutoRecall: 'Auto-recall relevant memory on start',
+    settingsHindsightAutoRetain: 'Allow auto-retain of session outcomes',
+    liveHudToggle: 'Skydive HUD',
+    liveMemoryTitle: 'Hindsight Memory',
+    liveMemoryPlaceholder: 'Recall memories or ask reflect…',
+    liveMemoryRecall: 'Recall',
+    liveMemoryReflect: 'Reflect',
+    liveMemorySavePlaceholder: 'Remember a fact or preference…',
+    liveMemorySave: 'Retain',
+    liveTelemetrySaved: 'saved',
     liveTakeoverNotice: 'Paused · You took control',
     liveModelsLoading: 'Loading models…',
     liveModelsError: 'Could not load Live models: {error}',

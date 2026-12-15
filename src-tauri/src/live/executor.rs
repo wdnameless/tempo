@@ -377,6 +377,7 @@ async fn call_executor_raw(
 
     let client = reqwest::Client::builder()
         .timeout(EXECUTOR_TIMEOUT)
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|e| format!("executor_client_error: {e}"))?;
 

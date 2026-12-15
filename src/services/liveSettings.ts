@@ -17,6 +17,7 @@ export interface McpServerConfig {
 
 export type ExecutorMode = 'same' | 'external';
 export type ExecutorProvider = 'gemini' | 'openai_compatible';
+export type VoiceTransport = 'gemini_live' | 'local_stt';
 
 export interface ExecutorPreset {
   id: string;
@@ -108,6 +109,28 @@ export interface LiveSettings {
   ocrGrounding: boolean;
   /** Execute simple deterministic text commands locally in <15ms for $0. */
   fastLocalCommands: boolean;
+  /** Voice transport: 'gemini_live' (realtime WS) or 'local_stt' ($0 idle offline STT + Executor). */
+  voiceTransport: VoiceTransport;
+  /** Preferred coding subagent provider for dev_start_task (auto | claude | codex | opencode | hermes). */
+  coderProvider: string;
+  /** Preferred coding subagent model hint (optional). */
+  coderModel: string;
+  /** Skip idle periodic screenshots in Continuous mode until speech onset (cuts cost 80-90%). */
+  speechGatedVision: boolean;
+  /** Register temporary global Escape kill-switch while GUI batches execute. */
+  globalEscapeStop: boolean;
+  /** User-authored custom system instructions appended to Live Agent prompt. */
+  customInstructions: string;
+  /** Enable Hindsight persistent memory integration. */
+  hindsightEnabled: boolean;
+  /** Hindsight HTTP server base URL (e.g. http://127.0.0.1:8888). */
+  hindsightBaseUrl: string;
+  /** Hindsight memory bank ID. */
+  hindsightBankId: string;
+  /** Automatically recall Hindsight memories at session start / turns. */
+  hindsightAutoRecall: boolean;
+  /** Automatically retain key session context into Hindsight. */
+  hindsightAutoRetain: boolean;
 }
 
 export const DEFAULT_LIVE_SETTINGS: LiveSettings = {
@@ -135,6 +158,17 @@ export const DEFAULT_LIVE_SETTINGS: LiveSettings = {
   parkWindowOnClick: true,
   ocrGrounding: true,
   fastLocalCommands: true,
+  voiceTransport: 'gemini_live',
+  coderProvider: 'auto',
+  coderModel: '',
+  speechGatedVision: true,
+  globalEscapeStop: true,
+  customInstructions: '',
+  hindsightEnabled: false,
+  hindsightBaseUrl: 'http://127.0.0.1:8888',
+  hindsightBankId: 'tempo-user',
+  hindsightAutoRecall: true,
+  hindsightAutoRetain: true,
 };
 
 const FIELD_TO_PREF: Record<keyof LiveSettings, string> = {
@@ -162,6 +196,17 @@ const FIELD_TO_PREF: Record<keyof LiveSettings, string> = {
   parkWindowOnClick: 'tempo_live_park_window_on_click',
   ocrGrounding: 'tempo_live_ocr_grounding',
   fastLocalCommands: 'tempo_live_fast_local_commands',
+  voiceTransport: 'tempo_live_voice_transport',
+  coderProvider: 'tempo_live_coder_provider',
+  coderModel: 'tempo_live_coder_model',
+  speechGatedVision: 'tempo_live_speech_gated_vision',
+  globalEscapeStop: 'tempo_live_global_escape_stop',
+  customInstructions: 'tempo_live_custom_instructions',
+  hindsightEnabled: 'tempo_live_hindsight_enabled',
+  hindsightBaseUrl: 'tempo_live_hindsight_base_url',
+  hindsightBankId: 'tempo_live_hindsight_bank_id',
+  hindsightAutoRecall: 'tempo_live_hindsight_auto_recall',
+  hindsightAutoRetain: 'tempo_live_hindsight_auto_retain',
 };
 
 /** Full prebuilt voice library for Gemini 2.5/3.x Live models (30 voices).
@@ -279,6 +324,14 @@ function parseVadSilenceMs(val: unknown, fallback: number): number {
   return Number.isFinite(n) ? Math.max(150, Math.min(2000, Math.round(n))) : fallback;
 }
 
+function parseVoiceTransport(val: unknown, fallback: VoiceTransport): VoiceTransport {
+  return val === 'gemini_live' || val === 'local_stt' ? val : fallback;
+}
+
+function parseOptionalString(val: unknown, fallback: string): string {
+  return typeof val === 'string' ? val.trim() : fallback;
+}
+
 export function loadLiveSettings(): LiveSettings {
   return {
     model: parseString(getPref(FIELD_TO_PREF.model, DEFAULT_LIVE_SETTINGS.model), DEFAULT_LIVE_SETTINGS.model),
@@ -371,6 +424,50 @@ export function loadLiveSettings(): LiveSettings {
       getPref(FIELD_TO_PREF.fastLocalCommands, DEFAULT_LIVE_SETTINGS.fastLocalCommands),
       DEFAULT_LIVE_SETTINGS.fastLocalCommands,
     ),
+    voiceTransport: parseVoiceTransport(
+      getPref(FIELD_TO_PREF.voiceTransport, DEFAULT_LIVE_SETTINGS.voiceTransport),
+      DEFAULT_LIVE_SETTINGS.voiceTransport,
+    ),
+    coderProvider: parseString(
+      getPref(FIELD_TO_PREF.coderProvider, DEFAULT_LIVE_SETTINGS.coderProvider),
+      DEFAULT_LIVE_SETTINGS.coderProvider,
+    ),
+    coderModel: parseOptionalString(
+      getPref(FIELD_TO_PREF.coderModel, DEFAULT_LIVE_SETTINGS.coderModel),
+      DEFAULT_LIVE_SETTINGS.coderModel,
+    ),
+    speechGatedVision: parseBoolean(
+      getPref(FIELD_TO_PREF.speechGatedVision, DEFAULT_LIVE_SETTINGS.speechGatedVision),
+      DEFAULT_LIVE_SETTINGS.speechGatedVision,
+    ),
+    globalEscapeStop: parseBoolean(
+      getPref(FIELD_TO_PREF.globalEscapeStop, DEFAULT_LIVE_SETTINGS.globalEscapeStop),
+      DEFAULT_LIVE_SETTINGS.globalEscapeStop,
+    ),
+    customInstructions: parseOptionalString(
+      getPref(FIELD_TO_PREF.customInstructions, DEFAULT_LIVE_SETTINGS.customInstructions),
+      DEFAULT_LIVE_SETTINGS.customInstructions,
+    ),
+    hindsightEnabled: parseBoolean(
+      getPref(FIELD_TO_PREF.hindsightEnabled, DEFAULT_LIVE_SETTINGS.hindsightEnabled),
+      DEFAULT_LIVE_SETTINGS.hindsightEnabled,
+    ),
+    hindsightBaseUrl: parseString(
+      getPref(FIELD_TO_PREF.hindsightBaseUrl, DEFAULT_LIVE_SETTINGS.hindsightBaseUrl),
+      DEFAULT_LIVE_SETTINGS.hindsightBaseUrl,
+    ),
+    hindsightBankId: parseString(
+      getPref(FIELD_TO_PREF.hindsightBankId, DEFAULT_LIVE_SETTINGS.hindsightBankId),
+      DEFAULT_LIVE_SETTINGS.hindsightBankId,
+    ),
+    hindsightAutoRecall: parseBoolean(
+      getPref(FIELD_TO_PREF.hindsightAutoRecall, DEFAULT_LIVE_SETTINGS.hindsightAutoRecall),
+      DEFAULT_LIVE_SETTINGS.hindsightAutoRecall,
+    ),
+    hindsightAutoRetain: parseBoolean(
+      getPref(FIELD_TO_PREF.hindsightAutoRetain, DEFAULT_LIVE_SETTINGS.hindsightAutoRetain),
+      DEFAULT_LIVE_SETTINGS.hindsightAutoRetain,
+    ),
   };
 }
 
@@ -452,6 +549,50 @@ export async function saveLiveSettings(patch: Partial<LiveSettings>): Promise<Li
       patch.fastLocalCommands !== undefined
         ? parseBoolean(patch.fastLocalCommands, current.fastLocalCommands)
         : current.fastLocalCommands,
+    voiceTransport:
+      patch.voiceTransport !== undefined
+        ? parseVoiceTransport(patch.voiceTransport, current.voiceTransport)
+        : current.voiceTransport,
+    coderProvider:
+      patch.coderProvider !== undefined
+        ? parseString(patch.coderProvider, current.coderProvider)
+        : current.coderProvider,
+    coderModel:
+      patch.coderModel !== undefined
+        ? parseOptionalString(patch.coderModel, current.coderModel)
+        : current.coderModel,
+    speechGatedVision:
+      patch.speechGatedVision !== undefined
+        ? parseBoolean(patch.speechGatedVision, current.speechGatedVision)
+        : current.speechGatedVision,
+    globalEscapeStop:
+      patch.globalEscapeStop !== undefined
+        ? parseBoolean(patch.globalEscapeStop, current.globalEscapeStop)
+        : current.globalEscapeStop,
+    customInstructions:
+      patch.customInstructions !== undefined
+        ? parseOptionalString(patch.customInstructions, current.customInstructions)
+        : current.customInstructions,
+    hindsightEnabled:
+      patch.hindsightEnabled !== undefined
+        ? parseBoolean(patch.hindsightEnabled, current.hindsightEnabled)
+        : current.hindsightEnabled,
+    hindsightBaseUrl:
+      patch.hindsightBaseUrl !== undefined
+        ? parseString(patch.hindsightBaseUrl, current.hindsightBaseUrl)
+        : current.hindsightBaseUrl,
+    hindsightBankId:
+      patch.hindsightBankId !== undefined
+        ? parseString(patch.hindsightBankId, current.hindsightBankId)
+        : current.hindsightBankId,
+    hindsightAutoRecall:
+      patch.hindsightAutoRecall !== undefined
+        ? parseBoolean(patch.hindsightAutoRecall, current.hindsightAutoRecall)
+        : current.hindsightAutoRecall,
+    hindsightAutoRetain:
+      patch.hindsightAutoRetain !== undefined
+        ? parseBoolean(patch.hindsightAutoRetain, current.hindsightAutoRetain)
+        : current.hindsightAutoRetain,
   };
 
   // Backend owns `volume` (not `agentVolume`) and rejects `mcpServers` while
@@ -478,6 +619,17 @@ export async function saveLiveSettings(patch: Partial<LiveSettings>): Promise<Li
   if (patch.parkWindowOnClick !== undefined) backendPatch.parkWindowOnClick = merged.parkWindowOnClick;
   if (patch.ocrGrounding !== undefined) backendPatch.ocrGrounding = merged.ocrGrounding;
   if (patch.fastLocalCommands !== undefined) backendPatch.fastLocalCommands = merged.fastLocalCommands;
+  if (patch.voiceTransport !== undefined) backendPatch.voiceTransport = merged.voiceTransport;
+  if (patch.coderProvider !== undefined) backendPatch.coderProvider = merged.coderProvider;
+  if (patch.coderModel !== undefined) backendPatch.coderModel = merged.coderModel;
+  if (patch.speechGatedVision !== undefined) backendPatch.speechGatedVision = merged.speechGatedVision;
+  if (patch.globalEscapeStop !== undefined) backendPatch.globalEscapeStop = merged.globalEscapeStop;
+  if (patch.customInstructions !== undefined) backendPatch.customInstructions = merged.customInstructions;
+  if (patch.hindsightEnabled !== undefined) backendPatch.hindsightEnabled = merged.hindsightEnabled;
+  if (patch.hindsightBaseUrl !== undefined) backendPatch.hindsightBaseUrl = merged.hindsightBaseUrl;
+  if (patch.hindsightBankId !== undefined) backendPatch.hindsightBankId = merged.hindsightBankId;
+  if (patch.hindsightAutoRecall !== undefined) backendPatch.hindsightAutoRecall = merged.hindsightAutoRecall;
+  if (patch.hindsightAutoRetain !== undefined) backendPatch.hindsightAutoRetain = merged.hindsightAutoRetain;
 
   let result = merged;
   let invokeFailed = false;
@@ -511,6 +663,17 @@ export async function saveLiveSettings(patch: Partial<LiveSettings>): Promise<Li
           parkWindowOnClick: parseBoolean(back.parkWindowOnClick, merged.parkWindowOnClick),
           ocrGrounding: parseBoolean(back.ocrGrounding, merged.ocrGrounding),
           fastLocalCommands: parseBoolean(back.fastLocalCommands, merged.fastLocalCommands),
+          voiceTransport: parseVoiceTransport(back.voiceTransport, merged.voiceTransport),
+          coderProvider: parseString(back.coderProvider, merged.coderProvider),
+          coderModel: parseOptionalString(back.coderModel, merged.coderModel),
+          speechGatedVision: parseBoolean(back.speechGatedVision, merged.speechGatedVision),
+          globalEscapeStop: parseBoolean(back.globalEscapeStop, merged.globalEscapeStop),
+          customInstructions: parseOptionalString(back.customInstructions, merged.customInstructions),
+          hindsightEnabled: parseBoolean(back.hindsightEnabled, merged.hindsightEnabled),
+          hindsightBaseUrl: parseString(back.hindsightBaseUrl, merged.hindsightBaseUrl),
+          hindsightBankId: parseString(back.hindsightBankId, merged.hindsightBankId),
+          hindsightAutoRecall: parseBoolean(back.hindsightAutoRecall, merged.hindsightAutoRecall),
+          hindsightAutoRetain: parseBoolean(back.hindsightAutoRetain, merged.hindsightAutoRetain),
         };
       }
     } catch (err) {
@@ -545,6 +708,17 @@ export async function saveLiveSettings(patch: Partial<LiveSettings>): Promise<Li
       setPref(FIELD_TO_PREF.parkWindowOnClick, result.parkWindowOnClick),
       setPref(FIELD_TO_PREF.ocrGrounding, result.ocrGrounding),
       setPref(FIELD_TO_PREF.fastLocalCommands, result.fastLocalCommands),
+      setPref(FIELD_TO_PREF.voiceTransport, result.voiceTransport),
+      setPref(FIELD_TO_PREF.coderProvider, result.coderProvider),
+      setPref(FIELD_TO_PREF.coderModel, result.coderModel),
+      setPref(FIELD_TO_PREF.speechGatedVision, result.speechGatedVision),
+      setPref(FIELD_TO_PREF.globalEscapeStop, result.globalEscapeStop),
+      setPref(FIELD_TO_PREF.customInstructions, result.customInstructions),
+      setPref(FIELD_TO_PREF.hindsightEnabled, result.hindsightEnabled),
+      setPref(FIELD_TO_PREF.hindsightBaseUrl, result.hindsightBaseUrl),
+      setPref(FIELD_TO_PREF.hindsightBankId, result.hindsightBankId),
+      setPref(FIELD_TO_PREF.hindsightAutoRecall, result.hindsightAutoRecall),
+      setPref(FIELD_TO_PREF.hindsightAutoRetain, result.hindsightAutoRetain),
     ]);
   }
 
@@ -601,6 +775,29 @@ export async function applyBackendLiveSettingsSnapshot(back: Record<string, unkn
       back.fastLocalCommands ?? back.fast_local_commands,
       current.fastLocalCommands,
     ),
+    voiceTransport: parseVoiceTransport(back.voiceTransport ?? back.voice_transport, current.voiceTransport),
+    coderProvider: parseString(back.coderProvider ?? back.coder_provider, current.coderProvider),
+    coderModel: parseOptionalString(back.coderModel ?? back.coder_model, current.coderModel),
+    speechGatedVision: parseBoolean(
+      back.speechGatedVision ?? back.speech_gated_vision,
+      current.speechGatedVision,
+    ),
+    globalEscapeStop: parseBoolean(back.globalEscapeStop ?? back.global_escape_stop, current.globalEscapeStop),
+    customInstructions: parseOptionalString(
+      back.customInstructions ?? back.custom_instructions,
+      current.customInstructions,
+    ),
+    hindsightEnabled: parseBoolean(back.hindsightEnabled ?? back.hindsight_enabled, current.hindsightEnabled),
+    hindsightBaseUrl: parseString(back.hindsightBaseUrl ?? back.hindsight_base_url, current.hindsightBaseUrl),
+    hindsightBankId: parseString(back.hindsightBankId ?? back.hindsight_bank_id, current.hindsightBankId),
+    hindsightAutoRecall: parseBoolean(
+      back.hindsightAutoRecall ?? back.hindsight_auto_recall,
+      current.hindsightAutoRecall,
+    ),
+    hindsightAutoRetain: parseBoolean(
+      back.hindsightAutoRetain ?? back.hindsight_auto_retain,
+      current.hindsightAutoRetain,
+    ),
   };
 
   await Promise.all([
@@ -624,6 +821,17 @@ export async function applyBackendLiveSettingsSnapshot(back: Record<string, unkn
     setPref(FIELD_TO_PREF.parkWindowOnClick, next.parkWindowOnClick),
     setPref(FIELD_TO_PREF.ocrGrounding, next.ocrGrounding),
     setPref(FIELD_TO_PREF.fastLocalCommands, next.fastLocalCommands),
+    setPref(FIELD_TO_PREF.voiceTransport, next.voiceTransport),
+    setPref(FIELD_TO_PREF.coderProvider, next.coderProvider),
+    setPref(FIELD_TO_PREF.coderModel, next.coderModel),
+    setPref(FIELD_TO_PREF.speechGatedVision, next.speechGatedVision),
+    setPref(FIELD_TO_PREF.globalEscapeStop, next.globalEscapeStop),
+    setPref(FIELD_TO_PREF.customInstructions, next.customInstructions),
+    setPref(FIELD_TO_PREF.hindsightEnabled, next.hindsightEnabled),
+    setPref(FIELD_TO_PREF.hindsightBaseUrl, next.hindsightBaseUrl),
+    setPref(FIELD_TO_PREF.hindsightBankId, next.hindsightBankId),
+    setPref(FIELD_TO_PREF.hindsightAutoRecall, next.hindsightAutoRecall),
+    setPref(FIELD_TO_PREF.hindsightAutoRetain, next.hindsightAutoRetain),
   ]);
 
   return next;

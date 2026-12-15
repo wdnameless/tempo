@@ -13,6 +13,13 @@ export interface AnnotateMarker {
   ttlMs: number;
 }
 
+export interface CursorPulse {
+  id: number;
+  x: number;
+  y: number;
+  action: string;
+}
+
 /** Computes clamped label pill position so markers never clip off screen edges. */
 export function computeLabelPosition(
   x01k: number,
@@ -34,6 +41,7 @@ export function computeLabelPosition(
 
 export const AnnotateOverlay: React.FC = () => {
   const [markers, setMarkers] = useState<AnnotateMarker[]>([]);
+  const [pulses, setPulses] = useState<CursorPulse[]>([]);
   const seqRef = useRef(0);
   const timerRef = useRef<number | null>(null);
 
@@ -78,6 +86,26 @@ export const AnnotateOverlay: React.FC = () => {
       else u();
     });
 
+    void listen<{ x: number; y: number; action?: string }>('live://cursor', (ev) => {
+      if (!active || !ev.payload) return;
+      const pulseId = ++seqRef.current;
+      const pulse: CursorPulse = {
+        id: pulseId,
+        x: ev.payload.x,
+        y: ev.payload.y,
+        action: ev.payload.action || 'click',
+      };
+      setPulses((prev) => [...prev.slice(-3), pulse]);
+      window.setTimeout(() => {
+        if (active) {
+          setPulses((prev) => prev.filter((p) => p.id !== pulseId));
+        }
+      }, 650);
+    }).then((u) => {
+      if (active) unsubs.push(u);
+      else u();
+    });
+
     return () => {
       active = false;
       if (timerRef.current !== null) window.clearTimeout(timerRef.current);
@@ -99,6 +127,34 @@ export const AnnotateOverlay: React.FC = () => {
         overflow: 'hidden',
       }}
     >
+      <style>{`
+        @keyframes tempoRipple {
+          0% { transform: translate(-50%, -50%) scale(0.45); opacity: 0.95; }
+          100% { transform: translate(-50%, -50%) scale(2.4); opacity: 0; }
+        }
+      `}</style>
+      {pulses.map((p) => {
+        const cx = (p.x * vw) / 1000;
+        const cy = (p.y * vh) / 1000;
+        const ringColor = p.action === 'move' ? '#38bdf8' : '#34d399';
+        return (
+          <div
+            key={`pulse-${p.id}`}
+            style={{
+              position: 'fixed',
+              left: cx,
+              top: cy,
+              width: 24,
+              height: 24,
+              borderRadius: '9999px',
+              border: `2.5px solid ${ringColor}`,
+              background: p.action === 'move' ? 'rgba(56, 189, 248, 0.14)' : 'rgba(52, 211, 153, 0.22)',
+              boxShadow: `0 0 14px ${ringColor}`,
+              animation: 'tempoRipple 620ms cubic-bezier(0.22, 1, 0.36, 1) forwards',
+            }}
+          />
+        );
+      })}
       {markers.map((m) => {
         if (m.kind === 'label') {
           const cx = (m.x * vw) / 1000;

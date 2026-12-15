@@ -10,6 +10,7 @@
     "preview": "vite preview",
     "tauri": "tauri",
     "lint": "eslint src",
+    "lint:rust": "cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings",
     "format": "prettier --write src",
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",

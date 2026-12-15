@@ -24,6 +24,7 @@ export default defineConfig(() => ({
         main: resolve(rootDir, 'index.html'),
         overlay: resolve(rootDir, 'src/overlay/index.html'),
         annotate: resolve(rootDir, 'src/overlay/annotate.html'),
+        hud: resolve(rootDir, 'src/overlay/hud.html'),
       },
     },
   },

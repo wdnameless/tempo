@@ -63,6 +63,7 @@ pub fn has() -> bool {
 
 const GOOGLE_LIVE_ACCOUNT: &str = "google-live-key";
 const LIVE_EXECUTOR_ACCOUNT: &str = "live-executor-key";
+const LIVE_HINDSIGHT_ACCOUNT: &str = "live-hindsight-key";
 
 /// Stores the Gemini Live API key, or clears it when `key` is empty.
 pub fn set_live(key: &str) -> Result<(), String> {
@@ -88,6 +89,21 @@ pub fn get_live_executor() -> Option<String> {
 /// True when a dedicated Executor model API key is stored.
 pub fn has_live_executor() -> bool {
     get_live_executor().is_some()
+}
+
+/// Stores the optional Hindsight Memory API key, or clears it when `key` is empty.
+pub fn set_live_hindsight(key: &str) -> Result<(), String> {
+    set_for(LIVE_HINDSIGHT_ACCOUNT, key)
+}
+
+/// Reads the stored Hindsight Memory API key, if any.
+pub fn get_live_hindsight() -> Option<String> {
+    get_for(LIVE_HINDSIGHT_ACCOUNT)
+}
+
+/// True when a Hindsight Memory API key is stored.
+pub fn has_live_hindsight() -> bool {
+    get_live_hindsight().is_some()
 }
 
 /// Validates that a preset key id contains only `[a-z0-9-]` to prevent injection into credential account names.

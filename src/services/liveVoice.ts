@@ -84,6 +84,53 @@ export interface LiveTakeoverEvent {
   completedSteps?: number;
 }
 
+export interface LiveTelemetrySnapshot {
+  framesSent: number;
+  framesSkippedDedup: number;
+  framesSkippedSpeechGate: number;
+  fastCommandsHit: number;
+  uiaHits: number;
+  ocrHits: number;
+  executorCalls: number;
+  memoryRecalls: number;
+  memoryRetains: number;
+  estimatedSessionUsd: number;
+  estimatedSavedUsd: number;
+}
+
+export interface LiveActionLogEvent {
+  id: string;
+  atMs: number;
+  kind: string;
+  label: string;
+  detail: string;
+  source: string;
+  durationMs: number;
+  ok: boolean;
+}
+
+export interface HindsightMemoryItem {
+  text: string;
+  memoryType?: string;
+  score?: number;
+}
+
+export interface HindsightStats {
+  ok: boolean;
+  bankId: string;
+  baseUrl: string;
+  raw: Record<string, unknown>;
+}
+
+export interface AmbientContextSnapshot {
+  foregroundTitle?: string | null;
+  foregroundProcess?: string | null;
+  foregroundClass?: string | null;
+  isTerminal: boolean;
+  openWindows: string[];
+  clipboardPreview?: string | null;
+}
+
 const DEV_IDLE_STATUS: LiveStatus = {
   state: 'idle',
   model: 'gemini-3.1-flash-live-preview',
@@ -367,6 +414,82 @@ export class LiveVoice {
     await invoke('live_trigger_takeover');
   }
 
+  /** Stores the optional Hindsight API key in OS keyring. */
+  static async setHindsightKey(key: string): Promise<void> {
+    if (!isTauri()) return;
+    await invoke('live_set_hindsight_key', { key });
+  }
+
+  /** Returns whether a Hindsight API key is currently saved. */
+  static async hasHindsightKey(): Promise<boolean> {
+    if (!isTauri()) return false;
+    return invoke<boolean>('live_has_hindsight_key');
+  }
+
+  /** Tests connectivity to Hindsight and returns bank stats. */
+  static async hindsightTest(baseUrl?: string, bankId?: string): Promise<HindsightStats> {
+    if (!isTauri()) {
+      return { ok: false, bankId: bankId ?? 'tempo-user', baseUrl: baseUrl ?? '', raw: {} };
+    }
+    return invoke<HindsightStats>('live_hindsight_test', { baseUrl, bankId });
+  }
+
+  /** Recalls persistent memories from Hindsight. */
+  static async hindsightRecall(query: string, budget?: 'low' | 'mid' | 'high'): Promise<HindsightMemoryItem[]> {
+    if (!isTauri()) return [];
+    return invoke<HindsightMemoryItem[]>('live_hindsight_recall', { query, budget });
+  }
+
+  /** Retains a memory fact into Hindsight. */
+  static async hindsightRetain(content: string, tags?: string[], context?: string): Promise<Record<string, unknown>> {
+    if (!isTauri()) return { ok: false };
+    return invoke<Record<string, unknown>>('live_hindsight_retain', { content, tags, context });
+  }
+
+  /** Runs a reflective synthesis over Hindsight memory. */
+  static async hindsightReflect(prompt: string, budget?: 'low' | 'mid' | 'high'): Promise<string> {
+    if (!isTauri()) return '';
+    return invoke<string>('live_hindsight_reflect', { prompt, budget });
+  }
+
+  /** Reads current Live session cost/savings telemetry snapshot. */
+  static async telemetryGet(): Promise<LiveTelemetrySnapshot> {
+    if (!isTauri()) {
+      return {
+        framesSent: 0,
+        framesSkippedDedup: 0,
+        framesSkippedSpeechGate: 0,
+        fastCommandsHit: 0,
+        uiaHits: 0,
+        ocrHits: 0,
+        executorCalls: 0,
+        memoryRecalls: 0,
+        memoryRetains: 0,
+        estimatedSessionUsd: 0,
+        estimatedSavedUsd: 0,
+      };
+    }
+    return invoke<LiveTelemetrySnapshot>('live_telemetry_get');
+  }
+
+  /** Collects ambient desktop context (foreground app, windows, scrubbed clipboard). */
+  static async getAmbientContext(): Promise<AmbientContextSnapshot | null> {
+    if (!isTauri()) return null;
+    return invoke<AmbientContextSnapshot>('live_get_ambient_context');
+  }
+
+  /** Toggles or opens/closes the floating Skydive Live HUD window. */
+  static async toggleHud(open?: boolean): Promise<boolean> {
+    if (!isTauri()) return false;
+    return invoke<boolean>('live_toggle_hud', { open });
+  }
+
+  /** Resizes the floating Skydive Live HUD height smoothly. */
+  static async hudResize(height: number): Promise<void> {
+    if (!isTauri()) return;
+    await invoke('live_hud_resize', { height });
+  }
+
   /** Slice D: switch the vision target monitor; null restores cursor-following. */
   static async setVisionTarget(monitorId: number | null): Promise<void> {
     if (!isTauri()) return;
@@ -414,5 +537,13 @@ export class LiveVoice {
 
   static subscribeTakeover(cb: (ev: LiveTakeoverEvent) => void): () => void {
     return bindListener<LiveTakeoverEvent>('live://takeover', cb);
+  }
+
+  static subscribeTelemetry(cb: (snap: LiveTelemetrySnapshot) => void): () => void {
+    return bindListener<LiveTelemetrySnapshot>('live://telemetry', cb);
+  }
+
+  static subscribeActionLog(cb: (ev: LiveActionLogEvent) => void): () => void {
+    return bindListener<LiveActionLogEvent>('live://action-log', cb);
   }
 }

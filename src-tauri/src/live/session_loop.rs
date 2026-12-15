@@ -18,6 +18,7 @@ use crate::live::mcp;
 use crate::live::paseo;
 use crate::live::session::{self, ServerEvent, SessionConfig};
 use crate::live::takeover::ActionDeduplicator;
+use crate::live::telemetry::LiveTelemetry;
 use crate::live::types::{
     bound_text, emit_job, AccessLevel, InterruptionMode, LiveError, LiveErrorCode, LiveJobEvent,
     LiveJobKind, LiveJobStatus, LiveJobs, LiveSession, LiveSettings, LiveState, LiveStatus,
@@ -65,6 +66,8 @@ pub(crate) fn spawn_session_loop(
     capture_handle: Arc<std::sync::Mutex<Option<crate::stt::capture::AudioCaptureHandle>>>,
     gui_epoch: Arc<AtomicU64>,
     action_dedup: Arc<StdMutex<ActionDeduplicator>>,
+    telemetry: Arc<LiveTelemetry>,
+    speech_active_until_ms: Arc<AtomicU64>,
 ) -> tauri::async_runtime::JoinHandle<()> {
     tauri::async_runtime::spawn(async move {
         let (mut ws_sink, mut ws_src) = ws_stream.split();
@@ -93,13 +96,17 @@ pub(crate) fn spawn_session_loop(
             }
         });
 
-        // 2. Continuous vision pump (if enabled) with perceptual frame deduplication
-        //    and non-blocking backpressure (stale frames drop instead of queuing).
+        // 2. Continuous vision pump (if enabled) with Speech-Gated Vision, perceptual
+        //    frame deduplication, and non-blocking backpressure.
         let vision_pump_tx = outbound_tx.clone();
         let vision_mode_clone = Arc::clone(&vision_mode);
         let last_mon_clone = Arc::clone(&last_monitor);
         let vision_target_clone = Arc::clone(&vision_target);
         let vision_settings_clone = Arc::clone(&settings);
+        let vision_capture_clone = Arc::clone(&capture);
+        let vision_speech_until = Arc::clone(&speech_active_until_ms);
+        let vision_telemetry = Arc::clone(&telemetry);
+        let vision_app = app.clone();
         let vision_pump = tauri::async_runtime::spawn(async move {
             let mut interval = tokio::time::interval(Duration::from_millis(1000));
             let mut last_sent_fp: Option<FrameFingerprint> = None;
@@ -112,13 +119,31 @@ pub(crate) fn spawn_session_loop(
                 }
                 let mode = *vision_mode_clone.read().unwrap();
                 if mode == VisionMode::Continuous {
+                    let (dedup_enabled, speech_gated) = {
+                        let s = vision_settings_clone.read().unwrap();
+                        (s.frame_dedup, s.speech_gated_vision)
+                    };
+                    if speech_gated && last_sent_fp.is_some() {
+                        let now_ms = SystemTime::now()
+                            .duration_since(UNIX_EPOCH)
+                            .unwrap_or_default()
+                            .as_millis() as u64;
+                        let mic_hot = vision_capture_clone.level() > 0.08;
+                        let recently_spoke = now_ms <= vision_speech_until.load(Ordering::Relaxed);
+                        if !mic_hot && !recently_spoke {
+                            vision_telemetry.inc_frame_skipped_speech_gate();
+                            vision_telemetry.emit(&vision_app, true);
+                            continue;
+                        }
+                    }
                     let target = *vision_target_clone.read().unwrap();
-                    let dedup_enabled = vision_settings_clone.read().unwrap().frame_dedup;
                     if let Ok(frame) = capture_frame_throttled(target) {
                         *last_mon_clone.write().unwrap() = Some(frame.monitor);
                         if dedup_enabled {
                             if let Some(ref prev) = last_sent_fp {
                                 if !frame.fingerprint.is_meaningfully_different(prev) {
+                                    vision_telemetry.inc_frame_skipped_dedup();
+                                    vision_telemetry.emit(&vision_app, true);
                                     continue;
                                 }
                             }
@@ -127,6 +152,8 @@ pub(crate) fn spawn_session_loop(
                         match vision_pump_tx.try_send(OutboundMsg::Video(b64)) {
                             Ok(()) => {
                                 last_sent_fp = Some(frame.fingerprint);
+                                vision_telemetry.inc_frame_sent();
+                                vision_telemetry.emit(&vision_app, true);
                             }
                             Err(mpsc::error::TrySendError::Closed(_)) => break,
                             Err(mpsc::error::TrySendError::Full(_)) => {
@@ -759,6 +786,8 @@ pub(crate) fn spawn_session_loop(
                                         .duration_since(UNIX_EPOCH)
                                         .unwrap()
                                         .as_millis() as u64;
+                                    speech_active_until_ms
+                                        .store(now_ms.saturating_add(4000), Ordering::Relaxed);
                                     let _ = app.emit(
                                         "live://transcript",
                                         serde_json::json!({

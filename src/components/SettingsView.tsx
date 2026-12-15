@@ -90,6 +90,7 @@ import {
   type LiveSettings,
   type ExecutorMode,
   type ExecutorProvider,
+  type VoiceTransport,
 } from '../services/liveSettings';
 import {
   loadLiveSessions,
@@ -279,6 +280,12 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
   const [executorModels, setExecutorModels] = useState<string[]>([]);
   const [isFetchingExecutorModels, setIsFetchingExecutorModels] = useState(false);
   const [executorModelsError, setExecutorModelsError] = useState<string | null>(null);
+  // Hindsight persistent memory state
+  const [hindsightKeyInput, setHindsightKeyInput] = useState('');
+  const [hindsightKeySaved, setHindsightKeySaved] = useState(false);
+  const [isSavingHindsightKey, setIsSavingHindsightKey] = useState(false);
+  const [isTestingHindsight, setIsTestingHindsight] = useState(false);
+  const [hindsightTestResult, setHindsightTestResult] = useState<{ ok: boolean; msg: string } | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -286,6 +293,13 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
       void LiveVoice.hasExecutorKey()
         .then((has) => {
           if (active) setExecutorKeySaved(has);
+        })
+        .catch(() => {});
+    }
+    if (typeof LiveVoice.hasHindsightKey === 'function') {
+      void LiveVoice.hasHindsightKey()
+        .then((has) => {
+          if (active) setHindsightKeySaved(has);
         })
         .catch(() => {});
     }
@@ -444,6 +458,41 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
       setExecutorModelsError(err instanceof Error ? err.message : String(err));
     } finally {
       setIsFetchingExecutorModels(false);
+    }
+  };
+
+  const handleSaveHindsightKey = async () => {
+    if (isSavingHindsightKey || typeof LiveVoice.setHindsightKey !== 'function') return;
+    setIsSavingHindsightKey(true);
+    try {
+      await LiveVoice.setHindsightKey(hindsightKeyInput.trim());
+      setHindsightKeySaved(hindsightKeyInput.trim().length > 0);
+      setHindsightKeyInput('');
+    } finally {
+      setIsSavingHindsightKey(false);
+    }
+  };
+
+  const handleTestHindsight = async () => {
+    if (isTestingHindsight || typeof LiveVoice.hindsightTest !== 'function') return;
+    setIsTestingHindsight(true);
+    setHindsightTestResult(null);
+    try {
+      const stats = await LiveVoice.hindsightTest(
+        liveSettings.hindsightBaseUrl,
+        liveSettings.hindsightBankId,
+      );
+      setHindsightTestResult({
+        ok: stats.ok,
+        msg: stats.ok ? `OK · bank "${stats.bankId}"` : 'Unavailable',
+      });
+    } catch (err: unknown) {
+      setHindsightTestResult({
+        ok: false,
+        msg: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setIsTestingHindsight(false);
     }
   };
 
@@ -1499,6 +1548,33 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
                 />
               </div>
 
+              {/* Voice transport selector (Gemini Live vs $0-idle Local STT) */}
+              <div
+                data-testid="voice-transport-section"
+                className="space-y-1.5 pt-3 border-t border-[var(--border)]"
+              >
+                <label className="block text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
+                  {t.settingsVoiceTransport}
+                </label>
+                <select
+                  data-testid="voice-transport-select"
+                  value={liveSettings.voiceTransport}
+                  onChange={(e) => void handleLivePatch({ voiceTransport: e.target.value as VoiceTransport })}
+                  className="w-full px-3 py-2 rounded-md border text-sm cursor-pointer"
+                  style={{
+                    backgroundColor: 'var(--elevated)',
+                    borderColor: 'var(--border)',
+                    color: 'var(--text)',
+                  }}
+                >
+                  <option value="gemini_live">{t.settingsVoiceTransportGemini}</option>
+                  <option value="local_stt">{t.settingsVoiceTransportLocal}</option>
+                </select>
+                <p className="text-[11px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                  {t.settingsVoiceTransportHint}
+                </p>
+              </div>
+
               {/* Executor model routing (Conversation vs Executor role split) */}
               <div
                 data-testid="voice-executor-section"
@@ -1825,6 +1901,8 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
                     ['parkWindowOnClick', t.settingsVoiceParkWindow, t.settingsVoiceParkWindowHint, 'voice-park-window-toggle'],
                     ['ocrGrounding', t.settingsVoiceOcrGrounding, t.settingsVoiceOcrGroundingHint, 'voice-ocr-grounding-toggle'],
                     ['fastLocalCommands', t.settingsVoiceFastLocal, t.settingsVoiceFastLocalHint, 'voice-fast-local-toggle'],
+                    ['speechGatedVision', t.settingsVoiceSpeechGated, t.settingsVoiceSpeechGatedHint, 'voice-speech-gated-toggle'],
+                    ['globalEscapeStop', t.settingsVoiceGlobalEsc, t.settingsVoiceGlobalEscHint, 'voice-global-esc-toggle'],
                   ] as const
                 ).map(([field, label, hint, testId]) => (
                   <label key={field} className="flex items-start justify-between gap-3 cursor-pointer">
@@ -1845,6 +1923,223 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
                     />
                   </label>
                 ))}
+              </div>
+
+              {/* Coding Subagent Role & Custom Operator Instructions */}
+              <div
+                data-testid="voice-coder-role-section"
+                className="space-y-3 pt-3 border-t border-[var(--border)]"
+              >
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <label className="block text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
+                      {t.settingsVoiceCoderProvider}
+                    </label>
+                    <select
+                      data-testid="voice-coder-provider-select"
+                      value={liveSettings.coderProvider}
+                      onChange={(e) => void handleLivePatch({ coderProvider: e.target.value })}
+                      className="w-full px-3 py-2 rounded-md border text-sm cursor-pointer"
+                      style={{
+                        backgroundColor: 'var(--elevated)',
+                        borderColor: 'var(--border)',
+                        color: 'var(--text)',
+                      }}
+                    >
+                      <option value="auto">Auto (Paseo default)</option>
+                      <option value="claude">Claude Code</option>
+                      <option value="codex">OpenAI Codex</option>
+                      <option value="opencode">OpenCode</option>
+                      <option value="hermes">Hermes Agent</option>
+                    </select>
+                  </div>
+                  <div className="space-y-1">
+                    <label className="block text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
+                      {t.settingsVoiceCoderModel}
+                    </label>
+                    <input
+                      data-testid="voice-coder-model-input"
+                      type="text"
+                      value={liveSettings.coderModel}
+                      onChange={(e) => void handleLivePatch({ coderModel: e.target.value })}
+                      placeholder="claude-sonnet-4-6 / o3-mini"
+                      className="w-full px-3 py-2 rounded-md border text-xs font-mono"
+                      style={{
+                        backgroundColor: 'var(--elevated)',
+                        borderColor: 'var(--border)',
+                        color: 'var(--text)',
+                      }}
+                    />
+                  </div>
+                </div>
+                <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                  {t.settingsVoiceCoderHint}
+                </p>
+
+                <div className="space-y-1">
+                  <label className="block text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
+                    {t.settingsVoiceCustomInstructions}
+                  </label>
+                  <textarea
+                    data-testid="voice-custom-instructions-input"
+                    rows={3}
+                    value={liveSettings.customInstructions}
+                    onChange={(e) => void handleLivePatch({ customInstructions: e.target.value })}
+                    placeholder="Например: Всегда используй bun и cargo clippy; отвечай кратко."
+                    className="w-full px-3 py-2 rounded-md border text-xs leading-relaxed resize-y"
+                    style={{
+                      backgroundColor: 'var(--elevated)',
+                      borderColor: 'var(--border)',
+                      color: 'var(--text)',
+                    }}
+                  />
+                  <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                    {t.settingsVoiceCustomInstructionsHint}
+                  </p>
+                </div>
+              </div>
+
+              {/* Hindsight Persistent Memory Integration */}
+              <div
+                data-testid="voice-hindsight-section"
+                className="space-y-3 pt-3 border-t border-[var(--border)]"
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <div className="text-xs font-semibold" style={{ color: 'var(--text)' }}>
+                      {t.settingsHindsightTitle}
+                    </div>
+                    <p className="text-[11px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                      {t.settingsHindsightSubtitle}
+                    </p>
+                  </div>
+                  <input
+                    data-testid="voice-hindsight-enabled-toggle"
+                    type="checkbox"
+                    aria-label={t.settingsHindsightEnabled}
+                    checked={liveSettings.hindsightEnabled}
+                    onChange={(e) => void handleLivePatch({ hindsightEnabled: e.target.checked })}
+                    className="mt-0.5 h-4 w-4 accent-[var(--accent)] cursor-pointer shrink-0"
+                  />
+                </div>
+
+                {liveSettings.hindsightEnabled && (
+                  <div className="space-y-3 rounded-lg border border-[var(--border)] bg-[var(--surface)]/50 p-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <div className="space-y-1">
+                        <label className="block text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
+                          {t.settingsHindsightBaseUrl}
+                        </label>
+                        <input
+                          data-testid="voice-hindsight-url-input"
+                          type="text"
+                          value={liveSettings.hindsightBaseUrl}
+                          onChange={(e) => void handleLivePatch({ hindsightBaseUrl: e.target.value })}
+                          placeholder="http://127.0.0.1:8888"
+                          className="w-full px-2.5 py-1.5 rounded-md border text-xs font-mono"
+                          style={{
+                            backgroundColor: 'var(--elevated)',
+                            borderColor: 'var(--border)',
+                            color: 'var(--text)',
+                          }}
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label className="block text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
+                          {t.settingsHindsightBankId}
+                        </label>
+                        <input
+                          data-testid="voice-hindsight-bank-input"
+                          type="text"
+                          value={liveSettings.hindsightBankId}
+                          onChange={(e) => void handleLivePatch({ hindsightBankId: e.target.value })}
+                          placeholder="tempo-user"
+                          className="w-full px-2.5 py-1.5 rounded-md border text-xs font-mono"
+                          style={{
+                            backgroundColor: 'var(--elevated)',
+                            borderColor: 'var(--border)',
+                            color: 'var(--text)',
+                          }}
+                        />
+                      </div>
+                    </div>
+
+                    <div className="space-y-1">
+                      <label className="block text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
+                        {t.settingsHindsightKey}
+                      </label>
+                      <div className="flex gap-2">
+                        <input
+                          data-testid="voice-hindsight-key-input"
+                          type="password"
+                          value={hindsightKeyInput}
+                          onChange={(e) => setHindsightKeyInput(e.target.value)}
+                          placeholder={hindsightKeySaved ? t.settingsHindsightKeySaved : 'Bearer token…'}
+                          className="flex-1 px-2.5 py-1.5 rounded-md border text-xs font-mono"
+                          style={{
+                            backgroundColor: 'var(--elevated)',
+                            borderColor: 'var(--border)',
+                            color: 'var(--text)',
+                          }}
+                        />
+                        <button
+                          type="button"
+                          data-testid="voice-hindsight-save-key-btn"
+                          disabled={isSavingHindsightKey}
+                          onClick={() => void handleSaveHindsightKey()}
+                          className="px-2.5 py-1.5 rounded-md border border-[var(--border)] bg-[var(--elevated)] text-xs font-medium text-[var(--text)] hover:border-[var(--accent)] disabled:opacity-50 cursor-pointer shrink-0"
+                        >
+                          {t.settingsSaveKey}
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-col gap-1.5">
+                        <label className="flex items-center gap-2 text-xs cursor-pointer" style={{ color: 'var(--text)' }}>
+                          <input
+                            data-testid="voice-hindsight-auto-recall-toggle"
+                            type="checkbox"
+                            checked={liveSettings.hindsightAutoRecall}
+                            onChange={(e) => void handleLivePatch({ hindsightAutoRecall: e.target.checked })}
+                            className="h-3.5 w-3.5 accent-[var(--accent)] cursor-pointer"
+                          />
+                          <span>{t.settingsHindsightAutoRecall}</span>
+                        </label>
+                        <label className="flex items-center gap-2 text-xs cursor-pointer" style={{ color: 'var(--text)' }}>
+                          <input
+                            data-testid="voice-hindsight-auto-retain-toggle"
+                            type="checkbox"
+                            checked={liveSettings.hindsightAutoRetain}
+                            onChange={(e) => void handleLivePatch({ hindsightAutoRetain: e.target.checked })}
+                            className="h-3.5 w-3.5 accent-[var(--accent)] cursor-pointer"
+                          />
+                          <span>{t.settingsHindsightAutoRetain}</span>
+                        </label>
+                      </div>
+                      <button
+                        type="button"
+                        data-testid="voice-hindsight-test-btn"
+                        disabled={isTestingHindsight}
+                        onClick={() => void handleTestHindsight()}
+                        className="px-3 py-1.5 rounded-md border border-[var(--border)] bg-[var(--elevated)] text-xs font-medium text-[var(--text)] hover:border-[var(--accent)] disabled:opacity-50 cursor-pointer"
+                      >
+                        {isTestingHindsight ? '…' : t.settingsHindsightTest}
+                      </button>
+                    </div>
+
+                    {hindsightTestResult && (
+                      <div
+                        data-testid="voice-hindsight-test-result"
+                        className={`text-[11px] font-mono ${
+                          hindsightTestResult.ok ? 'text-emerald-500' : 'text-[var(--danger)]'
+                        }`}
+                      >
+                        {hindsightTestResult.msg}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
 
               {/* Interruption mode */}

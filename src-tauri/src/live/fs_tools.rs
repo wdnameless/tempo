@@ -3,6 +3,7 @@
 //! Provides bounded, UTF-8-safe file reading, surgical editing, writing,
 //! directory tree listing, metadata inspection, and recursive code search.
 
+use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::Path;
@@ -408,6 +409,177 @@ fn search_walk(
     }
 }
 
+/// Scans a project directory and produces structured context-aware analytics:
+/// language breakdown (files + LOC), detected stack manifests, top-level layout,
+/// and git branch/status/recent commits (best-effort, strictly read-only).
+pub fn analyze_project(root_str: &str) -> Result<Value, String> {
+    let root = Path::new(root_str.trim());
+    if !root.is_dir() {
+        return Err(format!("dir_not_found: {}", root.display()));
+    }
+
+    const MAX_FILES: usize = 4000;
+    const MAX_FILE_BYTES: u64 = 512 * 1024;
+    let mut lang_files: BTreeMap<String, usize> = BTreeMap::new();
+    let mut lang_lines: BTreeMap<String, usize> = BTreeMap::new();
+    let mut total_files = 0usize;
+    let mut total_lines = 0usize;
+    let mut total_bytes = 0u64;
+    let mut truncated = false;
+
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(rd) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in rd.flatten() {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().to_string();
+            if path.is_dir() {
+                if !is_ignored_dir(&name) {
+                    stack.push(path);
+                }
+                continue;
+            }
+            if total_files >= MAX_FILES {
+                truncated = true;
+                break;
+            }
+            if is_sensitive_path(&path) {
+                continue;
+            }
+            total_files += 1;
+            let bytes_len = entry.metadata().map(|m| m.len()).unwrap_or(0);
+            total_bytes += bytes_len;
+            let ext = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.to_ascii_lowercase())
+                .unwrap_or_else(|| "other".into());
+            let lang = match ext.as_str() {
+                "rs" => "Rust",
+                "ts" | "tsx" => "TypeScript",
+                "js" | "jsx" | "mjs" | "cjs" => "JavaScript",
+                "py" => "Python",
+                "go" => "Go",
+                "md" => "Markdown",
+                "json" => "JSON",
+                "toml" | "yaml" | "yml" => "Config",
+                "css" | "scss" | "html" => "Web/CSS",
+                "sql" => "SQL",
+                _ => "Other",
+            };
+            *lang_files.entry(lang.to_string()).or_insert(0) += 1;
+            if bytes_len <= MAX_FILE_BYTES && lang != "Other" {
+                if let Ok(raw) = fs::read(&path) {
+                    if !looks_binary(&raw) {
+                        let lines = raw.iter().filter(|&&b| b == b'\n').count() + 1;
+                        total_lines += lines;
+                        *lang_lines.entry(lang.to_string()).or_insert(0) += lines;
+                    }
+                }
+            }
+        }
+        if truncated {
+            break;
+        }
+    }
+
+    let manifest_names = [
+        "Cargo.toml",
+        "package.json",
+        "pyproject.toml",
+        "go.mod",
+        "README.md",
+        "CONTEXT.md",
+        "docker-compose.yml",
+        "Dockerfile",
+    ];
+    let manifests: Vec<String> = manifest_names
+        .iter()
+        .filter(|m| root.join(m).is_file())
+        .map(|m| (*m).to_string())
+        .collect();
+
+    let mut top_level: Vec<String> = fs::read_dir(root)
+        .ok()
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| {
+            let n = e.file_name().to_string_lossy().to_string();
+            if e.path().is_dir() {
+                format!("{n}/")
+            } else {
+                n
+            }
+        })
+        .filter(|n| !is_ignored_dir(n.trim_end_matches('/')))
+        .collect();
+    top_level.sort();
+    top_level.truncate(30);
+
+    // Best-effort git summary (branch + dirty count + last 5 commits)
+    let git_summary = if root.join(".git").exists() {
+        let run_git = |args: &[&str]| -> Option<String> {
+            let mut cmd = std::process::Command::new("git");
+            cmd.args(args).current_dir(root);
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                cmd.creation_flags(0x08000000);
+            }
+            let out = cmd.output().ok()?;
+            if out.status.success() {
+                Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
+            } else {
+                None
+            }
+        };
+        let branch = run_git(&["rev-parse", "--abbrev-ref", "HEAD"]);
+        let dirty_count = run_git(&["status", "--porcelain"])
+            .map(|s| if s.is_empty() { 0 } else { s.lines().count() })
+            .unwrap_or(0);
+        let recent_commits: Vec<String> = run_git(&["log", "-n", "5", "--oneline"])
+            .map(|s| s.lines().map(str::to_string).collect())
+            .unwrap_or_default();
+        Some(json!({
+            "branch": branch,
+            "dirtyFiles": dirty_count,
+            "recentCommits": recent_commits,
+        }))
+    } else {
+        None
+    };
+
+    let mut breakdown: Vec<Value> = lang_files
+        .into_iter()
+        .map(|(lang, files)| {
+            let lines = lang_lines.get(&lang).copied().unwrap_or(0);
+            json!({ "language": lang, "files": files, "lines": lines })
+        })
+        .collect();
+    breakdown.sort_by(|a, b| {
+        b["lines"]
+            .as_u64()
+            .unwrap_or(0)
+            .cmp(&a["lines"].as_u64().unwrap_or(0))
+    });
+
+    Ok(json!({
+        "ok": true,
+        "path": root.to_string_lossy(),
+        "totalFiles": total_files,
+        "totalLines": total_lines,
+        "totalBytes": total_bytes,
+        "truncated": truncated,
+        "manifests": manifests,
+        "topLevel": top_level,
+        "languages": breakdown,
+        "git": git_summary,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -514,5 +686,23 @@ mod tests {
         // Recursive search skips `.env` secrets completely.
         let found = search_files(&dir.path().to_string_lossy(), "super_secret_token", None).unwrap();
         assert_eq!(found["count"], 0);
+    }
+
+    #[test]
+    fn analyze_project_summarizes_languages_and_manifests() {
+        let dir = tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("src")).unwrap();
+        fs::write(dir.path().join("Cargo.toml"), "[package]\nname = \"demo\"\n").unwrap();
+        fs::write(dir.path().join("src/main.rs"), "fn main() {\n    println!(\"hi\");\n}\n").unwrap();
+        fs::write(dir.path().join("src/app.ts"), "export const x = 1;\n").unwrap();
+
+        let report = analyze_project(&dir.path().to_string_lossy()).unwrap();
+        assert_eq!(report["ok"], true);
+        assert!(report["totalFiles"].as_u64().unwrap() >= 3);
+        assert!(report["totalLines"].as_u64().unwrap() >= 4);
+        let manifests = report["manifests"].as_array().unwrap();
+        assert!(manifests.iter().any(|m| m.as_str() == Some("Cargo.toml")));
+        let langs = report["languages"].as_array().unwrap();
+        assert!(langs.iter().any(|l| l["language"] == "Rust"));
     }
 }

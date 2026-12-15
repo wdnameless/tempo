@@ -28,6 +28,7 @@ use super::manager::LiveManager;
 use super::mcp::{self, McpClient, McpServerSpec, McpSupervisor};
 use super::types::{
     AccessLevel, ExecutorMode, ExecutorProvider, InterruptionMode, LiveSettings, OutboundMsg,
+    VoiceTransport,
 };
 
 const MAX_SNAPSHOTS: usize = 30;
@@ -255,11 +256,69 @@ pub fn apply_config_patch(settings: &mut LiveSettings, patch: &Value) -> Result<
         ("parkWindowOnClick", "park_window_on_click", &mut settings.park_window_on_click),
         ("ocrGrounding", "ocr_grounding", &mut settings.ocr_grounding),
         ("fastLocalCommands", "fast_local_commands", &mut settings.fast_local_commands),
+        ("speechGatedVision", "speech_gated_vision", &mut settings.speech_gated_vision),
+        ("globalEscapeStop", "global_escape_stop", &mut settings.global_escape_stop),
+        ("hindsightEnabled", "hindsight_enabled", &mut settings.hindsight_enabled),
+        ("hindsightAutoRecall", "hindsight_auto_recall", &mut settings.hindsight_auto_recall),
+        ("hindsightAutoRetain", "hindsight_auto_retain", &mut settings.hindsight_auto_retain),
     ] {
         if let Some(b) = patch.get(camel).or_else(|| patch.get(snake)).and_then(|v| v.as_bool()) {
             *target = b;
             updated.push(camel.into());
         }
+    }
+    if let Some(vt) = patch
+        .get("voiceTransport")
+        .or_else(|| patch.get("voice_transport"))
+        .and_then(|v| v.as_str())
+    {
+        settings.voice_transport = VoiceTransport::parse(vt)?;
+        updated.push("voiceTransport".into());
+    }
+    if let Some(cp) = patch
+        .get("coderProvider")
+        .or_else(|| patch.get("coder_provider"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+    {
+        settings.coder_provider = cp.to_string();
+        updated.push("coderProvider".into());
+    }
+    if let Some(cm) = patch
+        .get("coderModel")
+        .or_else(|| patch.get("coder_model"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+    {
+        settings.coder_model = cm.to_string();
+        updated.push("coderModel".into());
+    }
+    if let Some(ci) = patch
+        .get("customInstructions")
+        .or_else(|| patch.get("custom_instructions"))
+        .and_then(|v| v.as_str())
+    {
+        settings.custom_instructions = ci.chars().take(3000).collect();
+        updated.push("customInstructions".into());
+    }
+    if let Some(url) = patch
+        .get("hindsightBaseUrl")
+        .or_else(|| patch.get("hindsight_base_url"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+    {
+        settings.hindsight_base_url = url.to_string();
+        updated.push("hindsightBaseUrl".into());
+    }
+    if let Some(bank) = patch
+        .get("hindsightBankId")
+        .or_else(|| patch.get("hindsight_bank_id"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+    {
+        super::memory::validate_bank_id(bank)?;
+        settings.hindsight_bank_id = bank.to_string();
+        updated.push("hindsightBankId".into());
     }
 
     if updated.is_empty() {

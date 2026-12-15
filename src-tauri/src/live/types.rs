@@ -157,6 +157,27 @@ pub fn guard(level: AccessLevel, auto_approve: bool, class: GuardClass) -> Guard
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum VoiceTransport {
+    /// Full duplex Gemini Live WebSocket (voice-to-voice).
+    #[default]
+    GeminiLive,
+    /// Ultra-cheap / offline-first mode: local Tempo STT (Whisper/Parakeet/Moonshine)
+    /// -> Zero-LLM fast commands -> configured Executor Model ($0 idle streaming!).
+    LocalStt,
+}
+
+impl VoiceTransport {
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        match raw.trim().to_lowercase().as_str() {
+            "gemini_live" | "gemini-live" | "live" => Ok(Self::GeminiLive),
+            "local_stt" | "local-stt" | "local" => Ok(Self::LocalStt),
+            other => Err(format!("unknown_voice_transport: {other}")),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum ExecutorMode {
     /// Conversation Gemini Live model executes GUI actions directly.
@@ -267,6 +288,39 @@ pub struct LiveSettings {
     /// Intercept simple deterministic text commands locally in <15ms without calling the LLM.
     #[serde(default = "default_true")]
     pub fast_local_commands: bool,
+    /// Voice transport: `gemini_live` (full voice-to-voice WS) or `local_stt` ($0 idle local Whisper + Executor).
+    #[serde(default)]
+    pub voice_transport: VoiceTransport,
+    /// Default coding/planning agent provider for Paseo/OMP delegation.
+    #[serde(default = "default_coder_provider")]
+    pub coder_provider: String,
+    /// Optional explicit model override for the coding/planning role.
+    #[serde(default)]
+    pub coder_model: String,
+    /// When true in Continuous vision mode, only uploads frames on speech onset or post-action (80-90% cost cut).
+    #[serde(default)]
+    pub speech_gated_vision: bool,
+    /// Dynamically bind global `Escape` key during active GUI execution for instant emergency stop.
+    #[serde(default = "default_true")]
+    pub global_escape_stop: bool,
+    /// Persistent custom instructions appended to the Live operator system prompt.
+    #[serde(default)]
+    pub custom_instructions: String,
+    /// Enable Hindsight persistent memory integration.
+    #[serde(default)]
+    pub hindsight_enabled: bool,
+    /// Hindsight server base URL (e.g. `http://127.0.0.1:8888`).
+    #[serde(default = "default_hindsight_base_url")]
+    pub hindsight_base_url: String,
+    /// Hindsight memory bank identifier (e.g. `tempo-user`).
+    #[serde(default = "default_hindsight_bank_id")]
+    pub hindsight_bank_id: String,
+    /// Automatically recall relevant Hindsight memories when a Live session starts.
+    #[serde(default = "default_true")]
+    pub hindsight_auto_recall: bool,
+    /// Automatically retain distilled session summaries into Hindsight on stop.
+    #[serde(default = "default_true")]
+    pub hindsight_auto_retain: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -311,6 +365,18 @@ fn default_true() -> bool {
     true
 }
 
+fn default_coder_provider() -> String {
+    "omp/opencode-go/muse-ember-1.1-free".into()
+}
+
+fn default_hindsight_base_url() -> String {
+    "http://127.0.0.1:8888".into()
+}
+
+fn default_hindsight_bank_id() -> String {
+    "tempo-user".into()
+}
+
 impl Default for LiveSettings {
     fn default() -> Self {
         Self {
@@ -337,6 +403,17 @@ impl Default for LiveSettings {
             park_window_on_click: true,
             ocr_grounding: true,
             fast_local_commands: true,
+            voice_transport: VoiceTransport::GeminiLive,
+            coder_provider: default_coder_provider(),
+            coder_model: String::new(),
+            speech_gated_vision: false,
+            global_escape_stop: true,
+            custom_instructions: String::new(),
+            hindsight_enabled: false,
+            hindsight_base_url: default_hindsight_base_url(),
+            hindsight_bank_id: default_hindsight_bank_id(),
+            hindsight_auto_recall: true,
+            hindsight_auto_retain: true,
         }
     }
 }

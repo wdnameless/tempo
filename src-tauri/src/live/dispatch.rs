@@ -8,12 +8,17 @@ use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::{mpsc, oneshot, Mutex};
 
 use super::annotate::{self, AnnotateKind, AnnotatePayload};
+use super::context;
+use super::escape_hook::EscapeHookGuard;
 use super::executor;
 use super::grounding;
 use super::mcp;
+use super::memory::{self, HindsightConfig};
 use super::os::{self, classify_action, ActionClass, ExecuteOptions, GuiStep, OsAction, WindowAction};
 use super::session::{FunctionCall, SessionConfig};
 use super::takeover::{ActionDeduplicator, DedupVerdict};
+use super::telemetry::emit_action_log;
+use super::uia;
 use super::web;
 use base64::Engine as _;
 
@@ -694,9 +699,274 @@ pub(crate) async fn handle_incoming_tool_calls(
                 }
                 continue;
             }
-            // `os_find_element`: fast hybrid grounding — tries local WinRT OCR first
-            // ($0, <150 ms, supports RU + EN), then falls back to configured External
-            // Vision Executor model if OCR found no unambiguous match.
+            // `os_ui_tree`: zero-cost native Windows UI Automation tree of the foreground window.
+            if name == "os_ui_tree" {
+                let query = args
+                    .get("query")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty());
+                let out_tx = outbound_tx.clone();
+                let app_h = app.clone();
+                let c_id = call_id.clone();
+                let c_name = name.clone();
+                let mon_ref = Arc::clone(last_monitor);
+                spawn_tool_worker(workers, &call_id, &group_id, cancel, async move {
+                    let started = Instant::now();
+                    let mon = *mon_ref.read().unwrap();
+                    let res = tokio::task::spawn_blocking(move || {
+                        let mut snap = uia::inspect_foreground_uia(mon, Some(120))?;
+                        if let Some(q) = query {
+                            let q_lower = q.to_lowercase();
+                            snap.controls.retain(|c| {
+                                c.name.to_lowercase().contains(&q_lower)
+                                    || c.control_type.to_lowercase().contains(&q_lower)
+                                    || c.automation_id.to_lowercase().contains(&q_lower)
+                            });
+                            snap.count = snap.controls.len();
+                        }
+                        Ok::<_, String>(snap)
+                    })
+                    .await;
+                    match res {
+                        Ok(Ok(snap)) => {
+                            if let Some(mgr) = app_h.try_state::<super::manager::LiveManager>() {
+                                mgr.telemetry.inc_uia_hit();
+                                mgr.telemetry.emit(&app_h, false);
+                            }
+                            emit_action_log(
+                                &app_h,
+                                "uia",
+                                "UI Automation",
+                                &format!("{} ({} controls)", snap.window_title, snap.controls.len()),
+                                "uia",
+                                started.elapsed().as_millis() as u64,
+                                true,
+                            );
+                            respond_tool(
+                                &out_tx,
+                                &app_h,
+                                &c_id,
+                                &c_name,
+                                serde_json::json!({ "ok": true, "uia": snap }),
+                            )
+                            .await;
+                        }
+                        Ok(Err(e)) => {
+                            respond_tool(
+                                &out_tx,
+                                &app_h,
+                                &c_id,
+                                &c_name,
+                                serde_json::json!({ "ok": false, "error": e }),
+                            )
+                            .await;
+                        }
+                        Err(_) => {
+                            respond_tool(
+                                &out_tx,
+                                &app_h,
+                                &c_id,
+                                &c_name,
+                                serde_json::json!({ "ok": false, "error": "uia_panicked" }),
+                            )
+                            .await;
+                        }
+                    }
+                })
+                .await;
+                continue;
+            }
+
+            // `os_get_context`: ambient desktop context (foreground app, process, terminal flag,
+            // open windows, secret-scrubbed clipboard preview).
+            if name == "os_get_context" {
+                let out_tx = outbound_tx.clone();
+                let app_h = app.clone();
+                let c_id = call_id.clone();
+                let c_name = name.clone();
+                spawn_tool_worker(workers, &call_id, &group_id, cancel, async move {
+                    let started = Instant::now();
+                    match tokio::task::spawn_blocking(context::collect_ambient_context).await {
+                        Ok(ctx) => {
+                            emit_action_log(
+                                &app_h,
+                                "context",
+                                "Контекст ПК",
+                                ctx.foreground_title.as_deref().unwrap_or("desktop"),
+                                "context",
+                                started.elapsed().as_millis() as u64,
+                                true,
+                            );
+                            respond_tool(
+                                &out_tx,
+                                &app_h,
+                                &c_id,
+                                &c_name,
+                                serde_json::json!({ "ok": true, "context": ctx }),
+                            )
+                            .await;
+                        }
+                        Err(_) => {
+                            respond_tool(
+                                &out_tx,
+                                &app_h,
+                                &c_id,
+                                &c_name,
+                                serde_json::json!({ "ok": false, "error": "context_panicked" }),
+                            )
+                            .await;
+                        }
+                    }
+                })
+                .await;
+                continue;
+            }
+
+            // `memory_recall` / `memory_retain` / `memory_reflect`: Hindsight persistent memory.
+            if matches!(name.as_str(), "memory_recall" | "memory_retain" | "memory_reflect") {
+                let settings_snap = settings.read().unwrap().clone();
+                if !settings_snap.hindsight_enabled {
+                    respond_tool(
+                        outbound_tx,
+                        app,
+                        &call_id,
+                        &name,
+                        serde_json::json!({
+                            "ok": false,
+                            "error": "hindsight_disabled",
+                            "hint": "Enable Hindsight persistent memory in Tempo Live Settings."
+                        }),
+                    )
+                    .await;
+                    continue;
+                }
+                let out_tx = outbound_tx.clone();
+                let app_h = app.clone();
+                let c_id = call_id.clone();
+                let c_name = name.clone();
+                let c_args = args.clone();
+                spawn_tool_worker(workers, &call_id, &group_id, cancel, async move {
+                    let started = Instant::now();
+                    let h_cfg = HindsightConfig::from_settings(&settings_snap);
+                    let h_key = crate::credentials::get_live_hindsight();
+                    let res = match c_name.as_str() {
+                        "memory_recall" => {
+                            let q = c_args
+                                .get("query")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("")
+                                .trim();
+                            let budget = c_args.get("budget").and_then(|v| v.as_str());
+                            match memory::recall(&h_cfg, h_key.as_deref(), q, budget).await {
+                                Ok(items) => {
+                                    if let Some(mgr) =
+                                        app_h.try_state::<super::manager::LiveManager>()
+                                    {
+                                        mgr.telemetry.inc_memory_recall();
+                                        mgr.telemetry.emit(&app_h, false);
+                                    }
+                                    emit_action_log(
+                                        &app_h,
+                                        "memory",
+                                        "Hindsight Recall",
+                                        &format!("{q} ({} hits)", items.len()),
+                                        "memory",
+                                        started.elapsed().as_millis() as u64,
+                                        true,
+                                    );
+                                    serde_json::json!({ "ok": true, "items": items })
+                                }
+                                Err(e) => serde_json::json!({ "ok": false, "error": e }),
+                            }
+                        }
+                        "memory_retain" => {
+                            let content = c_args
+                                .get("content")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("")
+                                .trim();
+                            let context_str = c_args.get("context").and_then(|v| v.as_str());
+                            let tags: Vec<String> = c_args
+                                .get("tags")
+                                .and_then(|v| v.as_array())
+                                .map(|a| {
+                                    a.iter()
+                                        .filter_map(|x| x.as_str().map(str::to_string))
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                            match memory::retain(
+                                &h_cfg,
+                                h_key.as_deref(),
+                                content,
+                                &tags,
+                                context_str,
+                            )
+                            .await
+                            {
+                                Ok(v) => {
+                                    if let Some(mgr) =
+                                        app_h.try_state::<super::manager::LiveManager>()
+                                    {
+                                        mgr.telemetry.inc_memory_retain();
+                                        mgr.telemetry.emit(&app_h, false);
+                                    }
+                                    emit_action_log(
+                                        &app_h,
+                                        "memory",
+                                        "Hindsight Retain",
+                                        "Факт сохранён в память",
+                                        "memory",
+                                        started.elapsed().as_millis() as u64,
+                                        true,
+                                    );
+                                    serde_json::json!({ "ok": true, "result": v })
+                                }
+                                Err(e) => serde_json::json!({ "ok": false, "error": e }),
+                            }
+                        }
+                        "memory_reflect" => {
+                            let prompt = c_args
+                                .get("prompt")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("")
+                                .trim();
+                            let budget = c_args.get("budget").and_then(|v| v.as_str());
+                            match memory::reflect(&h_cfg, h_key.as_deref(), prompt, budget).await {
+                                Ok(answer) => {
+                                    if let Some(mgr) =
+                                        app_h.try_state::<super::manager::LiveManager>()
+                                    {
+                                        mgr.telemetry.inc_memory_recall();
+                                        mgr.telemetry.emit(&app_h, false);
+                                    }
+                                    emit_action_log(
+                                        &app_h,
+                                        "memory",
+                                        "Hindsight Reflect",
+                                        "Синтез по памяти готов",
+                                        "memory",
+                                        started.elapsed().as_millis() as u64,
+                                        true,
+                                    );
+                                    serde_json::json!({ "ok": true, "answer": answer })
+                                }
+                                Err(e) => serde_json::json!({ "ok": false, "error": e }),
+                            }
+                        }
+                        _ => serde_json::json!({ "ok": false, "error": "unknown_memory_tool" }),
+                    };
+                    respond_tool(&out_tx, &app_h, &c_id, &c_name, res).await;
+                })
+                .await;
+                continue;
+            }
+
+            // `os_find_element`: 3-tier hybrid grounding cascade —
+            // 1) Native Windows UI Automation ($0, <20 ms),
+            // 2) Local WinRT OCR ($0, <150 ms, RU + EN),
+            // 3) Configured External Vision Executor model fallback.
             if name == "os_find_element" {
                 let target_label = match args.get("target").and_then(|v| v.as_str()).map(str::trim) {
                     Some(t) if !t.is_empty() => t.to_string(),
@@ -758,13 +1028,79 @@ pub(crate) async fn handle_incoming_tool_calls(
                         }
                     };
                     *mon_ref.write().unwrap() = Some(frame.monitor);
+                    let started = Instant::now();
 
-                    // 1. Try local WinRT OCR first (offline, $0, RU+EN)
+                    // 1. Try native Windows UI Automation first ($0, <20ms, exact button rect)
+                    if let Some(pt) =
+                        uia::locate_control_via_uia(Some(frame.monitor), target_label.clone()).await
+                    {
+                        if let Some(mgr) = app_h.try_state::<super::manager::LiveManager>() {
+                            mgr.telemetry.inc_uia_hit();
+                            mgr.telemetry.emit(&app_h, false);
+                        }
+                        emit_action_log(
+                            &app_h,
+                            "uia",
+                            "Поиск элемента",
+                            &format!("'{target_label}' @ ({},{})", pt.x, pt.y),
+                            "uia",
+                            started.elapsed().as_millis() as u64,
+                            true,
+                        );
+                        if highlight {
+                            let _ = annotate::show_annotation(
+                                &app_h,
+                                Some(&frame.monitor),
+                                AnnotatePayload {
+                                    kind: AnnotateKind::Label,
+                                    x: pt.x,
+                                    y: pt.y,
+                                    w: 0,
+                                    h: 0,
+                                    text: target_label.clone(),
+                                    ttl_ms: 7000,
+                                },
+                            );
+                        }
+                        respond_tool(
+                            &out_tx,
+                            &app_h,
+                            &c_id,
+                            &c_name,
+                            serde_json::json!({
+                                "ok": true,
+                                "source": "uia",
+                                "controlType": pt.control_type,
+                                "x": pt.x,
+                                "y": pt.y,
+                                "w": pt.w,
+                                "h": pt.h,
+                                "highlighted": highlight
+                            }),
+                        )
+                        .await;
+                        return;
+                    }
+
+                    // 2. Try local WinRT OCR next (offline, $0, RU+EN)
                     if settings_snap.ocr_grounding {
                         if let Some(pt) =
                             grounding::locate_label_on_frame(frame.jpeg.clone(), target_label.clone())
                                 .await
                         {
+                            if let Some(mgr) = app_h.try_state::<super::manager::LiveManager>() {
+                                mgr.telemetry.inc_ocr_hit();
+                                mgr.telemetry.emit(&app_h, false);
+                            }
+                            emit_action_log(
+                                &app_h,
+                                "ocr",
+                                "WinRT OCR",
+                                &format!("'{target_label}' @ ({},{})", pt.x, pt.y),
+                                "ocr",
+                                started.elapsed().as_millis() as u64,
+                                true,
+                            );
                             if highlight {
                                 let _ = annotate::show_annotation(
                                     &app_h,
@@ -800,7 +1136,7 @@ pub(crate) async fn handle_incoming_tool_calls(
                         }
                     }
 
-                    // 2. Fallback to configured External Vision Executor model
+                    // 3. Fallback to configured External Vision Executor model
                     if settings_snap.executor_mode == ExecutorMode::External {
                         match executor::locate_element_with_executor(
                             &settings_snap,
@@ -810,6 +1146,20 @@ pub(crate) async fn handle_incoming_tool_calls(
                         .await
                         {
                             Ok(Some(pt)) => {
+                                if let Some(mgr) = app_h.try_state::<super::manager::LiveManager>()
+                                {
+                                    mgr.telemetry.inc_executor_call();
+                                    mgr.telemetry.emit(&app_h, false);
+                                }
+                                emit_action_log(
+                                    &app_h,
+                                    "executor",
+                                    "Vision Executor",
+                                    &format!("'{target_label}' @ ({},{})", pt.x, pt.y),
+                                    "executor",
+                                    started.elapsed().as_millis() as u64,
+                                    true,
+                                );
                                 if highlight {
                                     let _ = annotate::show_annotation(
                                         &app_h,
@@ -970,10 +1320,17 @@ pub(crate) async fn handle_incoming_tool_calls(
                     };
                     *mon_ref.write().unwrap() = Some(frame.monitor);
 
+                    let started = Instant::now();
                     let plan = match executor::plan_gui_task(&settings_snap, &task_text, &frame.jpeg)
                         .await
                     {
-                        Ok(p) => p,
+                        Ok(p) => {
+                            if let Some(mgr) = app_h.try_state::<super::manager::LiveManager>() {
+                                mgr.telemetry.inc_executor_call();
+                                mgr.telemetry.emit(&app_h, false);
+                            }
+                            p
+                        }
                         Err(e) => {
                             respond_tool(
                                 &out_tx,
@@ -1041,6 +1398,11 @@ pub(crate) async fn handle_incoming_tool_calls(
                         return;
                     }
 
+                    let _esc = EscapeHookGuard::arm(
+                        &app_h,
+                        settings_snap.global_escape_stop,
+                        Arc::clone(&epoch_arc),
+                    );
                     let opts = build_execute_options(&settings_snap, target_mon, &epoch_arc);
                     let mon = frame.monitor;
                     let app_bg = app_h.clone();
@@ -1053,13 +1415,23 @@ pub(crate) async fn handle_incoming_tool_calls(
                         Ok(Err(e)) => serde_json::json!({ "ok": false, "error": e.message }),
                         Err(_) => serde_json::json!({ "ok": false, "error": "exec_task_panicked" }),
                     };
+                    let ok = exec_res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+                    emit_action_log(
+                        &app_h,
+                        "executor",
+                        &settings_snap.executor_model,
+                        &format!("{} ({} steps)", plan.answer, plan.steps.len()),
+                        "executor",
+                        started.elapsed().as_millis() as u64,
+                        ok,
+                    );
                     respond_tool(
                         &out_tx,
                         &app_h,
                         &c_id,
                         &c_name,
                         serde_json::json!({
-                            "ok": exec_res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false),
+                            "ok": ok,
                             "executorModel": settings_snap.executor_model,
                             "answer": plan.answer,
                             "execution": exec_res
@@ -1183,6 +1555,12 @@ pub(crate) async fn handle_incoming_tool_calls(
                         let res = serde_json::json!({ "ok": false, "error": "os_not_armed" });
                         respond_tool(outbound_tx, app, &call_id, &name, res).await;
                     } else {
+                        let started = Instant::now();
+                        let _esc = EscapeHookGuard::arm(
+                            app,
+                            settings_snap.global_escape_stop,
+                            Arc::clone(gui_epoch),
+                        );
                         let mon = *last_monitor.read().unwrap();
                         let app_bg = app.clone();
                         let action_clone = action.clone();
@@ -1202,6 +1580,15 @@ pub(crate) async fn handle_incoming_tool_calls(
                                 serde_json::json!({ "ok": false, "error": "exec_task_panicked" })
                             }
                         };
+                        emit_action_log(
+                            app,
+                            "gui",
+                            &name,
+                            "GUI action",
+                            "gui",
+                            started.elapsed().as_millis() as u64,
+                            exec_res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false),
+                        );
                         let post_img = capture_post_action_b64(
                             &settings_snap,
                             vision_mode,
