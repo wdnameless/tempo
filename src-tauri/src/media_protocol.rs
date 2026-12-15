@@ -19,11 +19,15 @@ pub const SCHEME_NAME: &str = "tempo-media";
 pub fn mime_type_for_path(path: &Path) -> &'static str {
     match path.extension().and_then(|s| s.to_str()).map(|s| s.to_ascii_lowercase()).as_deref() {
         Some("wav") => "audio/wav",
-        Some("mp4") => "video/mp4",
+        Some("mp4") | Some("m4v") => "video/mp4",
         Some("m4a") => "audio/mp4",
         Some("webm") => "video/webm",
+        Some("mov") => "video/quicktime",
+        Some("mkv") => "video/x-matroska",
         Some("png") => "image/png",
         Some("jpg") | Some("jpeg") => "image/jpeg",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
         Some("svg") => "image/svg+xml",
         Some("json") => "application/json",
         _ => "application/octet-stream",

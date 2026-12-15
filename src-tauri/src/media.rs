@@ -9,9 +9,11 @@ use tauri_plugin_dialog::DialogExt;
 use crate::storage::assets::verify_path_inside_assets;
 
 const PLAYER_DIR: &str = "player";
+const ALARMS_DIR: &str = "alarms";
 
 const AUDIO_EXTS: &[&str] = &["mp3", "wav", "flac", "ogg", "m4a", "aac", "opus", "wma"];
 const VIDEO_EXTS: &[&str] = &["mp4", "webm", "mkv", "mov", "avi", "m4v"];
+const IMAGE_EXTS: &[&str] = &["png", "jpg", "jpeg", "webp", "gif"];
 
 /// A media file imported into the player library.
 #[derive(Debug, Clone, Serialize)]
@@ -52,6 +54,10 @@ pub fn mime_for_ext(ext: &str) -> &'static str {
         "mkv" => "video/x-matroska",
         "mov" => "video/quicktime",
         "avi" => "video/x-msvideo",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
         _ => "application/octet-stream",
     }
 }
@@ -128,6 +134,48 @@ pub async fn media_pick_files(app: tauri::AppHandle) -> Result<MediaImportOutcom
         }
     }
     Ok(MediaImportOutcome { imported, failed })
+}
+
+#[tauri::command]
+pub async fn pick_alarm_media_file(app: tauri::AppHandle) -> Result<Option<MediaItem>, String> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let mut exts = Vec::with_capacity(IMAGE_EXTS.len() + VIDEO_EXTS.len());
+    exts.extend_from_slice(IMAGE_EXTS);
+    exts.extend_from_slice(VIDEO_EXTS);
+    app.dialog()
+        .file()
+        .add_filter("Media (Photo, GIF, Video)", &exts)
+        .pick_file(move |path| {
+            let _ = tx.send(path.map(|p| p.to_string()));
+        });
+    let Some(picked) = rx.await.map_err(|e| format!("dialog failed: {e}"))? else {
+        return Ok(None);
+    };
+
+    let src = PathBuf::from(&picked);
+    let raw_name = src.file_name().and_then(|s| s.to_str()).unwrap_or("");
+    let name = sanitize_file_name(raw_name).ok_or_else(|| "bad file name".to_string())?;
+    let ext = Path::new(&name)
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if !IMAGE_EXTS.contains(&ext.as_str()) && !VIDEO_EXTS.contains(&ext.as_str()) {
+        return Err(format!("unsupported extension: .{ext}"));
+    }
+
+    let assets = crate::storage::assets_path(&app)?;
+    let alarms_dir = assets.join(ALARMS_DIR);
+    std::fs::create_dir_all(&alarms_dir).map_err(|e| format!("mkdir: {e}"))?;
+    let dest = unique_dest(&alarms_dir, &name);
+    verify_path_inside_assets(&alarms_dir, &dest).map_err(|e| format!("path: {e}"))?;
+    let bytes = std::fs::copy(&src, &dest).map_err(|e| format!("copy: {e}"))?;
+    Ok(Some(MediaItem {
+        name,
+        path: dest.to_string_lossy().to_string(),
+        mime: mime_for_ext(&ext).to_string(),
+        bytes,
+    }))
 }
 
 #[tauri::command]

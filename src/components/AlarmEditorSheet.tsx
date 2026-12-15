@@ -8,6 +8,7 @@ import {
   Trash2,
   Bell,
   RefreshCw,
+  Image as ImageIcon,
 } from 'lucide-react';
 import type { ThemeColors } from '../types';
 import { I18nService } from '../services/i18n';
@@ -28,6 +29,14 @@ import { isTauri } from '../services/platform';
 import { Field } from './ui';
 import { WEEKDAY_LABELS } from './Alarms';
 import { getDefaultAlarmSound, setAlarmSoundOverride } from '../services/alarmSound';
+import {
+  getAlarmMedia,
+  setAlarmMedia,
+  pickAlarmMediaFile,
+  detectMediaKind,
+  resolveAlarmMediaSrc,
+  type AlarmMediaAttachment,
+} from '../services/alarmMedia';
 
 export interface AlarmEditorSheetProps {
   isOpen: boolean;
@@ -79,6 +88,12 @@ export const AlarmEditorSheet: React.FC<AlarmEditorSheetProps> = ({
   });
   const [sound, setSound] = useState<string>(() => (alarm?.sound && alarm.sound !== 'default') ? alarm.sound : 'gentle');
   const [note, setNote] = useState<string>(() => alarm?.note || '');
+  const [media, setMedia] = useState<AlarmMediaAttachment | null>(() =>
+    alarm?.id ? getAlarmMedia(alarm.id) : null,
+  );
+  const [mediaUrlDraft, setMediaUrlDraft] = useState<string>(() =>
+    alarm?.id ? getAlarmMedia(alarm.id)?.src ?? '' : '',
+  );
 
   // Load sound profiles on mount
   useEffect(() => {
@@ -164,6 +179,28 @@ export const AlarmEditorSheet: React.FC<AlarmEditorSheetProps> = ({
     setSound('gentle');
   };
 
+  const handlePickMedia = async () => {
+    const picked = await pickAlarmMediaFile();
+    if (picked) {
+      setMedia(picked);
+      setMediaUrlDraft(picked.src);
+    }
+  };
+
+  const handleApplyMediaUrl = (val: string) => {
+    setMediaUrlDraft(val);
+    const trimmed = val.trim();
+    if (!trimmed) {
+      setMedia(null);
+    } else {
+      setMedia({
+        src: trimmed,
+        kind: detectMediaKind(trimmed),
+        name: trimmed.split(/[/\\]/).pop() || 'Media',
+      });
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
 
@@ -187,6 +224,7 @@ export const AlarmEditorSheet: React.FC<AlarmEditorSheetProps> = ({
     await onSave(alarmData);
     if (alarmData.id) {
       setAlarmSoundOverride(alarmData.id, soundMode === 'default' ? null : (sound || 'gentle'));
+      setAlarmMedia(alarmData.id, media);
     }
     onClose();
   };
@@ -501,6 +539,65 @@ export const AlarmEditorSheet: React.FC<AlarmEditorSheetProps> = ({
                   )}
                 </div>
               </>
+            )}
+          </div>
+
+          {/* Media Attachment (Photo / Video / GIF) */}
+          <div className="space-y-2 pt-2 border-t border-white/10">
+            <div className="flex items-center justify-between gap-2">
+              <label className="text-xs font-medium text-white/80 flex items-center gap-1.5">
+                <ImageIcon className="w-3.5 h-3.5 text-[var(--accent)]" />
+                <span>Медиа при срабатывании (фото, видео, GIF)</span>
+              </label>
+              <button
+                type="button"
+                data-testid="editor-pick-media-btn"
+                onClick={() => void handlePickMedia()}
+                className="px-2.5 py-1 rounded-lg border border-white/15 bg-white/5 text-[11px] font-medium text-white/80 hover:text-white hover:bg-white/10 cursor-pointer"
+              >
+                Выбрать файл
+              </button>
+            </div>
+            <input
+              type="text"
+              data-testid="editor-media-url-input"
+              value={mediaUrlDraft}
+              onChange={(e) => handleApplyMediaUrl(e.target.value)}
+              placeholder="Путь к файлу или URL изображения / GIF / видео..."
+              className="w-full bg-white/5 text-xs px-3 py-1.5 rounded-xl border border-white/10 focus:outline-none focus:border-white/30 text-white placeholder-white/35"
+            />
+            {media && (
+              <div className="flex items-center gap-3 p-2 rounded-xl bg-white/5 border border-white/10">
+                {media.kind === 'video' ? (
+                  <video
+                    src={resolveAlarmMediaSrc(media.src)}
+                    muted
+                    playsInline
+                    className="w-20 h-14 object-cover rounded-lg bg-black shrink-0"
+                  />
+                ) : (
+                  <img
+                    src={resolveAlarmMediaSrc(media.src)}
+                    alt={media.name || 'Alarm media'}
+                    className="w-20 h-14 object-cover rounded-lg bg-black shrink-0"
+                  />
+                )}
+                <div className="min-w-0 flex-1">
+                  <div className="text-xs font-medium text-white truncate">{media.name || 'Вложение'}</div>
+                  <div className="text-[10px] uppercase font-mono text-white/50">{media.kind}</div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMedia(null);
+                    setMediaUrlDraft('');
+                  }}
+                  className="p-1 rounded-lg text-white/50 hover:text-red-400 cursor-pointer"
+                  aria-label="Удалить медиа"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
             )}
           </div>
 

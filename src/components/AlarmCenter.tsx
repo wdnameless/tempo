@@ -10,6 +10,7 @@ import { onDataChanged } from '../services/appEvents';
 import { listAlarms, alarmToScheduledAlarm, toAlarm } from '../services/alarms';
 import { recordAlarmEvent } from '../services/alarmEvents';
 import { resolveAlarmSound } from '../services/alarmSound';
+import { getAlarmMedia, resolveAlarmMediaSrc } from '../services/alarmMedia';
 import { loadNotificationSettings, subscribeNotificationSettings } from '../services/notificationSettings';
 /** "на 12 мин позже" — how far past its own time a missed alarm was noticed. */
 function formatLate(minutes: number): string {
@@ -391,13 +392,59 @@ export const AlarmCenter: React.FC<AlarmCenterProps> = ({
             </span>
           )}
 
+          {ringing && (() => {
+            const media = getAlarmMedia(ringing.id);
+            if (!media) return null;
+            const resolved = resolveAlarmMediaSrc(media.src);
+            if (!resolved) return null;
+            return (
+              <div
+                data-testid="alarm-ringing-media"
+                className="mt-4 max-w-md w-full rounded-2xl overflow-hidden border border-[var(--border)] bg-black/40 shadow-lg"
+              >
+                {media.kind === 'video' ? (
+                  <video
+                    src={resolved}
+                    autoPlay
+                    loop
+                    muted
+                    playsInline
+                    controls
+                    className="w-full max-h-56 object-contain bg-black"
+                  />
+                ) : (
+                  <img
+                    src={resolved}
+                    alt={ringing.label || ringing.title || 'Alarm media'}
+                    className="w-full max-h-56 object-contain bg-black/30"
+                  />
+                )}
+              </div>
+            );
+          })()}
+
           {showNote && (
-            <span
-              className="mt-2 text-sm sm:text-base text-center max-w-xl leading-relaxed break-words px-4"
-              style={{ color: theme.text || 'var(--text)' }}
+            <div
+              data-testid="alarm-ringing-instructions"
+              className="mt-4 w-full max-w-xl rounded-2xl border px-4 py-3.5 text-left space-y-1.5"
+              style={{
+                backgroundColor: 'var(--elevated)',
+                borderColor: 'var(--border)',
+              }}
             >
-              {ringing.note}
-            </span>
+              <div
+                className="text-[10px] font-semibold uppercase tracking-wider"
+                style={{ color: theme.accent || 'var(--accent)' }}
+              >
+                Инструкции
+              </div>
+              <div
+                className="text-sm sm:text-base leading-relaxed whitespace-pre-line break-words select-text"
+                style={{ color: theme.text || 'var(--text)' }}
+              >
+                {ringing.note}
+              </div>
+            </div>
           )}
 
           <button
