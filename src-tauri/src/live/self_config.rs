@@ -16,7 +16,9 @@ use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::mpsc;
 
-use crate::extensions::skills::{discover_skills, save_skill};
+use crate::extensions::skills::{save_skill, SkillRecord};
+#[cfg(test)]
+use crate::extensions::skills::discover_skills;
 use crate::extensions::ExtensionsManager;
 
 use super::checkpoints::{capture_skill_before, CheckpointPayload};
@@ -38,6 +40,7 @@ pub fn is_self_config_tool(name: &str) -> bool {
             | "tempo_skill_install"
             | "tempo_skill_toggle"
             | "tempo_skill_delete"
+            | "tempo_skill_run"
             | "tempo_mcp_list"
             | "tempo_mcp_register"
             | "tempo_mcp_remove"
@@ -452,6 +455,15 @@ fn ensure_current(current: &LiveSettings, before: &LiveSettings) -> Result<(), S
     Ok(())
 }
 
+/// Resolves an installed skill by id (exact) or display name
+/// (case-insensitive) for `tempo_skill_run`.
+fn resolve_skill<'a>(skills: &'a [SkillRecord], want: &str) -> Option<&'a SkillRecord> {
+    skills
+        .iter()
+        .find(|s| s.id == want)
+        .or_else(|| skills.iter().find(|s| s.name.eq_ignore_ascii_case(want)))
+}
+
 /// Executes any `tempo_config_*`, `tempo_skill_*`, or `tempo_mcp_*` tool call.
 pub async fn execute_self_config_tool(
     app: &AppHandle,
@@ -673,6 +685,67 @@ pub async fn execute_self_config_tool(
                 "deleted": id,
                 "snapshotId": snapshot_id,
                 "checkpointId": checkpoint_id,
+            }))
+        }
+
+        "tempo_skill_run" => {
+            let ext = app
+                .try_state::<ExtensionsManager>()
+                .ok_or_else(|| "extensions_manager_unavailable".to_string())?;
+            let want = args
+                .get("skill")
+                .or_else(|| args.get("id"))
+                .or_else(|| args.get("name"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "missing_skill_id_or_name".to_string())?;
+            let task = args
+                .get("task")
+                .or_else(|| args.get("input"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("")
+                .to_string();
+            let skills = ext.list_skills();
+            let found = resolve_skill(&skills, want);
+            let Some(skill) = found else {
+                let available: Vec<String> = skills
+                    .iter()
+                    .filter(|s| s.enabled)
+                    .map(|s| s.id.clone())
+                    .collect();
+                return Ok(json!({
+                    "ok": false,
+                    "error": format!("skill_not_found: {want}"),
+                    "availableSkills": available,
+                    "hint": "Установи скилл через tempo_skill_install, затем повтори вызов.",
+                }));
+            };
+            if !skill.enabled {
+                return Ok(json!({
+                    "ok": false,
+                    "error": format!("skill_disabled: {}", skill.id),
+                    "hint": "Включи скилл через tempo_skill_toggle, затем повтори вызов.",
+                }));
+            }
+            // Voice sessions have bounded context: inline the head, point at
+            // the file for the rest (the model reads it with fs_read_file).
+            const INLINE_LIMIT: usize = 12_000;
+            let truncated = skill.instructions.len() > INLINE_LIMIT;
+            let inline: String = skill.instructions.chars().take(INLINE_LIMIT).collect();
+            Ok(json!({
+                "ok": true,
+                "id": skill.id,
+                "name": skill.name,
+                "description": skill.description,
+                "triggers": skill.triggers,
+                "skillFile": skill.path,
+                "truncated": truncated,
+                "task": task,
+                "instructions": inline,
+                "directive": "Это активный скилл Tempo. Следуй его инструкциям СЕЙЧАС, используя свои инструменты (shell, файлы, web). Не пересказывай инструкцию — выполни задачу и верни результат по контракту скилла.",
             }))
         }
 
@@ -998,6 +1071,27 @@ mod tests {
         assert_eq!(settings.mcp_servers.len(), 1);
         assert!(remove_mcp_from_settings(&mut settings, "git_local").is_some());
         assert!(settings.mcp_servers.is_empty());
+    }
+
+    #[test]
+    fn skill_run_resolves_by_id_or_name_case_insensitive() {
+        let skills = vec![
+            SkillRecord {
+                id: "last30days".into(),
+                name: "Last 30 Days".into(),
+                description: "d".into(),
+                path: "/tmp/x/SKILL.md".into(),
+                enabled: true,
+                triggers: vec![],
+                instructions: "body".into(),
+                updated_at_ms: 0,
+            },
+        ];
+        assert_eq!(resolve_skill(&skills, "last30days").unwrap().id, "last30days");
+        assert_eq!(resolve_skill(&skills, "Last 30 Days").unwrap().id, "last30days");
+        assert_eq!(resolve_skill(&skills, "LAST 30 DAYS").unwrap().id, "last30days");
+        assert!(resolve_skill(&skills, "nope").is_none());
+        assert!(resolve_skill(&[], "last30days").is_none());
     }
 
     #[test]

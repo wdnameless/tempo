@@ -1,5 +1,22 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Check, ChevronDown, ChevronRight, RotateCcw, Trash2, X } from 'lucide-react';
+import {
+  Blocks,
+  Bot,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  ClipboardList,
+  FileSearch,
+  GitBranch,
+  Puzzle,
+  RotateCcw,
+  SlidersHorizontal,
+  Terminal,
+  Trash2,
+  Users,
+  Wrench,
+  X,
+} from 'lucide-react';
 import {
   useLiveTasks,
   approveLiveTask,
@@ -99,6 +116,34 @@ function StatusIcon({ status }: { status: AgentTaskStatus }) {
   );
 }
 
+const KIND_ICONS = {
+  shell: Terminal,
+  fs: FileSearch,
+  git: GitBranch,
+  hermes: Bot,
+  subagent: Bot,
+  mcp: Blocks,
+  paseo: Users,
+  plan: ClipboardList,
+  self_config: SlidersHorizontal,
+} as const;
+
+/** Activity icon per task kind: what the agent is doing right now. */
+function KindIcon({ kind, toolName }: { kind: string; toolName?: string }) {
+  const isSkill = toolName === 'tempo_skill_run';
+  const Icon = isSkill ? Puzzle : KIND_ICONS[kind as keyof typeof KIND_ICONS] ?? Wrench;
+  return (
+    <span
+      data-testid="live-task-kind-icon"
+      data-icon={isSkill ? 'skill' : kind}
+      aria-hidden="true"
+      className="text-[var(--text-muted)] shrink-0"
+    >
+      <Icon className="w-3.5 h-3.5" />
+    </span>
+  );
+}
+
 const iconBtn =
   'flex items-center justify-center w-5 h-5 rounded-md text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--elevated)] transition-colors cursor-pointer disabled:opacity-50 shrink-0';
 
@@ -192,6 +237,7 @@ export const LiveTasksDrawer: React.FC<LiveTasksDrawerProps> = (props) => {
                 <li key={task.id} data-testid={`live-task-${task.id}`} data-status={task.status}>
                   <div className="flex items-center gap-2 h-[30px] px-1 rounded-md hover:bg-[var(--elevated)]/40">
                     <StatusIcon status={task.status} />
+                    <KindIcon kind={task.kind} toolName={task.toolName} />
                     <span
                       className={`flex-1 min-w-0 truncate text-xs ${
                         isCompleted

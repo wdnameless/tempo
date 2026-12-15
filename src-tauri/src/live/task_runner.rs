@@ -56,6 +56,16 @@ fn allowed(manager: &LiveManager, name: &str) -> bool {
     !needs_approval(name) || manager.settings.read().unwrap().access_level != AccessLevel::Apps
 }
 
+/// Full access means the user trusts the agent with the machine: tools run
+/// without per-call approval cards. This is the runtime path — `types::guard`
+/// only documents the same truth table for unit tests.
+fn apply_full_access(input: &mut NewTaskInput, level: AccessLevel) {
+    if level == AccessLevel::Full {
+        input.requires_approval = false;
+        input.initial_status = Status::Running;
+    }
+}
+
 fn task_input(call: &FunctionCall) -> Result<NewTaskInput, String> {
     let name = &call.name;
     let kind = kind(name).ok_or("unsupported_task_tool")?;
@@ -137,7 +147,11 @@ pub(super) async fn schedule(
     call: &FunctionCall,
     reply: Option<&mpsc::Sender<OutboundMsg>>,
 ) -> Result<AgentTaskRecord, String> {
-    let input = task_input(call)?;
+    let mut input = task_input(call)?;
+    apply_full_access(
+        &mut input,
+        manager.settings.read().unwrap().access_level,
+    );
     if !allowed(manager, &call.name) {
         return Err("access_denied_apps_only".into());
     }
@@ -796,7 +810,7 @@ async fn run(
         .find(|(_, v)| v.is_empty())
         .map(|(n, _)| n);
         if let Some(f) = missing {
-            return Err(format!("missing {f}").into());
+            return Err(format!("missing {f}"));
         }
         let job_label = format!("OMP: {}", bound_text(req.title.trim(), 60));
         let res = match paseo::start_dev_task(&req).await {
@@ -1107,6 +1121,22 @@ async fn run(
     }
     Err("unknown_task_tool".into())
 }
+
+fn finish(
+    mgr: &LiveManager,
+    call: &FunctionCall,
+    mut value: Value,
+    checkpoint: Option<CheckpointPayload>,
+) -> Result<Value, String> {
+    if let Some(cp) = checkpoint {
+        let rec = mgr.checkpoints.insert(&call.id, &call.name, cp);
+        mgr.task_ledger
+            .attach_checkpoint(&call.id, rec.id.clone(), None);
+        value["checkpointId"] = json!(rec.id);
+    }
+    Ok(value)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1128,26 +1158,22 @@ mod tests {
         assert_eq!(ledger.wait_until_ready("child").await, Some(Status::PendingApproval));
         assert!(ledger.decide("child", true)[0].status == Status::Running);
         ledger.wait_for_decision("child").await;
-        for tool in ["os_shell", "hermes_dispatch", "dev_start_task", "mcp__test__run", "git_commit", "fs_edit_file"] {
+        for tool in ["os_shell", "hermes_dispatch", "dev_start_task", "mcp__test__run", "git_commit", "fs_edit_file", "tempo_skill_run"] {
             call.name = tool.to_string();
             assert!(task_input(&call).unwrap().requires_approval);
         }
+        // Full access runs without per-call approval (the shell-approve fix).
+        for level in [AccessLevel::Ask, AccessLevel::Apps] {
+            let mut input = task_input(&call).unwrap();
+            apply_full_access(&mut input, level);
+            assert!(input.requires_approval);
+            assert_eq!(input.initial_status, Status::PendingApproval);
+        }
+        let mut input = task_input(&call).unwrap();
+        apply_full_access(&mut input, AccessLevel::Full);
+        assert!(!input.requires_approval);
+        assert_eq!(input.initial_status, Status::Running);
         call.args = json!({"dependsOn": "read"});
         assert!(task_input(&call).is_err());
     }
-}
-
-fn finish(
-    mgr: &LiveManager,
-    call: &FunctionCall,
-    mut value: Value,
-    checkpoint: Option<CheckpointPayload>,
-) -> Result<Value, String> {
-    if let Some(cp) = checkpoint {
-        let rec = mgr.checkpoints.insert(&call.id, &call.name, cp);
-        mgr.task_ledger
-            .attach_checkpoint(&call.id, rec.id.clone(), None);
-        value["checkpointId"] = json!(rec.id);
-    }
-    Ok(value)
 }

@@ -93,6 +93,18 @@ describe('LiveTasksDrawer', () => {
     expect(screen.getByTestId('live-task-a').textContent).toContain('Сборка');
   });
 
+  it('shows an activity icon per task kind and a skill icon for skill runs', () => {
+    hookMock.state.tasks = [
+      makeTask({ id: 'a', kind: 'shell', toolName: 'os_shell' }),
+      makeTask({ id: 'b', kind: 'mcp', toolName: 'mcp__obsidian__search' }),
+      makeTask({ id: 'c', kind: 'self_config', toolName: 'tempo_skill_run' }),
+      makeTask({ id: 'd', kind: 'hermes', toolName: 'hermes_dispatch' }),
+    ];
+    render(<LiveTasksDrawer />);
+    const icons = screen.getAllByTestId('live-task-kind-icon');
+    expect(icons.map((el) => el.getAttribute('data-icon'))).toEqual(['shell', 'mcp', 'skill', 'hermes']);
+  });
+
   it('shows dependencies by task names in expanded details, not ids', () => {
     hookMock.state.tasks = [
       makeTask({ id: 'a', title: 'Сборка проекта', status: 'completed' }),

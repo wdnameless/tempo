@@ -302,6 +302,18 @@ fn self_config_tool_declarations() -> Vec<serde_json::Value> {
             }
         },
         {
+            "name": "tempo_skill_run",
+            "description": "Выполнить установленный скилл Tempo (например last30days, blogwatcher) прямо сейчас: возвращает его инструкции и файл, дальше следуй им своими инструментами. Если скилла нет — вернётся список доступных и подсказка про установку. НЕ подменяй вызов пересказом.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "skill": { "type": "STRING", "description": "ID или имя скилла (например last30days)" },
+                    "task": { "type": "STRING", "description": "Задача для скилла своими словами" }
+                },
+                "required": ["skill"]
+            }
+        },
+        {
             "name": "tempo_mcp_list",
             "description": "Список зарегистрированных MCP-серверов Tempo и всех обнаруженных инструментов mcp__*.",
             "parameters": {
@@ -1669,6 +1681,7 @@ mod tests {
             "tempo_skill_install",
             "tempo_skill_toggle",
             "tempo_skill_delete",
+            "tempo_skill_run",
             "tempo_mcp_list",
             "tempo_mcp_register",
             "tempo_mcp_remove",
