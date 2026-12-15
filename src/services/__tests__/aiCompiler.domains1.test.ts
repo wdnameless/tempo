@@ -4,7 +4,6 @@ import * as alarmsService from '../alarms';
 import * as tasksService from '../tasks';
 import * as notesService from '../notes';
 import * as eventsService from '../events';
-import * as integrationsService from '../integrations';
 import * as vaultService from '../vault';
 import * as alarmEventsService from '../alarmEvents';
 import * as appEvents from '../appEvents';
@@ -475,26 +474,15 @@ describe('AICompilerService Domain Tools Wave 1', () => {
       expect(plan.action).toBe('get_calendar_status');
       expect(plan.confirmClass).toBe('safe');
 
-      vi.spyOn(integrationsService, 'googleCalendarStatus').mockResolvedValue({
-        connected: true,
-        detailKey: 'settingsCalendarActive',
-      });
-
       const outcome = await AICompilerService.executeAction(plan);
       expect(outcome.action).toBe('get_calendar_status');
-      expect(outcome.explanation).toContain('подключен');
-      expect(outcome.value).toEqual({
-        connected: true,
-        detailKey: 'settingsCalendarActive',
-      });
+      expect(outcome.explanation).toContain('удалена');
     });
 
-    it('connect_gcal: parses safe action, navigates to Integrations onboarding without touching secret token', async () => {
+    it('connect_gcal: reports removed Google Calendar integration cleanly', async () => {
       const modelJson = JSON.stringify({
         action: 'connect_gcal',
       });
-
-      const disconnectSpy = vi.spyOn(integrationsService, 'disconnectGoogleCalendar').mockResolvedValue();
 
       const plan = AICompilerService.parseActionJson(modelJson);
       expect(plan.action).toBe('connect_gcal');
@@ -502,12 +490,10 @@ describe('AICompilerService Domain Tools Wave 1', () => {
 
       const outcome = await AICompilerService.executeAction(plan);
       expect(outcome.action).toBe('connect_gcal');
-      expect(outcome.explanation).toContain('Настройки');
-      expect(appEvents.emitDataChanged).toHaveBeenCalledWith('events', []);
-      expect(disconnectSpy).not.toHaveBeenCalled();
+      expect(outcome.explanation).toContain('удалена');
     });
 
-    it('disconnect_gcal: danger action requires confirm; disconnects only on confirm', async () => {
+    it('disconnect_gcal: danger action reports removed Google Calendar integration cleanly', async () => {
       const modelJson = JSON.stringify({
         action: 'disconnect_gcal',
       });
@@ -516,14 +502,9 @@ describe('AICompilerService Domain Tools Wave 1', () => {
       expect(plan.action).toBe('disconnect_gcal');
       expect(plan.confirmClass).toBe('danger');
 
-      const disconnectSpy = vi.spyOn(integrationsService, 'disconnectGoogleCalendar').mockResolvedValue();
-
-
-      // On confirm:
       const outcome = await AICompilerService.executeAction(plan);
       expect(outcome.action).toBe('disconnect_gcal');
-      expect(disconnectSpy).toHaveBeenCalled();
-      expect(appEvents.emitDataChanged).toHaveBeenCalledWith('events', []);
+      expect(outcome.explanation).toContain('удалена');
     });
   });
 });

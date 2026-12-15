@@ -127,15 +127,6 @@ vi.mock('../../services/stt', () => ({
   transcribeFile: vi.fn().mockResolvedValue({ text: '' }),
 }));
 
-const mockGoogleCalendarStatus = vi.fn().mockResolvedValue({
-  connected: false,
-  detail: 'Google OAuth configuration is missing.',
-});
-
-vi.mock('../../services/integrations', () => ({
-  googleCalendarStatus: () => mockGoogleCalendarStatus(),
-}));
-
 const mockListShortcuts = vi.fn().mockReturnValue([
   {
     id: 'toggle-sidebar',
@@ -277,7 +268,7 @@ describe('SettingsView Component', () => {
     // Click Integrations tab
     fireEvent.click(integrationsTab);
     await waitFor(() => {
-      expect(screen.getByText(t.settingsGoogleCalendar)).toBeDefined();
+      expect(screen.getByTestId('extensions-section')).toBeDefined();
     });
 
     // Speech tab removed: STT lives in the sidebar, no stub section remains.
@@ -344,17 +335,17 @@ describe('SettingsView Component', () => {
     expect(rows).toHaveLength(3);
   });
 
-  it('Integrations section renders the not-connected state and contains no button offering to connect', async () => {
+  it('Integrations section renders Extensions and omits removed Google Calendar, Obsidian, and VK Music', async () => {
     render(<SettingsView />);
 
     const integrationsTab = screen.getByRole('tab', { name: t.settingsIntegrationsTab });
     fireEvent.click(integrationsTab);
     await waitFor(() => {
-      expect(screen.getAllByText(t.settingsNotConnected).length).toBeGreaterThanOrEqual(1);
-      expect(screen.getByText(t.settingsGoogleMissing)).toBeDefined();
+      expect(screen.getByTestId('extensions-section')).toBeDefined();
     });
-    // MUST NOT render a Connect button that cannot connect
-    expect(screen.queryByRole('button', { name: /^Connect$/i })).toBeNull();
+    expect(screen.queryByText(/Google Calendar/i)).toBeNull();
+    expect(screen.queryByText(/Obsidian Companion/i)).toBeNull();
+    expect(screen.queryByText(/VK Music/i)).toBeNull();
     expect(screen.queryByRole('button', { name: /Connect Google/i })).toBeNull();
   });
 

@@ -15,7 +15,6 @@ import * as translateService from '../translate';
 import * as translatePresetsService from '../translatePresets';
 import * as translateRulesService from '../translateRules';
 import * as billingService from '../billing';
-import * as setupExportService from '../setupExport';
 import { StoreService } from '../store';
 import { I18nService } from '../i18n';
 import { AIGateway } from '../aiGateway';
@@ -566,18 +565,13 @@ describe('AICompilerService Domain Tools Wave 2 & KB Router', () => {
       expect(outList.action).toBe('list_backups');
       expect(outList.explanation).toContain(createdId);
 
-      const exportSetupSpy = vi
-        .spyOn(setupExportService, 'exportSetupToFile')
-        .mockResolvedValue('C:\\Users\\User\\Documents\\tempo-setup.json');
-
       const exportPlan = AICompilerService.parseActionJson(JSON.stringify({ action: 'export_setup' }));
       expect(exportPlan.action).toBe('export_setup');
       expect(exportPlan.confirmClass).toBe('safe');
 
       const outExport = await AICompilerService.executeAction(exportPlan);
       expect(outExport.action).toBe('export_setup');
-      expect(exportSetupSpy).toHaveBeenCalledTimes(1);
-      expect(outExport.answer).toBe('C:\\Users\\User\\Documents\\tempo-setup.json');
+      expect(outExport.explanation).toContain('Obsidian');
     });
 
     it('restore_backup: danger classification, rejects raw filesystem paths, and restores valid backupId', async () => {

@@ -12,14 +12,12 @@ import {
   Power,
   AudioLines,
   Languages,
-  Clapperboard,
   Briefcase,
   AudioWaveform,
   PenLine,
 } from 'lucide-react';
 import { SpeechPanel } from './components/speech/SpeechPanel';
 import { TranslatorPanel } from './components/translate/TranslatorPanel';
-import { PlayerView } from './components/player/PlayerView';
 import { InterviewView } from './components/interview/InterviewView';
 
 import { TitleBar } from './components/TitleBar';
@@ -194,7 +192,7 @@ class ErrorBoundary extends React.Component<
   }
 }
 
-export type ScreenId = 'live' | 'dashboard' | 'alarms' | 'notes' | 'drawings' | 'recordings' | 'player' | 'stats' | 'stt' | 'translate' | 'interview' | 'settings';
+export type ScreenId = 'live' | 'dashboard' | 'alarms' | 'notes' | 'drawings' | 'recordings' | 'stats' | 'stt' | 'translate' | 'interview' | 'settings';
 type SectionId = ScreenId;
 
 interface NavSection {
@@ -206,7 +204,7 @@ interface NavSection {
 
 /** Screens the shell will navigate to. Removed screens (day/calendar/tasks/lists) are ignored, never rendered; their stored data is untouched. */
 const NAVIGABLE_SCREENS: readonly ScreenId[] = [
-  'live', 'dashboard', 'alarms', 'notes', 'drawings', 'recordings', 'player', 'stats', 'stt', 'translate', 'interview', 'settings',
+  'live', 'dashboard', 'alarms', 'notes', 'drawings', 'recordings', 'stats', 'stt', 'translate', 'interview', 'settings',
 ];
 
 /**
@@ -555,7 +553,6 @@ function MainShell() {
     { id: 'notes', label: t.navNotes, icon: <FileText size={16} />, group: t.navGroupCreate },
     { id: 'drawings', label: t.navDrawings, icon: <PenLine size={16} />, group: t.navGroupCreate },
     { id: 'recordings', label: t.navRecordings, icon: <Mic size={16} />, group: t.navGroupCreate },
-    { id: 'player', label: t.navPlayer, icon: <Clapperboard size={16} />, group: t.navGroupCreate },
     { id: 'translate', label: t.tempo_translate_panel_title || 'Переводчик', icon: <Languages size={16} />, group: t.navGroupTools },
     { id: 'interview', label: t.navInterview, icon: <Briefcase size={16} />, group: t.navGroupTools },
     { id: 'stats', label: t.navStats, icon: <BarChart2 size={16} />, group: t.navGroupTools },
@@ -705,7 +702,7 @@ function MainShell() {
 
           {/* Main content area */}
           <main className="flex-1 flex flex-col overflow-hidden bg-[var(--bg)] relative">
-            <div className={`flex-1 overflow-y-auto overflow-x-hidden ${['live', 'dashboard', 'drawings', 'stats', 'stt', 'translate', 'interview', 'alarms', 'player'].includes(activeTab) ? 'p-0' : 'p-6'}`}>
+            <div className={`flex-1 overflow-y-auto overflow-x-hidden ${['live', 'dashboard', 'drawings', 'stats', 'stt', 'translate', 'interview', 'alarms'].includes(activeTab) ? 'p-0' : 'p-6'}`}>
               {activeTab === 'live' && (
                 <LiveHubView onOpenSettings={() => setActiveTab('settings')} />
               )}
@@ -743,8 +740,6 @@ function MainShell() {
               {activeTab === 'drawings' && <DrawingsView />}
 
               {activeTab === 'recordings' && <RecordingsView />}
-
-              {activeTab === 'player' && <PlayerView />}
 
               {activeTab === 'stats' && <StatsView tasks={tasks} />}
 

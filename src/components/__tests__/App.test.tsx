@@ -106,10 +106,10 @@ describe('App Shell', () => {
   it('renders grouped all-feature sidebar by default, without tasks/calendar/day/lists', () => {
     render(<App />);
     const t = I18nService.t();
-    for (const label of [t.navLive, t.navStt, t.navDashboard, t.navAlarms, t.navNotes, t.navDrawings, t.navRecordings, t.navPlayer, t.navStats, t.navInterview, t.tabSettings]) {
+    for (const label of [t.navLive, t.navStt, t.navDashboard, t.navAlarms, t.navNotes, t.navDrawings, t.navRecordings, t.navStats, t.navInterview, t.tabSettings]) {
       expect(screen.getByRole('button', { name: label })).toBeDefined();
     }
-    for (const label of [t.sidebarTasks, t.navTasks, t.navCalendar, t.navDay, t.navLists]) {
+    for (const label of [t.sidebarTasks, t.navTasks, t.navCalendar, t.navDay, t.navLists, t.navPlayer]) {
       expect(screen.queryByRole('button', { name: label })).toBeNull();
     }
     expect(screen.getByTestId('live-hub-view')).toBeDefined();
@@ -124,7 +124,7 @@ describe('App Shell', () => {
     });
     render(<App />);
     const t = I18nService.t();
-    for (const label of [t.navNotes, t.navStats, t.navDrawings, t.navRecordings, t.navPlayer, t.navInterview]) {
+    for (const label of [t.navNotes, t.navStats, t.navDrawings, t.navRecordings, t.navInterview]) {
       expect(screen.getByRole('button', { name: label })).toBeDefined();
     }
   });
