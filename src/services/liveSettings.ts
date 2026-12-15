@@ -314,6 +314,43 @@ export async function pushLiveSettingsToBackend(): Promise<LiveSettings> {
   return saveLiveSettings(loadLiveSettings());
 }
 
+/**
+ * Persists a backend-authored LiveSettings snapshot (e.g. emitted via
+ * `live://config-updated` after autonomous `tempo_config_update` /
+ * `tempo_mcp_register` / `tempo_mcp_remove`) into frontend prefs without
+ * bouncing another `live_settings_set` IPC call back to Rust.
+ */
+export async function applyBackendLiveSettingsSnapshot(back: Record<string, unknown>): Promise<LiveSettings> {
+  const current = loadLiveSettings();
+  const next: LiveSettings = {
+    ...current,
+    model: parseString(back.model, current.model),
+    voice: parseString(back.voice, current.voice),
+    language: parseString(back.language, current.language),
+    mcpServers: parseMcpServers(back.mcpServers ?? back.mcp_servers, current.mcpServers),
+    agentVolume: parseVolume(back.volume ?? back.agentVolume, current.agentVolume),
+    accessLevel: parseAccessLevel(back.accessLevel ?? back.access_level, current.accessLevel),
+    endpointingMs: parseEndpointingMs(back.endpointingMs ?? back.endpointing_ms, current.endpointingMs),
+    interruptionMode: parseInterruptionMode(
+      back.interruptionMode ?? back.interruption_mode,
+      current.interruptionMode,
+    ),
+  };
+
+  await Promise.all([
+    setPref(FIELD_TO_PREF.model, next.model),
+    setPref(FIELD_TO_PREF.voice, next.voice),
+    setPref(FIELD_TO_PREF.language, next.language),
+    setPref(FIELD_TO_PREF.mcpServers, next.mcpServers),
+    setPref(FIELD_TO_PREF.agentVolume, next.agentVolume),
+    setPref(FIELD_TO_PREF.accessLevel, next.accessLevel),
+    setPref(FIELD_TO_PREF.endpointingMs, next.endpointingMs),
+    setPref(FIELD_TO_PREF.interruptionMode, next.interruptionMode),
+  ]);
+
+  return next;
+}
+
 export function subscribeLiveSettings(cb: (s: LiveSettings) => void): () => void {
   return subscribePrefs((key) => {
     if (key.startsWith('tempo_live_')) {

@@ -43,6 +43,8 @@ import { SttNotices } from './components/SttNotices';
 import { CaptureOverlay } from './components/screenshot/CaptureOverlay';
 import { ConfirmOsCard } from './components/ConfirmOsCard';
 import { LiveVoice, type LiveConfirmRequest } from './services/liveVoice';
+import { startLiveTasks } from './services/liveTasks';
+import { LIVE_TASK_CONFIRM_SETTLED_EVENT } from './components/LiveTasksDrawer';
 import { LiveHubView } from './components/LiveHubView';
 import { onOpenCapture } from './services/screenshots';
 import { DynamicBackground } from './components/DynamicBackground';
@@ -402,6 +404,18 @@ function MainShell() {
       }),
     [],
   );
+
+  useEffect(() => {
+    startLiveTasks();
+    const settle = (event: Event) => {
+      const { confirmId } = (event as CustomEvent<{ confirmId: string }>).detail;
+      if (!confirmAtRef.current.delete(confirmId)) return;
+      decidedRef.current.add(confirmId);
+      setOsConfirmQueue((queue) => queue.filter(({ req }) => req.id !== confirmId));
+    };
+    window.addEventListener(LIVE_TASK_CONFIRM_SETTLED_EVENT, settle);
+    return () => window.removeEventListener(LIVE_TASK_CONFIRM_SETTLED_EVENT, settle);
+  }, []);
 
   // Real expiry timer for the queue head, armed from its original arrival:
   // a request that waited in line expires unapproved 120 s after arrival

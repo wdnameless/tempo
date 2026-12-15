@@ -214,16 +214,27 @@ pub async fn list_models(base_url: &str, api_key: &str) -> Result<Vec<String>, S
         .await
         .map_err(|e| format!("Ошибка парсинга списка моделей: {e}"))?;
 
-    let mut models = Vec::new();
-    if let Some(data) = parsed.get("data").and_then(|d| d.as_array()) {
-        for item in data {
-            if let Some(id) = item.get("id").and_then(|id| id.as_str()) {
-                models.push(id.to_string());
-            }
-        }
-    }
-    models.sort();
-    Ok(models)
+    Ok(catalog_models(&parsed))
+}
+
+fn catalog_models(parsed: &serde_json::Value) -> Vec<String> {
+    let (items, field) = if let Some(data) = parsed["data"].as_array() {
+        (data, "id")
+    } else if let Some(models) = parsed["models"].as_array() {
+        (models, "name")
+    } else {
+        return Vec::new();
+    };
+    let mut models: Vec<_> = items.iter()
+        .filter_map(|item| item[field].as_str())
+        .map(str::trim)
+        .map(|id| if field == "name" { id.strip_prefix("models/").unwrap_or(id).trim() } else { id })
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned)
+        .collect();
+    models.sort_unstable();
+    models.dedup();
+    models
 }
 
 #[cfg(test)]

@@ -1,0 +1,1153 @@
+//! A single gate for Live calls and IPC tasks. Dependencies and user approval
+//! resolve on the worker, never on the websocket reader.
+use super::checkpoints::{self, CheckpointPayload};
+use super::session::FunctionCall;
+use super::task_ledger::{
+    emit_task_updated, emit_tasks_updated, AgentTaskKind as Kind, AgentTaskRecord,
+    AgentTaskStatus as Status, NewTaskInput,
+};
+use super::types::{
+    bound_text, emit_job, route_tool_call, AccessLevel, LiveJobEvent, LiveJobKind, LiveJobRecord,
+    LiveJobStatus, OutboundMsg,
+};
+use super::{dispatch, fs_tools, git_tools, hermes, mcp, os, paseo, self_config, LiveManager};
+use serde_json::{json, Value};
+use std::sync::{atomic::AtomicBool, Arc};
+use std::time::Duration;
+use tauri::{AppHandle, Emitter, Manager};
+use tokio::sync::mpsc;
+
+pub(super) fn kind(name: &str) -> Option<Kind> {
+    Some(match name {
+        "os_shell" => Kind::Shell,
+        _ if name.starts_with("fs_") => Kind::Fs,
+        _ if name.starts_with("git_") => Kind::Git,
+        _ if name.starts_with("hermes_") => Kind::Hermes,
+        _ if name.starts_with("dev_") || name == "paseo_cli" => Kind::Paseo,
+        _ if name.starts_with("mcp__") => Kind::Mcp,
+        _ if self_config::is_self_config_tool(name) => Kind::SelfConfig,
+        _ => return None,
+    })
+}
+
+fn needs_approval(name: &str) -> bool {
+    !matches!(
+        name,
+        "fs_read_file"
+            | "fs_list_dir"
+            | "fs_search_files"
+            | "fs_file_info"
+            | "git_status"
+            | "git_diff"
+            | "git_show"
+            | "git_log"
+            | "git_branches"
+            | "hermes_status"
+            | "dev_list_projects"
+            | "dev_list_sessions"
+            | "dev_inspect_session"
+            | "tempo_config_get"
+            | "tempo_skill_list"
+            | "tempo_mcp_list"
+    )
+}
+
+fn allowed(manager: &LiveManager, name: &str) -> bool {
+    !needs_approval(name) || manager.settings.read().unwrap().access_level != AccessLevel::Apps
+}
+
+fn task_input(call: &FunctionCall) -> Result<NewTaskInput, String> {
+    let name = &call.name;
+    let kind = kind(name).ok_or("unsupported_task_tool")?;
+    let mut depends_on: Vec<String> = match call.args.get("dependsOn") {
+        None => Vec::new(),
+        Some(v) => serde_json::from_value(v.clone()).map_err(|_| "invalid_dependencies")?,
+    };
+    if depends_on.iter().any(|id| id.trim().is_empty()) {
+        return Err("invalid_dependencies".into());
+    }
+    depends_on.sort();
+    depends_on.dedup();
+    let confirm = needs_approval(name);
+    let arg = |key: &str| call.args.get(key).and_then(Value::as_str);
+    let label = match kind {
+        Kind::Fs => arg("path").or_else(|| arg("root")),
+        Kind::Git => arg("repo_path").or_else(|| arg("dest_path")),
+        Kind::SelfConfig => arg("id").or_else(|| arg("name")),
+        Kind::Paseo => arg("title"),
+        _ => None,
+    };
+    let title = label.map_or_else(|| name.clone(), |v| format!("{name}: {v}"));
+    let detail = confirm.then(|| {
+        let mut preview = call.args.clone();
+        if let Some(obj) = preview.as_object_mut() {
+            obj.retain(|k, _| !matches!(k.as_str(), "env" | "dependsOn"));
+        }
+        format!("{name}: {preview}")
+    });
+    Ok(NewTaskInput {
+        id: call.id.clone(),
+        parent_id: None,
+        depends_on,
+        kind,
+        title,
+        tool_name: Some(name.clone()),
+        detail,
+        requires_approval: confirm,
+        confirm_id: confirm.then(|| call.id.clone()),
+        initial_status: if confirm {
+            Status::PendingApproval
+        } else {
+            Status::Running
+        },
+    })
+}
+
+struct InFlight {
+    app: AppHandle,
+    id: String,
+    finished: bool,
+}
+impl InFlight {
+    fn finish(&mut self) {
+        self.finished = true;
+    }
+}
+
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        if !self.finished {
+            let mgr = self.app.state::<LiveManager>();
+            emit_tasks_updated(
+                &self.app,
+                &mgr.task_ledger.set_status(
+                    &self.id,
+                    Status::Cancelled,
+                    "warn",
+                    Some("Вызов прерван"),
+                ),
+            );
+        }
+    }
+}
+
+pub(super) async fn schedule(
+    manager: &LiveManager,
+    group: &str,
+    call: &FunctionCall,
+    reply: Option<&mpsc::Sender<OutboundMsg>>,
+) -> Result<AgentTaskRecord, String> {
+    let input = task_input(call)?;
+    if !allowed(manager, &call.name) {
+        return Err("access_denied_apps_only".into());
+    }
+    let task = {
+        let _read = manager.task_ledger.rollback.try_read().map_err(|_| "rollback_in_progress")?;
+        manager.task_ledger.register(input)?
+    };
+    emit_task_updated(&manager.app, &task);
+    // Keep approval cancellable, but don't abandon a blocking write between
+    // mutating the resource and sealing its checkpoint.
+    let mut active = InFlight {
+        app: manager.app.clone(),
+        id: task.id.clone(),
+        finished: false,
+    };
+    let mut request = call.clone();
+    if let Some(obj) = request.args.as_object_mut() {
+        obj.remove("dependsOn");
+    }
+    let reply = reply.cloned();
+    let (_, scope) = route_tool_call(&call.name);
+    dispatch::spawn_tool_worker(&manager.workers, &call.id, group, scope, async move {
+        let mgr = active.app.state::<LiveManager>();
+        let ledger = &mgr.task_ledger;
+        let id = &request.id;
+        let status = ledger.wait_until_ready(id).await;
+        if status == Some(Status::PendingApproval) {
+            if let Some(t) = ledger
+                .get(id)
+                .filter(|r| r.status == Status::PendingApproval)
+            {
+                let kind = match request.name.as_str() {
+                    "dev_start_task" | "paseo_cli" => "dev_task",
+                    "dev_send_followup" => "dev_followup",
+                    "dev_stop_session" => "dev_stop",
+                    _ => "shell",
+                };
+                let _ = active.app.emit(
+                    "live://confirm",
+                    json!({"id":id,"kind":kind,"command":t.detail}),
+                );
+            }
+            if tokio::time::timeout(Duration::from_secs(120), ledger.wait_for_decision(id))
+                .await
+                .is_err()
+            {
+                let _ = mgr.decide_task(id, false);
+            }
+        }
+        let mut result = if ledger.get(id).is_some_and(|t| t.status == Status::Running) {
+            let result = if checkpointed(&request.name) {
+                let lock = ledger.mutation.clone().lock_owned().await;
+                let app = active.app.clone();
+                let call = request.clone();
+                let channel = reply.clone();
+                let mutation = tokio::spawn(async move {
+                    let mgr = app.state::<LiveManager>();
+                    let _lock = lock;
+                    let result = run(&mgr, &call, channel.as_ref()).await;
+                    let (status, level, msg) = match &result {
+                        Ok(v) if v["ok"] != false => (Status::Completed, "info", "Выполнено"),
+                        Ok(v) => (Status::Failed, "error", v["stderr"].as_str().unwrap_or("Ошибка выполнения")),
+                        Err(e) => (Status::Failed, "error", e.as_str()),
+                    };
+                    emit_tasks_updated(&app, &mgr.task_ledger.set_status(&call.id, status, level, Some(msg)));
+                    result
+                });
+                active.finished = true;
+                mutation.await.unwrap_or_else(|_| Err("mutation_panicked".into()))
+            } else {
+                run(&mgr, &request, reply.as_ref()).await
+            };
+            result.unwrap_or_else(|e| json!({"ok":false,"error":e}))
+        } else {
+            json!({"ok":false,"error":"declined"})
+        };
+        let ok = result.get("ok").and_then(Value::as_bool).unwrap_or(true);
+        if ledger.get(id).is_some_and(|t| t.job_id.is_none() && !t.status.is_terminal()) {
+            let (status, level, msg) = if ok {
+                (Status::Completed, "info", "Выполнено")
+            } else {
+                (
+                    Status::Failed,
+                    "error",
+                    result["error"].as_str().unwrap_or("Ошибка выполнения"),
+                )
+            };
+            emit_tasks_updated(
+                &active.app,
+                &ledger.set_status(id, status, level, Some(msg)),
+            );
+        }
+        let app = active.app.clone();
+        active.finish();
+        if result["error"] == "response_already_claimed" {
+            return;
+        }
+        if let Some(tx) = reply {
+            if let Some(obj) = result.as_object_mut() {
+                obj.insert("taskId".into(), json!(id));
+            }
+            dispatch::respond_tool(&tx, &app, id, &request.name, result).await;
+        }
+    })
+    .await;
+    Ok(task)
+}
+
+fn checkpointed(name: &str) -> bool {
+    matches!(name, "fs_write_file" | "fs_edit_file" | "git_checkout" | "git_commit")
+        || self_config::is_self_config_write(name)
+}
+
+async fn run(
+    mgr: &LiveManager,
+    call: &FunctionCall,
+    tx: Option<&mpsc::Sender<OutboundMsg>>,
+) -> Result<Value, String> {
+    let name = call.name.as_str();
+    let args = &call.args;
+    let id = &call.id;
+    let app = &mgr.app;
+    let mutating = checkpointed(name);
+    if !allowed(mgr, name) {
+        return Err("access_denied_apps_only".into());
+    }
+    if self_config::is_self_config_tool(name) {
+        let channel = match tx {
+            Some(tx) => tx.clone(),
+            None => mgr
+                .outbound_tx
+                .lock()
+                .await
+                .clone()
+                .ok_or("session_not_active")?,
+        };
+        return self_config::execute_self_config_tool(
+            app,
+            &mgr.settings,
+            &mgr.mcp,
+            &channel,
+            name,
+            args,
+            id,
+        )
+        .await;
+    }
+    if name.starts_with("fs_") {
+        let exec_name = call.name.clone();
+        let c_args = (*args).clone();
+        let task = tokio::task::spawn_blocking(move || {
+            let path = c_args.get("path").and_then(Value::as_str).unwrap_or("");
+            let mut checkpoint = if mutating {
+                if fs_tools::is_sensitive_path(std::path::Path::new(path.trim())) {
+                    return Err("sensitive_file_blocked".to_string());
+                }
+                Some(checkpoints::capture_file_before(path)?)
+            } else {
+                None
+            };
+            let res = match exec_name.as_str() {
+                "fs_read_file" => fs_tools::read_file(
+                    c_args.get("path").and_then(|v| v.as_str()).unwrap_or(""),
+                    c_args
+                        .get("start_line")
+                        .and_then(|v| v.as_u64())
+                        .map(|n| n as usize),
+                    c_args
+                        .get("end_line")
+                        .and_then(|v| v.as_u64())
+                        .map(|n| n as usize),
+                ),
+                "fs_write_file" => fs_tools::write_file(
+                    c_args.get("path").and_then(|v| v.as_str()).unwrap_or(""),
+                    c_args.get("content").and_then(|v| v.as_str()).unwrap_or(""),
+                    c_args
+                        .get("append")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false),
+                ),
+                "fs_edit_file" => fs_tools::edit_file(
+                    c_args.get("path").and_then(|v| v.as_str()).unwrap_or(""),
+                    c_args.get("target").and_then(|v| v.as_str()).unwrap_or(""),
+                    c_args
+                        .get("replacement")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(""),
+                ),
+                "fs_list_dir" => fs_tools::list_dir(
+                    c_args.get("path").and_then(|v| v.as_str()).unwrap_or(""),
+                    c_args
+                        .get("max_depth")
+                        .and_then(|v| v.as_u64())
+                        .map(|n| n as usize),
+                ),
+                "fs_search_files" => fs_tools::search_files(
+                    c_args.get("root").and_then(|v| v.as_str()).unwrap_or(""),
+                    c_args.get("query").and_then(|v| v.as_str()).unwrap_or(""),
+                    c_args.get("extension").and_then(|v| v.as_str()),
+                ),
+                "fs_file_info" => {
+                    fs_tools::file_info(c_args.get("path").and_then(|v| v.as_str()).unwrap_or(""))
+                }
+                _ => Err("unknown_fs_tool".into()),
+            }?;
+            if let Some(cp) = &mut checkpoint {
+                cp.seal()?;
+            }
+            Ok::<_, String>((res, checkpoint))
+        });
+        let (res, checkpoint) = task.await.map_err(|_| "fs_task_panicked")??;
+        return finish(mgr, call, res, checkpoint);
+    }
+    if name.starts_with("git_") {
+        let c_args = args;
+        let mut checkpoint = if mutating {
+            let path = args["repo_path"]
+                .as_str()
+                .ok_or("missing_repo_path")?
+                .to_string();
+            let op = if name == "git_commit" {
+                "commit"
+            } else {
+                "checkout"
+            };
+            Some(
+                tokio::task::spawn_blocking(move || checkpoints::capture_git_before(&path, op))
+                    .await
+                    .map_err(|_| "git_capture_panicked")??,
+            )
+        } else {
+            None
+        };
+        let res = match name {
+            "git_status" => {
+                git_tools::status(
+                    c_args
+                        .get("repo_path")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(""),
+                )
+                .await
+            }
+            "git_diff" => {
+                git_tools::diff(
+                    c_args
+                        .get("repo_path")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(""),
+                    c_args
+                        .get("staged")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false),
+                    c_args.get("path").and_then(|v| v.as_str()),
+                    c_args
+                        .get("stat_only")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false),
+                )
+                .await
+            }
+            "git_show" => {
+                git_tools::show(
+                    c_args
+                        .get("repo_path")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(""),
+                    c_args.get("rev").and_then(|v| v.as_str()).unwrap_or(""),
+                    c_args.get("path").and_then(|v| v.as_str()),
+                )
+                .await
+            }
+            "git_log" => {
+                git_tools::log(
+                    c_args
+                        .get("repo_path")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(""),
+                    c_args
+                        .get("limit")
+                        .and_then(|v| v.as_u64())
+                        .map(|n| n as usize),
+                )
+                .await
+            }
+            "git_branches" => {
+                git_tools::branches(
+                    c_args
+                        .get("repo_path")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(""),
+                )
+                .await
+            }
+            "git_clone" => {
+                git_tools::clone_repo(
+                    c_args.get("url").and_then(|v| v.as_str()).unwrap_or(""),
+                    c_args
+                        .get("dest_path")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(""),
+                    c_args
+                        .get("depth")
+                        .and_then(|v| v.as_u64())
+                        .map(|n| n as u32),
+                )
+                .await
+            }
+            "git_checkout" => {
+                git_tools::checkout(
+                    c_args
+                        .get("repo_path")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(""),
+                    c_args.get("branch").and_then(|v| v.as_str()).unwrap_or(""),
+                    c_args
+                        .get("create")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false),
+                )
+                .await
+            }
+            "git_commit" => {
+                let paths = c_args.get("paths").and_then(|v| v.as_array()).map(|arr| {
+                    arr.iter()
+                        .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                        .collect::<Vec<_>>()
+                });
+                git_tools::commit(
+                    c_args
+                        .get("repo_path")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(""),
+                    c_args.get("message").and_then(|v| v.as_str()).unwrap_or(""),
+                    paths,
+                )
+                .await
+            }
+            _ => Err("unknown_git_tool".into()),
+        }?;
+        if res["ok"] == false {
+            return Ok(res);
+        }
+        if let Some(mut cp) = checkpoint.take() {
+            checkpoint = Some(
+                tokio::task::spawn_blocking(move || {
+                    cp.seal()?;
+                    Ok::<_, String>(cp)
+                })
+                .await
+                .map_err(|_| "git_seal_panicked")??,
+            );
+        }
+        return finish(mgr, call, res, checkpoint);
+    }
+    if name == "os_shell" {
+        let action = dispatch::parse_os_action(name, args, &mgr.vision_mode)?;
+        let full = mgr.settings.read().unwrap().access_level == AccessLevel::Full;
+        let app = app.clone();
+        let shell = tokio::task::spawn_blocking(move || {
+            os::execute_with_access(action, &app, None, full).map_err(|e| e.message)
+        });
+        return tokio::time::timeout(Duration::from_secs(30), shell).await
+            .map_err(|_| "shell_timeout_30s")?.map_err(|_| "shell_task_panicked")?;
+    }
+    if matches!(name, "hermes_cli" | "paseo_cli") {
+        let cli_args: Vec<String> =
+            serde_json::from_value(args["args"].clone()).map_err(|_| "invalid_args")?;
+        if cli_args.is_empty() {
+            return Err("missing_args".into());
+        }
+        if name == "paseo_cli" {
+            return Ok(json!({"ok":true,"output":paseo::run_cli_args(&cli_args).await?}));
+        }
+        let cwd = args
+            .get("cwd")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
+        let stdin_text = args
+            .get("stdin")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
+        return hermes::run_cli(
+            &cli_args,
+            cwd.as_deref(),
+            stdin_text,
+            Duration::from_secs(120),
+        )
+        .await
+        .map_err(|e| e.to_string());
+    }
+
+    if name == "hermes_status" {
+        let run_id = args["run_id"].as_str().ok_or("missing run_id")?;
+        let res = match hermes::resolve_key() {
+            Ok(key) => match hermes::status(&key, hermes::DEFAULT_BASE_URL, run_id).await {
+                Ok(st) => serde_json::json!({
+                    "ok": true,
+                    "status": st.status,
+                    "output": st.output,
+                    "error": st.error
+                }),
+                Err(e) => serde_json::json!({ "ok": false, "error": e.to_string() }),
+            },
+            Err(e) => serde_json::json!({ "ok": false, "error": e.to_string() }),
+        };
+        return Ok(res);
+    }
+    if name == "hermes_dispatch" || name == "hermes_task" {
+        // hermes_task carries {task, context?}; hermes_dispatch carries
+        // {input, session_id?}. Both land in one composed Hermes input.
+        let input = if name == "hermes_task" {
+            match args.get("task").and_then(|v| v.as_str()) {
+                Some(t) => {
+                    let ctx = args.get("context").and_then(|v| v.as_str()).unwrap_or("");
+                    if ctx.trim().is_empty() {
+                        t.to_string()
+                    } else {
+                        format!("{t}\n\nContext: {ctx}")
+                    }
+                }
+                None => {
+                    return Err("missing task".into());
+                }
+            }
+        } else {
+            match args.get("input").and_then(|v| v.as_str()) {
+                Some(s) => s.to_string(),
+                None => {
+                    return Err("missing input".into());
+                }
+            }
+        };
+        // Bounded job label from the raw user task (before the operator
+        // profile is prepended): the UI shows it, prompts stay private
+        // to the confirm card and the gateway call.
+        let job_label = format!("Hermes: {}", bound_text(input.trim(), 60));
+        // Operator profile rides every dispatch so Hermes always works
+        // under the same rules (cli-anything preference, RU status lines).
+        let input = hermes::compose_input(&input);
+        let session_id = args
+            .get("session_id")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
+        // Prefer HTTP gateway for async run_id + SSE progress; if the
+        // gateway is unavailable or rejects, automatically fall back to
+        // direct `hermes.exe chat --query-file - --oneshot --quiet`.
+        let gateway_attempt = match hermes::resolve_key() {
+            Ok(key) => hermes::dispatch(
+                &key,
+                hermes::DEFAULT_BASE_URL,
+                &input,
+                session_id.as_deref(),
+            )
+            .await
+            .map_err(|e| e.to_string()),
+            Err(e) => Err(e.to_string()),
+        };
+        let res = match gateway_attempt {
+            Ok(run) => {
+                let run_id = run.run_id.clone();
+                mgr.task_ledger.bind_job(id, &run_id);
+                mgr.open_hermes_runs.lock().await.insert(
+                    run_id.clone(),
+                    hermes::OpenRun {
+                        run_id: run_id.clone(),
+                        prompt: input.clone(),
+                    },
+                );
+                mgr.jobs.lock().await.insert(
+                    run_id.clone(),
+                    LiveJobRecord {
+                        id: run_id.clone(),
+                        kind: LiveJobKind::Hermes,
+                        label: job_label.clone(),
+                        server: None,
+                        tool_name: call.name.clone(),
+                        responded: Arc::new(AtomicBool::new(true)),
+                    },
+                );
+                emit_job(
+                    app,
+                    &LiveJobEvent {
+                        id: run_id.clone(),
+                        kind: LiveJobKind::Hermes,
+                        label: job_label,
+                        status: LiveJobStatus::Running,
+                        message: None,
+                    },
+                );
+                serde_json::json!({ "ok": true, "run_id": run_id, "via": "gateway" })
+            }
+            Err(gateway_err) => {
+                emit_job(
+                    app,
+                    &LiveJobEvent {
+                        id: id.clone(),
+                        kind: LiveJobKind::Hermes,
+                        label: job_label.clone(),
+                        status: LiveJobStatus::Running,
+                        message: Some("CLI fallback".into()),
+                    },
+                );
+                match hermes::dispatch_cli_oneshot(&input, None).await {
+                    Ok(cli_res) => {
+                        let ok = cli_res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+                        emit_job(
+                            app,
+                            &LiveJobEvent {
+                                id: id.clone(),
+                                kind: LiveJobKind::Hermes,
+                                label: job_label,
+                                status: if ok {
+                                    LiveJobStatus::Completed
+                                } else {
+                                    LiveJobStatus::Failed
+                                },
+                                message: if ok {
+                                    None
+                                } else {
+                                    cli_res
+                                        .get("stderr")
+                                        .and_then(|v| v.as_str())
+                                        .map(|s| bound_text(s, 160))
+                                },
+                            },
+                        );
+                        serde_json::json!({
+                            "ok": ok,
+                            "via": "hermes_cli",
+                            "output": cli_res.get("stdout").cloned().unwrap_or(serde_json::Value::Null),
+                            "stderr": cli_res.get("stderr").cloned().unwrap_or(serde_json::Value::Null),
+                            "gatewayError": gateway_err,
+                        })
+                    }
+                    Err(cli_err) => {
+                        let combined = format!("{gateway_err}; cli: {cli_err}");
+                        emit_job(
+                            app,
+                            &LiveJobEvent {
+                                id: id.clone(),
+                                kind: LiveJobKind::Hermes,
+                                label: job_label,
+                                status: LiveJobStatus::Failed,
+                                message: Some(bound_text(&combined, 160)),
+                            },
+                        );
+                        serde_json::json!({ "ok": false, "error": combined })
+                    }
+                }
+            }
+        };
+        return Ok(res);
+    }
+
+    if matches!(
+        name,
+        "dev_list_projects" | "dev_list_sessions" | "dev_inspect_session"
+    ) {
+        let res = match name {
+            "dev_list_projects" => match paseo::list_projects().await {
+                Ok(v) => serde_json::json!({ "ok": true, "projects": v }),
+                Err(e) => serde_json::json!({ "ok": false, "error": e }),
+            },
+            "dev_list_sessions" => {
+                let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(10) as usize;
+                match paseo::list_sessions(limit).await {
+                    Ok(v) => serde_json::json!({ "ok": true, "sessions": v }),
+                    Err(e) => serde_json::json!({ "ok": false, "error": e }),
+                }
+            }
+            _ => match args
+                .get("session_id")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                None => serde_json::json!({ "ok": false, "error": "missing session_id" }),
+                Some(id) => match paseo::inspect_session(id).await {
+                    Ok(d) => {
+                        let mut val = serde_json::json!({ "ok": true, "session": d });
+                        if args
+                            .get("include_logs")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false)
+                        {
+                            val["logs"] = serde_json::json!(paseo::session_logs_tail(id, 1500)
+                                .await
+                                .unwrap_or_default());
+                        }
+                        val
+                    }
+                    Err(e) => serde_json::json!({ "ok": false, "error": e }),
+                },
+            },
+        };
+        return Ok(res);
+    }
+    if name == "dev_start_task" {
+        let tier_raw = args
+            .get("tier")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim();
+        let req = paseo::DevTaskRequest {
+            project_path: args
+                .get("project_path")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string(),
+            title: args
+                .get("title")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string(),
+            tier: if matches!(tier_raw, "T0" | "T1" | "T2" | "T3") {
+                tier_raw.to_string()
+            } else {
+                "T1".to_string()
+            },
+            goal: args
+                .get("goal")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string(),
+            context: args
+                .get("context")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string()),
+            constraints: args
+                .get("constraints")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string()),
+            acceptance: args
+                .get("acceptance")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string()),
+            use_worktree: args
+                .get("use_worktree")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
+            provider: args
+                .get("provider")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string()),
+        };
+        let missing = [
+            ("project_path", &req.project_path),
+            ("title", &req.title),
+            ("goal", &req.goal),
+        ]
+        .into_iter()
+        .find(|(_, v)| v.is_empty())
+        .map(|(n, _)| n);
+        if let Some(f) = missing {
+            return Err(format!("missing {f}").into());
+        }
+        let job_label = format!("OMP: {}", bound_text(req.title.trim(), 60));
+        let res = match paseo::start_dev_task(&req).await {
+            Ok(started) => {
+                let agent_id = started.agent_id.clone();
+                let title = started.title.clone().unwrap_or_else(|| req.title.clone());
+                let project_path = started
+                    .cwd
+                    .clone()
+                    .unwrap_or_else(|| req.project_path.clone());
+                mgr.task_ledger.bind_job(id, &agent_id);
+                mgr.open_paseo_runs.lock().await.insert(
+                    agent_id.clone(),
+                    paseo::OpenPaseoRun {
+                        agent_id: agent_id.clone(),
+                        title: title.clone(),
+                        project_path: project_path.clone(),
+                    },
+                );
+                mgr.jobs.lock().await.insert(
+                    agent_id.clone(),
+                    LiveJobRecord {
+                        id: agent_id.clone(),
+                        kind: LiveJobKind::Paseo,
+                        label: job_label.clone(),
+                        server: None,
+                        tool_name: call.name.clone(),
+                        responded: Arc::new(AtomicBool::new(true)),
+                    },
+                );
+                emit_job(
+                    app,
+                    &LiveJobEvent {
+                        id: agent_id.clone(),
+                        kind: LiveJobKind::Paseo,
+                        label: job_label,
+                        status: LiveJobStatus::Running,
+                        message: None,
+                    },
+                );
+                serde_json::json!({ "ok": true, "agent_id": agent_id, "status": started.status, "title": title, "project_path": project_path })
+            }
+            Err(e) => {
+                emit_job(
+                    app,
+                    &LiveJobEvent {
+                        id: id.clone(),
+                        kind: LiveJobKind::Paseo,
+                        label: job_label,
+                        status: LiveJobStatus::Failed,
+                        message: Some(bound_text(&e, 160)),
+                    },
+                );
+                serde_json::json!({ "ok": false, "error": e })
+            }
+        };
+        return Ok(res);
+    }
+
+    if name == "dev_send_followup" {
+        let session_id = args
+            .get("session_id")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let message = args
+            .get("message")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let behavior_raw = args
+            .get("behavior")
+            .and_then(|v| v.as_str())
+            .unwrap_or("steer")
+            .trim();
+        if session_id.is_empty() || message.is_empty() {
+            return Err("missing session_id or message".into());
+        }
+        if !matches!(behavior_raw, "steer" | "queue" | "interrupt") {
+            return Err("invalid_behavior".into());
+        }
+        let behavior = behavior_raw.to_string();
+        let job_label = format!("OMP: {}", bound_text(&message, 60));
+        let res = match paseo::send_followup(&session_id, &message, &behavior).await {
+            Ok(v) => {
+                mgr.task_ledger.bind_job(id, &session_id);
+                let title = {
+                    let mut runs = mgr.open_paseo_runs.lock().await;
+                    runs.entry(session_id.clone())
+                        .or_insert_with(|| paseo::OpenPaseoRun {
+                            agent_id: session_id.clone(),
+                            title: bound_text(&message, 80),
+                            project_path: String::new(),
+                        })
+                        .title
+                        .clone()
+                };
+                mgr.jobs.lock().await.insert(
+                    session_id.clone(),
+                    LiveJobRecord {
+                        id: session_id.clone(),
+                        kind: LiveJobKind::Paseo,
+                        label: format!("OMP: {}", bound_text(&title, 60)),
+                        server: None,
+                        tool_name: call.name.clone(),
+                        responded: Arc::new(AtomicBool::new(true)),
+                    },
+                );
+                emit_job(
+                    app,
+                    &LiveJobEvent {
+                        id: session_id.clone(),
+                        kind: LiveJobKind::Paseo,
+                        label: job_label,
+                        status: LiveJobStatus::Running,
+                        message: None,
+                    },
+                );
+                serde_json::json!({ "ok": true, "agent_id": session_id, "session_id": session_id, "result": v })
+            }
+            Err(e) => {
+                emit_job(
+                    app,
+                    &LiveJobEvent {
+                        id: id.clone(),
+                        kind: LiveJobKind::Paseo,
+                        label: job_label,
+                        status: LiveJobStatus::Failed,
+                        message: Some(bound_text(&e, 160)),
+                    },
+                );
+                serde_json::json!({ "ok": false, "error": e })
+            }
+        };
+        return Ok(res);
+    }
+
+    if name == "dev_stop_session" {
+        let session_id = args
+            .get("session_id")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if session_id.is_empty() {
+            return Err("missing session_id".into());
+        }
+        let job_label = format!("OMP: {}", bound_text(&session_id, 40));
+        let res = match paseo::stop_session(&session_id).await {
+            Ok(()) => {
+                mgr.open_paseo_runs.lock().await.remove(&session_id);
+                let label = mgr
+                    .jobs
+                    .lock()
+                    .await
+                    .remove(&session_id)
+                    .map(|r| r.label)
+                    .unwrap_or_else(|| job_label.clone());
+                emit_job(
+                    app,
+                    &LiveJobEvent {
+                        id: session_id.clone(),
+                        kind: LiveJobKind::Paseo,
+                        label,
+                        status: LiveJobStatus::Cancelled,
+                        message: None,
+                    },
+                );
+                serde_json::json!({ "ok": true, "session_id": session_id })
+            }
+            Err(e) => {
+                emit_job(
+                    app,
+                    &LiveJobEvent {
+                        id: id.clone(),
+                        kind: LiveJobKind::Paseo,
+                        label: job_label,
+                        status: LiveJobStatus::Failed,
+                        message: Some(bound_text(&e, 160)),
+                    },
+                );
+                serde_json::json!({ "ok": false, "error": e })
+            }
+        };
+        return Ok(res);
+    }
+
+    if let Some(wire) = name.strip_prefix("mcp__") {
+        let (server, tool) = wire.split_once("__").ok_or("malformed_mcp_name")?;
+        let mcp = &mgr.mcp;
+        let jobs = &mgr.jobs;
+        let call_id = id;
+        let timeout = mcp.lock().unwrap().call_timeout();
+        let mcp_pool = Arc::clone(mcp);
+        let server_name = server.to_string();
+        let tool_name = tool.to_string();
+        let args_clone = (*args).clone();
+        let job_label = format!("mcp: {server}::{}", bound_text(tool, 40));
+        mgr.task_ledger.bind_job(id, id);
+        jobs.lock().await.insert(
+            call_id.clone(),
+            LiveJobRecord {
+                id: call_id.clone(),
+                kind: LiveJobKind::Mcp,
+                label: job_label.clone(),
+                server: Some(server.to_string()),
+                tool_name: name.to_string(),
+                responded: Arc::new(AtomicBool::new(false)),
+            },
+        );
+        emit_job(
+            app,
+            &LiveJobEvent {
+                id: call_id.clone(),
+                kind: LiveJobKind::Mcp,
+                label: job_label.clone(),
+                status: LiveJobStatus::Running,
+                message: None,
+            },
+        );
+        // Keyed call on the blocking pool: the supervisor lock is
+        // never held across spawn/call, the client's own roundtrip
+        // deadline bounds initialize+call, and registration under
+        // THIS call id lets cancel/timeout kill only this child.
+        // A missing binary answers `mcp_unavailable` from the thread.
+        let call_key = id.clone();
+        let call_res = tokio::task::spawn_blocking(move || {
+            match mcp::call_with_key(&mcp_pool, &call_key, &server_name, &tool_name, args_clone) {
+                Ok(content) => Ok(content),
+                Err(mcp::McpError::Protocol(e)) if e.starts_with("unknown server") => Err(
+                    serde_json::json!({ "ok": false, "error": "mcp_not_configured", "server": server_name }),
+                ),
+                Err(mcp::McpError::Timeout) => {
+                    Err(serde_json::json!({ "ok": false, "error": "mcp_timeout" }))
+                }
+                Err(mcp::McpError::Spawn(e)) => Err(
+                    serde_json::json!({ "ok": false, "error": format!("mcp_unavailable: {e}") }),
+                ),
+                Err(e) => {
+                    Err(serde_json::json!({ "ok": false, "error": format!("mcp_error: {e}") }))
+                }
+            }
+        });
+        let res = match tokio::time::timeout(timeout, call_res).await {
+            Ok(Ok(Ok(content))) => {
+                let (bounded, truncated, total_chars) =
+                    mcp::bound_mcp_content(content, mcp::DEFAULT_MCP_CONTENT_MAX_CHARS);
+                if truncated {
+                    serde_json::json!({
+                        "ok": true,
+                        "content": bounded,
+                        "truncated": true,
+                        "totalChars": total_chars,
+                    })
+                } else {
+                    serde_json::json!({ "ok": true, "content": bounded })
+                }
+            }
+            Ok(Ok(Err(early))) => early,
+            Ok(Err(_)) => serde_json::json!({ "ok": false, "error": "mcp_call_failed" }),
+            Err(_) => {
+                // Async timeout fired first: kill THIS call's child
+                // (client roundtrips are also internally bounded).
+                // Sibling calls on the same server are untouched.
+                mcp.lock().unwrap().kill_checked_out(id);
+                serde_json::json!({ "ok": false, "error": "mcp_timeout" })
+            }
+        };
+        // Exactly-one terminal response: claim via the record. If
+        // a user cancel claimed first (or already untracked the
+        // job), it owns the response + job event — stay silent.
+        let claimed = mgr
+            .jobs
+            .lock()
+            .await
+            .remove(id)
+            .is_some_and(|rec| rec.claim_response());
+        if claimed {
+            let ok = res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+            emit_job(
+                app,
+                &LiveJobEvent {
+                    id: id.clone(),
+                    kind: LiveJobKind::Mcp,
+                    label: job_label,
+                    status: if ok {
+                        LiveJobStatus::Completed
+                    } else {
+                        LiveJobStatus::Failed
+                    },
+                    message: if ok {
+                        None
+                    } else {
+                        Some(bound_text(
+                            res.get("error")
+                                .and_then(|e| e.as_str())
+                                .unwrap_or("mcp_error"),
+                            160,
+                        ))
+                    },
+                },
+            );
+            return Ok(res);
+        }
+        return Err("response_already_claimed".into());
+    }
+    Err("unknown_task_tool".into())
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::live::task_ledger::TaskLedger;
+
+    #[tokio::test]
+    async fn dispatch_waits_for_dependency_then_approval_and_never_leaks_env() {
+        let ledger = TaskLedger::new();
+        let mut call = FunctionCall { id: "read".into(), name: "fs_read_file".into(), args: json!({"path":"a.txt"}) };
+        ledger.register(task_input(&call).unwrap()).unwrap();
+        call.id = "child".into();
+        call.name = "tempo_mcp_register".into();
+        call.args = json!({"dependsOn":["read"],"name":"test","env":{"PRIVATE":"hidden"}});
+        let child = ledger.register(task_input(&call).unwrap()).unwrap();
+        assert_eq!(child.status, Status::Blocked);
+        assert!(!child.detail.unwrap().contains("hidden"));
+        assert!(ledger.decide("child", true).is_empty());
+        ledger.set_status("read", Status::Completed, "info", None);
+        assert_eq!(ledger.wait_until_ready("child").await, Some(Status::PendingApproval));
+        assert!(ledger.decide("child", true)[0].status == Status::Running);
+        ledger.wait_for_decision("child").await;
+        for tool in ["os_shell", "hermes_dispatch", "dev_start_task", "mcp__test__run", "git_commit", "fs_edit_file"] {
+            call.name = tool.to_string();
+            assert!(task_input(&call).unwrap().requires_approval);
+        }
+        call.args = json!({"dependsOn": "read"});
+        assert!(task_input(&call).is_err());
+    }
+}
+
+fn finish(
+    mgr: &LiveManager,
+    call: &FunctionCall,
+    mut value: Value,
+    checkpoint: Option<CheckpointPayload>,
+) -> Result<Value, String> {
+    if let Some(cp) = checkpoint {
+        let rec = mgr.checkpoints.insert(&call.id, &call.name, cp);
+        mgr.task_ledger
+            .attach_checkpoint(&call.id, rec.id.clone(), None);
+        value["checkpointId"] = json!(rec.id);
+    }
+    Ok(value)
+}

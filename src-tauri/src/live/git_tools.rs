@@ -196,6 +196,8 @@ pub async fn checkout(repo_path: &str, branch: &str, create: bool) -> Result<Val
         args.push("-b".into());
     }
     args.push(br.to_string());
+    // A missing branch must not fall through to restoring a same-named file.
+    args.push("--".into());
     let (ok, code, stdout, stderr) = run_git(args, Some(dir.clone()), DEFAULT_GIT_TIMEOUT).await?;
     Ok(json!({ "ok": ok, "repo": dir, "branch": br, "exitCode": code, "stdout": stdout, "stderr": stderr }))
 }

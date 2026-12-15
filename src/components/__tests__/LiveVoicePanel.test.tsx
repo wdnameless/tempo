@@ -14,6 +14,29 @@ vi.mock('../../services/liveTools', () => ({
   setCurrentScreen: vi.fn(),
 }));
 
+const liveTasksMock = vi.hoisted(() => ({
+  state: { tasks: [] as unknown[], mirror: false, error: null as string | null },
+  setMirror: vi.fn(),
+  approveLiveTask: vi.fn(async () => {}),
+  cancelLiveTask: vi.fn(async () => {}),
+  rollbackLiveTask: vi.fn(async () => {}),
+  clearFinishedLiveTasks: vi.fn(async () => {}),
+}));
+
+vi.mock('../../services/liveTasks', () => ({
+  useLiveTasks: () => ({
+    tasks: liveTasksMock.state.tasks,
+    mirror: liveTasksMock.state.mirror,
+    error: liveTasksMock.state.error,
+    setMirror: liveTasksMock.setMirror,
+  }),
+  approveLiveTask: liveTasksMock.approveLiveTask,
+  cancelLiveTask: liveTasksMock.cancelLiveTask,
+  rollbackLiveTask: liveTasksMock.rollbackLiveTask,
+  clearFinishedLiveTasks: liveTasksMock.clearFinishedLiveTasks,
+}));
+
+
 vi.mock('../../services/liveVoice', () => ({
   isLiveDesktop: vi.fn(() => true),
   LiveVoice: {
@@ -73,6 +96,10 @@ vi.mock('../../services/liveVoice', () => ({
 describe('LiveVoicePanel', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    liveTasksMock.state.tasks = [];
+    liveTasksMock.state.mirror = false;
+    liveTasksMock.state.error = null;
+
     resetSettingsCacheForTesting();
     clearAllLiveSessions();
     HTMLCanvasElement.prototype.getContext = vi.fn(() => ({
@@ -531,5 +558,41 @@ describe('LiveVoicePanel', () => {
     expect(screen.queryByTestId('user-rules-panel')).toBeNull();
     fireEvent.click(screen.getByTestId('live-rules-btn'));
     expect(screen.getByTestId('user-rules-panel')).toBeDefined();
+  });
+
+  it('shows the tasks drawer instead of the job list when agent tasks exist', async () => {
+    liveTasksMock.state.tasks = [
+      {
+        id: 't1',
+        dependsOn: [],
+        kind: 'shell',
+        title: 'Сборка проекта',
+        status: 'running',
+        requiresApproval: false,
+        rollbackAvailable: false,
+        cancellable: true,
+        createdAtMs: 1,
+        updatedAtMs: 2,
+        logs: [],
+      },
+    ];
+    render(<LiveVoicePanel />);
+    act(() => {
+      emitLiveJob({ id: 'j1', kind: 'mcp', label: 'legacy job', status: 'running' });
+    });
+    const list = screen.getByTestId('live-tasks-drawer');
+    expect(screen.getByTestId('live-transcript-stream').compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(list.compareDocumentPosition(screen.getByTestId('live-chat-input')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByTestId('live-task-t1')).toBeTruthy();
+    expect(screen.queryByTestId('live-jobs')).toBeNull();
+  });
+
+  it('keeps the legacy job list when there are no agent tasks', async () => {
+    render(<LiveVoicePanel />);
+    act(() => {
+      emitLiveJob({ id: 'j9', kind: 'hermes', label: 'Поиск в заметках', status: 'running' });
+    });
+    expect(screen.getByTestId('live-jobs')).toBeTruthy();
+    expect(screen.queryByTestId('live-tasks-drawer')).toBeNull();
   });
 });

@@ -4,7 +4,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { isTauri } from './platform';
-import { pushLiveSettingsToBackend } from './liveSettings';
+import { applyBackendLiveSettingsSnapshot, pushLiveSettingsToBackend } from './liveSettings';
 import { buildPreviousSessionContext } from './liveSessions';
 import { buildUserRulesPromptBlock } from './userRules';
 
@@ -119,6 +119,15 @@ if (isTauri()) {
     .catch(() => {
       // Ignore background hydration failures
     });
+  // Persist self-configuration edits (`tempo_config_update`, `tempo_mcp_register`,
+  // `tempo_mcp_remove`) emitted by the Rust Live backend into frontend prefs.
+  void Promise.resolve(
+    listen<Record<string, unknown>>('live://config-updated', (event) => {
+      if (event.payload && typeof event.payload === 'object') {
+        void applyBackendLiveSettingsSnapshot(event.payload).catch(() => {});
+      }
+    }),
+  ).catch(() => {});
 }
 
 function bindListener<T>(eventName: string, cb: (payload: T) => void): () => void {

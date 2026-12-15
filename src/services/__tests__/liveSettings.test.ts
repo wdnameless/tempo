@@ -1,7 +1,13 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import * as coreApi from '@tauri-apps/api/core';
 import { resetSettingsCacheForTesting, setPref } from '../settings';
-import { loadLiveSettings, saveLiveSettings, parseMcpServers, DEFAULT_LIVE_SETTINGS } from '../liveSettings';
+import {
+  loadLiveSettings,
+  saveLiveSettings,
+  parseMcpServers,
+  applyBackendLiveSettingsSnapshot,
+  DEFAULT_LIVE_SETTINGS,
+} from '../liveSettings';
 
 vi.mock('@tauri-apps/api/core', () => ({
   invoke: vi.fn(async () => undefined),
@@ -107,5 +113,23 @@ describe('liveSettings mcpServers persistence', () => {
   it('loads a persisted fleet from prefs', async () => {
     await setPref('tempo_live_mcp_servers', [{ name: 'gh', program: 'gh-mcp', args: [] }]);
     expect(loadLiveSettings().mcpServers).toEqual([{ name: 'gh', program: 'gh-mcp', args: [] }]);
+  });
+
+  it('persists backend self-config snapshots without bouncing live_settings_set', async () => {
+    const synced = await applyBackendLiveSettingsSnapshot({
+      voice: 'Kore',
+      accessLevel: 'full',
+      volume: 1.2,
+      mcpServers: [{ name: 'git', program: 'uvx', args: ['mcp-server-git'], readOnlyTools: ['git_status'] }],
+    });
+    expect(synced.voice).toBe('Kore');
+    expect(synced.accessLevel).toBe('full');
+    expect(synced.agentVolume).toBe(1.2);
+    expect(synced.mcpServers).toEqual([
+      { name: 'git', program: 'uvx', args: ['mcp-server-git'], readOnlyTools: ['git_status'] },
+    ]);
+    expect(coreApi.invoke).not.toHaveBeenCalledWith('live_settings_set', expect.anything());
+    expect(loadLiveSettings().voice).toBe('Kore');
+    expect(loadLiveSettings().mcpServers[0].name).toBe('git');
   });
 });

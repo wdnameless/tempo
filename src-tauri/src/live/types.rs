@@ -417,10 +417,58 @@ pub fn bound_text(s: &str, max: usize) -> String {
         .collect()
 }
 
-/// Emits one `live://job` event. Best-effort: a dead UI channel never fails
-/// the underlying job.
+/// Emits one `live://job` event and mirrors the job lifecycle into the unified
+/// `TaskLedger` (`live://task-updated`) so Hermes, Paseo, and MCP background
+/// runs always stay visible inside the Live chat process panel.
 pub fn emit_job(app: &AppHandle, event: &LiveJobEvent) {
     let _ = app.emit("live://job", event.clone());
+    use tauri::Manager;
+    if let Some(mgr) = app.try_state::<super::manager::LiveManager>() {
+        use super::task_ledger::{emit_tasks_updated, emit_task_updated, AgentTaskKind, AgentTaskStatus, NewTaskInput};
+        let status = match event.status {
+            LiveJobStatus::Running => AgentTaskStatus::Running,
+            LiveJobStatus::Completed => AgentTaskStatus::Completed,
+            LiveJobStatus::Failed => AgentTaskStatus::Failed,
+            LiveJobStatus::Cancelled => AgentTaskStatus::Cancelled,
+        };
+        let level = match event.status {
+            LiveJobStatus::Failed => "error",
+            LiveJobStatus::Cancelled => "warn",
+            _ => "info",
+        };
+        let ids = mgr.task_ledger.job_tasks(&event.id);
+        if !ids.is_empty() {
+            for id in ids {
+                let message = event.message.as_deref().unwrap_or(match status {
+                    AgentTaskStatus::Running => "Процесс запущен",
+                    AgentTaskStatus::Completed => "Процесс завершён",
+                    AgentTaskStatus::Cancelled => "Процесс остановлен",
+                    _ => "Ошибка процесса",
+                });
+                emit_tasks_updated(app, &mgr.task_ledger.set_status(&id, status, level, Some(message)));
+            }
+        } else if mgr.task_ledger.get(&event.id).is_none() {
+            let kind = match event.kind {
+                LiveJobKind::Hermes => AgentTaskKind::Hermes,
+                LiveJobKind::Mcp => AgentTaskKind::Mcp,
+                LiveJobKind::Paseo => AgentTaskKind::Paseo,
+            };
+            if let Ok(rec) = mgr.task_ledger.register(NewTaskInput {
+                id: event.id.clone(),
+                parent_id: None,
+                depends_on: Vec::new(),
+                kind,
+                title: event.label.clone(),
+                tool_name: None,
+                detail: event.message.clone(),
+                requires_approval: false,
+                confirm_id: None,
+                initial_status: status,
+            }) {
+                emit_task_updated(app, &rec);
+            }
+        }
+    }
 }
 
 pub enum OutboundMsg {

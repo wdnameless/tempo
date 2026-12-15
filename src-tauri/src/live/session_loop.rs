@@ -813,8 +813,6 @@ pub(crate) fn spawn_session_loop(
                                         &outbound_tx,
                                         &pending_tools,
                                         &pending_os,
-                                        &open_hermes_runs,
-                                        &open_paseo_runs,
                                         &os_armed,
                                         &awaiting_arm,
                                         &vision_mode,
@@ -825,7 +823,6 @@ pub(crate) fn spawn_session_loop(
                                         &workers,
                                         &extra_tools,
                                         &vision_target,
-                                        &jobs,
                                     )
                                     .await;
                                 }

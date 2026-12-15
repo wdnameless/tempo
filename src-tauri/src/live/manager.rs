@@ -7,10 +7,12 @@ use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::{mpsc, Mutex};
 
 use super::audio::{AudioOutboundQueue, LiveWatcher, Playback};
+use super::checkpoints::{self, CheckpointPayload, CheckpointStore, RollbackOutcome};
 use super::hermes;
 use super::paseo;
 use super::mcp;
 use super::session::{self, SessionConfig};
+use super::task_ledger::{self, AgentTaskStatus, TaskLedger};
 use super::types::{
     bound_text, emit_job, AccessLevel, LiveError, LiveErrorCode, LiveJobEvent, LiveJobKind,
     LiveJobRecord, LiveJobStatus, LiveSession, LiveSettings, LiveState, LiveStatus, OutboundMsg,
@@ -21,7 +23,7 @@ use super::types::{
 /// operator that finds and verifies solutions itself, offers permitted
 /// alternatives on failure, and never bypasses the user's session grants
 /// or confirmations. Success claims require tool evidence.
-pub(crate) const LIVE_SYSTEM_INSTRUCTION: &str = "Ты — Tempo, голосовой оператор, базовый агент управления ПК и автономный агент разработки. Архитектура работы: 1) Для работы с проектами, файлами и репозиториями используй прямые инструменты fs_* (fs_list_dir, fs_read_file, fs_search_files, fs_edit_file, fs_write_file, fs_file_info), git_* (git_clone, git_status, git_diff, git_show, git_log, git_branches, git_checkout, git_commit) и подключённые MCP-инструменты (mcp__*) — без кликов по GUI. 2) Для рутинных задач на ПК и работы с приложениями предпочитай прямой CLI (os_list_clis → cli-anything-* из HKUDS/CLI-Anything и системные утилиты, os_shell с PowerShell/CMD) и нативные инструменты os_*. 3) Для крупных многошаговых задач, системного аудита и длительной разработки делегируй Hermes (hermes_task / hermes_cli) и Paseo (dev_list_projects, dev_list_sessions, dev_start_task, dev_send_followup, paseo_cli). 4) Для фактчекинга и актуальных данных из интернета ВСЕГДА используй web_search и web_fetch. 5) Для навигации и действий внутри Tempo используй tempo_command и tempo_context. Никогда не заявляй «готово» без доказательства (ok:true / completed); при ошибке честно назови причину и сразу попробуй разрешённую альтернативу. Отвечай кратко, чётко и естественно на русском языке.";
+pub(crate) const LIVE_SYSTEM_INSTRUCTION: &str = "Ты — Tempo, голосовой оператор, базовый агент управления ПК и автономный агент разработки. Архитектура работы: 1) Для самонастройки Tempo (изменение конфига, установка/включение/удаление скиллов SKILL.md, регистрация и проверка MCP-серверов) ВСЕГДА используй собственные прямые инструменты tempo_config_get/update, tempo_skill_list/install/toggle/delete, tempo_mcp_list/test/register/remove — никогда не делегируй настройку Tempo сторонним агентам (Hermes). 2) Для работы с проектами, файлами и репозиториями используй прямые инструменты fs_* (fs_list_dir, fs_read_file, fs_search_files, fs_edit_file, fs_write_file, fs_file_info), git_* (git_clone, git_status, git_diff, git_show, git_log, git_branches, git_checkout, git_commit) и подключённые MCP-инструменты (mcp__*) — без кликов по GUI. 3) Для рутинных задач на ПК и работы с приложениями предпочитай прямой CLI (os_list_clis → cli-anything-* из HKUDS/CLI-Anything и системные утилиты, os_shell с PowerShell/CMD) и нативные инструменты os_*. 4) Для крупных многошаговых задач разработки делегируй Paseo (dev_list_projects, dev_list_sessions, dev_start_task, dev_send_followup, paseo_cli) или Hermes (hermes_task / hermes_cli) только для внешних задач вне настройки Tempo. 5) Для фактчекинга и актуальных данных из интернета ВСЕГДА используй web_search и web_fetch. 6) Для навигации и действий внутри Tempo используй tempo_command и tempo_context. Никогда не заявляй «готово» без доказательства (ok:true / completed); при ошибке честно назови причину и сразу попробуй разрешённую альтернативу. Отвечай кратко, чётко и естественно на русском языке.";
 
 /// Appends the live session's initial permission state AND optional previous
 /// session memory context so new sessions seamlessly continue prior dialogue.
@@ -42,6 +44,7 @@ pub(crate) fn build_live_system_instruction(
         }
     };
     let mut prompt = format!("{LIVE_SYSTEM_INSTRUCTION}{grant_note}");
+    prompt.push_str(" Для зависимых шагов указывай dependsOn из taskId предыдущих ответов. Дождись подтверждения пользователя: запуск фоновых задач и изменения всегда требуют согласия. Получение run_id или agent_id означает запуск, а не завершение.");
     if let Some(ctx) = resume_context.map(str::trim).filter(|s| !s.is_empty()) {
         let bounded = bound_text(ctx, 2600);
         prompt.push_str("\n\nКонтекст предыдущей сессии (используй как память диалога, не пересказывай без запроса):\n");
@@ -103,6 +106,10 @@ pub struct LiveManager {
     /// which drops `out_rx` so the audio/vision/hermes pumps exit on
     /// their own within one tick. `None` when idle — idempotent via `take()`.
     session_task: Arc<Mutex<Option<tauri::async_runtime::JoinHandle<()>>>>,
+    /// Unified background task & subagent ledger (Epic 2) with DAG dependencies.
+    pub(crate) task_ledger: Arc<TaskLedger>,
+    /// Pre-mutation state checkpoints for one-click rollback (Epic 2).
+    pub(crate) checkpoints: Arc<CheckpointStore>,
 }
 
 impl LiveManager {
@@ -137,7 +144,115 @@ impl LiveManager {
             jobs: Arc::new(Mutex::new(HashMap::new())),
             mcp_tools: Arc::new(RwLock::new(HashMap::new())),
             session_task: Arc::new(Mutex::new(None)),
+            task_ledger: Arc::new(TaskLedger::new()),
+            checkpoints: Arc::new(CheckpointStore::new(None)),
         }
+    }
+
+    pub fn decide_task(&self, id: &str, approved: bool) -> Result<(), String> {
+        let changed = self.task_ledger.decide(id, approved);
+        if changed.is_empty() {
+            return Err("task_not_awaiting_decision".into());
+        }
+        task_ledger::emit_tasks_updated(&self.app, &changed);
+        Ok(())
+    }
+    pub async fn cancel_task(&self, task_id: &str) -> Result<(), String> {
+        let task = self.task_ledger.get(task_id).ok_or("unknown_task")?;
+        if !task.cancellable {
+            return Err("task_not_cancellable".into());
+        }
+        match task.job_id {
+            Some(id) => self.cancel_job(&id).await,
+            None => self.decide_task(task_id, false),
+        }
+    }
+    pub async fn rollback_task(&self, task_id: &str) -> Result<RollbackOutcome, String> {
+        let _guard = self.task_ledger.mutation.lock().await;
+        let _rollback = self.task_ledger.rollback.write().await;
+        self.task_ledger.ensure_rollback_allowed(task_id)?;
+        let task = self.task_ledger.get(task_id).ok_or("unknown_task")?;
+        let checkpoint_id = task.checkpoint_id.ok_or("no_checkpoint_for_task")?;
+        let rec = self
+            .checkpoints
+            .get(&checkpoint_id)
+            .ok_or("checkpoint_not_found")?;
+        if rec.task_id != task_id || rec.rolled_back {
+            return Err("invalid_checkpoint".into());
+        }
+        let summary = match rec.payload {
+            payload @ (CheckpointPayload::File { .. } | CheckpointPayload::Git { .. }) => {
+                tokio::task::spawn_blocking(move || {
+                    checkpoints::rollback_file_or_git(&payload, false)
+                })
+                .await
+                .map_err(|_| "rollback_task_panicked")??
+            }
+            CheckpointPayload::LiveConfig { settings_before } => {
+                let servers_changed = {
+                    let mut settings = self.settings.write().unwrap();
+                    if task.expected.as_ref() != Some(&serde_json::json!(&*settings)) {
+                        return Err("external_modification_detected".into());
+                    }
+                    let changed = serde_json::json!(settings.mcp_servers)
+                        != serde_json::json!(settings_before.mcp_servers);
+                    *settings = settings_before.clone();
+                    changed
+                };
+                if let Some(sess) = self.inner.lock().await.as_ref() {
+                    sess.playback.set_volume(settings_before.volume);
+                }
+                let _ = self.app.emit("live://config-updated", &settings_before);
+                self.emit_state();
+                if servers_changed {
+                    self.mcp
+                        .lock()
+                        .unwrap()
+                        .sync_servers(&settings_before.mcp_servers);
+                    self.mcp_tools.write().unwrap().clear();
+                    if self.is_active() {
+                        self.discover_mcp_tools(self.generation.load(Ordering::SeqCst))
+                            .await;
+                        super::commands::push_tool_update(self).await;
+                    }
+                }
+                "Настройки Tempo восстановлены".to_string()
+            }
+            CheckpointPayload::Skill {
+                skill_id,
+                file,
+                enabled_before,
+            } => {
+                let ext = self
+                    .app
+                    .try_state::<crate::extensions::ExtensionsManager>()
+                    .ok_or("extensions_manager_unavailable")?;
+                let enabled = ext
+                    .list_skills()
+                    .iter()
+                    .find(|s| s.id == skill_id)
+                    .map(|s| s.enabled);
+                if ext.skills_dir.join(&skill_id).is_symlink()
+                    || task.expected.as_ref() != Some(&serde_json::json!(enabled))
+                {
+                    return Err("external_modification_detected".into());
+                }
+                checkpoints::rollback_file_or_git(&file, false)?;
+                let skills = ext.set_skill_enabled(&skill_id, enabled_before);
+                let _ = self.app.emit("ext://skills-updated", &skills);
+                format!("Восстановлено состояние скилла «{skill_id}»")
+            }
+        };
+        self.checkpoints.mark_rolled_back(&checkpoint_id);
+        if let Some(updated) = self.task_ledger.mark_rolled_back(task_id, &summary) {
+            task_ledger::emit_task_updated(&self.app, &updated);
+        }
+        Ok(RollbackOutcome {
+            ok: true,
+            checkpoint_id,
+            task_id: task_id.to_string(),
+            summary,
+        })
     }
 
     pub fn status(&self) -> LiveStatus {
@@ -702,6 +817,15 @@ impl LiveManager {
         self.os_armed.store(false, Ordering::SeqCst);
         self.awaiting_arm.store(false, Ordering::SeqCst);
         self.jobs.lock().await.clear();
+        {
+            // Don't discard an already-started write before it seals its checkpoint.
+            let _mutation = self.task_ledger.mutation.lock().await;
+            for task in self.task_ledger.list().into_iter().filter(|t| !t.status.is_terminal()) {
+                task_ledger::emit_tasks_updated(&self.app, &self.task_ledger.set_status(
+                    &task.id, AgentTaskStatus::Cancelled, "warn", Some("Сеанс завершён, отслеживание остановлено"),
+                ));
+            }
+        }
         // Host-binding state must not leak into the next session: a muted mic
         // with a lit UI mic (panel defaults to false) means the model hears
         // nothing while the user believes it does; a stale target captures the

@@ -178,6 +178,36 @@ pub async fn pick_alarm_media_file(app: tauri::AppHandle) -> Result<Option<Media
     }))
 }
 
+// Only the importer's absolute, direct-child paths qualify. Never resolve a
+// user-entered URL or relative path to a same-named file in the import folder.
+fn delete_alarm_media_file_in_dir(alarms_dir: &Path, raw_path: &str) -> Result<bool, String> {
+    let path = Path::new(raw_path);
+    if !path.is_absolute() || path.parent() != Some(alarms_dir) {
+        return Err("outside alarms media dir".into());
+    }
+    let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
+    if !IMAGE_EXTS.contains(&ext.as_str()) && !VIDEO_EXTS.contains(&ext.as_str()) {
+        return Err("not alarm media".into());
+    }
+    match std::fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(format!("stat: {e}")),
+        Ok(meta) if !meta.is_file() => return Err("not a regular file".into()),
+        Ok(_) => {}
+    }
+    let assets = alarms_dir.parent().ok_or("missing assets directory")?;
+    verify_path_inside_assets(assets, alarms_dir)?;
+    verify_path_inside_assets(alarms_dir, path)?;
+    std::fs::remove_file(path).map_err(|e| format!("delete: {e}"))?;
+    Ok(true)
+}
+
+#[tauri::command]
+pub async fn delete_alarm_media_file(app: tauri::AppHandle, path: String) -> Result<bool, String> {
+    let assets = crate::storage::assets_path(&app)?;
+    delete_alarm_media_file_in_dir(&assets.join(ALARMS_DIR), &path)
+}
+
 #[tauri::command]
 pub async fn media_delete_import(app: tauri::AppHandle, name: String) -> Result<(), String> {
     let clean = sanitize_file_name(&name).ok_or_else(|| "bad file name".to_string())?;
@@ -239,6 +269,52 @@ mod tests {
 
         let err = import_one(&player_dir, &src_dir.join("b.txt")).unwrap_err();
         assert!(err.contains("unsupported"), "{err}");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn delete_alarm_media_removes_inside_dir_and_blocks_outside() {
+        let root = tmp_dir("alarm-delete");
+        let alarms_dir = root.join("alarms");
+        let outside = root.join("secret.gif");
+        std::fs::create_dir_all(&alarms_dir).unwrap();
+        std::fs::write(&outside, b"keep-me").unwrap();
+
+        let target = alarms_dir.join("wake.gif");
+        std::fs::write(&target, b"gif89a").unwrap();
+
+        assert!(delete_alarm_media_file_in_dir(&alarms_dir, target.to_str().unwrap()).unwrap());
+        assert!(!target.exists());
+        // Already gone -> Ok(false)
+        assert!(!delete_alarm_media_file_in_dir(&alarms_dir, target.to_str().unwrap()).unwrap());
+        // Outside alarms_dir -> refused, file untouched
+        let err = delete_alarm_media_file_in_dir(&alarms_dir, outside.to_str().unwrap()).unwrap_err();
+        assert!(err.contains("outside"), "{err}");
+        assert!(outside.exists());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn alarm_cleanup_only_removes_explicit_imports() {
+        let root = tmp_dir("alarm-targeted");
+        let alarms_dir = root.join("alarms");
+        std::fs::create_dir_all(&alarms_dir).unwrap();
+        let kept = alarms_dir.join("keep.png");
+        let draft = alarms_dir.join("unsaved.mp4");
+        let other = alarms_dir.join("notes.txt");
+        let old = alarms_dir.join("old.gif");
+        for file in [&kept, &draft, &other, &old] {
+            std::fs::write(file, b"data").unwrap();
+        }
+
+        for path in ["keep.png", "../keep.png", other.to_str().unwrap()] {
+            assert!(delete_alarm_media_file_in_dir(&alarms_dir, path).is_err());
+        }
+        assert!(delete_alarm_media_file_in_dir(&alarms_dir, old.to_str().unwrap()).unwrap());
+        assert!(!old.exists());
+        assert!(kept.exists() && draft.exists() && other.exists());
 
         let _ = std::fs::remove_dir_all(&root);
     }

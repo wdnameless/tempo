@@ -16,6 +16,8 @@ export interface ListRow extends EntityMeta {
 }
 
 export interface CreateTaskInput {
+  /** Stable caller-chosen id (e.g. a mirror row); generated when omitted. */
+  id?: string;
   title: string;
   note?: string;
   listId?: string | null;
@@ -96,7 +98,8 @@ export async function createTask(input: CreateTaskInput): Promise<TaskItem> {
     assignedPosition = maxPos + 1;
   }
 
-  const rowData: Omit<TaskRow, keyof EntityMeta> = {
+  const rowData: Omit<TaskRow, keyof EntityMeta> & { id?: string } = {
+    ...(input.id ? { id: input.id } : {}),
     title: input.title,
     note: input.note ?? null,
     status: 'open',

@@ -66,6 +66,14 @@ function readAllMedia(): Record<string, AlarmMediaAttachment> {
   }
 }
 
+export function isLocalAlarmMediaPath(src: string): boolean {
+  return /^(?:[a-z]:[\\/]|\/|\\\\)/i.test(src.trim());
+}
+
+function mediaPathKey(src: string): string {
+  return src.trim().replace(/\\/g, '/').toLowerCase();
+}
+
 export function getAlarmMedia(alarmId: string): AlarmMediaAttachment | null {
   return readAllMedia()[alarmId] ?? null;
 }
@@ -78,15 +86,22 @@ export async function setAlarmMedia(
   if (typeof window === 'undefined') return false;
   try {
     const all = readAllMedia();
-    if (attachment && attachment.src.trim()) {
+    const previous = all[alarmId]?.src?.trim();
+    if (attachment?.src.trim()) {
       all[alarmId] = attachment;
     } else {
       if (!all[alarmId]) return false;
       delete all[alarmId];
     }
     window.localStorage.setItem(ALARM_MEDIA_KEY, JSON.stringify(all));
+
+    if (!previous || !isTauri() || !isLocalAlarmMediaPath(previous)) return false;
+    const target = mediaPathKey(previous);
+    if (Object.values(all).some((item) => mediaPathKey(item.src) === target)) return false;
+    return await invoke<boolean>('delete_alarm_media_file', { path: previous });
   } catch {
-    // ignore quota issues
+    // Storage or file cleanup failure must not block scheduler synchronization.
+    return false;
   }
 }
 

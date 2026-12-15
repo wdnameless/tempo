@@ -4,6 +4,7 @@ import { repo, type EntityMeta } from './db';
 import { resolveAlarmSound } from './alarmSound';
 import { isTauri } from './platform';
 import { emitDataChanged } from './appEvents';
+import { setAlarmMedia } from './alarmMedia';
 import type { AlarmRow } from './store';
 
 export type AlarmRepeat = 'once' | 'daily' | 'days' | 'date' | 'interval';

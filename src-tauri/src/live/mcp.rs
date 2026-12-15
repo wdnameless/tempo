@@ -640,6 +640,25 @@ impl McpSupervisor {
         self.specs.insert(spec.name.clone(), spec);
     }
 
+    /// Hot-registers or replaces a single server without touching sibling
+    /// servers (used by `tempo_mcp_register` during an active Live session).
+    pub fn upsert_server(&mut self, spec: McpServerSpec) {
+        let name = spec.name.clone();
+        self.clients.remove(&name);
+        let prefix = format!("mcp__{name}__");
+        self.discovered_read_only.retain(|k, _| !k.starts_with(&prefix));
+        self.specs.insert(name, spec);
+    }
+
+    /// Hot-removes a single server without touching sibling servers (used by
+    /// `tempo_mcp_remove`). Drops any pooled client and clears read-only cache.
+    pub fn remove_server(&mut self, name: &str) -> bool {
+        self.clients.remove(name);
+        let prefix = format!("mcp__{name}__");
+        self.discovered_read_only.retain(|k, _| !k.starts_with(&prefix));
+        self.specs.remove(name).is_some()
+    }
+
     /// Reconciles the fleet with settings: adds new specs, drops removed
     /// ones (killing their processes), restarts changed ones. Called on
     /// `live_settings_set` while no session runs, and on `start()` before

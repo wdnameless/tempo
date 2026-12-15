@@ -211,7 +211,180 @@ pub fn default_tool_declarations() -> Vec<serde_json::Value> {
     tools.extend(fs_and_git_tool_declarations());
     tools.extend(os_and_dev_tool_declarations());
     tools.extend(extensions_tool_declarations());
+    tools.extend(self_config_tool_declarations());
+    for tool in &mut tools {
+        add_dependencies(tool);
+    }
     tools
+}
+
+fn add_dependencies(tool: &mut serde_json::Value) {
+    if tool["name"].as_str().and_then(super::task_runner::kind).is_some() {
+        tool["parameters"]["properties"]["dependsOn"] = serde_json::json!({
+            "type":"ARRAY","items":{"type":"STRING"},
+            "description":"Идентификаторы taskId ранее запущенных задач. Начать только после успешного завершения всех."
+        });
+    }
+}
+
+fn self_config_tool_declarations() -> Vec<serde_json::Value> {
+    serde_json::json!([
+        {
+            "name": "tempo_config_get",
+            "description": "Получить текущие настройки Tempo Live (модель, голос, язык, accessLevel, громкость, endpointingMs, interruptionMode, список MCP-серверов, каталоги skills/plugins). Используй вместо Hermes для инспекции настроек Tempo.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {}
+            }
+        },
+        {
+            "name": "tempo_config_update",
+            "description": "Напрямую обновить настройки Tempo Live (model, voice, language, volume, accessLevel, endpointingMs, interruptionMode) по запросу пользователя без обращения к Hermes. Изменение сохраняется с чекпоинтом для отката.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "model": { "type": "STRING", "description": "ID модели Gemini Live" },
+                    "voice": { "type": "STRING", "description": "Голос (Puck, Charon, Kore, Fenrir, Aoede)" },
+                    "language": { "type": "STRING", "description": "Язык (ru-RU, en-US)" },
+                    "volume": { "type": "NUMBER", "description": "Громкость ответа агента 0.0..1.5" },
+                    "accessLevel": { "type": "STRING", "enum": ["ask", "apps", "full"], "description": "Уровень доступа агента" },
+                    "endpointingMs": { "type": "INTEGER", "description": "Пауза завершения реплики в мс (0..5000)" },
+                    "interruptionMode": { "type": "STRING", "enum": ["server", "local"], "description": "Режим перебивания" }
+                }
+            }
+        },
+        {
+            "name": "tempo_skill_list",
+            "description": "Список установленных локальных скиллов Tempo (SKILL.md в папке skills): id, имя, описание, включён ли, триггеры и путь.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {}
+            }
+        },
+        {
+            "name": "tempo_skill_install",
+            "description": "Создать или установить локальный скилл Tempo (SKILL.md) напрямую через файловую систему — из текста instructions либо импортом локального .md файла через source_path. Сразу активирует скилл в текущей сессии.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "id": { "type": "STRING", "description": "Идентификатор скилла (ASCII буквы, цифры, '-' или '_')" },
+                    "name": { "type": "STRING", "description": "Человекочитаемое название скилла" },
+                    "description": { "type": "STRING", "description": "Краткое описание назначения скилла" },
+                    "triggers": { "type": "ARRAY", "items": { "type": "STRING" }, "description": "Ключевые триггер-слова" },
+                    "instructions": { "type": "STRING", "description": "Текст инструкций скилла (Markdown)" },
+                    "source_path": { "type": "STRING", "description": "Необязательный путь к локальному .md файлу для импорта скилла" },
+                    "enabled": { "type": "BOOLEAN", "description": "Включить сразу после установки (по умолчанию true)" }
+                },
+                "required": ["id"]
+            }
+        },
+        {
+            "name": "tempo_skill_toggle",
+            "description": "Включить или выключить установленный скилл Tempo по id.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "id": { "type": "STRING", "description": "Идентификатор скилла" },
+                    "enabled": { "type": "BOOLEAN", "description": "true — включить, false — выключить" }
+                },
+                "required": ["id", "enabled"]
+            }
+        },
+        {
+            "name": "tempo_skill_delete",
+            "description": "Удалить локальный скилл Tempo по id (перед удалением сохраняется чекпоинт для отката).",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "id": { "type": "STRING", "description": "Идентификатор скилла" }
+                },
+                "required": ["id"]
+            }
+        },
+        {
+            "name": "tempo_mcp_list",
+            "description": "Список зарегистрированных MCP-серверов Tempo и всех обнаруженных инструментов mcp__*.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {}
+            }
+        },
+        {
+            "name": "tempo_mcp_test",
+            "description": "Проверить запуск и список инструментов/ресурсов MCP-сервера (по имени уже настроенного сервера либо по параметрам program/args/cwd/env).",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "name": { "type": "STRING", "description": "Имя MCP-сервера (без __)" },
+                    "program": { "type": "STRING", "description": "Исполняемый файл (например node, npx, uvx, python)" },
+                    "args": { "type": "ARRAY", "items": { "type": "STRING" }, "description": "Аргументы запуска" },
+                    "cwd": { "type": "STRING", "description": "Необязательный рабочий каталог" },
+                    "readOnlyTools": { "type": "ARRAY", "items": { "type": "STRING" }, "description": "Имена read-only инструментов сервера" }
+                }
+            }
+        },
+        {
+            "name": "tempo_mcp_register",
+            "description": "Зарегистрировать или обновить MCP-сервер напрямую в Tempo, протестировать его (test_first=true по умолчанию) и горячо подключить его инструменты mcp__* в текущую сессию без перезапуска и без Hermes.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "name": { "type": "STRING", "description": "Короткое имя сервера (латиница/цифры/_/-, без '__')" },
+                    "program": { "type": "STRING", "description": "Исполняемый файл (node, npx, uvx, python, путь к .exe)" },
+                    "args": { "type": "ARRAY", "items": { "type": "STRING" }, "description": "Аргументы запуска" },
+                    "cwd": { "type": "STRING", "description": "Необязательный рабочий каталог" },
+                    "readOnlyTools": { "type": "ARRAY", "items": { "type": "STRING" }, "description": "Явный список read-only инструментов сервера" },
+                    "test_first": { "type": "BOOLEAN", "description": "Протестировать tools/list перед сохранением (по умолчанию true)" }
+                },
+                "required": ["name", "program"]
+            }
+        },
+        {
+            "name": "tempo_mcp_remove",
+            "description": "Удалить зарегистрированный MCP-сервер по имени и убрать его инструменты из активной сессии.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "name": { "type": "STRING", "description": "Имя MCP-сервера для удаления" }
+                },
+                "required": ["name"]
+            }
+        },
+        {
+            "name": "tempo_task_plan",
+            "description": "Зарегистрировать задачу или шаг плана в панели активных процессов Live-чата с опциональными зависимостями (depends_on) для визуализации графа DAG и прозрачного контроля пользователем.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "id": { "type": "STRING", "description": "Необязательный короткий ID задачи для ссылок в depends_on" },
+                    "title": { "type": "STRING", "description": "Краткое название задачи/шага" },
+                    "detail": { "type": "STRING", "description": "Описание или ожидаемый результат" },
+                    "depends_on": {
+                        "type": "ARRAY",
+                        "items": { "type": "STRING" },
+                        "description": "Список ID задач, которые должны завершиться раньше этой"
+                    },
+                    "status": {
+                        "type": "STRING",
+                        "enum": ["running", "completed", "failed", "cancelled"],
+                        "description": "Статус задачи (по умолчанию running; передавай completed при завершении)"
+                    }
+                },
+                "required": ["title"]
+            }
+        },
+        {
+            "name": "tempo_task_list",
+            "description": "Получить список всех активных и завершённых фоновых задач, зависимостей DAG и доступных чекпоинтов отката.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {}
+            }
+        }
+    ])
+    .as_array()
+    .cloned()
+    .unwrap_or_default()
 }
 
 fn extensions_tool_declarations() -> Vec<serde_json::Value> {
@@ -803,7 +976,9 @@ pub fn merge_tool_declarations(
         for name in names {
             if !have(&tools, name) {
                 if let Some(decl) = map.get(name) {
-                    tools.push(decl.clone());
+                    let mut decl = decl.clone();
+                    add_dependencies(&mut decl);
+                    tools.push(decl);
                 }
             }
         }
@@ -1156,6 +1331,9 @@ pub async fn live_confirm(
     approved: bool,
     manager: State<'_, LiveManager>,
 ) -> Result<(), String> {
+    if manager.task_ledger.get(&id).is_some() {
+        return manager.decide_task(&id, approved);
+    }
     let mut pending = manager.pending_os.lock().await;
     if let Some(item) = pending.remove(&id) {
         let _ = item.tx.send(approved);
@@ -1171,6 +1349,55 @@ pub async fn live_confirm(
 #[tauri::command]
 pub async fn live_cancel_job(id: String, manager: State<'_, LiveManager>) -> Result<(), String> {
     manager.cancel_job(&id).await
+}
+
+#[tauri::command]
+pub fn live_tasks_list(
+    manager: State<'_, LiveManager>,
+) -> Vec<super::task_ledger::AgentTaskRecord> {
+    manager.task_ledger.list()
+}
+
+#[tauri::command]
+pub fn live_tasks_clear_finished(
+    manager: State<'_, LiveManager>,
+) -> Vec<super::task_ledger::AgentTaskRecord> {
+    manager.task_ledger.clear_finished()
+}
+
+#[tauri::command]
+pub async fn live_task_create(
+    tool_name: String, mut args: serde_json::Value, depends_on: Option<Vec<String>>,
+    manager: State<'_, LiveManager>,
+) -> Result<super::task_ledger::AgentTaskRecord, String> {
+    if !manager.is_active() { return Err("session_not_active".into()); }
+    if !args.is_object() { return Err("invalid_task_args".into()); }
+    if let Some(ids) = depends_on { args["dependsOn"] = serde_json::json!(ids); }
+    let call = super::session::FunctionCall {
+        id: uuid::Uuid::new_v4().to_string(), name: tool_name, args,
+    };
+    super::task_runner::schedule(&manager, &call.id, &call, None).await
+}
+
+#[tauri::command]
+pub fn live_task_approve(task_id: String, manager: State<'_, LiveManager>) -> Result<(), String> {
+    manager.decide_task(&task_id, true)
+}
+
+#[tauri::command]
+pub async fn live_task_rollback(
+    task_id: String,
+    manager: State<'_, LiveManager>,
+) -> Result<super::checkpoints::RollbackOutcome, String> {
+    manager.rollback_task(&task_id).await
+}
+
+#[tauri::command]
+pub async fn live_task_cancel(
+    task_id: String,
+    manager: State<'_, LiveManager>,
+) -> Result<(), String> {
+    manager.cancel_task(&task_id).await
 }
 
 #[tauri::command]
@@ -1424,5 +1651,29 @@ mod tests {
         assert!(validate_declarations(&no_name).unwrap_err().contains("missing name"));
         let no_desc = vec![serde_json::json!({"name": "fresh_tool"})];
         assert!(validate_declarations(&no_desc).unwrap_err().contains("missing description"));
+    }
+
+    #[test]
+    fn test_self_config_tool_declarations_present() {
+        let tools = default_tool_declarations();
+        let names: Vec<&str> = tools
+            .iter()
+            .filter_map(|t| t.get("name").and_then(|n| n.as_str()))
+            .collect();
+        for expected in [
+            "tempo_config_get",
+            "tempo_config_update",
+            "tempo_skill_list",
+            "tempo_skill_install",
+            "tempo_skill_toggle",
+            "tempo_skill_delete",
+            "tempo_mcp_list",
+            "tempo_mcp_register",
+            "tempo_mcp_remove",
+            "tempo_mcp_test",
+        ] {
+            assert!(names.contains(&expected), "missing self-config tool {expected}");
+            assert!(is_reserved_tool_name(expected));
+        }
     }
 }

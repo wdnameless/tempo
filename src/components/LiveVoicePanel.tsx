@@ -17,7 +17,6 @@ import {
   SlidersHorizontal,
   Play,
   BookMarked,
-  Brain,
 } from 'lucide-react';
 import {
   LiveVoice,
@@ -47,12 +46,16 @@ import {
 import { AgentPresence } from './AgentPresence';
 import { LiveAudioVisualizer } from './LiveAudioVisualizer';
 import { LiveModelPicker } from './LiveModelPicker';
+import { ReasoningModelPicker } from './ReasoningModelPicker';
 import { UserRulesPanel } from './UserRulesPanel';
+import { LiveTasksDrawer } from './LiveTasksDrawer';
+import { useLiveTasks } from '../services/liveTasks';
+
+import { getPref, setPref } from '../services/settings';
 import {
   loadUserRules,
   saveUserRules,
   subscribeUserRules,
-  REASONING_MODEL_OPTIONS,
 } from '../services/userRules';
 
 export interface LiveVoicePanelProps {
@@ -139,6 +142,8 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
   const [agentLevel, setAgentLevel] = useState(0);
   const [micMuted, setMicMuted] = useState(false);
   const [jobs, setJobs] = useState<LiveJob[]>([]);
+  const liveTasks = useLiveTasks();
+
   const [jobError, setJobError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [cursorFlash, setCursorFlash] = useState<{ x: number; y: number; action: string } | null>(null);
@@ -597,8 +602,8 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
         </div>
       </div>
 
-      {/* Contextual Alerts, Permissions Prompt & Background Jobs (centered max-w-3xl) */}
-      {(startError || actionError || (status.awaitingArm && !status.osArmed) || isError || jobs.length > 0) && (
+      {(startError || actionError || (status.awaitingArm && !status.osArmed) || isError) && (
+
         <div className="px-5 pt-3 shrink-0">
           <div className="max-w-3xl mx-auto w-full space-y-2">
             {startError && (
@@ -681,7 +686,6 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
               </div>
             )}
 
-            {jobs.length > 0 && (
           </div>
         </div>
       )}
@@ -834,31 +838,13 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
                 selectClassName="max-w-44 min-w-0 text-[11px] font-mono rounded-lg border border-[var(--border)] px-2 py-1 cursor-pointer truncate focus:outline-none focus:border-[var(--accent)]"
               />
 
-              <div className="inline-flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--elevated)] px-1.5 py-0.5">
-                <Brain className="w-3 h-3 text-[var(--accent)] shrink-0" />
-                <select
-                  data-testid="live-reasoning-model-select"
-                  aria-label="Модель рассуждения"
-                  title="Модель рассуждения"
-                  value={reasoningModel}
-                  onChange={(e) => {
-                    const next = saveUserRules({ reasoningModel: e.target.value });
-                    setReasoningModel(next.reasoningModel);
-                  }}
-                  style={{ backgroundColor: 'var(--elevated)', color: 'var(--text)' }}
-                  className="max-w-36 text-[11px] font-mono py-0.5 cursor-pointer truncate focus:outline-none"
-                >
-                  {REASONING_MODEL_OPTIONS.map((opt) => (
-                    <option
-                      key={opt.id}
-                      value={opt.id}
-                      style={{ backgroundColor: 'var(--surface)', color: 'var(--text)' }}
-                    >
-                      {opt.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
+              <ReasoningModelPicker
+                value={reasoningModel}
+                onChange={(model) => {
+                  void setPref('tempo_ai_model', model);
+                  saveUserRules({ reasoningModel: model });
+                }}
+              />
             </div>
 
             {/* Right: All Action Controls + Upward Context Popover */}

@@ -3,6 +3,7 @@ import { render, screen, fireEvent, cleanup, act, within } from '@testing-librar
 import App from '../../App';
 import { StoreService } from '../../services/store';
 import { I18nService } from '../../services/i18n';
+import { LiveVoice } from '../../services/liveVoice';
 import { AIGateway } from '../../services/aiGateway';
 
 vi.mock('../../services/sound', () => ({
@@ -285,6 +286,18 @@ describe('App Shell', () => {
     });
     expect(screen.getByTestId('os-confirm-overlay')).toBeDefined();
     expect(screen.getByTestId('confirm-os-card')).toBeDefined();
+  });
+
+  it('removes only the task already decided in Live without sending a second decision', () => {
+    render(<App />);
+    const cb = vi.mocked(LiveVoice.subscribeConfirm).mock.calls[0][0];
+    act(() => {
+      cb({ id: 'tool', kind: 'shell', command: 'first' });
+      cb({ id: 'other', kind: 'shell', command: 'second' });
+      window.dispatchEvent(new CustomEvent('live-task-confirm-settled', { detail: { confirmId: 'tool' } }));
+    });
+    expect(screen.getByTestId('confirm-os-command').textContent).toContain('second');
+    expect(LiveVoice.confirm).not.toHaveBeenCalled();
   });
 
   it('approve/decline buttons confirm and dismiss the overlay', async () => {
