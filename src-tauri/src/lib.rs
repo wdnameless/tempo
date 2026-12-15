@@ -23,6 +23,7 @@ pub mod translate;
 pub mod screenshot;
 pub mod live;
 pub mod interview;
+pub mod extensions;
 
 /// Whether this build keeps its data beside the executable.
 #[tauri::command]
@@ -1591,6 +1592,19 @@ pub fn run() {
             live::live_set_mic_muted,
             live::live_list_monitors,
             live::live_set_vision_target,
+            extensions::ext_overview,
+            extensions::ext_set_plugin_enabled,
+            extensions::ext_scaffold_plugin,
+            extensions::ext_run_plugin_tool,
+            extensions::ext_set_skill_enabled,
+            extensions::ext_save_skill,
+            extensions::ext_delete_skill,
+            extensions::ext_save_outbound_webhooks,
+            extensions::ext_send_webhook,
+            extensions::ext_start_inbound_webhook,
+            extensions::ext_stop_inbound_webhook,
+            extensions::ext_open_dir,
+            extensions::ext_test_mcp_server,
             interview::interview_create_session,
             interview::interview_append_turn,
             interview::interview_list_sessions,
@@ -1755,6 +1769,8 @@ pub fn run() {
             }
 
             let data_dir = stt::resolve_data_dir(app.handle());
+            let ext_manager = extensions::ExtensionsManager::new(&data_dir);
+            app.manage(ext_manager);
             let stt_state = stt::SttState::new(data_dir);
             stt_state.models.set_app_handle(app.handle().clone());
 
