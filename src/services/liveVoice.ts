@@ -6,6 +6,7 @@ import { listen } from '@tauri-apps/api/event';
 import { isTauri } from './platform';
 import { pushLiveSettingsToBackend } from './liveSettings';
 import { buildPreviousSessionContext } from './liveSessions';
+import { buildUserRulesPromptBlock } from './userRules';
 
 export type LiveState = 'idle' | 'connecting' | 'listening' | 'thinking' | 'speaking' | 'reconnecting' | 'error';
 export type LiveErrorCode = 'no_key' | 'no_mic' | 'auth' | 'quota' | 'network' | 'protocol' | 'busy' | 'unknown';
@@ -156,7 +157,9 @@ export class LiveVoice {
     // aborts the start: never swallow it and call live_start again on top of
     // a session/fleet state the backend just refused to reconcile.
     await pushLiveSettingsToBackend();
-    const ctx = resumeContext !== undefined ? resumeContext : buildPreviousSessionContext();
+    const sessionCtx = resumeContext !== undefined ? resumeContext : buildPreviousSessionContext();
+    const rulesBlock = buildUserRulesPromptBlock();
+    const ctx = [rulesBlock, sessionCtx].filter(Boolean).join('\n\n') || undefined;
     const s = await invoke<LiveStatus>('live_start', ctx ? { resumeContext: ctx } : {});
     cachedStatus = s;
     return s;

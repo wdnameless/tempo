@@ -1,10 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
-  Play,
-  Square,
   Settings,
-  ShieldCheck,
-  ShieldAlert,
   MessageSquarePlus,
   PanelLeft,
   Trash2,
@@ -239,36 +235,6 @@ export const LiveHubView: React.FC<LiveHubViewProps> = ({ onOpenSettings }) => {
         <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
-            data-testid="live-hub-pc-control-btn"
-            aria-pressed={pcControlEnabled}
-            onClick={() => void handleTogglePcControl()}
-            title={`${t.livePcControl}: ${pcControlEnabled ? t.livePcControlEnabled : t.livePcControlDisabled}`}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer border ${
-              pcControlEnabled
-                ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-500 hover:bg-emerald-500/15'
-                : 'border-transparent text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--elevated)]/60'
-            }`}
-          >
-            {pcControlEnabled ? <ShieldCheck size={14} /> : <ShieldAlert size={14} />}
-            <span className="hidden sm:inline">{t.livePcControl}</span>
-          </button>
-
-          <button
-            type="button"
-            data-testid="live-hub-toggle-btn"
-            onClick={() => void (isActive ? handleStop() : handleStart())}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-all cursor-pointer ${
-              isActive
-                ? 'bg-[var(--danger-soft)] text-[var(--danger)] border border-[var(--danger-border)] hover:bg-[var(--danger)] hover:text-white'
-                : 'bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90'
-            }`}
-          >
-            {isActive ? <Square size={12} /> : <Play size={12} />}
-            <span>{isActive ? t.liveStop : t.liveHubStart}</span>
-          </button>
-
-          <button
-            type="button"
             onClick={onOpenSettings}
             aria-label={t.liveHubSettings}
             title={t.liveHubSettings}
@@ -358,6 +324,9 @@ export const LiveHubView: React.FC<LiveHubViewProps> = ({ onOpenSettings }) => {
             activeScreen="live"
             sessionId={activeSessionId}
             onEnsureLiveStarted={handleStart}
+            onToggleLive={() => void (isActive ? handleStop() : handleStart())}
+            pcControlEnabled={pcControlEnabled}
+            onTogglePcControl={() => void handleTogglePcControl()}
             onOpenSettings={onOpenSettings}
             startError={startError}
             onRetryStart={() => void handleStart()}

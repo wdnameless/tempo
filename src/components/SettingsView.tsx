@@ -6,25 +6,25 @@ import {
   Loader2,
   Sliders,
   HardDrive,
-  Calendar,
+  Blocks,
   Keyboard,
   Info,
   ShieldAlert,
   Folder,
   FolderOpen,
   Package,
-  Zap,
   RotateCcw,
   AlertTriangle,
-  FileJson,
   Mic,
   X,
   Bell,
   Plus,
+  Zap,
 } from 'lucide-react';
 import { Toggle } from './ui/Toggle';
 import { Slider } from './ui/Slider';
 import { ExtensionsSection } from './ExtensionsSection';
+import { UserRulesPanel } from './UserRulesPanel';
 import {
   loadNotificationSettings,
   saveNotificationSettings,
@@ -42,7 +42,6 @@ import { invoke } from '@tauri-apps/api/core';
 import { isTauri } from '../services/platform';
 import { openPath } from '@tauri-apps/plugin-opener';
 import { isEnabled as isAutostartEnabled, enable as enableAutostart, disable as disableAutostart } from '@tauri-apps/plugin-autostart';
-import { exportSetupToFile } from '../services/setupExport';
 import { ThemeColors, AISettings, DynamicUIConfig } from '../types';
 
 /** The assistant's settings with the defaults filled in. */
@@ -55,9 +54,7 @@ import { type BlockSettings } from '../types/focus';
 import { type AccentId } from '../constants/design';
 import { rolloverSettings, setRolloverSettings } from '../services/rollover';
 import { I18nService, type Translations } from '../services/i18n';
-import { getPref, setPref } from '../services/settings';
 import { StoreService } from '../services/store';
-import { loadVkToken } from '../services/vk/auth';
 import type { ScreenId } from '../App';
 import { AIGateway } from '../services/aiGateway';
 import { checkForUpdate, currentVersion, detectPortable, installUpdate, type UpdateInfo } from '../services/update';
@@ -71,7 +68,6 @@ import {
   listModels,
   type ModelInfo,
 } from '../services/stt';
-import { googleCalendarStatus, type IntegrationStatus } from '../services/integrations';
 import { listShortcuts, type ShortcutDef } from '../services/shortcuts';
 import { assetUsage, assetPrune, DEFAULT_MEDIA_LIMIT_BYTES, type AssetUsage } from '../services/assets';
 // Settings services
@@ -127,7 +123,7 @@ const SECTION_DEFS: Array<{ id: SettingsSection; labelKey: keyof Translations; i
   { id: 'general', labelKey: 'settingsGeneral', icon: <Sliders className="w-4 h-4" /> },
   { id: 'ai', labelKey: 'settingsAiTab', icon: <Sparkles className="w-4 h-4" /> },
   { id: 'voice', labelKey: 'settingsVoiceTab', icon: <Mic className="w-4 h-4" /> },
-  { id: 'integrations', labelKey: 'settingsIntegrationsTab', icon: <Calendar className="w-4 h-4" /> },
+  { id: 'integrations', labelKey: 'settingsIntegrationsTab', icon: <Blocks className="w-4 h-4" /> },
   { id: 'shortcuts', labelKey: 'settingsShortcutsTab', icon: <Keyboard className="w-4 h-4" /> },
   { id: 'notifications', labelKey: 'settingsNotificationsTab', icon: <Bell className="w-4 h-4" /> },
   { id: 'about', labelKey: 'settingsAboutTab', icon: <Info className="w-4 h-4" /> },
@@ -222,11 +218,6 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
   const [general, setGeneral] = useState<GeneralSettings>(() => loadGeneralSettings());
   const [notif, setNotif] = useState<NotificationSettings>(() => loadNotificationSettings());
   const [models, setModels] = useState<ModelInfo[]>([]);
-  // Integration status state
-  const [calendarStatus, setCalendarStatus] = useState<IntegrationStatus>({
-    connected: false,
-    detailKey: 'Checking status...',
-  });
 
   // Save feedback state
   const [saveStatus, setSaveStatus] = useState<'idle' | 'saved' | 'error'>('idle');
@@ -427,25 +418,6 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
   const [syncOutcome, setSyncOutcome] = useState<SyncOutcome | null>(null);
   const [syncError, setSyncError] = useState<string | null>(null);
   const [showMediaConfirm, setShowMediaConfirm] = useState<boolean>(false);
-  const [isExportingSetup, setIsExportingSetup] = useState<boolean>(false);
-  const [lastExportPath, setLastExportPath] = useState<string | null>(null);
-  const [lastExportTime, setLastExportTime] = useState<string | null>(null);
-
-  const handleExportSetup = async () => {
-    if (isExportingSetup) return;
-    setIsExportingSetup(true);
-    try {
-      const path = await exportSetupToFile();
-      if (path) {
-        setLastExportPath(path);
-        setLastExportTime(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
-      }
-    } catch (err) {
-      console.error('Failed to export setup:', err);
-    } finally {
-      setIsExportingSetup(false);
-    }
-  };
   // Migration & initial loads
   useEffect(() => {
     // Run 0.3 -> 0.13 preferences migration once on mount
@@ -462,11 +434,6 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
     });
     void detectPortable().then((portable) => {
       setIsPortable(portable);
-    });
-
-    // Calendar integration status
-    void googleCalendarStatus().then((status) => {
-      setCalendarStatus(status);
     });
 
     // Asset media usage
@@ -1152,6 +1119,8 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
         {/* ========================================================================= */}
         {activeSection === 'ai' && (
           <section id="section-ai" role="tabpanel" aria-label={t.settingsAiTab} className="space-y-7">
+            <UserRulesPanel />
+
             <div
               className="p-5 rounded-xl border space-y-5"
               style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
@@ -1794,107 +1763,11 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
         )}
 
         {/* ========================================================================= */}
-        {/* 2. INTEGRATIONS SECTION (R21)                                             */}
+        {/* 2. INTEGRATIONS SECTION                                                   */}
         {/* ========================================================================= */}
         {activeSection === 'integrations' && (
           <section id="section-integrations" role="tabpanel" aria-label={t.settingsIntegrationsTab} className="space-y-7">
             <ExtensionsSection onOpenMcpEditor={() => handleSelectSection('voice')} />
-
-            <div
-              className="p-5 rounded-xl border space-y-4"
-              style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
-            >
-              <div>
-                <h2 className="text-base font-semibold">{t.settingsIntegrations}</h2>
-                <p className="text-xs mt-1" style={{ color: 'var(--text-muted)' }}>
-                  {t.settingsIntegrationsHint}
-                </p>
-              </div>
-
-              {/* Google Calendar Honest State */}
-              <div
-                className="p-4 rounded-xl border flex flex-col md:flex-row md:items-center justify-between gap-4"
-                style={{ backgroundColor: 'var(--elevated)', borderColor: 'var(--border)' }}
-              >
-                <div className="space-y-1">
-                  <div className="flex items-center gap-2">
-                    <Calendar className="w-4 h-4" style={{ color: 'var(--accent)' }} />
-                    <span className="font-semibold text-sm">{t.settingsGoogleCalendar}</span>
-                    <span
-                      className="text-xs px-2 py-0.5 rounded-full font-medium"
-                      style={{
-                        backgroundColor: calendarStatus.connected
-                          ? 'rgba(34, 197, 94, 0.15)'
-                          : 'rgba(239, 68, 68, 0.15)',
-                        color: calendarStatus.connected ? '#22c55e' : '#ef4444',
-                      }}
-                    >
-                      {calendarStatus.connected ? t.settingsConnected : t.settingsNotConnected}
-                    </span>
-                  </div>
-
-                  <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                    {calendarStatus.detailKey ? t[calendarStatus.detailKey as keyof Translations] : (calendarStatus.connected
-                        ? t.settingsCalendarActive
-                        : t.settingsGoogleMissing)}
-                  </p>
-                </div>
-
-                {/* Honest state: No Connect button that cannot connect */}
-                <div className="text-xs px-3 py-1.5 rounded border self-start md:self-auto" style={{ borderColor: 'var(--border)', color: 'var(--text-muted)' }}>
-                  {t.settingsGoogleAwaiting}
-                </div>
-              </div>
-
-              {/* Obsidian Companion Export */}
-              <div
-                className="p-4 rounded-xl border flex flex-col md:flex-row md:items-center justify-between gap-4"
-                style={{ backgroundColor: 'var(--elevated)', borderColor: 'var(--border)' }}
-              >
-                <div className="space-y-1">
-                  <div className="flex items-center gap-2">
-                    <FileJson className="w-4 h-4" style={{ color: 'var(--accent)' }} />
-                    <span className="font-semibold text-sm">{t.settingsObsidianTitle}</span>
-                  </div>
-                  <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                    {t.settingsObsidianHint}
-                  </p>
-                  {lastExportPath && (
-                    <p className="text-xs text-emerald-500 font-medium pt-1" data-testid="export-obsidian-status">
-                      {t.settingsObsidianExportSuccess.replace('{path}', lastExportPath)} {lastExportTime && `(${lastExportTime})`}
-                    </p>
-                  )}
-                </div>
-
-                <button
-                  type="button"
-                  data-testid="export-obsidian-button"
-                  disabled={isExportingSetup}
-                  onClick={handleExportSetup}
-                  className="px-4 py-2 rounded-lg text-xs font-semibold shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed transition-opacity text-white"
-                  style={{ backgroundColor: 'var(--accent)' }}
-                >
-                  {isExportingSetup ? t.settingsObsidianExporting : t.settingsObsidianExport}
-                </button>
-              </div>
-
-              {/* VK App ID for music login */}
-              <div
-                className="p-4 rounded-xl border flex flex-col md:flex-row md:items-center justify-between gap-4"
-                style={{ backgroundColor: 'var(--elevated)', borderColor: 'var(--border)' }}
-              >
-                <div className="space-y-1 flex-1">
-                  <div className="flex items-center gap-2">
-                    <Zap className="w-4 h-4" style={{ color: 'var(--accent)' }} />
-                    <span className="font-semibold text-sm">{t.vkAppIdTitle}</span>
-                  </div>
-                  <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                    {t.vkAppIdHint}
-                  </p>
-                  <VkAppIdField />
-                </div>
-              </div>
-            </div>
           </section>
         )}
 
@@ -2392,33 +2265,6 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
               </div>
             </div>
 
-              {/* Account / Google state */}
-              <div
-                className="p-4 rounded-xl border space-y-2"
-                style={{ backgroundColor: 'var(--elevated)', borderColor: 'var(--border)' }}
-              >
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <Calendar className="w-4 h-4" style={{ color: 'var(--accent)' }} />
-                    <span className="text-sm font-medium">{t.settingsGoogleAccount}</span>
-                  </div>
-                  <span
-                    className="text-xs font-medium px-2 py-0.5 rounded-full"
-                    style={{
-                      backgroundColor: calendarStatus.connected
-                        ? 'rgba(34, 197, 94, 0.15)'
-                        : 'var(--surface)',
-                      color: calendarStatus.connected ? '#22c55e' : 'var(--text-muted)',
-                    }}
-                  >
-                    {calendarStatus.connected ? t.settingsActive : t.settingsUnlinked}
-                  </span>
-                </div>
-                <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                  {calendarStatus.detailKey ? t[calendarStatus.detailKey as keyof Translations] : 'External cloud accounts are unlinked. Wave 8 OAuth pending.'}
-                </p>
-              </div>
-
               {/* Device Sync (R26, R27) */}
               <div
                 className="p-4 rounded-xl border space-y-4"
@@ -2670,45 +2516,3 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
     </div>
   );
 };
-function VkAppIdField(): React.ReactElement {
-  const t = I18nService.t();
-  const [value, setValue] = useState(() => getPref<string>('vk.appId', ''));
-  const [savedTick, setSavedTick] = useState(false);
-  const [hasToken, setHasToken] = useState(false);
-  useEffect(() => {
-    void loadVkToken().then((tok) => setHasToken(!!tok));
-  }, [savedTick]);
-  return (
-    <div className="flex items-center gap-2 pt-1">
-      <input
-        aria-label={t.vkAppIdTitle}
-        type="text"
-        inputMode="numeric"
-        placeholder="12345678"
-        value={value}
-        onChange={(e) => setValue(e.target.value.replace(/\D/g, ''))}
-        className="flex-1 px-3 py-2 rounded-md border text-sm font-mono"
-        style={{ backgroundColor: 'var(--bg)', borderColor: 'var(--border)', color: 'var(--text)' }}
-      />
-      <button
-        type="button"
-        onClick={() => {
-          void setPref('vk.appId', value.trim()).then(() => setSavedTick((x) => !x));
-        }}
-        className="px-4 py-2 rounded-md text-xs font-medium transition-colors"
-        style={{ backgroundColor: 'var(--accent)', color: 'var(--bg)' }}
-      >
-        {t.settingsSaveKey}
-      </button>
-      <span
-        className="text-xs px-2 py-0.5 rounded-full font-medium"
-        style={{
-          backgroundColor: hasToken ? 'rgba(34, 197, 94, 0.15)' : 'rgba(239, 68, 68, 0.15)',
-          color: hasToken ? '#22c55e' : '#ef4444',
-        }}
-      >
-        {hasToken ? t.vkConnected : t.settingsNotConnected}
-      </span>
-    </div>
-  );
-}

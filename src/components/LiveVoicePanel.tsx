@@ -15,6 +15,9 @@ import {
   Loader2,
   Send,
   SlidersHorizontal,
+  Play,
+  BookMarked,
+  Brain,
 } from 'lucide-react';
 import {
   LiveVoice,
@@ -44,6 +47,13 @@ import {
 import { AgentPresence } from './AgentPresence';
 import { LiveAudioVisualizer } from './LiveAudioVisualizer';
 import { LiveModelPicker } from './LiveModelPicker';
+import { UserRulesPanel } from './UserRulesPanel';
+import {
+  loadUserRules,
+  saveUserRules,
+  subscribeUserRules,
+  REASONING_MODEL_OPTIONS,
+} from '../services/userRules';
 
 export interface LiveVoicePanelProps {
   onClose?: () => void;
@@ -53,6 +63,9 @@ export interface LiveVoicePanelProps {
   onRetryStart?: () => void;
   sessionId?: string;
   onEnsureLiveStarted?: () => Promise<boolean>;
+  onToggleLive?: () => void;
+  pcControlEnabled?: boolean;
+  onTogglePcControl?: () => void;
 }
 
 const DEFAULT_STATUS: LiveStatus = {
@@ -81,6 +94,9 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
   onRetryStart,
   sessionId: controlledSessionId,
   onEnsureLiveStarted,
+  onToggleLive,
+  pcControlEnabled,
+  onTogglePcControl,
 }) => {
   const t = I18nService.t();
   const [status, setStatus] = useState<LiveStatus>(() => LiveVoice.status() ?? DEFAULT_STATUS);
@@ -129,6 +145,12 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
   const [chatInput, setChatInput] = useState('');
   const [isSendingText, setIsSendingText] = useState(false);
   const [controlsMenuOpen, setControlsMenuOpen] = useState(false);
+  const [rulesPopoverOpen, setRulesPopoverOpen] = useState(false);
+  const [reasoningModel, setReasoningModel] = useState<string>(() => loadUserRules().reasoningModel);
+
+  useEffect(() => {
+    return subscribeUserRules((next) => setReasoningModel(next.reasoningModel));
+  }, []);
 
   const [agentVolume, setAgentVolume] = useState<number>(() => {
     try {
@@ -551,13 +573,12 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
       data-testid="live-voice-panel"
       className="flex h-full min-h-0 max-h-full flex-col overflow-hidden bg-[var(--bg)]"
     >
-      {/* Minimalist Living Agent Strip: Orb + Visualizer on left, quiet controls + popover menu on right */}
-      <div className="px-4 py-2 border-b border-[var(--border)]/50 bg-[var(--bg)] shrink-0">
-        <div className="max-w-3xl mx-auto w-full flex flex-wrap items-center justify-between gap-2">
-          {/* Living Agent Presence Orb + Hearing Row */}
+      {/* Minimalist Living Agent Status Ribbon (Controls live cleanly in the bottom dock) */}
+      <div className="px-4 py-2 border-b border-[var(--border)]/40 bg-[var(--bg)] shrink-0">
+        <div className="max-w-3xl mx-auto w-full flex items-center justify-between gap-2">
           <div data-testid="live-orb-block" className="flex items-center gap-2.5 min-w-0">
             <div className="relative shrink-0">
-              <AgentPresence level={live ? agentLevel : 0} state={status.state} size={30} />
+              <AgentPresence level={live ? agentLevel : 0} state={status.state} size={28} />
               <span
                 data-testid="live-state-dot"
                 className={`absolute -bottom-0.5 -right-0.5 w-2 h-2 rounded-full ring-2 ring-[var(--bg)] ${
@@ -589,230 +610,18 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
             </div>
           </div>
 
-          {/* Simplified Minimal Action Toolbar + Context Menu Popover */}
-          <div
-            ref={controlsContainerRef}
-            data-testid="live-toolbar"
-            className="relative flex flex-wrap items-center justify-end gap-1 shrink-0 max-w-full"
-          >
-            {cursorFlash && (
-              <span
-                data-testid="live-cursor-flash"
-                className="px-2 py-1 rounded-md border border-[var(--accent)]/40 text-[var(--accent)] bg-[var(--accent-soft)] text-[10px] font-mono flex items-center gap-1 animate-pulse"
-                title={`${cursorFlash.action} @ ${cursorFlash.x}, ${cursorFlash.y}`}
-              >
-                <MousePointerClick className="w-3 h-3" />
-                <span>
-                  {cursorFlash.x},{cursorFlash.y}
-                </span>
+          {cursorFlash && (
+            <span
+              data-testid="live-cursor-flash"
+              className="px-2 py-1 rounded-md border border-[var(--accent)]/40 text-[var(--accent)] bg-[var(--accent-soft)] text-[10px] font-mono flex items-center gap-1 animate-pulse"
+              title={`${cursorFlash.action} @ ${cursorFlash.x}, ${cursorFlash.y}`}
+            >
+              <MousePointerClick className="w-3 h-3" />
+              <span>
+                {cursorFlash.x},{cursorFlash.y}
               </span>
-            )}
-
-            <button
-              type="button"
-              data-testid="live-mute-btn"
-              onClick={handleToggleMute}
-              title={micMuted ? t.liveMicMutedLabel : t.liveMicLiveLabel}
-              aria-label={micMuted ? t.liveMicMutedLabel : t.liveMicLiveLabel}
-              className={`p-1.5 rounded-lg transition-colors cursor-pointer flex items-center gap-1 text-xs ${
-                micMuted
-                  ? 'text-[var(--danger)] bg-[var(--danger-soft)]'
-                  : 'text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--elevated)]/70'
-              }`}
-            >
-              {micMuted ? <MicOff className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
-            </button>
-
-            <button
-              type="button"
-              data-testid="live-vision-continuous-btn"
-              onClick={() => void handleToggleContinuous()}
-              aria-pressed={status.vision === 'continuous'}
-              title={`${t.liveScreenPermission}: ${t.liveVisionContinuousAction}`}
-              aria-label={`${t.liveScreenPermission}: ${t.liveVisionContinuousAction}`}
-              className={`p-1.5 rounded-lg transition-colors cursor-pointer flex items-center gap-1 text-xs ${
-                status.vision === 'continuous'
-                  ? 'text-[var(--accent)] bg-[var(--accent-soft)]'
-                  : 'text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--elevated)]/70'
-              }`}
-            >
-              <Eye className="w-3.5 h-3.5 shrink-0" />
-            </button>
-
-            {/* Context menu trigger for secondary controls (voice, volume, monitor, 1-frame, PC arm, clear) */}
-            <button
-              type="button"
-              data-testid="live-controls-menu-btn"
-              onClick={() => setControlsMenuOpen((v) => !v)}
-              aria-expanded={controlsMenuOpen}
-              aria-haspopup="menu"
-              title={t.liveControlsToggle}
-              className={`px-2 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer flex items-center gap-1.5 ${
-                controlsMenuOpen
-                  ? 'bg-[var(--elevated)] text-[var(--text)]'
-                  : 'text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--elevated)]/70'
-              }`}
-            >
-              <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
-              <span className="hidden sm:inline text-[11px]">{t.liveControlsToggle}</span>
-            </button>
-
-            <button
-              type="button"
-              data-testid="live-stop-btn"
-              onClick={handleStop}
-              aria-label={t.liveStop}
-              title={t.liveStop}
-              className={`p-1.5 rounded-lg transition-colors cursor-pointer shrink-0 ${
-                live
-                  ? 'text-[var(--danger)] bg-[var(--danger-soft)] hover:bg-[var(--danger)] hover:text-white'
-                  : 'text-[var(--text-muted)]/60 hover:text-[var(--danger)] hover:bg-[var(--danger-soft)]'
-              }`}
-            >
-              <Square className="w-3.5 h-3.5" />
-            </button>
-
-            {/* Floating Minimal Context Popover (hidden until opened) */}
-            <div
-              data-testid="live-controls-popover"
-              aria-hidden={!controlsMenuOpen}
-              className={
-                controlsMenuOpen
-                  ? 'absolute right-0 top-full mt-2 w-72 rounded-xl border border-[var(--border)] bg-[var(--surface)] shadow-md p-3.5 space-y-3.5 z-40'
-                  : 'hidden'
-              }
-            >
-              {/* Group 1: Voice & Volume */}
-              <div className="space-y-2">
-                <div className="text-[10px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
-                  {t.liveControlsSectionVoice}
-                </div>
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs text-[var(--text-muted)]">{t.settingsVoiceVoice}</span>
-                  <select
-                    data-testid="live-voice-select"
-                    aria-label={t.settingsVoiceVoice}
-                    value={liveCfg.voice}
-                    onChange={(e) => void switchConfig({ voice: e.target.value })}
-                    className="w-32 text-xs bg-[var(--bg)] text-[var(--text)] border border-[var(--border)] rounded-lg px-2 py-1 cursor-pointer truncate"
-                  >
-                    {LIVE_VOICES.map((v) => (
-                      <option key={v} value={v}>
-                        {v}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div className="flex items-center gap-2 pt-0.5">
-                  <Volume2 className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
-                  <label htmlFor="live-agent-volume" className="sr-only">
-                    {t.liveAgentVolume}
-                  </label>
-                  <input
-                    id="live-agent-volume"
-                    data-testid="live-agent-volume"
-                    type="range"
-                    min={0}
-                    max={1.5}
-                    step={0.05}
-                    value={agentVolume}
-                    onChange={(e) => {
-                      const v = Number(e.target.value);
-                      setAgentVolume(v);
-                      void LiveVoice.setVolume(v);
-                      void saveLiveSettings({ agentVolume: v });
-                    }}
-                    className="flex-1 accent-[var(--accent)] cursor-pointer"
-                  />
-                  <span data-testid="live-agent-volume-value" className="text-[10px] font-mono text-[var(--text-muted)] w-8 text-right">
-                    {Math.round(agentVolume * 100)}%
-                  </span>
-                </div>
-              </div>
-
-              {/* Group 2: Screen & PC Control */}
-              <div className="space-y-2 pt-2.5 border-t border-[var(--border)]/70">
-                <div className="text-[10px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
-                  {t.liveControlsSectionScreen}
-                </div>
-
-                {monitors.length > 0 && (
-                  <select
-                    data-testid="live-monitor-select"
-                    aria-label={t.liveMonitorSelectLabel}
-                    title={t.liveMonitorSelectLabel}
-                    value={selectedMonitor}
-                    onChange={(e) => void handleSelectMonitor(e.target.value)}
-                    className="w-full text-xs bg-[var(--bg)] text-[var(--text)] border border-[var(--border)] rounded-lg px-2 py-1.5 cursor-pointer truncate"
-                  >
-                    <option value="auto">{t.liveMonitorAuto}</option>
-                    {monitors.map((m, idx) => (
-                      <option key={m.id} value={String(m.id)}>
-                        {`${idx + 1}. ${m.name} (${m.width}×${m.height}${m.isPrimary ? `, ${t.liveMonitorPrimary}` : ''})`}
-                      </option>
-                    ))}
-                  </select>
-                )}
-
-                <div className="grid grid-cols-2 gap-1.5">
-                  <button
-                    type="button"
-                    data-testid="live-vision-once-btn"
-                    onClick={() => void handleVisionOnce()}
-                    title={`${t.liveScreenPermission}: ${t.liveVisionOnceAction}`}
-                    className="px-2.5 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--bg)] text-[11px] font-medium text-[var(--text)] hover:bg-[var(--elevated)] transition-colors cursor-pointer flex items-center justify-center gap-1.5"
-                  >
-                    <Eye className="w-3.5 h-3.5 shrink-0 text-[var(--text-muted)]" />
-                    <span>{t.liveVisionOnceAction}</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    data-testid="live-arm-toggle-btn"
-                    onClick={() => void handleTogglePcControl()}
-                    aria-pressed={status.osArmed}
-                    title={status.osArmed ? t.livePcControlEnabled : t.livePcControlDisabled}
-                    className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-medium transition-colors cursor-pointer flex items-center justify-center gap-1.5 ${
-                      status.osArmed
-                        ? 'border-emerald-500/50 text-emerald-500 bg-emerald-500/10'
-                        : 'border-[var(--border)] bg-[var(--bg)] text-[var(--text)] hover:bg-[var(--elevated)]'
-                    }`}
-                  >
-                    {status.osArmed ? <ShieldCheck className="w-3.5 h-3.5 shrink-0" /> : <ShieldAlert className="w-3.5 h-3.5 shrink-0" />}
-                    <span>{status.osArmed ? t.livePcControlOn : t.livePcControlOff}</span>
-                  </button>
-                </div>
-
-                <div
-                  data-testid="live-permissions"
-                  className="text-[11px] text-[var(--text-muted)] space-y-0.5 pt-1"
-                >
-                  <div data-testid="live-permission-screen">
-                    {t.liveScreenPermission}: {getVisionLabel()}
-                  </div>
-                  <div data-testid="live-permission-os">
-                    {t.liveOsGrant}: {status.osArmed ? t.liveOsGrantGranted : t.liveOsGrantNotGranted}
-                  </div>
-                </div>
-              </div>
-
-              {/* Group 3: Session Action */}
-              {transcripts.length > 0 && (
-                <div className="pt-2 border-t border-[var(--border)]/70">
-                  <button
-                    type="button"
-                    data-testid="live-clear-history-btn"
-                    onClick={handleClearHistory}
-                    className="w-full px-2.5 py-1.5 rounded-lg text-[11px] font-medium text-[var(--text-muted)] hover:text-[var(--danger)] hover:bg-[var(--danger-soft)] transition-colors cursor-pointer flex items-center justify-center gap-1.5"
-                  >
-                    <Trash2 className="w-3 h-3" />
-                    <span>{t.liveHistoryClear}</span>
-                  </button>
-                </div>
-              )}
-            </div>
-          </div>
+            </span>
+          )}
         </div>
       </div>
 
@@ -1060,38 +869,35 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
         </div>
       </div>
 
-      {/* Centered Claude Desktop Signature Floating Composer */}
+      {/* Unified Bottom Claude/ChatGPT-Style Composer + Control Dock */}
       <div className="px-5 pb-4 pt-1 shrink-0">
         <div
           data-testid="live-chat-composer"
-          className="max-w-3xl mx-auto w-full rounded-2xl border border-[var(--border)] bg-[var(--surface)] focus-within:border-[var(--accent)]/60 transition-colors px-3.5 pt-2.5 pb-2 space-y-2"
+          className="max-w-3xl mx-auto w-full rounded-2xl border border-[var(--border)] bg-[var(--surface)] focus-within:border-[var(--accent)]/60 transition-colors px-3.5 pt-2.5 pb-2 space-y-2 relative"
         >
-          <input
-            type="text"
-            data-testid="live-chat-input"
-            value={chatInput}
-            onChange={(e) => setChatInput(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey) {
-                e.preventDefault();
-                void handleSendTextMessage();
-              }
-            }}
-            placeholder={t.liveChatPlaceholder}
-            disabled={isSendingText}
-            className="w-full bg-transparent text-[13.5px] text-[var(--text)] placeholder:text-[var(--text-muted)]/75 focus:outline-none py-0.5"
-          />
-
-          <div className="flex items-center justify-between gap-2 pt-0.5">
-            <div className="min-w-0 flex items-center gap-1.5">
-              <LiveModelPicker
-                testId="live-model-select"
-                value={liveCfg.model}
-                onChange={(model) => void switchConfig({ model })}
-                selectClassName="max-w-56 min-w-0 text-[11px] font-mono bg-transparent hover:bg-[var(--elevated)]/70 text-[var(--text-muted)] hover:text-[var(--text)] border border-transparent hover:border-[var(--border)] rounded-md px-1.5 py-1 cursor-pointer truncate transition-colors"
-              />
+          {/* Optional inline User Rules Popover above bottom bar */}
+          {rulesPopoverOpen && (
+            <div className="absolute left-0 right-0 bottom-full mb-2 z-40 shadow-lg rounded-xl">
+              <UserRulesPanel compact onSaved={() => setRulesPopoverOpen(false)} />
             </div>
+          )}
 
+          <div className="flex items-center gap-2">
+            <input
+              type="text"
+              data-testid="live-chat-input"
+              value={chatInput}
+              onChange={(e) => setChatInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.shiftKey) {
+                  e.preventDefault();
+                  void handleSendTextMessage();
+                }
+              }}
+              placeholder={t.liveChatPlaceholder}
+              disabled={isSendingText}
+              className="flex-1 min-w-0 bg-transparent text-[13.5px] text-[var(--text)] placeholder:text-[var(--text-muted)]/75 focus:outline-none py-0.5"
+            />
             <button
               type="button"
               data-testid="live-chat-send-btn"
@@ -1103,6 +909,321 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
             >
               <Send className="w-3.5 h-3.5" />
             </button>
+          </div>
+
+          {/* Unified Bottom Control Bar: Models on left, PC Control + Audio/Screen/Rules/Options + Start/Stop on right */}
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-[var(--border)]/50">
+            {/* Left: Live Model + Reasoning Model Selectors (fixed theme-safe contrast) */}
+            <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+              <LiveModelPicker
+                compact
+                testId="live-model-select"
+                value={liveCfg.model}
+                onChange={(model) => void switchConfig({ model })}
+                selectClassName="max-w-44 min-w-0 text-[11px] font-mono rounded-lg border border-[var(--border)] px-2 py-1 cursor-pointer truncate focus:outline-none focus:border-[var(--accent)]"
+              />
+
+              <div className="inline-flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--elevated)] px-1.5 py-0.5">
+                <Brain className="w-3 h-3 text-[var(--accent)] shrink-0" />
+                <select
+                  data-testid="live-reasoning-model-select"
+                  aria-label="Модель рассуждения"
+                  title="Модель рассуждения"
+                  value={reasoningModel}
+                  onChange={(e) => {
+                    const next = saveUserRules({ reasoningModel: e.target.value });
+                    setReasoningModel(next.reasoningModel);
+                  }}
+                  style={{ backgroundColor: 'var(--elevated)', color: 'var(--text)' }}
+                  className="max-w-36 text-[11px] font-mono py-0.5 cursor-pointer truncate focus:outline-none"
+                >
+                  {REASONING_MODEL_OPTIONS.map((opt) => (
+                    <option
+                      key={opt.id}
+                      value={opt.id}
+                      style={{ backgroundColor: 'var(--surface)', color: 'var(--text)' }}
+                    >
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            {/* Right: All Action Controls + Upward Context Popover */}
+            <div
+              ref={controlsContainerRef}
+              data-testid="live-toolbar"
+              className="relative flex flex-wrap items-center justify-end gap-1 shrink-0 max-w-full"
+            >
+              {onTogglePcControl && (
+                <button
+                  type="button"
+                  data-testid="live-hub-pc-control-btn"
+                  aria-pressed={Boolean(pcControlEnabled)}
+                  onClick={onTogglePcControl}
+                  title={`${t.livePcControl}: ${pcControlEnabled ? t.livePcControlEnabled : t.livePcControlDisabled}`}
+                  className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer border ${
+                    pcControlEnabled
+                      ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-500 hover:bg-emerald-500/15'
+                      : 'border-[var(--border)] bg-[var(--elevated)]/60 text-[var(--text-muted)] hover:text-[var(--text)]'
+                  }`}
+                >
+                  {pcControlEnabled ? <ShieldCheck className="w-3.5 h-3.5" /> : <ShieldAlert className="w-3.5 h-3.5" />}
+                  <span className="hidden sm:inline">{t.livePcControl}</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                data-testid="live-mute-btn"
+                onClick={handleToggleMute}
+                title={micMuted ? t.liveMicMutedLabel : t.liveMicLiveLabel}
+                aria-label={micMuted ? t.liveMicMutedLabel : t.liveMicLiveLabel}
+                className={`p-1.5 rounded-lg transition-colors cursor-pointer flex items-center gap-1 text-xs ${
+                  micMuted
+                    ? 'text-[var(--danger)] bg-[var(--danger-soft)]'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--elevated)]'
+                }`}
+              >
+                {micMuted ? <MicOff className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
+              </button>
+
+              <button
+                type="button"
+                data-testid="live-vision-continuous-btn"
+                onClick={() => void handleToggleContinuous()}
+                aria-pressed={status.vision === 'continuous'}
+                title={`${t.liveScreenPermission}: ${t.liveVisionContinuousAction}`}
+                aria-label={`${t.liveScreenPermission}: ${t.liveVisionContinuousAction}`}
+                className={`p-1.5 rounded-lg transition-colors cursor-pointer flex items-center gap-1 text-xs ${
+                  status.vision === 'continuous'
+                    ? 'text-[var(--accent)] bg-[var(--accent-soft)]'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--elevated)]'
+                }`}
+              >
+                <Eye className="w-3.5 h-3.5 shrink-0" />
+              </button>
+
+              <button
+                type="button"
+                data-testid="live-rules-btn"
+                onClick={() => {
+                  setControlsMenuOpen(false);
+                  setRulesPopoverOpen((v) => !v);
+                }}
+                aria-expanded={rulesPopoverOpen}
+                title="User Rules"
+                aria-label="User Rules"
+                className={`p-1.5 rounded-lg transition-colors cursor-pointer flex items-center gap-1 text-xs ${
+                  rulesPopoverOpen
+                    ? 'bg-[var(--elevated)] text-[var(--accent)]'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--elevated)]'
+                }`}
+              >
+                <BookMarked className="w-3.5 h-3.5 shrink-0" />
+              </button>
+
+              <button
+                type="button"
+                data-testid="live-controls-menu-btn"
+                onClick={() => {
+                  setRulesPopoverOpen(false);
+                  setControlsMenuOpen((v) => !v);
+                }}
+                aria-expanded={controlsMenuOpen}
+                aria-haspopup="menu"
+                title={t.liveControlsToggle}
+                className={`px-2 py-1 rounded-lg text-[11px] font-medium transition-colors cursor-pointer flex items-center gap-1 ${
+                  controlsMenuOpen
+                    ? 'bg-[var(--elevated)] text-[var(--text)]'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--elevated)]'
+                }`}
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
+              </button>
+
+              {onToggleLive && (
+                <button
+                  type="button"
+                  data-testid="live-hub-toggle-btn"
+                  onClick={onToggleLive}
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-semibold transition-all cursor-pointer ${
+                    live
+                      ? 'bg-[var(--danger-soft)] text-[var(--danger)] border border-[var(--danger-border)] hover:bg-[var(--danger)] hover:text-white'
+                      : 'bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90'
+                  }`}
+                >
+                  {live ? <Square className="w-3 h-3" /> : <Play className="w-3 h-3" />}
+                  <span>{live ? t.liveStop : t.liveHubStart}</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                data-testid="live-stop-btn"
+                onClick={handleStop}
+                aria-label={t.liveStop}
+                title={t.liveStop}
+                className={
+                  onToggleLive
+                    ? 'sr-only'
+                    : `p-1.5 rounded-lg transition-colors cursor-pointer shrink-0 ${
+                        live
+                          ? 'text-[var(--danger)] bg-[var(--danger-soft)] hover:bg-[var(--danger)] hover:text-white'
+                          : 'text-[var(--text-muted)]/60 hover:text-[var(--danger)] hover:bg-[var(--danger-soft)]'
+                      }`
+                }
+              >
+                <Square className="w-3.5 h-3.5" />
+              </button>
+
+              {/* Upward Floating Context Popover (hidden until opened) */}
+              <div
+                data-testid="live-controls-popover"
+                aria-hidden={!controlsMenuOpen}
+                className={
+                  controlsMenuOpen
+                    ? 'absolute right-0 bottom-full mb-2 w-72 rounded-xl border border-[var(--border)] bg-[var(--surface)] shadow-md p-3.5 space-y-3.5 z-40'
+                    : 'hidden'
+                }
+              >
+                <div className="space-y-2">
+                  <div className="text-[10px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
+                    {t.liveControlsSectionVoice}
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs text-[var(--text-muted)]">{t.settingsVoiceVoice}</span>
+                    <select
+                      data-testid="live-voice-select"
+                      aria-label={t.settingsVoiceVoice}
+                      value={liveCfg.voice}
+                      onChange={(e) => void switchConfig({ voice: e.target.value })}
+                      style={{ backgroundColor: 'var(--bg)', color: 'var(--text)' }}
+                      className="w-32 text-xs border border-[var(--border)] rounded-lg px-2 py-1 cursor-pointer truncate"
+                    >
+                      {LIVE_VOICES.map((v) => (
+                        <option key={v} value={v} style={{ backgroundColor: 'var(--surface)', color: 'var(--text)' }}>
+                          {v}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="flex items-center gap-2 pt-0.5">
+                    <Volume2 className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+                    <label htmlFor="live-agent-volume" className="sr-only">
+                      {t.liveAgentVolume}
+                    </label>
+                    <input
+                      id="live-agent-volume"
+                      data-testid="live-agent-volume"
+                      type="range"
+                      min={0}
+                      max={1.5}
+                      step={0.05}
+                      value={agentVolume}
+                      onChange={(e) => {
+                        const v = Number(e.target.value);
+                        setAgentVolume(v);
+                        void LiveVoice.setVolume(v);
+                        void saveLiveSettings({ agentVolume: v });
+                      }}
+                      className="flex-1 accent-[var(--accent)] cursor-pointer"
+                    />
+                    <span data-testid="live-agent-volume-value" className="text-[10px] font-mono text-[var(--text-muted)] w-8 text-right">
+                      {Math.round(agentVolume * 100)}%
+                    </span>
+                  </div>
+                </div>
+
+                <div className="space-y-2 pt-2.5 border-t border-[var(--border)]/70">
+                  <div className="text-[10px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
+                    {t.liveControlsSectionScreen}
+                  </div>
+
+                  {monitors.length > 0 && (
+                    <select
+                      data-testid="live-monitor-select"
+                      aria-label={t.liveMonitorSelectLabel}
+                      title={t.liveMonitorSelectLabel}
+                      value={selectedMonitor}
+                      onChange={(e) => void handleSelectMonitor(e.target.value)}
+                      style={{ backgroundColor: 'var(--bg)', color: 'var(--text)' }}
+                      className="w-full text-xs border border-[var(--border)] rounded-lg px-2 py-1.5 cursor-pointer truncate"
+                    >
+                      <option value="auto" style={{ backgroundColor: 'var(--surface)', color: 'var(--text)' }}>
+                        {t.liveMonitorAuto}
+                      </option>
+                      {monitors.map((m, idx) => (
+                        <option
+                          key={m.id}
+                          value={String(m.id)}
+                          style={{ backgroundColor: 'var(--surface)', color: 'var(--text)' }}
+                        >
+                          {`${idx + 1}. ${m.name} (${m.width}×${m.height}${m.isPrimary ? `, ${t.liveMonitorPrimary}` : ''})`}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      data-testid="live-vision-once-btn"
+                      onClick={() => void handleVisionOnce()}
+                      title={`${t.liveScreenPermission}: ${t.liveVisionOnceAction}`}
+                      className="px-2.5 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--bg)] text-[11px] font-medium text-[var(--text)] hover:bg-[var(--elevated)] transition-colors cursor-pointer flex items-center justify-center gap-1.5"
+                    >
+                      <Eye className="w-3.5 h-3.5 shrink-0 text-[var(--text-muted)]" />
+                      <span>{t.liveVisionOnceAction}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      data-testid="live-arm-toggle-btn"
+                      onClick={() => void handleTogglePcControl()}
+                      aria-pressed={status.osArmed}
+                      title={status.osArmed ? t.livePcControlEnabled : t.livePcControlDisabled}
+                      className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-medium transition-colors cursor-pointer flex items-center justify-center gap-1.5 ${
+                        status.osArmed
+                          ? 'border-emerald-500/50 text-emerald-500 bg-emerald-500/10'
+                          : 'border-[var(--border)] bg-[var(--bg)] text-[var(--text)] hover:bg-[var(--elevated)]'
+                      }`}
+                    >
+                      {status.osArmed ? <ShieldCheck className="w-3.5 h-3.5 shrink-0" /> : <ShieldAlert className="w-3.5 h-3.5 shrink-0" />}
+                      <span>{status.osArmed ? t.livePcControlOn : t.livePcControlOff}</span>
+                    </button>
+                  </div>
+
+                  <div
+                    data-testid="live-permissions"
+                    className="text-[11px] text-[var(--text-muted)] space-y-0.5 pt-1"
+                  >
+                    <div data-testid="live-permission-screen">
+                      {t.liveScreenPermission}: {getVisionLabel()}
+                    </div>
+                    <div data-testid="live-permission-os">
+                      {t.liveOsGrant}: {status.osArmed ? t.liveOsGrantGranted : t.liveOsGrantNotGranted}
+                    </div>
+                  </div>
+                </div>
+
+                {transcripts.length > 0 && (
+                  <div className="pt-2 border-t border-[var(--border)]/70">
+                    <button
+                      type="button"
+                      data-testid="live-clear-history-btn"
+                      onClick={handleClearHistory}
+                      className="w-full px-2.5 py-1.5 rounded-lg text-[11px] font-medium text-[var(--text-muted)] hover:text-[var(--danger)] hover:bg-[var(--danger-soft)] transition-colors cursor-pointer flex items-center justify-center gap-1.5"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                      <span>{t.liveHistoryClear}</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
           </div>
         </div>
       </div>

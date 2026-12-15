@@ -9,6 +9,7 @@ export interface LiveModelPickerProps {
   testId: string;
   selectClassName?: string;
   selectStyle?: React.CSSProperties;
+  compact?: boolean;
   // No refreshKey prop: to refetch after a credential change, the parent
   // remounts this picker with a new React `key` (generation). Remount resets
   // to the initial loading state and the mount effect refetches.
@@ -28,6 +29,7 @@ export const LiveModelPicker: React.FC<LiveModelPickerProps> = ({
   testId,
   selectClassName,
   selectStyle,
+  compact = false,
 }) => {
   const t = I18nService.t();
   const [models, setModels] = useState<LiveModelOption[] | null>(null);
@@ -99,20 +101,34 @@ export const LiveModelPicker: React.FC<LiveModelPickerProps> = ({
   // Browser preview has no Live IPC: never claim Gemini returned zero models.
   const showDesktopRequired = !desktop && !busy && !error;
 
+  const mergedSelectStyle: React.CSSProperties = {
+    backgroundColor: compact ? 'var(--elevated)' : 'var(--elevated)',
+    color: 'var(--text)',
+    ...selectStyle,
+  };
+
   return (
-    <div className="space-y-1.5 flex-1 basis-40 min-w-0">
-      <div className="flex items-center gap-2 min-w-0">
+    <div className={compact ? 'inline-flex flex-col min-w-0 max-w-full' : 'space-y-1.5 flex-1 basis-40 min-w-0'}>
+      <div className="flex items-center gap-1 min-w-0">
         <select
           data-testid={testId}
           aria-label={t.settingsVoiceModel}
           value={value}
           disabled={busy}
           onChange={(e) => onChange(e.target.value)}
-          className={selectClassName}
-          style={selectStyle}
+          className={
+            selectClassName ||
+            'min-w-0 text-xs rounded-lg border border-[var(--border)] px-2.5 py-1.5 cursor-pointer truncate focus:outline-none focus:border-[var(--accent)]'
+          }
+          style={mergedSelectStyle}
         >
           {options.map((o) => (
-            <option key={o.id} value={o.id} data-saved-only={o.savedOnly || undefined}>
+            <option
+              key={o.id}
+              value={o.id}
+              data-saved-only={o.savedOnly || undefined}
+              style={{ backgroundColor: 'var(--surface)', color: 'var(--text)' }}
+            >
               {o.label}
             </option>
           ))}
@@ -124,18 +140,22 @@ export const LiveModelPicker: React.FC<LiveModelPickerProps> = ({
           title={t.liveModelsRefresh}
           disabled={busy || !desktop}
           onClick={handleRefresh}
-          className="shrink-0 p-1.5 rounded-md border border-[var(--border)] bg-[var(--elevated)] text-[var(--text-muted)] cursor-pointer disabled:opacity-50"
+          className={
+            compact
+              ? 'shrink-0 p-1 rounded-md text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--elevated)] cursor-pointer disabled:opacity-40 transition-colors'
+              : 'shrink-0 p-1.5 rounded-md border border-[var(--border)] bg-[var(--elevated)] text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer disabled:opacity-50 transition-colors'
+          }
         >
           <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />
         </button>
       </div>
-      {loading && (
+      {loading && !compact && (
         <p data-testid={`${testId}-loading`} className="text-xs" style={{ color: 'var(--text-muted)' }}>
           {t.liveModelsLoading}
         </p>
       )}
       {error && (
-        <div data-testid={`${testId}-error`} role="alert" className="flex flex-wrap items-center gap-2 text-xs">
+        <div data-testid={`${testId}-error`} role="alert" className="flex flex-wrap items-center gap-2 text-xs mt-1">
           <span style={{ color: 'var(--danger)' }}>{t.liveModelsError.replace('{error}', error)}</span>
           <button
             type="button"
@@ -147,12 +167,12 @@ export const LiveModelPicker: React.FC<LiveModelPickerProps> = ({
           </button>
         </div>
       )}
-      {showEmpty && (
+      {showEmpty && !compact && (
         <p data-testid={`${testId}-empty`} className="text-xs" style={{ color: 'var(--text-muted)' }}>
           {t.liveModelsEmpty}
         </p>
       )}
-      {showDesktopRequired && (
+      {showDesktopRequired && !compact && (
         <p data-testid={`${testId}-desktop-required`} className="text-xs" style={{ color: 'var(--text-muted)' }}>
           {t.liveModelsDesktopRequired}
         </p>

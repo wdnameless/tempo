@@ -11,7 +11,6 @@ import { listAlarms, saveAlarm, deleteAlarm, toggleAlarm, type Alarm, type Alarm
 import { currentStreak, longestStreak, pomodoroCount, computeStatsDigest, computeWeekCompare, type StatsDigest, type WeekCompareResult } from './stats';
 
 import { listEvents, createLocalEvent, updateLocalEvent, deleteEvent } from './events';
-import { googleCalendarStatus, disconnectGoogleCalendar } from './integrations';
 import { ensureDailyNote } from './vault';
 import { recordAlarmEvent, getAlarmHistory, alarmStats, type AlarmEvent } from './alarmEvents';
 import { listSessions } from './sessionStore';
@@ -41,8 +40,8 @@ import { downloadModel, deleteModel } from './stt';
 import { translateText } from './translate';
 import { createPreset, deletePreset } from './translatePresets';
 import { addTranslateRule } from './translateRules';
-import { exportSetupToFile } from './setupExport';
 import { StoreService } from './store';
+import { buildUserRulesPromptBlock } from './userRules';
 
 
 const kbDocsRaw = import.meta.glob<string>(
@@ -620,7 +619,6 @@ export const VALID_SCREEN_IDS = [
   'notes',
   'drawings',
   'recordings',
-  'player',
   'stats',
   'stt',
   'translate',
@@ -1974,7 +1972,8 @@ export class AICompilerService {
         // KB-hook: fetch relevant thematic section (≤2KB)
         const kbSection = await resolveKBSection(trimmed);
 
-        let system = `${SYSTEM_PROMPT}\n\nТекущие активные данные приложения:\n${contextInfo}`;
+        const userRulesBlock = buildUserRulesPromptBlock();
+        let system = `${SYSTEM_PROMPT}${userRulesBlock ? `\n\n${userRulesBlock}` : ''}\n\nТекущие активные данные приложения:\n${contextInfo}`;
         if (kbSection) {
           system += `\n\nСправочный раздел базы знаний:\n${kbSection}`;
         }
@@ -2064,7 +2063,6 @@ export class AICompilerService {
         { screenId: 'notes', pattern: /(?:заметк|\bnotes?\b)/i, label: 'Заметки' },
         { screenId: 'drawings', pattern: /(?:рисунк|холст|\bdrawings?\b|\bcanvas\b)/i, label: 'Рисунки' },
         { screenId: 'recordings', pattern: /(?:запис[ией]|\brecordings?\b)/i, label: 'Записи' },
-        { screenId: 'player', pattern: /(?:плеер|музык|\bplayer\b)/i, label: 'Плеер' },
         { screenId: 'stats', pattern: /(?:статистик|аналитик|\bstats?\b)/i, label: 'Статистика' },
         { screenId: 'translate', pattern: /(?:переводчик|\btranslat(?:e|or)\b)/i, label: 'Переводчик' },
         { screenId: 'interview', pattern: /(?:интервью|собеседован|\binterview\b)/i, label: 'Интервью' },
@@ -2800,34 +2798,11 @@ export class AICompilerService {
         };
       }
 
-      if (actionPlan.action === 'get_calendar_status') {
-        const status = await googleCalendarStatus();
-        const expl = status.connected
-          ? 'Google Календарь подключен.'
-          : 'Google Календарь не подключен.';
-        emitDataChanged('events', []);
+      if (actionPlan.action === 'get_calendar_status' || actionPlan.action === 'connect_gcal' || actionPlan.action === 'disconnect_gcal') {
         return {
-          action: 'get_calendar_status',
-          explanation: expl,
-          value: status,
-          answer: expl,
-        };
-      }
-
-      if (actionPlan.action === 'connect_gcal') {
-        emitDataChanged('events', []);
-        return {
-          action: 'connect_gcal',
-          explanation: 'Переход в Настройки → Интеграции для подключения Google Календаря.',
-        };
-      }
-
-      if (actionPlan.action === 'disconnect_gcal') {
-        await disconnectGoogleCalendar();
-        emitDataChanged('events', []);
-        return {
-          action: 'disconnect_gcal',
-          explanation: actionPlan.explanation || 'Google Календарь отключен.',
+          action: actionPlan.action,
+          explanation: 'Интеграция с Google Календарём удалена из Tempo.',
+          answer: 'Интеграция с Google Календарём удалена из Tempo.',
         };
       }
 
@@ -3231,14 +3206,9 @@ export class AICompilerService {
       }
 
       if (actionPlan.action === 'export_setup') {
-        const path = await exportSetupToFile();
         return {
           action: 'export_setup',
-          explanation: path
-            ? `Конфигурация экспортирована в файл: ${path}`
-            : actionPlan.explanation || 'Экспорт конфигурации завершен.',
-          answer: path ?? undefined,
-          value: path,
+          explanation: 'Экспорт Obsidian Companion удалён из Tempo.',
         };
       }
 

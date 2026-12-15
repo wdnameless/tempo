@@ -553,4 +553,16 @@ describe('LiveVoicePanel', () => {
     fireEvent.keyDown(document, { key: 'Escape' });
     expect(popover.getAttribute('aria-hidden')).toBe('true');
   });
+
+  it('provides reasoning model picker and inline User Rules panel in bottom controls', () => {
+    render(<LiveVoicePanel />);
+    const reasoningSelect = screen.getByTestId('live-reasoning-model-select') as HTMLSelectElement;
+    expect(reasoningSelect).toBeDefined();
+    fireEvent.change(reasoningSelect, { target: { value: 'claude-3.7-sonnet' } });
+    expect(reasoningSelect.value).toBe('claude-3.7-sonnet');
+
+    expect(screen.queryByTestId('user-rules-panel')).toBeNull();
+    fireEvent.click(screen.getByTestId('live-rules-btn'));
+    expect(screen.getByTestId('user-rules-panel')).toBeDefined();
+  });
 });
