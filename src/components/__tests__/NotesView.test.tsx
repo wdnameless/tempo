@@ -488,4 +488,20 @@ describe('NotesView plain-text editor', () => {
     expect(toggle.getAttribute('aria-label')).toBe(t.notesCollapseList);
     expect(toggle.getAttribute('aria-expanded')).toBe('true');
   });
+
+  it('renders Sublime-style line numbers and toggleable syntax highlighting overlay', async () => {
+    render(<NotesView />);
+    await waitFor(() => expect(textarea().value).toBe(RAW_BODY));
+
+    const gutter = screen.getByTestId('notes-line-numbers');
+    expect(gutter.textContent).toContain('1');
+    expect(screen.getByTestId('notes-syntax-overlay')).toBeDefined();
+
+    const syntaxToggle = screen.getByTestId('notes-syntax-toggle');
+    fireEvent.click(syntaxToggle);
+    expect(screen.queryByTestId('notes-syntax-overlay')).toBeNull();
+
+    fireEvent.click(syntaxToggle);
+    expect(screen.getByTestId('notes-syntax-overlay')).toBeDefined();
+  });
 });

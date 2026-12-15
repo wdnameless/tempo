@@ -26,39 +26,49 @@ export const BillingSection: React.FC<BillingSectionProps> = ({
   const [currency] = useState(defaultCurrency);
   const [paymentUrl, setPaymentUrl] = useState('');
   return (
-    <div data-testid="billing-section" className={`space-y-3 ${className}`}>
-      <div className="flex items-center justify-between px-1">
-        <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text)]">
-          <CreditCard size={13} className="text-[var(--accent)]" />
-          <span>{t.billingTitle}</span>
+    <div
+      data-testid="billing-section"
+      className={`rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4 space-y-4 ${className}`}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-[var(--border)]/70">
+        <div className="space-y-0.5">
+          <div className="flex items-center gap-2 text-sm font-semibold text-[var(--text)]">
+            <CreditCard size={15} className="text-[var(--accent)]" />
+            <span>{t.billingTitle}</span>
+          </div>
+          <p className="text-[11px] text-[var(--text-muted)]">
+            {I18nService.getLang() === 'ru'
+              ? 'Учёт оплачиваемого времени, проекты и генерация инвойсов'
+              : 'Track billable hours, projects, and invoice drafts'}
+          </p>
         </div>
         <div className="flex items-center gap-1.5">
           <button
             type="button"
             data-testid="billing-toggle-projects-button"
             onClick={() => setShowProjects((prev) => !prev)}
-            className={`flex items-center gap-1 text-[11px] px-2 py-0.5 rounded transition-colors ${
+            className={`inline-flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-lg border transition-colors cursor-pointer ${
               showProjects
-                ? 'bg-[var(--accent)] text-[var(--accent-contrast,#ffffff)]'
-                : 'text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--elevated)]'
+                ? 'bg-[var(--accent)] text-[var(--accent-fg)] border-transparent'
+                : 'border-[var(--border)] bg-[var(--elevated)] text-[var(--text-muted)] hover:text-[var(--text)]'
             }`}
             aria-label={t.billingProjects}
           >
-            <FolderKanban size={12} />
+            <FolderKanban size={13} />
             <span>{t.billingProjects}</span>
           </button>
           <button
             type="button"
             data-testid="billing-toggle-settings-button"
             onClick={() => setShowSettings((prev) => !prev)}
-            className={`flex items-center gap-1 text-[11px] px-2 py-0.5 rounded transition-colors ${
+            className={`inline-flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-lg border transition-colors cursor-pointer ${
               showSettings
-                ? 'bg-[var(--accent)] text-[var(--accent-contrast,#ffffff)]'
-                : 'text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--elevated)]'
+                ? 'bg-[var(--accent)] text-[var(--accent-fg)] border-transparent'
+                : 'border-[var(--border)] bg-[var(--elevated)] text-[var(--text-muted)] hover:text-[var(--text)]'
             }`}
             aria-label={t.billingSettingsTitle}
           >
-            <Settings2 size={12} />
+            <Settings2 size={13} />
             <span>{t.billingLemonStatus}</span>
           </button>
         </div>

@@ -21,6 +21,91 @@ interface ExternalConflict {
 
 const SAVE_DEBOUNCE_MS = 500;
 
+const CODE_KEYWORDS = new Set([
+  'const', 'let', 'var', 'function', 'return', 'import', 'export', 'from', 'default',
+  'async', 'await', 'if', 'else', 'for', 'while', 'switch', 'case', 'break', 'try', 'catch',
+  'class', 'interface', 'type', 'enum', 'struct', 'pub', 'fn', 'impl', 'match', 'use', 'mod',
+  'def', 'elif', 'lambda', 'with', 'as', 'pass', 'yield', 'true', 'false', 'null', 'None', 'True', 'False',
+]);
+
+function renderHighlightedLine(line: string, inCodeFence: boolean): React.ReactNode {
+  if (!line) return '\u00A0';
+  if (!inCodeFence) {
+    if (/^#{1,6}\s/.test(line)) {
+      return <span className="font-semibold text-[var(--accent)]">{line}</span>;
+    }
+    if (/^\s*>\s/.test(line)) {
+      return <span className="italic text-[var(--text-muted)]">{line}</span>;
+    }
+    if (/^\s*[-*+]\s+\[[ xX]\]\s/.test(line)) {
+      return <span className="text-emerald-500">{line}</span>;
+    }
+  }
+  if (/^\s*(\/\/|#\s|\/\*|\*\/|--\s)/.test(line)) {
+    return <span className="text-[var(--text-muted)] italic">{line}</span>;
+  }
+
+  // Lightweight tokenizer for strings, inline code, numbers, and keywords (XSS-safe React nodes)
+  const tokenRe = /(`[^`]+`|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\b\d+(?:\.\d+)?\b|\b[A-Za-z_][A-Za-z0-9_]*\b)/g;
+  const parts: React.ReactNode[] = [];
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+  let k = 0;
+  while ((match = tokenRe.exec(line)) !== null) {
+    if (match.index > lastIndex) {
+      parts.push(line.slice(lastIndex, match.index));
+    }
+    const tok = match[0];
+    if (tok.startsWith('`')) {
+      parts.push(
+        <span key={k++} className="rounded px-0.5 bg-[var(--elevated)] text-amber-400">
+          {tok}
+        </span>,
+      );
+    } else if (tok.startsWith('"') || tok.startsWith("'")) {
+      parts.push(
+        <span key={k++} className="text-emerald-400">
+          {tok}
+        </span>,
+      );
+    } else if (/^\d/.test(tok)) {
+      parts.push(
+        <span key={k++} className="text-sky-400">
+          {tok}
+        </span>,
+      );
+    } else if (CODE_KEYWORDS.has(tok)) {
+      parts.push(
+        <span key={k++} className="text-violet-400 font-medium">
+          {tok}
+        </span>,
+      );
+    } else {
+      parts.push(tok);
+    }
+    lastIndex = match.index + tok.length;
+  }
+  if (lastIndex < line.length) {
+    parts.push(line.slice(lastIndex));
+  }
+  return parts;
+}
+
+function highlightDocumentLines(lines: string[]): React.ReactNode[] {
+  const result: React.ReactNode[] = [];
+  let inFence = false;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (line.trim().startsWith('```')) {
+      inFence = !inFence;
+      result.push(<span className="text-amber-400 font-semibold">{line}</span>);
+    } else {
+      result.push(renderHighlightedLine(line, inFence));
+    }
+  }
+  return result;
+}
+
 export function NotesView(): React.ReactElement {
   const t = I18nService.t();
 
@@ -37,6 +122,32 @@ export function NotesView(): React.ReactElement {
   const [saveError, setSaveError] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [externalConflict, setExternalConflict] = useState<ExternalConflict | null>(null);
+  const [syntaxEnabled, setSyntaxEnabled] = useState(true);
+  const [cursorPos, setCursorPos] = useState<{ line: number; col: number }>({ line: 1, col: 1 });
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const gutterRef = useRef<HTMLDivElement>(null);
+  const overlayRef = useRef<HTMLPreElement>(null);
+
+  const lines = useMemo(() => body.split('\n'), [body]);
+
+  const highlightedLines = useMemo(() => highlightDocumentLines(lines), [lines]);
+
+  const syncEditorScroll = useCallback(() => {
+    const ta = textareaRef.current;
+    if (!ta) return;
+    if (gutterRef.current) gutterRef.current.scrollTop = ta.scrollTop;
+    if (overlayRef.current) {
+      overlayRef.current.scrollTop = ta.scrollTop;
+      overlayRef.current.scrollLeft = ta.scrollLeft;
+    }
+  }, []);
+
+  const updateCursorMeta = useCallback((el: HTMLTextAreaElement) => {
+    const pos = el.selectionStart ?? 0;
+    const before = el.value.slice(0, pos);
+    const split = before.split('\n');
+    setCursorPos({ line: split.length, col: split[split.length - 1].length + 1 });
+  }, []);
 
   const draftRef = useRef<Draft>({ id: null, title: '', body: '' });
   const savedRef = useRef({ title: '', body: '' });
@@ -765,23 +876,99 @@ export function NotesView(): React.ReactElement {
                   <Divider />
                 </div>
                 {loadedNoteId === currentNote.id ? (
-                  <textarea
-                    data-testid="notes-textarea"
-                    aria-label={t.notesBody}
-                    value={body}
-                    onChange={(e) => handleBodyChange(e.target.value)}
-                    onBlur={() => void flush()}
-                    onKeyDown={(e) => {
-                      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
-                        e.preventDefault();
-                        void flush();
-                      }
-                    }}
-                    placeholder={t.editorPlaceholder}
-                    autoFocus
-                    spellCheck
-                    className="flex-1 w-full min-h-[260px] resize-none bg-transparent text-[15px] leading-7 text-[var(--text)] placeholder:text-[var(--text-muted)] focus:outline-none"
-                  />
+                  <div className="flex-1 min-h-[260px] flex flex-col rounded-xl border border-[var(--border)]/70 bg-[var(--bg)] overflow-hidden">
+                    <div className="flex-1 min-h-0 flex relative overflow-hidden">
+                      {/* Sublime-style line number gutter */}
+                      <div
+                        ref={gutterRef}
+                        data-testid="notes-line-numbers"
+                        aria-hidden="true"
+                        className="w-12 shrink-0 select-none overflow-hidden border-r border-[var(--border)]/60 bg-[var(--surface)]/50 py-3 pr-2.5 text-right font-mono text-[13px] leading-6 text-[var(--text-muted)]/60"
+                      >
+                        {lines.map((_, idx) => {
+                          const num = idx + 1;
+                          const isCurrent = num === cursorPos.line;
+                          return (
+                            <div
+                              key={num}
+                              className={isCurrent ? 'text-[var(--accent)] font-semibold' : undefined}
+                            >
+                              {num}
+                            </div>
+                          );
+                        })}
+                      </div>
+
+                      {/* Synchronized Syntax Highlighting Overlay + Native Editable Textarea */}
+                      <div className="relative flex-1 min-w-0 overflow-hidden">
+                        {syntaxEnabled && (
+                          <pre
+                            ref={overlayRef}
+                            data-testid="notes-syntax-overlay"
+                            aria-hidden="true"
+                            className="pointer-events-none absolute inset-0 m-0 overflow-hidden whitespace-pre-wrap break-words py-3 px-4 font-mono text-[13.5px] leading-6 text-[var(--text)]"
+                          >
+                            {highlightedLines.map((node, idx) => (
+                              <div key={idx}>{node}</div>
+                            ))}
+                          </pre>
+                        )}
+                        <textarea
+                          ref={textareaRef}
+                          data-testid="notes-textarea"
+                          aria-label={t.notesBody}
+                          value={body}
+                          onChange={(e) => {
+                            handleBodyChange(e.target.value);
+                            updateCursorMeta(e.currentTarget);
+                          }}
+                          onScroll={syncEditorScroll}
+                          onSelect={(e) => updateCursorMeta(e.currentTarget)}
+                          onKeyUp={(e) => updateCursorMeta(e.currentTarget)}
+                          onClick={(e) => updateCursorMeta(e.currentTarget)}
+                          onBlur={() => void flush()}
+                          onKeyDown={(e) => {
+                            if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+                              e.preventDefault();
+                              void flush();
+                            } else if (e.key === 'Tab') {
+                              e.preventDefault();
+                              const el = e.currentTarget;
+                              const start = el.selectionStart;
+                              const end = el.selectionEnd;
+                              const nextVal = `${body.slice(0, start)}  ${body.slice(end)}`;
+                              handleBodyChange(nextVal);
+                              requestAnimationFrame(() => {
+                                el.selectionStart = el.selectionEnd = start + 2;
+                                updateCursorMeta(el);
+                              });
+                            }
+                          }}
+                          placeholder={t.editorPlaceholder}
+                          autoFocus
+                          spellCheck={false}
+                          className={`relative z-10 h-full w-full resize-none bg-transparent py-3 px-4 font-mono text-[13.5px] leading-6 placeholder:text-[var(--text-muted)]/60 focus:outline-none whitespace-pre-wrap break-words ${
+                            syntaxEnabled ? 'text-transparent caret-[var(--text)]' : 'text-[var(--text)]'
+                          }`}
+                        />
+                      </div>
+                    </div>
+
+                    {/* Sublime-style Footer Status Bar */}
+                    <div className="px-3 py-1 border-t border-[var(--border)]/60 bg-[var(--surface)]/60 flex items-center justify-between text-[11px] font-mono text-[var(--text-muted)] shrink-0">
+                      <span>
+                        Ln {cursorPos.line}, Col {cursorPos.col} · {lines.length} {lines.length === 1 ? 'line' : 'lines'}
+                      </span>
+                      <button
+                        type="button"
+                        data-testid="notes-syntax-toggle"
+                        onClick={() => setSyntaxEnabled((v) => !v)}
+                        className="hover:text-[var(--text)] cursor-pointer transition-colors"
+                      >
+                        Markdown / Code: {syntaxEnabled ? 'ON' : 'OFF'}
+                      </button>
+                    </div>
+                  </div>
                 ) : (
                   <div className="flex-1 p-4 text-xs text-[var(--text-muted)] flex items-center gap-2">
                     <Loader2 className="w-4 h-4 animate-spin text-[var(--accent)]" />

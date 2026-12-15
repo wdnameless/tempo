@@ -602,11 +602,11 @@ export function RecordingsView(): React.ReactElement {
                   <img
                     src={previewDataUrl}
                     alt={t.recordingsPreviewAlt}
-                    className="w-20 h-12 object-cover rounded border border-[var(--border)]"
+                    className="w-36 h-20 object-cover rounded-lg border border-[var(--border)] shadow-xs"
                   />
                 ) : (
-                  <div className="w-20 h-12 flex items-center justify-center rounded bg-[var(--surface)] text-[var(--text-muted)]">
-                    <Monitor size={18} />
+                  <div className="w-36 h-20 flex items-center justify-center rounded-lg bg-[var(--surface)] border border-[var(--border)] text-[var(--text-muted)]">
+                    <Monitor size={22} />
                   </div>
                 )}
                 <div className="flex flex-col">
@@ -682,10 +682,10 @@ export function RecordingsView(): React.ReactElement {
             {!isRecording ? (
               <button
                 type="button"
-              onClick={handleStart}
-              className="flex items-center gap-2 px-5 py-2 rounded-lg bg-white text-black text-sm font-bold shadow-sm hover:opacity-90 transition-opacity"
-            >
-                <Play size={16} />
+                onClick={handleStart}
+                className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-red-500 text-white text-sm font-semibold shadow-sm hover:bg-red-600 transition-colors cursor-pointer"
+              >
+                <span className="w-2.5 h-2.5 rounded-full bg-white" />
                 {t.recStart}
               </button>
             ) : (
@@ -693,7 +693,7 @@ export function RecordingsView(): React.ReactElement {
                 <button
                   type="button"
                   onClick={handlePauseResume}
-                  className="flex items-center gap-2 px-4 py-2 rounded-lg bg-[var(--bg)] border border-[var(--border)] text-sm font-medium text-[var(--text)] hover:bg-[var(--surface-hover)] transition-colors"
+                  className="flex items-center gap-2 px-4 py-2 rounded-xl bg-[var(--elevated)] border border-[var(--border)] text-sm font-medium text-[var(--text)] hover:bg-[var(--surface-hover)] transition-colors cursor-pointer"
                 >
                   {isPaused ? (
                     <>
@@ -710,17 +710,17 @@ export function RecordingsView(): React.ReactElement {
 
                 <button
                   type="button"
-                onClick={handleStop}
-                className="flex items-center gap-2 px-4 py-2 rounded-lg bg-white text-black text-sm font-bold shadow-sm hover:opacity-90 transition-opacity"
-              >
-                  <Square size={16} />
+                  onClick={handleStop}
+                  className="flex items-center gap-2 px-5 py-2 rounded-xl bg-[var(--accent)] text-[var(--accent-fg)] text-sm font-semibold shadow-sm hover:opacity-90 transition-opacity cursor-pointer"
+                >
+                  <Square size={15} />
                   {t.recStop}
                 </button>
 
                 <button
                   type="button"
                   onClick={handleCancel}
-                  className="flex items-center gap-2 px-3 py-2 rounded-lg bg-[var(--bg)] border border-[var(--border)] text-sm font-medium text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface-hover)] transition-colors"
+                  className="flex items-center gap-2 px-3 py-2 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-sm font-medium text-[var(--text-muted)] hover:text-[var(--danger)] hover:border-[var(--danger-border)] transition-colors cursor-pointer"
                 >
                   <X size={16} />
                   {t.recCancel}

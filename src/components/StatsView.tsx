@@ -151,21 +151,22 @@ export const StatsView: React.FC<StatsViewProps> = ({ tasks: tasksProp, alarmSta
         data-testid="stats-empty-state"
         className="relative flex-1 h-full w-full overflow-hidden bg-[var(--bg)] text-[var(--text)] select-none"
       >
-        <WinterCanvas className="absolute inset-0" />
-        <div className="w-full max-w-[430px] ml-auto h-full overflow-y-auto p-6 space-y-3.5 relative z-10 select-none no-scrollbar pb-24">
-          <EmptyState
-            icon={<BarChart3 className="w-8 h-8 text-[var(--text-faint)]" />}
-            title={t.statsEmptyTitle}
-            description={t.statsEmptyBody}
-            action={
-              <div className="flex items-center gap-2 text-xs text-[var(--text-muted)] px-3 py-1.5 rounded-full bg-[var(--elevated)] border border-[var(--border)]">
-                <Sparkles className="w-3.5 h-3.5 text-[var(--accent)]" />
-                <span>{t.statsEmptyHint}</span>
-              </div>
-            }
-          />
+        <div className="w-full h-full overflow-y-auto px-6 py-6 md:px-8 space-y-6 relative z-10 select-none no-scrollbar pb-24">
+          <div className="max-w-3xl mx-auto">
+            <EmptyState
+              icon={<BarChart3 className="w-8 h-8 text-[var(--text-faint)]" />}
+              title={t.statsEmptyTitle}
+              description={t.statsEmptyBody}
+              action={
+                <div className="flex items-center gap-2 text-xs text-[var(--text-muted)] px-3 py-1.5 rounded-full bg-[var(--elevated)] border border-[var(--border)]">
+                  <Sparkles className="w-3.5 h-3.5 text-[var(--accent)]" />
+                  <span>{t.statsEmptyHint}</span>
+                </div>
+              }
+            />
+          </div>
           {/* Billing & Timesheet Section (R03, R04, R05) */}
-          <div data-testid="stats-billing-section">
+          <div data-testid="stats-billing-section" className="w-full">
             <BillingSection />
           </div>
         </div>
@@ -196,11 +197,13 @@ export const StatsView: React.FC<StatsViewProps> = ({ tasks: tasksProp, alarmSta
 
   return (
     <div className="relative flex-1 h-full w-full overflow-hidden bg-[var(--bg)] text-[var(--text)] select-none">
-      {/* 1. Ambient Background Animation on Left / Full Space */}
-      <WinterCanvas className="absolute inset-0" />
+      {/* Subtle ambient background */}
+      <div className="opacity-25 pointer-events-none">
+        <WinterCanvas className="absolute inset-0" />
+      </div>
 
-      {/* 2. Right Floating Statistics Panel */}
-      <div className="w-full max-w-[430px] ml-auto h-full overflow-y-auto p-6 space-y-3.5 relative z-10 select-none no-scrollbar pb-24">
+      {/* Full-Width Responsive Statistics & Billing Workspace */}
+      <div className="w-full h-full overflow-y-auto px-6 py-6 md:px-8 space-y-5 relative z-10 select-none no-scrollbar pb-24">
         {/* Header Title */}
         <ScreenHeader
           title={
@@ -220,9 +223,9 @@ export const StatsView: React.FC<StatsViewProps> = ({ tasks: tasksProp, alarmSta
                 aria-checked={period === 'day'}
                 data-testid="toggle-period-day"
                 onClick={() => setPeriod('day')}
-                className={`px-2.5 py-1 text-xs font-medium rounded-[6px] transition-all duration-150 cursor-pointer select-none ${
+                className={`px-3 py-1 text-xs font-medium rounded-[6px] transition-all duration-150 cursor-pointer select-none ${
                   period === 'day'
-                    ? 'bg-[var(--accent)] text-[var(--bg)] font-semibold shadow-xs'
+                    ? 'bg-[var(--accent)] text-[var(--accent-fg)] font-semibold shadow-xs'
                     : 'text-[var(--text-muted)] hover:text-[var(--text)]'
                 }`}
               >
@@ -234,9 +237,9 @@ export const StatsView: React.FC<StatsViewProps> = ({ tasks: tasksProp, alarmSta
                 aria-checked={period === 'week'}
                 data-testid="toggle-period-week"
                 onClick={() => setPeriod('week')}
-                className={`px-2.5 py-1 text-xs font-medium rounded-[6px] transition-all duration-150 cursor-pointer select-none ${
+                className={`px-3 py-1 text-xs font-medium rounded-[6px] transition-all duration-150 cursor-pointer select-none ${
                   period === 'week'
-                    ? 'bg-[var(--accent)] text-[var(--bg)] font-semibold shadow-xs'
+                    ? 'bg-[var(--accent)] text-[var(--accent-fg)] font-semibold shadow-xs'
                     : 'text-[var(--text-muted)] hover:text-[var(--text)]'
                 }`}
               >
@@ -247,258 +250,269 @@ export const StatsView: React.FC<StatsViewProps> = ({ tasks: tasksProp, alarmSta
           className="pb-1"
         />
 
-        {/* Card 1: Focus Activity */}
-        <Card variant="surface" padding="md" className="space-y-3">
-          <div className="flex items-center justify-between text-xs font-semibold text-[var(--text)]">
-            <span>{t.statsFocusActivity}</span>
-            {/* 5-step legend squares */}
-            <div className="flex items-center gap-1">
-              <span className="w-1.5 h-1.5 rounded-[1px] bg-[var(--text)] opacity-15" />
-              <span className="w-1.5 h-1.5 rounded-[1px] bg-[var(--text)] opacity-35" />
-              <span className="w-1.5 h-1.5 rounded-[1px] bg-[var(--text)] opacity-60" />
-              <span className="w-1.5 h-1.5 rounded-[1px] bg-[var(--text)] opacity-80" />
-              <span className="w-1.5 h-1.5 rounded-[1px] bg-[var(--text)]" />
+        {/* Top KPI Summary Strip — Stretched Full Width */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+          <Card variant="surface" padding="md" className="flex items-center justify-between relative overflow-hidden">
+            <div className="space-y-1 z-10">
+              <div className="text-xs font-medium text-[var(--text-muted)]">{t.statsCurrentStreak}</div>
+              <div className="flex items-baseline gap-1.5">
+                <span
+                  data-testid="current-streak"
+                  className="text-3xl font-bold text-[var(--text)] tracking-tight leading-none"
+                >
+                  {streakCurrent}
+                </span>
+                <span className="text-xs text-[var(--text-muted)]">{t.statsDays}</span>
+              </div>
+              <div className="text-[11px] text-[var(--text-faint)]">
+                {t.statsLongest.replace('{n}', String(streakLongest))}
+              </div>
             </div>
-          </div>
+            <Flame size={22} className="text-[var(--accent)] opacity-80 shrink-0" />
+          </Card>
 
-          {/* Matrix of micro-squares: 7 rows x 12 columns = 84 cells */}
-          <div
-            data-testid="heatmap-grid"
-            className="grid grid-rows-7 grid-flow-col gap-1.5 justify-center pt-1"
-          >
-            {heatmapBuckets.map((b) => (
-              <div
-                key={b.date}
-                data-testid="heatmap-cell"
-                data-active={b.seconds > 0 ? 'true' : 'false'}
-                data-seconds={String(b.seconds)}
-                title={`${b.date}: ${formatFocus(b.seconds)}`}
-                className="w-3.5 h-3.5 rounded-[2px] transition-transform hover:scale-125"
-                style={{
-                  backgroundColor: b.seconds > 0 ? 'var(--accent)' : 'var(--elevated)',
-                  opacity: b.seconds === 0 ? 0.35 : Math.max(0.4, Math.min(1.0, b.seconds / 7200)),
-                }}
-              />
-            ))}
-          </div>
-        </Card>
-
-        {/* Card 2: Current Streak */}
-        <Card variant="surface" padding="md" className="flex items-center justify-between relative overflow-hidden">
-          <div className="space-y-1 z-10">
-            <div className="text-xs font-semibold text-[var(--text)]">{t.statsCurrentStreak}</div>
-            <div className="flex items-baseline gap-1.5">
-              <span
-                data-testid="current-streak"
-                className="text-4xl font-black text-[var(--text)] font-sans tracking-tight leading-none"
-              >
-                {streakCurrent}
-              </span>
-              <span className="text-xs text-[var(--text-muted)]">{t.statsDays}</span>
+          <Card variant="surface" padding="md" className="space-y-1">
+            <div data-testid="period-focus-label" className="text-xs font-medium text-[var(--text-muted)]">
+              {period === 'day' ? t.statsFocusDays : t.statsFocusWeeks}
+            </div>
+            <div
+              data-testid="period-focus-total"
+              className="text-3xl font-bold text-[var(--text)] tracking-tight leading-none"
+            >
+              {formatFocus(totalPeriodSeconds)}
             </div>
             <div className="text-[11px] text-[var(--text-faint)]">
-              {t.statsLongest.replace('{n}', String(streakLongest))}
+              {locale.startsWith('ru')
+                ? (period === 'day' ? 'Суммарно за 14 дн.' : 'Суммарно за 12 нед.')
+                : (period === 'day' ? '14-day total' : '12-week total')}
             </div>
-          </div>
+          </Card>
 
-          {/* Right side: Glowing smooth area sparkline curve */}
-          <div className="w-36 h-16 relative">
-            <svg viewBox="0 0 140 60" className="w-full h-full overflow-visible">
-              <defs>
-                <linearGradient id="winterStreakGrad" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stopColor="var(--accent)" stopOpacity="0.35" />
-                  <stop offset="100%" stopColor="var(--accent)" stopOpacity="0.0" />
-                </linearGradient>
-              </defs>
-              <path
-                d="M 0 55 C 35 55, 65 52, 95 28 C 115 12, 128 5, 140 18 L 140 60 L 0 60 Z"
-                fill="url(#winterStreakGrad)"
-              />
-              <path
-                d="M 0 55 C 35 55, 65 52, 95 28 C 115 12, 128 5, 140 18"
-                fill="none"
-                stroke="var(--accent)"
-                strokeWidth="2.5"
-                strokeLinecap="round"
-              />
-            </svg>
-          </div>
-        </Card>
-
-        {/* Card 3: Focused Time */}
-        <Card variant="surface" padding="md" className="space-y-3">
-          <div className="flex items-center justify-between text-xs font-semibold text-[var(--text)]">
-            <span>{t.statsFocusedTime}</span>
-            <span className="text-[10px] font-mono tracking-widest text-[var(--text-faint)] uppercase" data-testid="chart-period-subtitle">
-              {period === 'day' ? t.statsLast14Days : t.statsLast12Weeks}
-            </span>
-          </div>
-
-          {/* Vertical bar heights */}
-          <div className="h-24 flex items-end justify-between gap-1 px-1 pt-2" data-testid="chart-bars">
-            {chartItems.map((d) => {
-              const heightPct = d.seconds > 0 ? Math.max(8, (d.seconds / maxBucketSec) * 100) : 4;
-              return (
-                <div key={d.key} className="flex-1 flex flex-col items-center h-full justify-end group">
-                  <div
-                    className={`w-full rounded-t-sm transition-all duration-300 ${
-                      d.isCurrent
-                        ? 'bg-[var(--accent)]'
-                        : d.seconds > 0
-                        ? 'bg-[var(--accent)] opacity-60 hover:opacity-90'
-                        : 'bg-[var(--elevated)]'
-                    }`}
-                    style={{ height: `${heightPct}%` }}
-                    title={`${d.key}: ${formatFocus(d.seconds)}`}
-                  />
-                </div>
-              );
-            })}
-          </div>
-
-          {/* Day / Week pill labels with active underline bar */}
-          <div
-            className="grid gap-1 pt-2 border-t border-[var(--border)] text-center"
-            style={{
-              gridTemplateColumns: `repeat(${chartItems.length}, minmax(0, 1fr))`,
-            }}
-          >
-            {chartItems.map((d) => (
-              <div key={d.key} className="flex flex-col items-center py-1">
-                <span className="text-[9px] text-[var(--text-faint)] font-medium truncate">{d.label}</span>
-                {d.subLabel ? (
-                  <span className={`text-[10px] font-bold mt-0.5 ${d.isCurrent ? 'text-[var(--accent)]' : 'text-[var(--text-muted)]'}`}>
-                    {d.subLabel}
-                  </span>
-                ) : null}
-                {d.isCurrent ? (
-                  <div className="w-3 h-[2px] bg-[var(--accent)] rounded-full mt-1" />
-                ) : (
-                  <div className="w-3 h-[2px] mt-1" />
-                )}
-              </div>
-            ))}
-          </div>
-        </Card>
-
-        {/* Card 4: Alarms & Habits (R04 / Slice C) */}
-        <div data-testid="alarms-stats-card">
-          <Card variant="surface" padding="md" className="space-y-3">
-          <div className="flex items-center justify-between text-xs font-semibold text-[var(--text)]">
-            <div className="flex items-center gap-1.5">
-              <Bell size={13} style={{ color: 'var(--accent)' }} />
-              <span>{locale.startsWith('ru') ? 'Будильники и привычки' : 'Alarms & Habits'}</span>
+          <Card variant="surface" padding="md" className="space-y-1">
+            <div className="text-xs font-medium text-[var(--text-muted)]">{t.statsPomodoros || 'Pomodoro'}</div>
+            <div
+              data-testid="pomodoro-count"
+              className="text-3xl font-bold text-[var(--text)] tracking-tight leading-none"
+            >
+              {pomodoros}
             </div>
-            {!alarmSummary.isEmpty && (
-              <span
-                data-testid="alarm-stat-completion"
-                className="text-[10px] font-mono font-semibold px-2 py-0.5 rounded-[6px] bg-[var(--accent)]/15 text-[var(--accent)]"
-              >
-                {alarmSummary.completionPercentage}%
-              </span>
-            )}
-          </div>
-
-          {alarmSummary.isEmpty ? (
-            <div data-testid="alarms-empty-state" className="py-3 text-center space-y-1">
-              <p className="text-xs text-[var(--text-muted)]">
-                {locale.startsWith('ru') ? 'Будильники пока не звонили' : 'No alarms fired yet'}
-              </p>
-              <p className="text-[10px] text-[var(--text-faint)]">
-                {locale.startsWith('ru')
-                  ? 'Здесь появятся статистика выполнения, серия дней и частые сигналы'
-                  : 'Completion rate, streak, and top alarms will appear here'}
-              </p>
+            <div className="text-[11px] text-[var(--text-faint)]">
+              {locale.startsWith('ru') ? 'Завершённые циклы' : 'Completed sessions'}
             </div>
-          ) : (
-            <div className="space-y-3">
-              {/* Totals Grid */}
-              <div className="grid grid-cols-3 gap-2 pt-1 text-center">
-                <div className="p-2 rounded-[8px] bg-[var(--elevated)] border border-[var(--border)]">
-                  <span className="text-[10px] text-[var(--text-faint)] block">
-                    {locale.startsWith('ru') ? 'Сработало' : 'Fired'}
-                  </span>
-                  <span data-testid="alarm-stat-fired" className="text-base font-bold font-mono text-[var(--text)]">
-                    {alarmSummary.fired}
-                  </span>
-                </div>
-                <div className="p-2 rounded-[8px] bg-[var(--elevated)] border border-[var(--border)]">
-                  <span className="text-[10px] text-[var(--text-faint)] block">
-                    {locale.startsWith('ru') ? 'Сделано' : 'Done'}
-                  </span>
-                  <span data-testid="alarm-stat-done" className="text-base font-bold font-mono text-[var(--accent)]">
-                    {alarmSummary.done}
-                  </span>
-                </div>
-                <div className="p-2 rounded-[8px] bg-[var(--elevated)] border border-[var(--border)]">
-                  <span className="text-[10px] text-[var(--text-faint)] block">
-                    {locale.startsWith('ru') ? 'Пропущено' : 'Missed'}
-                  </span>
-                  <span data-testid="alarm-stat-missed" className="text-base font-bold font-mono text-[var(--text-muted)]">
-                    {alarmSummary.missed}
-                  </span>
-                </div>
-              </div>
+          </Card>
 
-              {/* Streak */}
-              <div className="flex items-center justify-between px-2.5 py-1.5 rounded-[8px] bg-[var(--elevated)] border border-[var(--border)]">
-                <div className="flex items-center gap-1.5">
-                  <Flame size={13} style={{ color: 'var(--accent)' }} />
-                  <span className="text-xs text-[var(--text-muted)]">
-                    {locale.startsWith('ru') ? 'Серия дней' : 'Day streak'}
-                  </span>
-                </div>
-                <span data-testid="alarm-stat-streak" className="text-xs font-mono font-bold text-[var(--text)]">
-                  {alarmSummary.streakDays} {locale.startsWith('ru') ? 'дн.' : 'd'}
-                </span>
-              </div>
-
-              {/* Top alarms by fired */}
-              {alarmSummary.topAlarms.length > 0 && (
-                <div className="space-y-1.5 pt-1" data-testid="top-alarms-list">
-                  <span className="text-[10px] font-mono tracking-wider uppercase text-[var(--text-faint)]">
-                    {locale.startsWith('ru') ? 'Частые будильники' : 'Top Alarms'}
-                  </span>
-                  <div className="space-y-1">
-                    {alarmSummary.topAlarms.map((item) => (
-                      <div
-                        key={item.alarmId}
-                        data-testid="top-alarm-item"
-                        className="flex items-center justify-between text-xs py-1 px-2 rounded-[6px] hover:bg-[var(--elevated)] transition-colors"
-                      >
-                        <span className="truncate max-w-[200px] text-[var(--text)] font-medium">
-                          {item.label}
-                        </span>
-                        <span className="text-[10px] font-mono text-[var(--text-muted)] shrink-0">
-                          {item.done} / {item.fired}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
+          <Card variant="surface" padding="md" className="space-y-1">
+            <div className="text-xs font-medium text-[var(--text-muted)]">
+              {locale.startsWith('ru') ? 'Выполнение задач' : 'Task completion'}
             </div>
-          )}
+            <div
+              data-testid="task-completion-rate"
+              className="text-3xl font-bold text-[var(--accent)] tracking-tight leading-none"
+            >
+              {Math.round(rate * 100)}%
+            </div>
+            <div className="text-[11px] text-[var(--text-faint)]">
+              {completedCount} / {totalCount}
+            </div>
           </Card>
         </div>
-        {/* Billing & Timesheet Section (R03, R04, R05) */}
-        <div data-testid="stats-billing-section">
-          <BillingSection />
+
+        {/* Full-Width Activity Row: Heatmap + Focus Bar Chart */}
+        <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
+          {/* Card 1: Focus Activity Heatmap */}
+          <Card variant="surface" padding="md" className="xl:col-span-5 flex flex-col justify-between space-y-4">
+            <div className="flex items-center justify-between text-xs font-semibold text-[var(--text)]">
+              <span>{t.statsFocusActivity}</span>
+              <div className="flex items-center gap-1">
+                <span className="w-2 h-2 rounded-[2px] bg-[var(--text)] opacity-15" />
+                <span className="w-2 h-2 rounded-[2px] bg-[var(--text)] opacity-35" />
+                <span className="w-2 h-2 rounded-[2px] bg-[var(--text)] opacity-60" />
+                <span className="w-2 h-2 rounded-[2px] bg-[var(--text)] opacity-80" />
+                <span className="w-2 h-2 rounded-[2px] bg-[var(--text)]" />
+              </div>
+            </div>
+
+            <div
+              data-testid="heatmap-grid"
+              className="grid grid-rows-7 grid-flow-col gap-2 w-full py-2"
+            >
+              {heatmapBuckets.map((b) => (
+                <div
+                  key={b.date}
+                  data-testid="heatmap-cell"
+                  data-active={b.seconds > 0 ? 'true' : 'false'}
+                  data-seconds={String(b.seconds)}
+                  title={`${b.date}: ${formatFocus(b.seconds)}`}
+                  className="w-full aspect-square max-h-6 rounded-[3px] transition-transform hover:scale-110"
+                  style={{
+                    backgroundColor: b.seconds > 0 ? 'var(--accent)' : 'var(--elevated)',
+                    opacity: b.seconds === 0 ? 0.35 : Math.max(0.4, Math.min(1.0, b.seconds / 7200)),
+                  }}
+                />
+              ))}
+            </div>
+          </Card>
+
+          {/* Card 3: Focused Time Bar Chart */}
+          <Card variant="surface" padding="md" className="xl:col-span-7 flex flex-col justify-between space-y-3">
+            <div className="flex items-center justify-between text-xs font-semibold text-[var(--text)]">
+              <span>{t.statsFocusedTime}</span>
+              <span className="text-[10px] font-mono tracking-widest text-[var(--text-faint)] uppercase" data-testid="chart-period-subtitle">
+                {period === 'day' ? t.statsLast14Days : t.statsLast12Weeks}
+              </span>
+            </div>
+
+            <div className="h-44 flex items-end justify-between gap-2 px-1 pt-2" data-testid="chart-bars">
+              {chartItems.map((d) => {
+                const heightPct = d.seconds > 0 ? Math.max(8, (d.seconds / maxBucketSec) * 100) : 4;
+                return (
+                  <div key={d.key} className="flex-1 flex flex-col items-center h-full justify-end group">
+                    <div
+                      className={`w-full max-w-[36px] rounded-t-md transition-all duration-300 ${
+                        d.isCurrent
+                          ? 'bg-[var(--accent)]'
+                          : d.seconds > 0
+                          ? 'bg-[var(--accent)] opacity-65 hover:opacity-95'
+                          : 'bg-[var(--elevated)]'
+                      }`}
+                      style={{ height: `${heightPct}%` }}
+                      title={`${d.key}: ${formatFocus(d.seconds)}`}
+                    />
+                  </div>
+                );
+              })}
+            </div>
+
+            <div
+              className="grid gap-1 pt-2 border-t border-[var(--border)] text-center"
+              style={{
+                gridTemplateColumns: `repeat(${chartItems.length}, minmax(0, 1fr))`,
+              }}
+            >
+              {chartItems.map((d) => (
+                <div key={d.key} className="flex flex-col items-center py-1">
+                  <span className="text-[10px] text-[var(--text-faint)] font-medium truncate">{d.label}</span>
+                  {d.subLabel ? (
+                    <span className={`text-[10px] font-bold mt-0.5 ${d.isCurrent ? 'text-[var(--accent)]' : 'text-[var(--text-muted)]'}`}>
+                      {d.subLabel}
+                    </span>
+                  ) : null}
+                  {d.isCurrent ? (
+                    <div className="w-3 h-[2px] bg-[var(--accent)] rounded-full mt-1" />
+                  ) : (
+                    <div className="w-3 h-[2px] mt-1" />
+                  )}
+                </div>
+              ))}
+            </div>
+          </Card>
         </div>
-        {/* Hidden test and compatibility elements for StatsView.test.tsx */}
-        <div className="sr-only" aria-hidden="true">
-          <span data-testid="period-focus-label">
-            {period === 'day' ? t.statsFocusDays : t.statsFocusWeeks}
-          </span>
-          <span data-testid="period-focus-total">
-            {formatFocus(totalPeriodSeconds)}
-          </span>
-          <span data-testid="pomodoro-count">{pomodoros}</span>
-          <span data-testid="task-completion-rate">{Math.round(rate * 100)}%</span>
+
+        {/* Full-Width Bottom Row: Billing & Timesheet (wide) + Alarms & Habits */}
+        <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
+          <div data-testid="stats-billing-section" className="xl:col-span-8">
+            <BillingSection />
+          </div>
+
+          <div data-testid="alarms-stats-card" className="xl:col-span-4">
+            <Card variant="surface" padding="md" className="space-y-3">
+              <div className="flex items-center justify-between text-xs font-semibold text-[var(--text)]">
+                <div className="flex items-center gap-1.5">
+                  <Bell size={13} style={{ color: 'var(--accent)' }} />
+                  <span>{locale.startsWith('ru') ? 'Будильники и привычки' : 'Alarms & Habits'}</span>
+                </div>
+                {!alarmSummary.isEmpty && (
+                  <span
+                    data-testid="alarm-stat-completion"
+                    className="text-[10px] font-mono font-semibold px-2 py-0.5 rounded-[6px] bg-[var(--accent)]/15 text-[var(--accent)]"
+                  >
+                    {alarmSummary.completionPercentage}%
+                  </span>
+                )}
+              </div>
+
+              {alarmSummary.isEmpty ? (
+                <div data-testid="alarms-empty-state" className="py-5 text-center space-y-1">
+                  <p className="text-xs text-[var(--text-muted)]">
+                    {locale.startsWith('ru') ? 'Будильники пока не звонили' : 'No alarms fired yet'}
+                  </p>
+                  <p className="text-[10px] text-[var(--text-faint)]">
+                    {locale.startsWith('ru')
+                      ? 'Здесь появятся статистика выполнения, серия дней и частые сигналы'
+                      : 'Completion rate, streak, and top alarms will appear here'}
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  <div className="grid grid-cols-3 gap-2 pt-1 text-center">
+                    <div className="p-2.5 rounded-[8px] bg-[var(--elevated)] border border-[var(--border)]">
+                      <span className="text-[10px] text-[var(--text-faint)] block">
+                        {locale.startsWith('ru') ? 'Сработало' : 'Fired'}
+                      </span>
+                      <span data-testid="alarm-stat-fired" className="text-base font-bold font-mono text-[var(--text)]">
+                        {alarmSummary.fired}
+                      </span>
+                    </div>
+                    <div className="p-2.5 rounded-[8px] bg-[var(--elevated)] border border-[var(--border)]">
+                      <span className="text-[10px] text-[var(--text-faint)] block">
+                        {locale.startsWith('ru') ? 'Сделано' : 'Done'}
+                      </span>
+                      <span data-testid="alarm-stat-done" className="text-base font-bold font-mono text-[var(--accent)]">
+                        {alarmSummary.done}
+                      </span>
+                    </div>
+                    <div className="p-2.5 rounded-[8px] bg-[var(--elevated)] border border-[var(--border)]">
+                      <span className="text-[10px] text-[var(--text-faint)] block">
+                        {locale.startsWith('ru') ? 'Пропущено' : 'Missed'}
+                      </span>
+                      <span data-testid="alarm-stat-missed" className="text-base font-bold font-mono text-[var(--text-muted)]">
+                        {alarmSummary.missed}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between px-3 py-2 rounded-[8px] bg-[var(--elevated)] border border-[var(--border)]">
+                    <div className="flex items-center gap-1.5">
+                      <Flame size={13} style={{ color: 'var(--accent)' }} />
+                      <span className="text-xs text-[var(--text-muted)]">
+                        {locale.startsWith('ru') ? 'Серия дней' : 'Day streak'}
+                      </span>
+                    </div>
+                    <span data-testid="alarm-stat-streak" className="text-xs font-mono font-bold text-[var(--text)]">
+                      {alarmSummary.streakDays} {locale.startsWith('ru') ? 'дн.' : 'd'}
+                    </span>
+                  </div>
+
+                  {alarmSummary.topAlarms.length > 0 && (
+                    <div className="space-y-1.5 pt-1" data-testid="top-alarms-list">
+                      <span className="text-[10px] font-mono tracking-wider uppercase text-[var(--text-faint)]">
+                        {locale.startsWith('ru') ? 'Частые будильники' : 'Top Alarms'}
+                      </span>
+                      <div className="space-y-1">
+                        {alarmSummary.topAlarms.map((item) => (
+                          <div
+                            key={item.alarmId}
+                            data-testid="top-alarm-item"
+                            className="flex items-center justify-between text-xs py-1 px-2 rounded-[6px] hover:bg-[var(--elevated)] transition-colors"
+                          >
+                            <span className="truncate max-w-[200px] text-[var(--text)] font-medium">
+                              {item.label}
+                            </span>
+                            <span className="text-[10px] font-mono text-[var(--text-muted)] shrink-0">
+                              {item.done} / {item.fired}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+            </Card>
+          </div>
         </div>
       </div>
 
-      {/* 3. Bottom Floating Control Bar matching Screenshot 3 */}
       <WinterBottomPlayer />
     </div>
   );
