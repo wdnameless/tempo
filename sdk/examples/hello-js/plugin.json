@@ -1,0 +1,28 @@
+{
+  "id": "hello_js",
+  "name": "Hello JS Plugin",
+  "version": "1.0.0",
+  "description": "Example isolated Node.js script plugin using Tempo SDK.",
+  "runtime": "node",
+  "entry": "index.mjs",
+  "timeoutMs": 10000,
+  "permissions": [],
+  "tools": [
+    {
+      "name": "summarize_numbers",
+      "description": "Computes count, sum, and average of an array of numbers",
+      "readOnly": true,
+      "parameters": {
+        "type": "OBJECT",
+        "properties": {
+          "values": {
+            "type": "ARRAY",
+            "items": { "type": "NUMBER" },
+            "description": "Numbers to analyze"
+          }
+        },
+        "required": ["values"]
+      }
+    }
+  ]
+}

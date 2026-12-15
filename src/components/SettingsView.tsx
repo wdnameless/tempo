@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 import { Toggle } from './ui/Toggle';
 import { Slider } from './ui/Slider';
+import { ExtensionsSection } from './ExtensionsSection';
 import {
   loadNotificationSettings,
   saveNotificationSettings,
@@ -279,8 +280,17 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
   const [liveModelsRefreshKey, setLiveModelsRefreshKey] = useState(0);
   // MCP fleet draft: local until Save, then one validated `mcpServers` patch.
   // Args are edited one per line so an arg containing spaces survives intact.
-  const [mcpDraft, setMcpDraft] = useState<{ name: string; program: string; argsText: string }[]>(() =>
-    loadLiveSettings().mcpServers.map((s) => ({ name: s.name, program: s.program, argsText: s.args.join('\n') })),
+  const [mcpDraft, setMcpDraft] = useState<
+    { name: string; program: string; argsText: string; cwd?: string; env?: Record<string, string>; readOnlyTools?: string[] }[]
+  >(() =>
+    loadLiveSettings().mcpServers.map((s) => ({
+      name: s.name,
+      program: s.program,
+      argsText: s.args.join('\n'),
+      ...(s.cwd ? { cwd: s.cwd } : {}),
+      ...(s.env ? { env: s.env } : {}),
+      ...(s.readOnlyTools ? { readOnlyTools: s.readOnlyTools } : {}),
+    })),
   );
   const [mcpError, setMcpError] = useState<string | null>(null);
   const [mcpSaved, setMcpSaved] = useState(false);
@@ -297,7 +307,16 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
     const sig = JSON.stringify(liveSettings.mcpServers);
     if (sig !== mcpSyncedSigRef.current) {
       mcpSyncedSigRef.current = sig;
-      setMcpDraft(liveSettings.mcpServers.map((s) => ({ name: s.name, program: s.program, argsText: s.args.join('\n') })));
+      setMcpDraft(
+        liveSettings.mcpServers.map((s) => ({
+          name: s.name,
+          program: s.program,
+          argsText: s.args.join('\n'),
+          ...(s.cwd ? { cwd: s.cwd } : {}),
+          ...(s.env ? { env: s.env } : {}),
+          ...(s.readOnlyTools ? { readOnlyTools: s.readOnlyTools } : {}),
+        })),
+      );
     }
   }, [liveSettings.mcpServers]);
 
@@ -317,6 +336,9 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
             .split(/\r?\n/)
             .map((l) => l.trim())
             .filter((l) => l.length > 0),
+          ...(r.cwd ? { cwd: r.cwd } : {}),
+          ...(r.env ? { env: r.env } : {}),
+          ...(r.readOnlyTools ? { readOnlyTools: r.readOnlyTools } : {}),
         })),
       });
       setLiveSettings(updated);
@@ -1776,6 +1798,8 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
         {/* ========================================================================= */}
         {activeSection === 'integrations' && (
           <section id="section-integrations" role="tabpanel" aria-label={t.settingsIntegrationsTab} className="space-y-7">
+            <ExtensionsSection onOpenMcpEditor={() => handleSelectSection('voice')} />
+
             <div
               className="p-5 rounded-xl border space-y-4"
               style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}

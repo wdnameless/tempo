@@ -10,6 +10,9 @@ export interface McpServerConfig {
   name: string;
   program: string;
   args: string[];
+  cwd?: string;
+  env?: Record<string, string>;
+  readOnlyTools?: string[];
 }
 
 export interface LiveSettings {
@@ -94,7 +97,32 @@ export function parseMcpServers(val: unknown, fallback: McpServerConfig[]): McpS
     if (!name || !program || seen.has(name)) continue;
     seen.add(name);
     const args = Array.isArray(e.args) ? e.args.filter((a): a is string => typeof a === 'string') : [];
-    out.push({ name, program, args });
+    const item: McpServerConfig = { name, program, args };
+    if (typeof e.cwd === 'string' && e.cwd.trim().length > 0) {
+      item.cwd = e.cwd.trim();
+    }
+    if (e.env && typeof e.env === 'object' && !Array.isArray(e.env)) {
+      const envEntries: Record<string, string> = {};
+      for (const [k, v] of Object.entries(e.env as Record<string, unknown>)) {
+        if (k.trim() && typeof v === 'string') {
+          envEntries[k.trim()] = v;
+        }
+      }
+      if (Object.keys(envEntries).length > 0) {
+        item.env = envEntries;
+      }
+    }
+    const rawRo = e.readOnlyTools ?? e.read_only_tools;
+    if (Array.isArray(rawRo)) {
+      const ro = rawRo
+        .filter((t): t is string => typeof t === 'string')
+        .map((t) => t.trim())
+        .filter((t) => t.length > 0);
+      if (ro.length > 0) {
+        item.readOnlyTools = ro;
+      }
+    }
+    out.push(item);
   }
   return out;
 }

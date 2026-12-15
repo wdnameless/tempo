@@ -1,0 +1,23 @@
+{
+  "id": "hello_python",
+  "name": "Hello Python Plugin",
+  "version": "1.0.0",
+  "description": "Example isolated Python script plugin using Tempo SDK.",
+  "runtime": "python",
+  "entry": "main.py",
+  "timeoutMs": 10000,
+  "permissions": [],
+  "tools": [
+    {
+      "name": "greet",
+      "description": "Greet a user by name from Python",
+      "readOnly": true,
+      "parameters": {
+        "type": "OBJECT",
+        "properties": {
+          "name": { "type": "STRING", "description": "Person name" }
+        }
+      }
+    }
+  ]
+}

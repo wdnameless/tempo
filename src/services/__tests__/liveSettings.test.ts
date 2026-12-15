@@ -32,6 +32,32 @@ describe('parseMcpServers', () => {
     expect(parseMcpServers(undefined, fb)).toBe(fb);
     expect(parseMcpServers({}, fb)).toBe(fb);
   });
+
+  it('preserves optional cwd, env, and readOnlyTools when present', () => {
+    const out = parseMcpServers(
+      [
+        {
+          name: 'git',
+          program: 'uvx',
+          args: ['mcp-server-git'],
+          cwd: ' D:/WORK/TEMPO ',
+          env: { PYTHONUTF8: '1', bad: 123 },
+          readOnlyTools: ['git_status', ' ', 99, 'git_diff'],
+        },
+      ],
+      [],
+    );
+    expect(out).toEqual([
+      {
+        name: 'git',
+        program: 'uvx',
+        args: ['mcp-server-git'],
+        cwd: 'D:/WORK/TEMPO',
+        env: { PYTHONUTF8: '1' },
+        readOnlyTools: ['git_status', 'git_diff'],
+      },
+    ]);
+  });
 });
 
 describe('liveSettings mcpServers persistence', () => {
