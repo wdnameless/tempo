@@ -197,6 +197,7 @@ export interface Translations {
   settingsModelAria: string;
   settingsAiTab: string;
   settingsFetchModels: string;
+  settingsKeyMismatch: string;
   settingsFetchingModels: string;
   settingsModelsFetched: string;
   settingsCustomModelHint: string;
@@ -1774,6 +1775,7 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     settingsModelAria: 'Модель ассистента',
     settingsAiTab: 'ИИ',
     settingsFetchModels: 'Загрузить список моделей',
+    settingsKeyMismatch: 'Ключ похож на {provider}, а адрес — другой. Проверьте пару «ключ ↔ Base URL».',
     settingsEnabled: 'Включено',
     settingsDisabled: 'Выключено',
     settingsAutostart: 'Запускать свёрнутым в трей',
@@ -3272,6 +3274,7 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     settingsSoundDigital: 'Digital',
     settingsAiTab: 'AI',
     settingsFetchModels: 'Fetch models',
+    settingsKeyMismatch: 'Key looks like {provider}, but the URL does not match. Check the key ↔ Base URL pair.',
     settingsFetchingModels: 'Fetching models...',
     settingsModelsFetched: 'Models fetched',
     settingsCustomModelHint: 'Or enter model name manually',

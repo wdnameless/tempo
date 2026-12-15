@@ -200,7 +200,8 @@ const { mockAIGateway } = vi.hoisted(() => ({
     listModels: vi.fn().mockResolvedValue(['gpt-4o', 'claude-3-5-sonnet', 'deepseek-chat']),
   },
 }));
-vi.mock('../../services/aiGateway', () => ({
+vi.mock('../../services/aiGateway', async (importOriginal) => ({
+  ...(await importOriginal()),
   AIGateway: mockAIGateway,
 }));
 

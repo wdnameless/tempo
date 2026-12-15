@@ -1,5 +1,5 @@
 import { describe, expect, it, beforeEach, vi } from 'vitest';
-import { AIGateway } from '../aiGateway';
+import { AIGateway, keyProviderHint } from '../aiGateway';
 
 /**
  * The one door to the model.
@@ -53,6 +53,16 @@ describe('AIGateway', () => {
     const { value } = await AIGateway.requestJson(request);
 
     expect(value.a).toBe(2);
+  });
+
+  it('flags a key whose shape does not match the Base URL provider', () => {
+    expect(keyProviderHint('https://api.openai.com/v1', 'sk-or-abc')).toBe('OpenRouter');
+    expect(keyProviderHint('https://openrouter.ai/api/v1', 'AIza-abc')).toBe('Google AI Studio');
+    expect(keyProviderHint('https://generativelanguage.googleapis.com/v1beta/openai', 'sk-abc')).toBe('Google AI Studio');
+    expect(keyProviderHint('https://api.openai.com/v1', 'sk-abc')).toBeNull();
+    expect(keyProviderHint('https://openrouter.ai/api/v1', 'sk-or-abc')).toBeNull();
+    expect(keyProviderHint('https://example.com/v1', 'whatever')).toBeNull();
+    expect(keyProviderHint('https://api.openai.com/v1', '')).toBeNull();
   });
 
   it('reports the backend failure rather than returning empty success', async () => {

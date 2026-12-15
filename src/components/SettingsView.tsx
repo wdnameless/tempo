@@ -56,7 +56,7 @@ import { rolloverSettings, setRolloverSettings } from '../services/rollover';
 import { I18nService, type Translations } from '../services/i18n';
 import { StoreService } from '../services/store';
 import type { ScreenId } from '../App';
-import { AIGateway } from '../services/aiGateway';
+import { AIGateway, keyProviderHint } from '../services/aiGateway';
 import { checkForUpdate, currentVersion, detectPortable, installUpdate, type UpdateInfo } from '../services/update';
 import {
   loadGeneralSettings,
@@ -1205,6 +1205,14 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
                 <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
                   {keyStored ? t.settingsKeyHidden : t.settingsKeyStored}
                 </p>
+                {(() => {
+                  const hint = keyProviderHint(ai.baseUrl, apiKeyInput);
+                  return hint ? (
+                    <p className="text-xs" style={{ color: '#f59e0b' }}>
+                      {t.settingsKeyMismatch.replace('{provider}', hint)}
+                    </p>
+                  ) : null;
+                })()}
                 <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
                   {t.settingsKeyOptionalHint}
                 </p>

@@ -36,6 +36,27 @@ export interface AIResult {
   error: string | null;
 }
 
+/**
+ * Key-shape check against the provider implied by the Base URL (the prefix
+ * tells you the provider: `AIza` is Google, `sk-or-` is OpenRouter).
+ * Returns the provider display name on mismatch, else null. Never blocks —
+ * unknown shapes pass silently. Shown as a hint where the key is entered.
+ */
+export function keyProviderHint(baseUrl: string, key: string): string | null {
+  const url = baseUrl.trim().toLowerCase();
+  const k = key.trim();
+  if (!k) return null;
+  const googleUrl = url.includes('generativelanguage');
+  const routerUrl = url.includes('openrouter');
+  const openaiUrl = url.includes('api.openai.com');
+  if (k.startsWith('AIza') && !googleUrl) return 'Google AI Studio';
+  if (k.startsWith('sk-or-') && !routerUrl) return 'OpenRouter';
+  if (googleUrl && !k.startsWith('AIza')) return 'Google AI Studio';
+  if (routerUrl && !k.startsWith('sk-or-')) return 'OpenRouter';
+  if (openaiUrl && (!k.startsWith('sk-') || k.startsWith('sk-or-'))) return 'OpenAI';
+  return null;
+}
+
 /** Strips a fenced code block, which models add despite a JSON-only request. */
 function unwrapJson(raw: string): Record<string, unknown> | null {
   const cleaned = raw
