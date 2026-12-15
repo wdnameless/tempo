@@ -146,6 +146,7 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
 
   const [jobError, setJobError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [takeoverNotice, setTakeoverNotice] = useState<string | null>(null);
   const [cursorFlash, setCursorFlash] = useState<{ x: number; y: number; action: string } | null>(null);
   const [chatInput, setChatInput] = useState('');
   const [isSendingText, setIsSendingText] = useState(false);
@@ -297,6 +298,13 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
           })
         : () => {};
 
+    const unsubTakeover =
+      typeof LiveVoice.subscribeTakeover === 'function'
+        ? LiveVoice.subscribeTakeover(() => {
+            setTakeoverNotice(I18nService.t().liveTakeoverNotice);
+          })
+        : () => {};
+
     return () => {
       if (activeScreen) {
         setCurrentScreen(null);
@@ -305,6 +313,7 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
       unsubTranscript();
       unsubCursor();
       unsubJobs();
+      unsubTakeover();
       if (cursorTimerRef.current !== null) {
         window.clearTimeout(cursorTimerRef.current);
         cursorTimerRef.current = null;
@@ -602,10 +611,27 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
         </div>
       </div>
 
-      {(startError || actionError || (status.awaitingArm && !status.osArmed) || isError) && (
+      {(startError || actionError || takeoverNotice || (status.awaitingArm && !status.osArmed) || isError) && (
 
         <div className="px-5 pt-3 shrink-0">
           <div className="max-w-3xl mx-auto w-full space-y-2">
+            {takeoverNotice && (
+              <div
+                data-testid="live-takeover-banner"
+                role="status"
+                className="p-2.5 rounded-xl border border-amber-500/35 bg-amber-500/10 text-xs text-amber-600 dark:text-amber-300 flex items-center justify-between gap-2"
+              >
+                <span className="font-medium">{takeoverNotice}</span>
+                <button
+                  type="button"
+                  onClick={() => setTakeoverNotice(null)}
+                  className="p-0.5 rounded hover:bg-amber-500/15 cursor-pointer shrink-0"
+                  aria-label="Close"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
             {startError && (
               <div
                 data-testid="live-start-error"

@@ -26,7 +26,9 @@ use super::commands::push_tool_update;
 use super::fs_tools::is_sensitive_path;
 use super::manager::LiveManager;
 use super::mcp::{self, McpClient, McpServerSpec, McpSupervisor};
-use super::types::{AccessLevel, InterruptionMode, LiveSettings, OutboundMsg};
+use super::types::{
+    AccessLevel, ExecutorMode, ExecutorProvider, InterruptionMode, LiveSettings, OutboundMsg,
+};
 
 const MAX_SNAPSHOTS: usize = 30;
 const MCP_PROBE_TIMEOUT: Duration = Duration::from_secs(12);
@@ -197,6 +199,67 @@ pub fn apply_config_patch(settings: &mut LiveSettings, patch: &Value) -> Result<
     {
         settings.interruption_mode = InterruptionMode::parse(im)?;
         updated.push("interruptionMode".into());
+    }
+    if let Some(em) = patch
+        .get("executorMode")
+        .or_else(|| patch.get("executor_mode"))
+        .and_then(|v| v.as_str())
+    {
+        settings.executor_mode = ExecutorMode::parse(em)?;
+        updated.push("executorMode".into());
+    }
+    if let Some(ep) = patch
+        .get("executorProvider")
+        .or_else(|| patch.get("executor_provider"))
+        .and_then(|v| v.as_str())
+    {
+        settings.executor_provider = ExecutorProvider::parse(ep)?;
+        updated.push("executorProvider".into());
+    }
+    if let Some(url) = patch
+        .get("executorBaseUrl")
+        .or_else(|| patch.get("executor_base_url"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+    {
+        if !url.is_empty() {
+            settings.executor_base_url = url.to_string();
+            updated.push("executorBaseUrl".into());
+        }
+    }
+    if let Some(m) = patch
+        .get("executorModel")
+        .or_else(|| patch.get("executor_model"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+    {
+        if m.is_empty() {
+            return Err("empty_executor_model".into());
+        }
+        settings.executor_model = m.to_string();
+        updated.push("executorModel".into());
+    }
+    if let Some(vad) = patch
+        .get("vadSilenceMs")
+        .or_else(|| patch.get("vad_silence_ms"))
+        .and_then(|v| v.as_u64())
+    {
+        settings.vad_silence_ms = (vad as u32).clamp(150, 2000);
+        updated.push("vadSilenceMs".into());
+    }
+    for (camel, snake, target) in [
+        ("frameDedup", "frame_dedup", &mut settings.frame_dedup),
+        ("postActionScreenshot", "post_action_screenshot", &mut settings.post_action_screenshot),
+        ("takeoverGuard", "takeover_guard", &mut settings.takeover_guard),
+        ("smoothMouse", "smooth_mouse", &mut settings.smooth_mouse),
+        ("parkWindowOnClick", "park_window_on_click", &mut settings.park_window_on_click),
+        ("ocrGrounding", "ocr_grounding", &mut settings.ocr_grounding),
+        ("fastLocalCommands", "fast_local_commands", &mut settings.fast_local_commands),
+    ] {
+        if let Some(b) = patch.get(camel).or_else(|| patch.get(snake)).and_then(|v| v.as_bool()) {
+            *target = b;
+            updated.push(camel.into());
+        }
     }
 
     if updated.is_empty() {

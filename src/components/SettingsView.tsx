@@ -86,7 +86,10 @@ import {
   saveLiveSettings,
   subscribeLiveSettings,
   LIVE_VOICES,
+  EXECUTOR_PRESETS,
   type LiveSettings,
+  type ExecutorMode,
+  type ExecutorProvider,
 } from '../services/liveSettings';
 import {
   loadLiveSessions,
@@ -269,6 +272,27 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
   const [googleKeyCheckResult, setGoogleKeyCheckResult] = useState<{ ok: boolean; code?: string | null } | null>(null);
   /** Bumped after a key save so the model picker refetches with the new key. */
   const [liveModelsRefreshKey, setLiveModelsRefreshKey] = useState(0);
+  // Dedicated Executor Model settings state
+  const [executorKeyInput, setExecutorKeyInput] = useState('');
+  const [executorKeySaved, setExecutorKeySaved] = useState(false);
+  const [isSavingExecutorKey, setIsSavingExecutorKey] = useState(false);
+  const [executorModels, setExecutorModels] = useState<string[]>([]);
+  const [isFetchingExecutorModels, setIsFetchingExecutorModels] = useState(false);
+  const [executorModelsError, setExecutorModelsError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    if (typeof LiveVoice.hasExecutorKey === 'function') {
+      void LiveVoice.hasExecutorKey()
+        .then((has) => {
+          if (active) setExecutorKeySaved(has);
+        })
+        .catch(() => {});
+    }
+    return () => {
+      active = false;
+    };
+  }, []);
   // MCP fleet draft: local until Save, then one validated `mcpServers` patch.
   // Args are edited one per line so an arg containing spaces survives intact.
   const [mcpDraft, setMcpDraft] = useState<
@@ -387,6 +411,40 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
   const handleLiveLanguageChange = async (language: string) => {
     const updated = await saveLiveSettings({ language });
     setLiveSettings(updated);
+  };
+
+  const handleLivePatch = async (patch: Partial<LiveSettings>) => {
+    const updated = await saveLiveSettings(patch);
+    setLiveSettings(updated);
+  };
+
+  const handleSaveExecutorKey = async () => {
+    if (isSavingExecutorKey) return;
+    setIsSavingExecutorKey(true);
+    try {
+      await LiveVoice.setExecutorKey(executorKeyInput.trim());
+      setExecutorKeySaved(executorKeyInput.trim().length > 0);
+      setExecutorKeyInput('');
+    } finally {
+      setIsSavingExecutorKey(false);
+    }
+  };
+
+  const handleFetchExecutorModels = async () => {
+    if (isFetchingExecutorModels) return;
+    setIsFetchingExecutorModels(true);
+    setExecutorModelsError(null);
+    try {
+      const list = await LiveVoice.listExecutorModels(
+        liveSettings.executorProvider,
+        liveSettings.executorBaseUrl,
+      );
+      setExecutorModels(list);
+    } catch (err: unknown) {
+      setExecutorModelsError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setIsFetchingExecutorModels(false);
+    }
   };
 
   const handleSaveGoogleKey = async () => {
@@ -1441,6 +1499,200 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
                 />
               </div>
 
+              {/* Executor model routing (Conversation vs Executor role split) */}
+              <div
+                data-testid="voice-executor-section"
+                className="space-y-3 pt-3 border-t border-[var(--border)]"
+              >
+                <div className="space-y-1">
+                  <div className="text-xs font-semibold" style={{ color: 'var(--text)' }}>
+                    {t.settingsVoiceExecutorTitle}
+                  </div>
+                  <p className="text-[11px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                    {t.settingsVoiceExecutorHint}
+                  </p>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
+                    {t.settingsVoiceExecutorMode}
+                  </label>
+                  <select
+                    data-testid="voice-executor-mode-select"
+                    value={liveSettings.executorMode}
+                    onChange={(e) => void handleLivePatch({ executorMode: e.target.value as ExecutorMode })}
+                    className="w-full px-3 py-2 rounded-md border text-sm cursor-pointer"
+                    style={{
+                      backgroundColor: 'var(--elevated)',
+                      borderColor: 'var(--border)',
+                      color: 'var(--text)',
+                    }}
+                  >
+                    <option value="same">{t.settingsVoiceExecutorModeSame}</option>
+                    <option value="external">{t.settingsVoiceExecutorModeExternal}</option>
+                  </select>
+                </div>
+
+                {liveSettings.executorMode === 'external' && (
+                  <div className="space-y-3 rounded-lg border border-[var(--border)] bg-[var(--surface)]/50 p-3">
+                    <div className="space-y-1.5">
+                      <span className="block text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
+                        {t.settingsVoiceExecutorPreset}
+                      </span>
+                      <div className="flex flex-wrap gap-1.5">
+                        {EXECUTOR_PRESETS.map((preset) => (
+                          <button
+                            key={preset.id}
+                            type="button"
+                            data-testid={`voice-executor-preset-${preset.id}`}
+                            onClick={() =>
+                              void handleLivePatch({
+                                executorProvider: preset.provider,
+                                executorBaseUrl: preset.baseUrl,
+                                executorModel: preset.defaultModel,
+                              })
+                            }
+                            className="px-2 py-1 rounded-md text-[11px] font-medium border border-[var(--border)] bg-[var(--elevated)] text-[var(--text)] hover:border-[var(--accent)] transition-colors cursor-pointer"
+                          >
+                            {preset.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <div className="space-y-1">
+                        <label className="block text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
+                          {t.settingsVoiceExecutorProvider}
+                        </label>
+                        <select
+                          data-testid="voice-executor-provider-select"
+                          value={liveSettings.executorProvider}
+                          onChange={(e) =>
+                            void handleLivePatch({ executorProvider: e.target.value as ExecutorProvider })
+                          }
+                          className="w-full px-2.5 py-1.5 rounded-md border text-xs cursor-pointer"
+                          style={{
+                            backgroundColor: 'var(--elevated)',
+                            borderColor: 'var(--border)',
+                            color: 'var(--text)',
+                          }}
+                        >
+                          <option value="gemini">Google Gemini REST</option>
+                          <option value="openai_compatible">OpenAI-compatible / OpenRouter / Ollama</option>
+                        </select>
+                      </div>
+
+                      <div className="space-y-1">
+                        <label className="block text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
+                          {t.settingsVoiceExecutorBaseUrl}
+                        </label>
+                        <input
+                          data-testid="voice-executor-baseurl-input"
+                          type="text"
+                          value={liveSettings.executorBaseUrl}
+                          onChange={(e) => void handleLivePatch({ executorBaseUrl: e.target.value })}
+                          className="w-full px-2.5 py-1.5 rounded-md border text-xs font-mono"
+                          style={{
+                            backgroundColor: 'var(--elevated)',
+                            borderColor: 'var(--border)',
+                            color: 'var(--text)',
+                          }}
+                        />
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <label className="block text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
+                        {t.settingsVoiceExecutorModel}
+                      </label>
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          data-testid="voice-executor-model-input"
+                          type="text"
+                          value={liveSettings.executorModel}
+                          onChange={(e) => void handleLivePatch({ executorModel: e.target.value })}
+                          placeholder="gemini-2.5-flash / qwen3-vl:2b-instruct"
+                          className="flex-1 min-w-0 px-2.5 py-1.5 rounded-md border text-xs font-mono"
+                          style={{
+                            backgroundColor: 'var(--elevated)',
+                            borderColor: 'var(--border)',
+                            color: 'var(--text)',
+                          }}
+                        />
+                        <button
+                          type="button"
+                          data-testid="voice-executor-fetch-models-btn"
+                          disabled={isFetchingExecutorModels}
+                          onClick={() => void handleFetchExecutorModels()}
+                          className="px-2.5 py-1.5 rounded-md border border-[var(--border)] bg-[var(--elevated)] text-xs font-medium text-[var(--text)] hover:border-[var(--accent)] disabled:opacity-50 cursor-pointer shrink-0"
+                        >
+                          {t.settingsVoiceExecutorFetchModels}
+                        </button>
+                      </div>
+                      {executorModels.length > 0 && (
+                        <select
+                          data-testid="voice-executor-models-select"
+                          value={executorModels.includes(liveSettings.executorModel) ? liveSettings.executorModel : ''}
+                          onChange={(e) => {
+                            if (e.target.value) void handleLivePatch({ executorModel: e.target.value });
+                          }}
+                          className="w-full px-2.5 py-1.5 rounded-md border text-xs font-mono cursor-pointer"
+                          style={{
+                            backgroundColor: 'var(--elevated)',
+                            borderColor: 'var(--border)',
+                            color: 'var(--text)',
+                          }}
+                        >
+                          <option value="">— {executorModels.length} —</option>
+                          {executorModels.map((m) => (
+                            <option key={m} value={m}>
+                              {m}
+                            </option>
+                          ))}
+                        </select>
+                      )}
+                      {executorModelsError && (
+                        <p className="text-[11px] text-[var(--danger)]">{executorModelsError}</p>
+                      )}
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <label className="block text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
+                        {t.settingsVoiceExecutorKey}
+                      </label>
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          data-testid="voice-executor-key-input"
+                          type="password"
+                          value={executorKeyInput}
+                          onChange={(e) => setExecutorKeyInput(e.target.value)}
+                          placeholder={t.settingsVoiceExecutorKeyPlaceholder}
+                          className="flex-1 min-w-0 px-2.5 py-1.5 rounded-md border text-xs font-mono"
+                          style={{
+                            backgroundColor: 'var(--elevated)',
+                            borderColor: 'var(--border)',
+                            color: 'var(--text)',
+                          }}
+                        />
+                        <button
+                          type="button"
+                          data-testid="voice-executor-key-save-btn"
+                          disabled={isSavingExecutorKey}
+                          onClick={() => void handleSaveExecutorKey()}
+                          className="px-2.5 py-1.5 rounded-md border border-[var(--border)] bg-[var(--elevated)] text-xs font-medium text-[var(--text)] hover:border-[var(--accent)] disabled:opacity-50 cursor-pointer shrink-0"
+                        >
+                          {t.settingsSaveKey}
+                        </button>
+                      </div>
+                      {executorKeySaved && (
+                        <p className="text-[11px] text-emerald-500">{t.settingsVoiceExecutorKeySaved}</p>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+
               {/* Voice select */}
               <div className="space-y-2 pt-2 border-t border-[var(--border)]">
                 <label className="block text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
@@ -1530,6 +1782,69 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
                   <option value={800}>800 ms</option>
                   <option value={1500}>1500 ms</option>
                 </select>
+              </div>
+
+              {/* VAD silence pause */}
+              <div className="space-y-2 pt-2 border-t border-[var(--border)]">
+                <label className="block text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
+                  {t.settingsVoiceVadSilence}
+                </label>
+                <select
+                  data-testid="voice-vad-silence-select"
+                  value={liveSettings.vadSilenceMs}
+                  onChange={(e) => void handleLivePatch({ vadSilenceMs: Number(e.target.value) })}
+                  className="w-full px-3 py-2 rounded-md border text-sm cursor-pointer"
+                  style={{
+                    backgroundColor: 'var(--elevated)',
+                    borderColor: 'var(--border)',
+                    color: 'var(--text)',
+                  }}
+                >
+                  <option value={200}>200 ms</option>
+                  <option value={260}>260 ms</option>
+                  <option value={300}>300 ms</option>
+                  <option value={500}>500 ms</option>
+                  <option value={800}>800 ms</option>
+                </select>
+              </div>
+
+              {/* Computer control & optimization toggles */}
+              <div
+                data-testid="voice-control-optimization-section"
+                className="space-y-2.5 pt-3 border-t border-[var(--border)]"
+              >
+                <div className="text-xs font-semibold" style={{ color: 'var(--text)' }}>
+                  {t.settingsVoiceControlTitle}
+                </div>
+                {(
+                  [
+                    ['frameDedup', t.settingsVoiceFrameDedup, t.settingsVoiceFrameDedupHint, 'voice-frame-dedup-toggle'],
+                    ['postActionScreenshot', t.settingsVoicePostActionFrame, t.settingsVoicePostActionFrameHint, 'voice-post-action-toggle'],
+                    ['takeoverGuard', t.settingsVoiceTakeoverGuard, t.settingsVoiceTakeoverGuardHint, 'voice-takeover-guard-toggle'],
+                    ['smoothMouse', t.settingsVoiceSmoothMouse, t.settingsVoiceSmoothMouseHint, 'voice-smooth-mouse-toggle'],
+                    ['parkWindowOnClick', t.settingsVoiceParkWindow, t.settingsVoiceParkWindowHint, 'voice-park-window-toggle'],
+                    ['ocrGrounding', t.settingsVoiceOcrGrounding, t.settingsVoiceOcrGroundingHint, 'voice-ocr-grounding-toggle'],
+                    ['fastLocalCommands', t.settingsVoiceFastLocal, t.settingsVoiceFastLocalHint, 'voice-fast-local-toggle'],
+                  ] as const
+                ).map(([field, label, hint, testId]) => (
+                  <label key={field} className="flex items-start justify-between gap-3 cursor-pointer">
+                    <div>
+                      <div className="text-xs font-medium" style={{ color: 'var(--text)' }}>
+                        {label}
+                      </div>
+                      <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                        {hint}
+                      </div>
+                    </div>
+                    <input
+                      data-testid={testId}
+                      type="checkbox"
+                      checked={liveSettings[field]}
+                      onChange={(e) => void handleLivePatch({ [field]: e.target.checked })}
+                      className="mt-0.5 h-4 w-4 accent-[var(--accent)] cursor-pointer shrink-0"
+                    />
+                  </label>
+                ))}
               </div>
 
               {/* Interruption mode */}

@@ -6,11 +6,17 @@ use std::time::Duration;
 use base64::Engine as _;
 use tauri::{AppHandle, Manager, State};
 
+use super::annotate;
+use super::executor;
+use super::fast_commands;
 use super::manager::LiveManager;
+use super::os::{self, ActionClass, ExecuteOptions};
 use super::types::{
-    AccessLevel, InterruptionMode, KeyCheck, LiveSettings, LiveStatus, OutboundMsg,
+    AccessLevel, ExecutorMode, ExecutorProvider, InterruptionMode, KeyCheck, LiveSettings,
+    LiveStatus, OutboundMsg,
 };
-use super::vision::{capture_frame_throttled, VisionMode};
+use super::vision::{capture_frame_fresh, capture_frame_throttled, VisionMode};
+use tauri::Emitter;
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -210,6 +216,7 @@ pub fn default_tool_declarations() -> Vec<serde_json::Value> {
 
     tools.extend(fs_and_git_tool_declarations());
     tools.extend(os_and_dev_tool_declarations());
+    tools.extend(os_gui_pro_tool_declarations());
     tools.extend(extensions_tool_declarations());
     tools.extend(self_config_tool_declarations());
     for tool in &mut tools {
@@ -239,17 +246,29 @@ fn self_config_tool_declarations() -> Vec<serde_json::Value> {
         },
         {
             "name": "tempo_config_update",
-            "description": "Напрямую обновить настройки Tempo Live (model, voice, language, volume, accessLevel, endpointingMs, interruptionMode) по запросу пользователя без обращения к Hermes. Изменение сохраняется с чекпоинтом для отката.",
+            "description": "Напрямую обновить настройки Tempo Live (модель разговора, модель исполнителя executorMode/executorProvider/executorBaseUrl/executorModel, голос, язык, accessLevel, громкость, endpointingMs, vadSilenceMs, interruptionMode, frameDedup, postActionScreenshot, takeoverGuard, smoothMouse, parkWindowOnClick, ocrGrounding, fastLocalCommands) по запросу пользователя без обращения к Hermes. Изменение сохраняется с чекпоинтом для отката.",
             "parameters": {
                 "type": "OBJECT",
                 "properties": {
-                    "model": { "type": "STRING", "description": "ID модели Gemini Live" },
-                    "voice": { "type": "STRING", "description": "Голос (Puck, Charon, Kore, Fenrir, Aoede)" },
+                    "model": { "type": "STRING", "description": "ID модели разговора Gemini Live" },
+                    "voice": { "type": "STRING", "description": "Голос (Puck, Charon, Kore, Fenrir, Aoede и др.)" },
                     "language": { "type": "STRING", "description": "Язык (ru-RU, en-US)" },
                     "volume": { "type": "NUMBER", "description": "Громкость ответа агента 0.0..1.5" },
                     "accessLevel": { "type": "STRING", "enum": ["ask", "apps", "full"], "description": "Уровень доступа агента" },
                     "endpointingMs": { "type": "INTEGER", "description": "Пауза завершения реплики в мс (0..5000)" },
-                    "interruptionMode": { "type": "STRING", "enum": ["server", "local"], "description": "Режим перебивания" }
+                    "vadSilenceMs": { "type": "INTEGER", "description": "Пауза тишины VAD в мс (150..2000, меньше = быстрее отклик)" },
+                    "interruptionMode": { "type": "STRING", "enum": ["server", "local"], "description": "Режим перебивания" },
+                    "executorMode": { "type": "STRING", "enum": ["same", "external"], "description": "same — та же Live модель; external — отдельная модель исполнителя для экрана/GUI" },
+                    "executorProvider": { "type": "STRING", "enum": ["gemini", "openai_compatible"], "description": "Провайдер модели исполнителя (gemini или openai_compatible для OpenRouter/Ollama/LM Studio)" },
+                    "executorBaseUrl": { "type": "STRING", "description": "Base URL модели исполнителя" },
+                    "executorModel": { "type": "STRING", "description": "ID модели исполнителя (например gemini-2.5-flash, qwen3-vl:2b-instruct)" },
+                    "frameDedup": { "type": "BOOLEAN", "description": "Пропускать неизменные кадры экрана для экономии токенов" },
+                    "postActionScreenshot": { "type": "BOOLEAN", "description": "Прикреплять свежий скриншот прямо в toolResponse после GUI-действий" },
+                    "takeoverGuard": { "type": "BOOLEAN", "description": "Мгновенная пауза при перехвате мыши/клавиатуры пользователем" },
+                    "smoothMouse": { "type": "BOOLEAN", "description": "Плавное движение курсора" },
+                    "parkWindowOnClick": { "type": "BOOLEAN", "description": "Прятать неактивное окно Tempo, если клик попадает под него" },
+                    "ocrGrounding": { "type": "BOOLEAN", "description": "Локальный WinRT OCR для точного поиска кнопок и текста" },
+                    "fastLocalCommands": { "type": "BOOLEAN", "description": "Выполнять простые текстовые команды локально за <15 мс без LLM" }
                 }
             }
         },
@@ -632,6 +651,102 @@ fn fs_and_git_tool_declarations() -> Vec<serde_json::Value> {
     .unwrap_or_default()
 }
 
+fn os_gui_pro_tool_declarations() -> Vec<serde_json::Value> {
+    serde_json::json!([
+        {
+            "name": "os_gui_batch",
+            "description": "Выполнить последовательность из 1–8 предсказуемых GUI-шагов за один вызов (быстрее отдельных вызовов, со свежим пост-скриншотом и мгновенной остановкой при перехвате мыши пользователем). Координаты 0..1000. Поддерживаемые action: move, click, double_click, right_click, scroll, type, press, wait, label, box, line, copy_region.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "steps": {
+                        "type": "ARRAY",
+                        "items": {
+                            "type": "OBJECT",
+                            "properties": {
+                                "action": {
+                                    "type": "STRING",
+                                    "enum": ["move", "click", "double_click", "right_click", "scroll", "type", "press", "wait", "label", "box", "line", "copy_region"]
+                                },
+                                "x": { "type": "INTEGER" },
+                                "y": { "type": "INTEGER" },
+                                "w": { "type": "INTEGER" },
+                                "h": { "type": "INTEGER" },
+                                "button": { "type": "STRING", "enum": ["left", "right", "middle"] },
+                                "count": { "type": "INTEGER" },
+                                "dx": { "type": "INTEGER" },
+                                "dy": { "type": "INTEGER" },
+                                "text": { "type": "STRING" },
+                                "keys": { "type": "ARRAY", "items": { "type": "STRING" } },
+                                "ms": { "type": "INTEGER" }
+                            },
+                            "required": ["action"]
+                        }
+                    }
+                },
+                "required": ["steps"]
+            }
+        },
+        {
+            "name": "os_annotate",
+            "description": "Нарисовать безопасную прозрачную подсказку поверх экрана (label — метка с точкой, box — рамка, line — линия-указатель) без клика. Работает даже без вооружения управления ПК. Координаты 0..1000. Автоматически исчезает через 7 секунд.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "kind": { "type": "STRING", "enum": ["label", "box", "line"] },
+                    "x": { "type": "INTEGER" },
+                    "y": { "type": "INTEGER" },
+                    "w": { "type": "INTEGER" },
+                    "h": { "type": "INTEGER" },
+                    "text": { "type": "STRING", "description": "Текст подписи" }
+                },
+                "required": ["kind", "x", "y"]
+            }
+        },
+        {
+            "name": "os_copy_region",
+            "description": "Скопировать прямоугольную область экрана (координаты 0..1000) в буфер обмена как PNG-изображение.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "x": { "type": "INTEGER" },
+                    "y": { "type": "INTEGER" },
+                    "w": { "type": "INTEGER" },
+                    "h": { "type": "INTEGER" }
+                },
+                "required": ["x", "y", "w", "h"]
+            }
+        },
+        {
+            "name": "os_find_element",
+            "description": "Быстро найти точные координаты элемента интерфейса по названию/тексту (сначала локальный WinRT OCR оффлайн за $0, затем модель исполнителя при необходимости). Опционально сразу подсвечивает элемент меткой поверх экрана.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "target": { "type": "STRING", "description": "Название элемента, кнопки или текста на экране" },
+                    "highlight": { "type": "BOOLEAN", "description": "Подсветить найденный элемент на экране (по умолчанию true)" }
+                },
+                "required": ["target"]
+            }
+        },
+        {
+            "name": "os_delegate_gui",
+            "description": "Делегировать экранную задачу (посмотреть что на экране, найти кнопку, кликнуть, заполнить поле, прокрутить) выделенной модели исполнителя (дешёвой облачной или локальной Ollama Vision) без непрерывного видеопотока.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "task": { "type": "STRING", "description": "Чёткое описание задачи на экране" },
+                    "execute": { "type": "BOOLEAN", "description": "Выполнить спланированные шаги сразу (по умолчанию true; false = только проанализировать экран)" }
+                },
+                "required": ["task"]
+            }
+        }
+    ])
+    .as_array()
+    .cloned()
+    .unwrap_or_default()
+}
+
 fn os_and_dev_tool_declarations() -> Vec<serde_json::Value> {
     serde_json::json!([
         {
@@ -733,7 +848,7 @@ fn os_and_dev_tool_declarations() -> Vec<serde_json::Value> {
         },
         {
             "name": "os_click",
-            "description": "Клик в точке кадра, который ты видел через os_look_at_screen. Координаты — целые числа сетки 0..1000 от левого верхнего угла кадра, не пиксели и не доли.",
+            "description": "Клик (или двойной клик с count=2) в точке кадра, который ты видел. Координаты — целые числа сетки 0..1000 от левого верхнего угла кадра.",
             "parameters": {
                 "type": "OBJECT",
                 "properties": {
@@ -742,6 +857,10 @@ fn os_and_dev_tool_declarations() -> Vec<serde_json::Value> {
                     "button": {
                         "type": "STRING",
                         "enum": ["left", "right", "middle"]
+                    },
+                    "count": {
+                        "type": "INTEGER",
+                        "description": "1 = обычный клик (по умолчанию), 2 = двойной клик"
                     }
                 },
                 "required": ["x", "y"]
@@ -1095,12 +1214,91 @@ pub async fn live_set_volume(
 #[tauri::command]
 pub async fn live_send_text(
     text: String,
+    app: AppHandle,
     manager: State<'_, LiveManager>,
 ) -> Result<(), String> {
+    let settings_snap = manager.settings.read().unwrap().clone();
+
+    // Zero-LLM fast path: execute unambiguous short local desktop commands
+    // (scroll, click, open app, press shortcut, type, label, screenshot)
+    // in < 15 ms for $0 — even when no Live WebSocket session is active!
+    if settings_snap.fast_local_commands {
+        if let Some(action) = fast_commands::parse_fast_command(&text) {
+            let fg = os::get_foreground_window_info();
+            let class = os::classify_action(&action, fg.as_ref());
+            let allowed = match class {
+                ActionClass::Safe => true,
+                ActionClass::Armed => {
+                    manager.os_armed.load(Ordering::SeqCst)
+                        || settings_snap.access_level == AccessLevel::Full
+                }
+                ActionClass::Confirm => false,
+            };
+            if allowed {
+                let target_mon = *manager.vision_target.read().unwrap();
+                let mon = *manager.last_monitor.read().unwrap();
+                let opts = ExecuteOptions {
+                    full_access: settings_snap.access_level == AccessLevel::Full,
+                    takeover_guard: settings_snap.takeover_guard,
+                    smooth_mouse: settings_snap.smooth_mouse,
+                    park_window_on_click: settings_snap.park_window_on_click,
+                    monitor_id: target_mon,
+                    epoch: Some(std::sync::Arc::clone(&manager.gui_epoch)),
+                    expected_epoch: manager.gui_epoch.load(Ordering::SeqCst),
+                };
+                let app_bg = app.clone();
+                let exec_res = tokio::task::spawn_blocking(move || {
+                    os::execute_with_options(action, &app_bg, mon.as_ref(), &opts)
+                })
+                .await
+                .map_err(|_| "fast_exec_panicked".to_string())?
+                .map_err(|e| e.message)?;
+
+                let ok = exec_res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+                if ok {
+                    let now_ms = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_millis() as u64;
+                    let _ = app.emit(
+                        "live://transcript",
+                        serde_json::json!({
+                            "id": format!("{}:fast", uuid::Uuid::new_v4()),
+                            "role": "model",
+                            "text": format!("⚡ Выполнено локально: {}", text.trim()),
+                            "final": true,
+                            "at": now_ms
+                        }),
+                    );
+                    return Ok(());
+                }
+            }
+        }
+    }
+
     if !manager.is_active() {
         return Err("session_not_active".into());
     }
     if let Some(tx) = manager.outbound_tx.lock().await.as_ref() {
+        // When continuous vision is active, pair a fresh screenshot with the
+        // text in ONE ordered clientContent turn so video and text never reorder.
+        let vision_on = *manager.vision_mode.read().unwrap() == VisionMode::Continuous;
+        if vision_on && settings_snap.post_action_screenshot {
+            let target_mon = *manager.vision_target.read().unwrap();
+            if let Ok(Ok(frame)) =
+                tokio::task::spawn_blocking(move || capture_frame_fresh(target_mon)).await
+            {
+                *manager.last_monitor.write().unwrap() = Some(frame.monitor);
+                let b64 = base64::engine::general_purpose::STANDARD.encode(&frame.jpeg);
+                tx.send(OutboundMsg::TextWithImage {
+                    text,
+                    image_b64: b64,
+                })
+                .await
+                .map_err(|e| e.to_string())?;
+                return Ok(());
+            }
+        }
         tx.send(OutboundMsg::Text(text))
             .await
             .map_err(|e| e.to_string())?;
@@ -1493,7 +1691,108 @@ pub fn live_settings_set(
     {
         current.auto_approve = aa;
     }
+    if let Some(em) = patch
+        .get("executorMode")
+        .or_else(|| patch.get("executor_mode"))
+        .and_then(|v| v.as_str())
+    {
+        current.executor_mode = ExecutorMode::parse(em)?;
+    }
+    if let Some(ep) = patch
+        .get("executorProvider")
+        .or_else(|| patch.get("executor_provider"))
+        .and_then(|v| v.as_str())
+    {
+        current.executor_provider = ExecutorProvider::parse(ep)?;
+    }
+    if let Some(url) = patch
+        .get("executorBaseUrl")
+        .or_else(|| patch.get("executor_base_url"))
+        .and_then(|v| v.as_str())
+    {
+        current.executor_base_url = url.trim().to_string();
+    }
+    if let Some(m) = patch
+        .get("executorModel")
+        .or_else(|| patch.get("executor_model"))
+        .and_then(|v| v.as_str())
+    {
+        if !m.trim().is_empty() {
+            current.executor_model = m.trim().to_string();
+        }
+    }
+    if let Some(vad) = patch
+        .get("vadSilenceMs")
+        .or_else(|| patch.get("vad_silence_ms"))
+        .and_then(|v| v.as_u64())
+    {
+        current.vad_silence_ms = (vad as u32).clamp(150, 2000);
+    }
+    let read_bool = |camel: &str, snake: &str| {
+        patch.get(camel).or_else(|| patch.get(snake)).and_then(|v| v.as_bool())
+    };
+    if let Some(b) = read_bool("frameDedup", "frame_dedup") {
+        current.frame_dedup = b;
+    }
+    if let Some(b) = read_bool("postActionScreenshot", "post_action_screenshot") {
+        current.post_action_screenshot = b;
+    }
+    if let Some(b) = read_bool("takeoverGuard", "takeover_guard") {
+        current.takeover_guard = b;
+    }
+    if let Some(b) = read_bool("smoothMouse", "smooth_mouse") {
+        current.smooth_mouse = b;
+    }
+    if let Some(b) = read_bool("parkWindowOnClick", "park_window_on_click") {
+        current.park_window_on_click = b;
+    }
+    if let Some(b) = read_bool("ocrGrounding", "ocr_grounding") {
+        current.ocr_grounding = b;
+    }
+    if let Some(b) = read_bool("fastLocalCommands", "fast_local_commands") {
+        current.fast_local_commands = b;
+    }
     Ok(current.clone())
+}
+
+/// Stores the optional dedicated Executor model API key in the OS credential store.
+#[tauri::command]
+pub async fn live_set_executor_key(key: String) -> Result<(), String> {
+    crate::credentials::set_live_executor(&key)
+}
+
+/// Returns whether a dedicated Executor API key is currently stored.
+#[tauri::command]
+pub async fn live_has_executor_key() -> Result<bool, String> {
+    Ok(crate::credentials::has_live_executor())
+}
+
+/// Lists models from the configured Executor endpoint (Gemini REST / OpenRouter / Ollama / LM Studio).
+#[tauri::command]
+pub async fn live_list_executor_models(
+    provider: String,
+    base_url: String,
+) -> Result<Vec<String>, String> {
+    let parsed = ExecutorProvider::parse(&provider)?;
+    executor::list_executor_models(parsed, &base_url).await
+}
+
+/// Clears any visible click-through screen annotations immediately.
+#[tauri::command]
+pub fn live_clear_annotations(app: AppHandle) {
+    annotate::clear_annotations(&app);
+}
+
+/// Manual takeover / emergency stop for in-flight GUI actions & annotations.
+#[tauri::command]
+pub fn live_trigger_takeover(app: AppHandle, manager: State<'_, LiveManager>) {
+    manager.gui_epoch.fetch_add(1, Ordering::SeqCst);
+    manager.action_dedup.lock().unwrap().reset();
+    annotate::clear_annotations(&app);
+    let _ = app.emit(
+        "live://takeover",
+        serde_json::json!({ "ok": false, "error": "user_took_control", "reason": "manual_stop" }),
+    );
 }
 
 #[tauri::command]

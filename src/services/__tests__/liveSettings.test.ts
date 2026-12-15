@@ -132,4 +132,54 @@ describe('liveSettings mcpServers persistence', () => {
     expect(loadLiveSettings().voice).toBe('Kore');
     expect(loadLiveSettings().mcpServers[0].name).toBe('git');
   });
+
+  it('persists executor model routing and computer control optimization settings', async () => {
+    const saved = await saveLiveSettings({
+      executorMode: 'external',
+      executorProvider: 'openai_compatible',
+      executorBaseUrl: 'http://127.0.0.1:11434/v1',
+      executorModel: 'qwen3-vl:2b-instruct',
+      vadSilenceMs: 260,
+      frameDedup: true,
+      postActionScreenshot: true,
+      takeoverGuard: true,
+      smoothMouse: true,
+      parkWindowOnClick: false,
+      ocrGrounding: true,
+      fastLocalCommands: true,
+    });
+    expect(saved.executorMode).toBe('external');
+    expect(saved.executorProvider).toBe('openai_compatible');
+    expect(saved.executorBaseUrl).toBe('http://127.0.0.1:11434/v1');
+    expect(saved.executorModel).toBe('qwen3-vl:2b-instruct');
+    expect(saved.vadSilenceMs).toBe(260);
+    expect(saved.smoothMouse).toBe(true);
+    expect(saved.parkWindowOnClick).toBe(false);
+
+    const reloaded = loadLiveSettings();
+    expect(reloaded.executorMode).toBe('external');
+    expect(reloaded.executorModel).toBe('qwen3-vl:2b-instruct');
+    expect(reloaded.vadSilenceMs).toBe(260);
+    expect(reloaded.smoothMouse).toBe(true);
+    expect(reloaded.parkWindowOnClick).toBe(false);
+  });
+
+  it('clamps vadSilenceMs and syncs executor fields from backend snapshots', async () => {
+    const clampedLow = await saveLiveSettings({ vadSilenceMs: 20 });
+    expect(clampedLow.vadSilenceMs).toBe(150);
+
+    const synced = await applyBackendLiveSettingsSnapshot({
+      executorMode: 'external',
+      executorProvider: 'gemini',
+      executorModel: 'gemini-2.5-flash',
+      vadSilenceMs: 400,
+      frameDedup: false,
+      ocrGrounding: false,
+    });
+    expect(synced.executorMode).toBe('external');
+    expect(synced.executorModel).toBe('gemini-2.5-flash');
+    expect(synced.vadSilenceMs).toBe(400);
+    expect(synced.frameDedup).toBe(false);
+    expect(synced.ocrGrounding).toBe(false);
+  });
 });

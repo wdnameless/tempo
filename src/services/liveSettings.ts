@@ -15,8 +15,55 @@ export interface McpServerConfig {
   readOnlyTools?: string[];
 }
 
+export type ExecutorMode = 'same' | 'external';
+export type ExecutorProvider = 'gemini' | 'openai_compatible';
+
+export interface ExecutorPreset {
+  id: string;
+  label: string;
+  provider: ExecutorProvider;
+  baseUrl: string;
+  defaultModel: string;
+  needsKey: boolean;
+}
+
+export const EXECUTOR_PRESETS: readonly ExecutorPreset[] = [
+  {
+    id: 'gemini-flash',
+    label: 'Google Gemini REST (дёшево)',
+    provider: 'gemini',
+    baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+    defaultModel: 'gemini-2.5-flash',
+    needsKey: false, // reuses Google Live key if dedicated key empty
+  },
+  {
+    id: 'ollama',
+    label: 'Ollama (локально, бесплатно)',
+    provider: 'openai_compatible',
+    baseUrl: 'http://127.0.0.1:11434/v1',
+    defaultModel: 'qwen3-vl:2b-instruct',
+    needsKey: false,
+  },
+  {
+    id: 'openrouter',
+    label: 'OpenRouter Vision',
+    provider: 'openai_compatible',
+    baseUrl: 'https://openrouter.ai/api/v1',
+    defaultModel: 'google/gemini-2.5-flash',
+    needsKey: true,
+  },
+  {
+    id: 'lmstudio',
+    label: 'LM Studio / Local OpenAI',
+    provider: 'openai_compatible',
+    baseUrl: 'http://127.0.0.1:1234/v1',
+    defaultModel: 'qwen3-vl-4b-instruct',
+    needsKey: false,
+  },
+];
+
 export interface LiveSettings {
-  model: string; // 'gemini-3.1-flash-live-preview'
+  model: string; // Conversation model ('gemini-3.1-flash-live-preview')
   voice: string; // 'Puck'
   language: string; // 'ru-RU'
   /** Explicit user-configured MCP servers, sent to the backend as `mcpServers`. */
@@ -37,6 +84,30 @@ export interface LiveSettings {
   maxSavedSessions: number;
   /** Inject summary/recent turns from previous session into new Gemini Live calls. */
   injectPreviousContext: boolean;
+  /** Role routing: 'same' uses Gemini Live directly; 'external' delegates screen/GUI to a cheaper/local model. */
+  executorMode: ExecutorMode;
+  /** Wire protocol for the external executor model. */
+  executorProvider: ExecutorProvider;
+  /** Base URL for the external executor endpoint. */
+  executorBaseUrl: string;
+  /** Model ID for the external executor (e.g. gemini-2.5-flash, qwen3-vl:2b-instruct). */
+  executorModel: string;
+  /** Gemini Live VAD silence duration in ms (150..2000). */
+  vadSilenceMs: number;
+  /** Skip unchanged continuous frames to cut token cost. */
+  frameDedup: boolean;
+  /** Attach fresh inline JPEG directly inside GUI toolResponse frames. */
+  postActionScreenshot: boolean;
+  /** Pause GUI execution immediately on mouse drift, key press, or Esc. */
+  takeoverGuard: boolean;
+  /** Smoothly interpolate mouse pointer movement across frames. */
+  smoothMouse: boolean;
+  /** Hide unfocused Tempo window briefly if a click targets underneath it. */
+  parkWindowOnClick: boolean;
+  /** Use offline Windows WinRT OCR for fast coordinate grounding. */
+  ocrGrounding: boolean;
+  /** Execute simple deterministic text commands locally in <15ms for $0. */
+  fastLocalCommands: boolean;
 }
 
 export const DEFAULT_LIVE_SETTINGS: LiveSettings = {
@@ -52,6 +123,18 @@ export const DEFAULT_LIVE_SETTINGS: LiveSettings = {
   autoCleanupDays: 30,
   maxSavedSessions: 30,
   injectPreviousContext: true,
+  executorMode: 'same',
+  executorProvider: 'gemini',
+  executorBaseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+  executorModel: 'gemini-2.5-flash',
+  vadSilenceMs: 300,
+  frameDedup: true,
+  postActionScreenshot: true,
+  takeoverGuard: true,
+  smoothMouse: false,
+  parkWindowOnClick: true,
+  ocrGrounding: true,
+  fastLocalCommands: true,
 };
 
 const FIELD_TO_PREF: Record<keyof LiveSettings, string> = {
@@ -67,6 +150,18 @@ const FIELD_TO_PREF: Record<keyof LiveSettings, string> = {
   autoCleanupDays: 'tempo_live_auto_cleanup_days',
   maxSavedSessions: 'tempo_live_max_saved_sessions',
   injectPreviousContext: 'tempo_live_inject_previous_context',
+  executorMode: 'tempo_live_executor_mode',
+  executorProvider: 'tempo_live_executor_provider',
+  executorBaseUrl: 'tempo_live_executor_base_url',
+  executorModel: 'tempo_live_executor_model',
+  vadSilenceMs: 'tempo_live_vad_silence_ms',
+  frameDedup: 'tempo_live_frame_dedup',
+  postActionScreenshot: 'tempo_live_post_action_screenshot',
+  takeoverGuard: 'tempo_live_takeover_guard',
+  smoothMouse: 'tempo_live_smooth_mouse',
+  parkWindowOnClick: 'tempo_live_park_window_on_click',
+  ocrGrounding: 'tempo_live_ocr_grounding',
+  fastLocalCommands: 'tempo_live_fast_local_commands',
 };
 
 /** Full prebuilt voice library for Gemini 2.5/3.x Live models (30 voices).
@@ -171,6 +266,19 @@ function parseMaxSessions(val: unknown, fallback: number): number {
   return Number.isFinite(n) ? Math.max(5, Math.min(100, Math.round(n))) : fallback;
 }
 
+function parseExecutorMode(val: unknown, fallback: ExecutorMode): ExecutorMode {
+  return val === 'same' || val === 'external' ? val : fallback;
+}
+
+function parseExecutorProvider(val: unknown, fallback: ExecutorProvider): ExecutorProvider {
+  return val === 'gemini' || val === 'openai_compatible' ? val : fallback;
+}
+
+function parseVadSilenceMs(val: unknown, fallback: number): number {
+  const n = typeof val === 'number' ? val : typeof val === 'string' ? Number(val) : NaN;
+  return Number.isFinite(n) ? Math.max(150, Math.min(2000, Math.round(n))) : fallback;
+}
+
 export function loadLiveSettings(): LiveSettings {
   return {
     model: parseString(getPref(FIELD_TO_PREF.model, DEFAULT_LIVE_SETTINGS.model), DEFAULT_LIVE_SETTINGS.model),
@@ -215,6 +323,54 @@ export function loadLiveSettings(): LiveSettings {
       getPref(FIELD_TO_PREF.injectPreviousContext, DEFAULT_LIVE_SETTINGS.injectPreviousContext),
       DEFAULT_LIVE_SETTINGS.injectPreviousContext,
     ),
+    executorMode: parseExecutorMode(
+      getPref(FIELD_TO_PREF.executorMode, DEFAULT_LIVE_SETTINGS.executorMode),
+      DEFAULT_LIVE_SETTINGS.executorMode,
+    ),
+    executorProvider: parseExecutorProvider(
+      getPref(FIELD_TO_PREF.executorProvider, DEFAULT_LIVE_SETTINGS.executorProvider),
+      DEFAULT_LIVE_SETTINGS.executorProvider,
+    ),
+    executorBaseUrl: parseString(
+      getPref(FIELD_TO_PREF.executorBaseUrl, DEFAULT_LIVE_SETTINGS.executorBaseUrl),
+      DEFAULT_LIVE_SETTINGS.executorBaseUrl,
+    ),
+    executorModel: parseString(
+      getPref(FIELD_TO_PREF.executorModel, DEFAULT_LIVE_SETTINGS.executorModel),
+      DEFAULT_LIVE_SETTINGS.executorModel,
+    ),
+    vadSilenceMs: parseVadSilenceMs(
+      getPref(FIELD_TO_PREF.vadSilenceMs, DEFAULT_LIVE_SETTINGS.vadSilenceMs),
+      DEFAULT_LIVE_SETTINGS.vadSilenceMs,
+    ),
+    frameDedup: parseBoolean(
+      getPref(FIELD_TO_PREF.frameDedup, DEFAULT_LIVE_SETTINGS.frameDedup),
+      DEFAULT_LIVE_SETTINGS.frameDedup,
+    ),
+    postActionScreenshot: parseBoolean(
+      getPref(FIELD_TO_PREF.postActionScreenshot, DEFAULT_LIVE_SETTINGS.postActionScreenshot),
+      DEFAULT_LIVE_SETTINGS.postActionScreenshot,
+    ),
+    takeoverGuard: parseBoolean(
+      getPref(FIELD_TO_PREF.takeoverGuard, DEFAULT_LIVE_SETTINGS.takeoverGuard),
+      DEFAULT_LIVE_SETTINGS.takeoverGuard,
+    ),
+    smoothMouse: parseBoolean(
+      getPref(FIELD_TO_PREF.smoothMouse, DEFAULT_LIVE_SETTINGS.smoothMouse),
+      DEFAULT_LIVE_SETTINGS.smoothMouse,
+    ),
+    parkWindowOnClick: parseBoolean(
+      getPref(FIELD_TO_PREF.parkWindowOnClick, DEFAULT_LIVE_SETTINGS.parkWindowOnClick),
+      DEFAULT_LIVE_SETTINGS.parkWindowOnClick,
+    ),
+    ocrGrounding: parseBoolean(
+      getPref(FIELD_TO_PREF.ocrGrounding, DEFAULT_LIVE_SETTINGS.ocrGrounding),
+      DEFAULT_LIVE_SETTINGS.ocrGrounding,
+    ),
+    fastLocalCommands: parseBoolean(
+      getPref(FIELD_TO_PREF.fastLocalCommands, DEFAULT_LIVE_SETTINGS.fastLocalCommands),
+      DEFAULT_LIVE_SETTINGS.fastLocalCommands,
+    ),
   };
 }
 
@@ -254,6 +410,48 @@ export async function saveLiveSettings(patch: Partial<LiveSettings>): Promise<Li
       patch.injectPreviousContext !== undefined
         ? parseBoolean(patch.injectPreviousContext, current.injectPreviousContext)
         : current.injectPreviousContext,
+    executorMode:
+      patch.executorMode !== undefined
+        ? parseExecutorMode(patch.executorMode, current.executorMode)
+        : current.executorMode,
+    executorProvider:
+      patch.executorProvider !== undefined
+        ? parseExecutorProvider(patch.executorProvider, current.executorProvider)
+        : current.executorProvider,
+    executorBaseUrl:
+      patch.executorBaseUrl !== undefined
+        ? parseString(patch.executorBaseUrl, current.executorBaseUrl)
+        : current.executorBaseUrl,
+    executorModel:
+      patch.executorModel !== undefined
+        ? parseString(patch.executorModel, current.executorModel)
+        : current.executorModel,
+    vadSilenceMs:
+      patch.vadSilenceMs !== undefined
+        ? parseVadSilenceMs(patch.vadSilenceMs, current.vadSilenceMs)
+        : current.vadSilenceMs,
+    frameDedup:
+      patch.frameDedup !== undefined ? parseBoolean(patch.frameDedup, current.frameDedup) : current.frameDedup,
+    postActionScreenshot:
+      patch.postActionScreenshot !== undefined
+        ? parseBoolean(patch.postActionScreenshot, current.postActionScreenshot)
+        : current.postActionScreenshot,
+    takeoverGuard:
+      patch.takeoverGuard !== undefined
+        ? parseBoolean(patch.takeoverGuard, current.takeoverGuard)
+        : current.takeoverGuard,
+    smoothMouse:
+      patch.smoothMouse !== undefined ? parseBoolean(patch.smoothMouse, current.smoothMouse) : current.smoothMouse,
+    parkWindowOnClick:
+      patch.parkWindowOnClick !== undefined
+        ? parseBoolean(patch.parkWindowOnClick, current.parkWindowOnClick)
+        : current.parkWindowOnClick,
+    ocrGrounding:
+      patch.ocrGrounding !== undefined ? parseBoolean(patch.ocrGrounding, current.ocrGrounding) : current.ocrGrounding,
+    fastLocalCommands:
+      patch.fastLocalCommands !== undefined
+        ? parseBoolean(patch.fastLocalCommands, current.fastLocalCommands)
+        : current.fastLocalCommands,
   };
 
   // Backend owns `volume` (not `agentVolume`) and rejects `mcpServers` while
@@ -268,6 +466,18 @@ export async function saveLiveSettings(patch: Partial<LiveSettings>): Promise<Li
   if (patch.accessLevel !== undefined) backendPatch.accessLevel = merged.accessLevel;
   if (patch.endpointingMs !== undefined) backendPatch.endpointingMs = merged.endpointingMs;
   if (patch.interruptionMode !== undefined) backendPatch.interruptionMode = merged.interruptionMode;
+  if (patch.executorMode !== undefined) backendPatch.executorMode = merged.executorMode;
+  if (patch.executorProvider !== undefined) backendPatch.executorProvider = merged.executorProvider;
+  if (patch.executorBaseUrl !== undefined) backendPatch.executorBaseUrl = merged.executorBaseUrl;
+  if (patch.executorModel !== undefined) backendPatch.executorModel = merged.executorModel;
+  if (patch.vadSilenceMs !== undefined) backendPatch.vadSilenceMs = merged.vadSilenceMs;
+  if (patch.frameDedup !== undefined) backendPatch.frameDedup = merged.frameDedup;
+  if (patch.postActionScreenshot !== undefined) backendPatch.postActionScreenshot = merged.postActionScreenshot;
+  if (patch.takeoverGuard !== undefined) backendPatch.takeoverGuard = merged.takeoverGuard;
+  if (patch.smoothMouse !== undefined) backendPatch.smoothMouse = merged.smoothMouse;
+  if (patch.parkWindowOnClick !== undefined) backendPatch.parkWindowOnClick = merged.parkWindowOnClick;
+  if (patch.ocrGrounding !== undefined) backendPatch.ocrGrounding = merged.ocrGrounding;
+  if (patch.fastLocalCommands !== undefined) backendPatch.fastLocalCommands = merged.fastLocalCommands;
 
   let result = merged;
   let invokeFailed = false;
@@ -289,6 +499,18 @@ export async function saveLiveSettings(patch: Partial<LiveSettings>): Promise<Li
           accessLevel: parseAccessLevel(back.accessLevel, merged.accessLevel),
           endpointingMs: parseEndpointingMs(back.endpointingMs, merged.endpointingMs),
           interruptionMode: parseInterruptionMode(back.interruptionMode, merged.interruptionMode),
+          executorMode: parseExecutorMode(back.executorMode, merged.executorMode),
+          executorProvider: parseExecutorProvider(back.executorProvider, merged.executorProvider),
+          executorBaseUrl: parseString(back.executorBaseUrl, merged.executorBaseUrl),
+          executorModel: parseString(back.executorModel, merged.executorModel),
+          vadSilenceMs: parseVadSilenceMs(back.vadSilenceMs, merged.vadSilenceMs),
+          frameDedup: parseBoolean(back.frameDedup, merged.frameDedup),
+          postActionScreenshot: parseBoolean(back.postActionScreenshot, merged.postActionScreenshot),
+          takeoverGuard: parseBoolean(back.takeoverGuard, merged.takeoverGuard),
+          smoothMouse: parseBoolean(back.smoothMouse, merged.smoothMouse),
+          parkWindowOnClick: parseBoolean(back.parkWindowOnClick, merged.parkWindowOnClick),
+          ocrGrounding: parseBoolean(back.ocrGrounding, merged.ocrGrounding),
+          fastLocalCommands: parseBoolean(back.fastLocalCommands, merged.fastLocalCommands),
         };
       }
     } catch (err) {
@@ -311,6 +533,18 @@ export async function saveLiveSettings(patch: Partial<LiveSettings>): Promise<Li
       setPref(FIELD_TO_PREF.autoCleanupDays, result.autoCleanupDays),
       setPref(FIELD_TO_PREF.maxSavedSessions, result.maxSavedSessions),
       setPref(FIELD_TO_PREF.injectPreviousContext, result.injectPreviousContext),
+      setPref(FIELD_TO_PREF.executorMode, result.executorMode),
+      setPref(FIELD_TO_PREF.executorProvider, result.executorProvider),
+      setPref(FIELD_TO_PREF.executorBaseUrl, result.executorBaseUrl),
+      setPref(FIELD_TO_PREF.executorModel, result.executorModel),
+      setPref(FIELD_TO_PREF.vadSilenceMs, result.vadSilenceMs),
+      setPref(FIELD_TO_PREF.frameDedup, result.frameDedup),
+      setPref(FIELD_TO_PREF.postActionScreenshot, result.postActionScreenshot),
+      setPref(FIELD_TO_PREF.takeoverGuard, result.takeoverGuard),
+      setPref(FIELD_TO_PREF.smoothMouse, result.smoothMouse),
+      setPref(FIELD_TO_PREF.parkWindowOnClick, result.parkWindowOnClick),
+      setPref(FIELD_TO_PREF.ocrGrounding, result.ocrGrounding),
+      setPref(FIELD_TO_PREF.fastLocalCommands, result.fastLocalCommands),
     ]);
   }
 
@@ -343,6 +577,30 @@ export async function applyBackendLiveSettingsSnapshot(back: Record<string, unkn
       back.interruptionMode ?? back.interruption_mode,
       current.interruptionMode,
     ),
+    executorMode: parseExecutorMode(back.executorMode ?? back.executor_mode, current.executorMode),
+    executorProvider: parseExecutorProvider(
+      back.executorProvider ?? back.executor_provider,
+      current.executorProvider,
+    ),
+    executorBaseUrl: parseString(back.executorBaseUrl ?? back.executor_base_url, current.executorBaseUrl),
+    executorModel: parseString(back.executorModel ?? back.executor_model, current.executorModel),
+    vadSilenceMs: parseVadSilenceMs(back.vadSilenceMs ?? back.vad_silence_ms, current.vadSilenceMs),
+    frameDedup: parseBoolean(back.frameDedup ?? back.frame_dedup, current.frameDedup),
+    postActionScreenshot: parseBoolean(
+      back.postActionScreenshot ?? back.post_action_screenshot,
+      current.postActionScreenshot,
+    ),
+    takeoverGuard: parseBoolean(back.takeoverGuard ?? back.takeover_guard, current.takeoverGuard),
+    smoothMouse: parseBoolean(back.smoothMouse ?? back.smooth_mouse, current.smoothMouse),
+    parkWindowOnClick: parseBoolean(
+      back.parkWindowOnClick ?? back.park_window_on_click,
+      current.parkWindowOnClick,
+    ),
+    ocrGrounding: parseBoolean(back.ocrGrounding ?? back.ocr_grounding, current.ocrGrounding),
+    fastLocalCommands: parseBoolean(
+      back.fastLocalCommands ?? back.fast_local_commands,
+      current.fastLocalCommands,
+    ),
   };
 
   await Promise.all([
@@ -354,6 +612,18 @@ export async function applyBackendLiveSettingsSnapshot(back: Record<string, unkn
     setPref(FIELD_TO_PREF.accessLevel, next.accessLevel),
     setPref(FIELD_TO_PREF.endpointingMs, next.endpointingMs),
     setPref(FIELD_TO_PREF.interruptionMode, next.interruptionMode),
+    setPref(FIELD_TO_PREF.executorMode, next.executorMode),
+    setPref(FIELD_TO_PREF.executorProvider, next.executorProvider),
+    setPref(FIELD_TO_PREF.executorBaseUrl, next.executorBaseUrl),
+    setPref(FIELD_TO_PREF.executorModel, next.executorModel),
+    setPref(FIELD_TO_PREF.vadSilenceMs, next.vadSilenceMs),
+    setPref(FIELD_TO_PREF.frameDedup, next.frameDedup),
+    setPref(FIELD_TO_PREF.postActionScreenshot, next.postActionScreenshot),
+    setPref(FIELD_TO_PREF.takeoverGuard, next.takeoverGuard),
+    setPref(FIELD_TO_PREF.smoothMouse, next.smoothMouse),
+    setPref(FIELD_TO_PREF.parkWindowOnClick, next.parkWindowOnClick),
+    setPref(FIELD_TO_PREF.ocrGrounding, next.ocrGrounding),
+    setPref(FIELD_TO_PREF.fastLocalCommands, next.fastLocalCommands),
   ]);
 
   return next;

@@ -74,7 +74,14 @@ export interface LiveJob {
 export interface LiveCursor {
   x: number;
   y: number;
-  action: 'click' | 'move';
+  action: 'click' | 'double_click' | 'right_click' | 'move';
+}
+
+export interface LiveTakeoverEvent {
+  ok: boolean;
+  error: string;
+  reason?: string;
+  completedSteps?: number;
 }
 
 const DEV_IDLE_STATUS: LiveStatus = {
@@ -330,6 +337,36 @@ export class LiveVoice {
     return invoke<LiveMonitorInfo[]>('live_list_monitors');
   }
 
+  /** Stores the optional dedicated Executor model API key in OS credential store. */
+  static async setExecutorKey(key: string): Promise<void> {
+    if (!isTauri()) return;
+    await invoke('live_set_executor_key', { key });
+  }
+
+  /** Returns whether a dedicated Executor API key is currently stored. */
+  static async hasExecutorKey(): Promise<boolean> {
+    if (!isTauri()) return false;
+    return invoke<boolean>('live_has_executor_key');
+  }
+
+  /** Fetches available models from the configured Executor endpoint. */
+  static async listExecutorModels(provider: 'gemini' | 'openai_compatible', baseUrl: string): Promise<string[]> {
+    if (!isTauri()) return [];
+    return invoke<string[]>('live_list_executor_models', { provider, baseUrl });
+  }
+
+  /** Clears all visible screen annotations on the click-through overlay. */
+  static async clearAnnotations(): Promise<void> {
+    if (!isTauri()) return;
+    await invoke('live_clear_annotations');
+  }
+
+  /** Immediately interrupts any in-flight GUI batch and clears screen markers. */
+  static async triggerTakeover(): Promise<void> {
+    if (!isTauri()) return;
+    await invoke('live_trigger_takeover');
+  }
+
   /** Slice D: switch the vision target monitor; null restores cursor-following. */
   static async setVisionTarget(monitorId: number | null): Promise<void> {
     if (!isTauri()) return;
@@ -373,5 +410,9 @@ export class LiveVoice {
 
   static subscribeCursor(cb: (c: LiveCursor) => void): () => void {
     return bindListener<LiveCursor>('live://cursor', cb);
+  }
+
+  static subscribeTakeover(cb: (ev: LiveTakeoverEvent) => void): () => void {
+    return bindListener<LiveTakeoverEvent>('live://takeover', cb);
   }
 }

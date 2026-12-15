@@ -1,23 +1,29 @@
 use std::collections::HashMap;
 use std::future::Future;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex as StdMutex, RwLock};
 use std::time::{Duration, Instant};
 
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::{mpsc, oneshot, Mutex};
 
+use super::annotate::{self, AnnotateKind, AnnotatePayload};
+use super::executor;
+use super::grounding;
 use super::mcp;
-use super::os::{self, classify_action, ActionClass, OsAction, WindowAction};
+use super::os::{self, classify_action, ActionClass, ExecuteOptions, GuiStep, OsAction, WindowAction};
 use super::session::{FunctionCall, SessionConfig};
+use super::takeover::{ActionDeduplicator, DedupVerdict};
 use super::web;
 use base64::Engine as _;
 
 use super::types::{
-    route_tool_call, AccessLevel, CancelScope, LiveSettings, LiveState, LiveStatus, OutboundMsg,
-    PendingOsAction, PendingTool, WorkerHandle,
+    route_tool_call, AccessLevel, CancelScope, ExecutorMode, LiveSettings, LiveState, LiveStatus,
+    OutboundMsg, PendingOsAction, PendingTool, WorkerHandle,
 };
-use super::vision::{capture_frame_throttled, MonitorRect, VisionMode};
+use super::vision::{
+    capture_frame_fresh, capture_frame_throttled, drop_cached_frame, MonitorRect, VisionMode,
+};
 
 /// Abandons every `CancelScope::Abandon` pending entry and background
 /// worker: confirm cards resolve `false` (their waiters answer `declined`),
@@ -143,7 +149,13 @@ pub(crate) fn pending_os_blocks_tool(name: &str, has_pending: bool) -> bool {
     has_pending
         && matches!(
             name,
-            "os_click" | "os_move_mouse" | "os_scroll" | "os_press_keys" | "os_type_text"
+            "os_click"
+                | "os_move_mouse"
+                | "os_scroll"
+                | "os_press_keys"
+                | "os_type_text"
+                | "os_gui_batch"
+                | "os_delegate_gui"
         )
 }
 
@@ -158,15 +170,107 @@ pub(super) async fn respond_tool(
     name: &str,
     result: serde_json::Value,
 ) {
+    respond_tool_rich(outbound_tx, app, call_id, name, result, None, false).await;
+}
+
+/// Answers a tool call with an optional inline post-action JPEG screenshot and
+/// optional `SILENT` scheduling (suppresses redundant model chatter on completed
+/// one-shot actions).
+pub(super) async fn respond_tool_rich(
+    outbound_tx: &mpsc::Sender<OutboundMsg>,
+    app: &AppHandle,
+    call_id: &str,
+    name: &str,
+    result: serde_json::Value,
+    image_b64: Option<String>,
+    silent: bool,
+) {
     let ok = result.get("ok").and_then(|v| v.as_bool()).unwrap_or(true);
     let _ = outbound_tx
         .send(OutboundMsg::ToolResponse {
             id: call_id.to_string(),
             name: name.to_string(),
             result,
+            image_b64,
+            silent,
         })
         .await;
     let _ = app.emit("live://tool-done", serde_json::json!({ "id": call_id, "ok": ok }));
+}
+
+/// True for OS actions that mutate visible screen state and therefore benefit
+/// from an immediate inline post-action screenshot in the `toolResponse`.
+fn benefits_from_post_action_frame(action: &OsAction) -> bool {
+    matches!(
+        action,
+        OsAction::Click { .. }
+            | OsAction::ClickAtCursor { .. }
+            | OsAction::TypeText { .. }
+            | OsAction::PressKeys { .. }
+            | OsAction::Scroll { .. }
+            | OsAction::FocusWindow { .. }
+            | OsAction::LaunchApp { .. }
+            | OsAction::WindowAction { .. }
+            | OsAction::GuiBatch { .. }
+    )
+}
+
+/// True for mutating actions that should be guarded against identical rapid
+/// duplicate calls from Gemini Live before the updated frame arrives.
+fn should_dedup_action(action: &OsAction) -> bool {
+    !matches!(
+        action,
+        OsAction::Wait { .. }
+            | OsAction::LookAtScreen { .. }
+            | OsAction::Annotate { .. }
+            | OsAction::CopyRegion { .. }
+    )
+}
+
+fn build_execute_options(
+    settings: &LiveSettings,
+    monitor_id: Option<u32>,
+    gui_epoch: &Arc<AtomicU64>,
+) -> ExecuteOptions {
+    ExecuteOptions {
+        full_access: settings.access_level == AccessLevel::Full,
+        takeover_guard: settings.takeover_guard,
+        smooth_mouse: settings.smooth_mouse,
+        park_window_on_click: settings.park_window_on_click,
+        monitor_id,
+        epoch: Some(Arc::clone(gui_epoch)),
+        expected_epoch: gui_epoch.load(Ordering::SeqCst),
+    }
+}
+
+/// Captures a fresh post-action JPEG frame (after a brief UI settle delay) when
+/// `post_action_screenshot` is enabled and the user granted Continuous vision.
+async fn capture_post_action_b64(
+    settings: &LiveSettings,
+    vision_mode: &Arc<RwLock<VisionMode>>,
+    vision_target: &Arc<RwLock<Option<u32>>>,
+    last_monitor: &Arc<RwLock<Option<MonitorRect>>>,
+    action: &OsAction,
+    exec_res: &serde_json::Value,
+) -> Option<String> {
+    if !settings.post_action_screenshot
+        || !benefits_from_post_action_frame(action)
+        || !exec_res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false)
+        || *vision_mode.read().unwrap() != VisionMode::Continuous
+    {
+        return None;
+    }
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    drop_cached_frame();
+    let target = *vision_target.read().unwrap();
+    let captured = tokio::task::spawn_blocking(move || capture_frame_fresh(target)).await;
+    match captured {
+        Ok(Ok(frame)) => {
+            *last_monitor.write().unwrap() = Some(frame.monitor);
+            Some(base64::engine::general_purpose::STANDARD.encode(&frame.jpeg))
+        }
+        _ => None,
+    }
 }
 
 /// Removes a staged confirm entry by id (no-op when the entry is already
@@ -275,6 +379,8 @@ pub(crate) async fn handle_incoming_tool_calls(
     workers: &Arc<Mutex<HashMap<String, WorkerHandle>>>,
     extra_tools: &Arc<RwLock<HashMap<String, serde_json::Value>>>,
     vision_target: &Arc<RwLock<Option<u32>>>,
+    gui_epoch: &Arc<AtomicU64>,
+    action_dedup: &Arc<StdMutex<ActionDeduplicator>>,
 ) {
     // so parallel calls share a unit (Slice C re-triggers the group once).
     let group_id = uuid::Uuid::new_v4().to_string();
@@ -588,6 +694,383 @@ pub(crate) async fn handle_incoming_tool_calls(
                 }
                 continue;
             }
+            // `os_find_element`: fast hybrid grounding — tries local WinRT OCR first
+            // ($0, <150 ms, supports RU + EN), then falls back to configured External
+            // Vision Executor model if OCR found no unambiguous match.
+            if name == "os_find_element" {
+                let target_label = match args.get("target").and_then(|v| v.as_str()).map(str::trim) {
+                    Some(t) if !t.is_empty() => t.to_string(),
+                    _ => {
+                        respond_tool(
+                            outbound_tx,
+                            app,
+                            &call_id,
+                            &name,
+                            serde_json::json!({ "ok": false, "error": "missing_target" }),
+                        )
+                        .await;
+                        continue;
+                    }
+                };
+                let highlight = args
+                    .get("highlight")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(true);
+                let settings_snap = settings.read().unwrap().clone();
+                let vision_allowed = *vision_mode.read().unwrap() == VisionMode::Continuous
+                    || settings_snap.executor_mode == ExecutorMode::External
+                    || os_armed.load(Ordering::SeqCst);
+                if !vision_allowed {
+                    respond_tool(
+                        outbound_tx,
+                        app,
+                        &call_id,
+                        &name,
+                        serde_json::json!({ "ok": false, "error": "vision_not_granted" }),
+                    )
+                    .await;
+                    continue;
+                }
+
+                let out_tx = outbound_tx.clone();
+                let app_h = app.clone();
+                let c_id = call_id.clone();
+                let c_name = name.clone();
+                let mon_ref = Arc::clone(last_monitor);
+                let target_mon = *vision_target.read().unwrap();
+                spawn_tool_worker(workers, &call_id, &group_id, cancel, async move {
+                    let frame = match tokio::task::spawn_blocking(move || {
+                        capture_frame_fresh(target_mon)
+                    })
+                    .await
+                    {
+                        Ok(Ok(f)) => f,
+                        _ => {
+                            respond_tool(
+                                &out_tx,
+                                &app_h,
+                                &c_id,
+                                &c_name,
+                                serde_json::json!({ "ok": false, "error": "capture_failed" }),
+                            )
+                            .await;
+                            return;
+                        }
+                    };
+                    *mon_ref.write().unwrap() = Some(frame.monitor);
+
+                    // 1. Try local WinRT OCR first (offline, $0, RU+EN)
+                    if settings_snap.ocr_grounding {
+                        if let Some(pt) =
+                            grounding::locate_label_on_frame(frame.jpeg.clone(), target_label.clone())
+                                .await
+                        {
+                            if highlight {
+                                let _ = annotate::show_annotation(
+                                    &app_h,
+                                    Some(&frame.monitor),
+                                    AnnotatePayload {
+                                        kind: AnnotateKind::Label,
+                                        x: pt.x,
+                                        y: pt.y,
+                                        w: 0,
+                                        h: 0,
+                                        text: target_label.clone(),
+                                        ttl_ms: 7000,
+                                    },
+                                );
+                            }
+                            respond_tool(
+                                &out_tx,
+                                &app_h,
+                                &c_id,
+                                &c_name,
+                                serde_json::json!({
+                                    "ok": true,
+                                    "source": "winrt_ocr",
+                                    "x": pt.x,
+                                    "y": pt.y,
+                                    "w": pt.w,
+                                    "h": pt.h,
+                                    "highlighted": highlight
+                                }),
+                            )
+                            .await;
+                            return;
+                        }
+                    }
+
+                    // 2. Fallback to configured External Vision Executor model
+                    if settings_snap.executor_mode == ExecutorMode::External {
+                        match executor::locate_element_with_executor(
+                            &settings_snap,
+                            &target_label,
+                            &frame.jpeg,
+                        )
+                        .await
+                        {
+                            Ok(Some(pt)) => {
+                                if highlight {
+                                    let _ = annotate::show_annotation(
+                                        &app_h,
+                                        Some(&frame.monitor),
+                                        AnnotatePayload {
+                                            kind: AnnotateKind::Label,
+                                            x: pt.x,
+                                            y: pt.y,
+                                            w: 0,
+                                            h: 0,
+                                            text: target_label.clone(),
+                                            ttl_ms: 7000,
+                                        },
+                                    );
+                                }
+                                respond_tool(
+                                    &out_tx,
+                                    &app_h,
+                                    &c_id,
+                                    &c_name,
+                                    serde_json::json!({
+                                        "ok": true,
+                                        "source": "executor_model",
+                                        "model": settings_snap.executor_model,
+                                        "x": pt.x,
+                                        "y": pt.y,
+                                        "highlighted": highlight
+                                    }),
+                                )
+                                .await;
+                                return;
+                            }
+                            Ok(None) => {
+                                respond_tool(
+                                    &out_tx,
+                                    &app_h,
+                                    &c_id,
+                                    &c_name,
+                                    serde_json::json!({ "ok": false, "error": "element_not_found" }),
+                                )
+                                .await;
+                                return;
+                            }
+                            Err(e) => {
+                                respond_tool(
+                                    &out_tx,
+                                    &app_h,
+                                    &c_id,
+                                    &c_name,
+                                    serde_json::json!({ "ok": false, "error": e }),
+                                )
+                                .await;
+                                return;
+                            }
+                        }
+                    }
+
+                    respond_tool(
+                        &out_tx,
+                        &app_h,
+                        &c_id,
+                        &c_name,
+                        serde_json::json!({
+                            "ok": false,
+                            "error": "element_not_found_by_ocr",
+                            "hint": "Enable external executor model in Settings or inspect screen directly."
+                        }),
+                    )
+                    .await;
+                })
+                .await;
+                continue;
+            }
+
+            // `os_delegate_gui`: delegates a visual desktop task (inspect/click/type/annotate)
+            // to the user's configured cheaper/local Vision Executor model (Gemini Flash REST,
+            // OpenRouter, or local Ollama Qwen3-VL) without streaming continuous video to Live!
+            if name == "os_delegate_gui" {
+                if pending_os_blocks_tool(
+                    &name,
+                    !pending_os.lock().await.is_empty()
+                        || app
+                            .state::<super::manager::LiveManager>()
+                            .task_ledger
+                            .has_pending(),
+                ) {
+                    respond_tool(
+                        outbound_tx,
+                        app,
+                        &call_id,
+                        &name,
+                        serde_json::json!({ "ok": false, "error": "confirm_pending" }),
+                    )
+                    .await;
+                    continue;
+                }
+                let task_text = match args.get("task").and_then(|v| v.as_str()).map(str::trim) {
+                    Some(t) if !t.is_empty() => t.to_string(),
+                    _ => {
+                        respond_tool(
+                            outbound_tx,
+                            app,
+                            &call_id,
+                            &name,
+                            serde_json::json!({ "ok": false, "error": "missing_task" }),
+                        )
+                        .await;
+                        continue;
+                    }
+                };
+                let execute_steps = args
+                    .get("execute")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(true);
+                let settings_snap = settings.read().unwrap().clone();
+                if settings_snap.executor_mode != ExecutorMode::External {
+                    respond_tool(
+                        outbound_tx,
+                        app,
+                        &call_id,
+                        &name,
+                        serde_json::json!({
+                            "ok": false,
+                            "error": "external_executor_disabled",
+                            "hint": "Switch Executor Mode to External in Live Settings or act directly with os_gui_batch."
+                        }),
+                    )
+                    .await;
+                    continue;
+                }
+
+                let out_tx = outbound_tx.clone();
+                let app_h = app.clone();
+                let c_id = call_id.clone();
+                let c_name = name.clone();
+                let mon_ref = Arc::clone(last_monitor);
+                let target_mon = *vision_target.read().unwrap();
+                let armed_now = os_armed.load(Ordering::SeqCst);
+                let epoch_arc = Arc::clone(gui_epoch);
+                spawn_tool_worker(workers, &call_id, &group_id, cancel, async move {
+                    let frame = match tokio::task::spawn_blocking(move || {
+                        capture_frame_fresh(target_mon)
+                    })
+                    .await
+                    {
+                        Ok(Ok(f)) => f,
+                        _ => {
+                            respond_tool(
+                                &out_tx,
+                                &app_h,
+                                &c_id,
+                                &c_name,
+                                serde_json::json!({ "ok": false, "error": "capture_failed" }),
+                            )
+                            .await;
+                            return;
+                        }
+                    };
+                    *mon_ref.write().unwrap() = Some(frame.monitor);
+
+                    let plan = match executor::plan_gui_task(&settings_snap, &task_text, &frame.jpeg)
+                        .await
+                    {
+                        Ok(p) => p,
+                        Err(e) => {
+                            respond_tool(
+                                &out_tx,
+                                &app_h,
+                                &c_id,
+                                &c_name,
+                                serde_json::json!({
+                                    "ok": false,
+                                    "error": e,
+                                    "executorModel": settings_snap.executor_model
+                                }),
+                            )
+                            .await;
+                            return;
+                        }
+                    };
+
+                    if plan.steps.is_empty() || !execute_steps {
+                        respond_tool(
+                            &out_tx,
+                            &app_h,
+                            &c_id,
+                            &c_name,
+                            serde_json::json!({
+                                "ok": true,
+                                "executorModel": settings_snap.executor_model,
+                                "answer": plan.answer,
+                                "plannedSteps": plan.steps.len(),
+                                "executed": false
+                            }),
+                        )
+                        .await;
+                        return;
+                    }
+
+                    let batch_action = OsAction::GuiBatch {
+                        steps: plan.steps.clone(),
+                    };
+                    let fg = os::get_foreground_window_info();
+                    let class = classify_action(&batch_action, fg.as_ref());
+                    if class == ActionClass::Confirm {
+                        respond_tool(
+                            &out_tx,
+                            &app_h,
+                            &c_id,
+                            &c_name,
+                            serde_json::json!({
+                                "ok": false,
+                                "error": "terminal_confirm_required",
+                                "answer": plan.answer
+                            }),
+                        )
+                        .await;
+                        return;
+                    }
+                    if class == ActionClass::Armed && !armed_now {
+                        respond_tool(
+                            &out_tx,
+                            &app_h,
+                            &c_id,
+                            &c_name,
+                            serde_json::json!({ "ok": false, "error": "os_not_armed" }),
+                        )
+                        .await;
+                        return;
+                    }
+
+                    let opts = build_execute_options(&settings_snap, target_mon, &epoch_arc);
+                    let mon = frame.monitor;
+                    let app_bg = app_h.clone();
+                    let exec_res = match tokio::task::spawn_blocking(move || {
+                        os::execute_with_options(batch_action, &app_bg, Some(&mon), &opts)
+                    })
+                    .await
+                    {
+                        Ok(Ok(v)) => v,
+                        Ok(Err(e)) => serde_json::json!({ "ok": false, "error": e.message }),
+                        Err(_) => serde_json::json!({ "ok": false, "error": "exec_task_panicked" }),
+                    };
+                    respond_tool(
+                        &out_tx,
+                        &app_h,
+                        &c_id,
+                        &c_name,
+                        serde_json::json!({
+                            "ok": exec_res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false),
+                            "executorModel": settings_snap.executor_model,
+                            "answer": plan.answer,
+                            "execution": exec_res
+                        }),
+                    )
+                    .await;
+                })
+                .await;
+                continue;
+            }
+
             // R02: a pending confirm card blocks model-driven GUI tools.
             // Answer `confirm_pending` without executing or staging anything.
             if pending_os_blocks_tool(&name, !pending_os.lock().await.is_empty()
@@ -607,16 +1090,80 @@ pub(crate) async fn handle_incoming_tool_calls(
                 }
             };
 
+            // Guard against Gemini Live repeating the exact same mutating action
+            // with a fresh call_id before the updated screenshot arrives.
+            if should_dedup_action(&action) {
+                let sig = format!("{name}:{args}");
+                let verdict = action_dedup
+                    .lock()
+                    .unwrap()
+                    .check_and_record(&sig, Instant::now());
+                match verdict {
+                    DedupVerdict::Allow => {}
+                    DedupVerdict::SkipDuplicate => {
+                        respond_tool(
+                            outbound_tx,
+                            app,
+                            &call_id,
+                            &name,
+                            serde_json::json!({
+                                "ok": true,
+                                "skipped": true,
+                                "note": "This action already ran moments ago; duplicate skipped. Inspect the updated screen before acting again."
+                            }),
+                        )
+                        .await;
+                        continue;
+                    }
+                    DedupVerdict::PauseLoop => {
+                        respond_tool(
+                            outbound_tx,
+                            app,
+                            &call_id,
+                            &name,
+                            serde_json::json!({
+                                "ok": false,
+                                "error": "repeated_action_paused",
+                                "note": "Stopped repeating identical action. Ask the user or try a different approach."
+                            }),
+                        )
+                        .await;
+                        continue;
+                    }
+                }
+            }
+
             let fg = os::get_foreground_window_info();
             let class = classify_action(&action, fg.as_ref());
-            let full_access = settings.read().unwrap().access_level == AccessLevel::Full;
+            let settings_snap = settings.read().unwrap().clone();
+            let target_mon = *vision_target.read().unwrap();
+            let exec_opts = build_execute_options(&settings_snap, target_mon, gui_epoch);
 
             match class {
                 ActionClass::Safe => {
                     let mon = *last_monitor.read().unwrap();
-                    let exec_res = os::execute_with_access(action, app, mon.as_ref(), full_access)
-                        .unwrap_or_else(|e| serde_json::json!({ "ok": false, "error": e.message }));
-                    respond_tool(outbound_tx, app, &call_id, &name, exec_res).await;
+                    let app_bg = app.clone();
+                    let action_clone = action.clone();
+                    let exec_res = match tokio::task::spawn_blocking(move || {
+                        os::execute_with_options(action_clone, &app_bg, mon.as_ref(), &exec_opts)
+                    })
+                    .await
+                    {
+                        Ok(Ok(v)) => v,
+                        Ok(Err(e)) => serde_json::json!({ "ok": false, "error": e.message }),
+                        Err(_) => serde_json::json!({ "ok": false, "error": "exec_task_panicked" }),
+                    };
+                    let post_img = capture_post_action_b64(
+                        &settings_snap,
+                        vision_mode,
+                        vision_target,
+                        last_monitor,
+                        &action,
+                        &exec_res,
+                    )
+                    .await;
+                    respond_tool_rich(outbound_tx, app, &call_id, &name, exec_res, post_img, false)
+                        .await;
                 }
                 ActionClass::Armed => {
                     if !os_armed.load(Ordering::SeqCst) {
@@ -637,12 +1184,43 @@ pub(crate) async fn handle_incoming_tool_calls(
                         respond_tool(outbound_tx, app, &call_id, &name, res).await;
                     } else {
                         let mon = *last_monitor.read().unwrap();
-                        let exec_res =
-                            os::execute_with_access(action, app, mon.as_ref(), full_access)
-                                .unwrap_or_else(|e| {
-                                    serde_json::json!({ "ok": false, "error": e.message })
-                                });
-                        respond_tool(outbound_tx, app, &call_id, &name, exec_res).await;
+                        let app_bg = app.clone();
+                        let action_clone = action.clone();
+                        let exec_res = match tokio::task::spawn_blocking(move || {
+                            os::execute_with_options(
+                                action_clone,
+                                &app_bg,
+                                mon.as_ref(),
+                                &exec_opts,
+                            )
+                        })
+                        .await
+                        {
+                            Ok(Ok(v)) => v,
+                            Ok(Err(e)) => serde_json::json!({ "ok": false, "error": e.message }),
+                            Err(_) => {
+                                serde_json::json!({ "ok": false, "error": "exec_task_panicked" })
+                            }
+                        };
+                        let post_img = capture_post_action_b64(
+                            &settings_snap,
+                            vision_mode,
+                            vision_target,
+                            last_monitor,
+                            &action,
+                            &exec_res,
+                        )
+                        .await;
+                        respond_tool_rich(
+                            outbound_tx,
+                            app,
+                            &call_id,
+                            &name,
+                            exec_res,
+                            post_img,
+                            false,
+                        )
+                        .await;
                     }
                 }
                 ActionClass::Confirm => {
@@ -661,6 +1239,7 @@ pub(crate) async fn handle_incoming_tool_calls(
                         OsAction::RecycleFile { path } => path.clone(),
                         OsAction::TypeText { text } => text.clone(),
                         OsAction::PressKeys { keys } => keys.join("+"),
+                        OsAction::GuiBatch { steps } => format!("GUI batch ({} steps)", steps.len()),
                         _ => String::new(),
                     };
                     let rx = stage_confirm(
@@ -686,13 +1265,11 @@ pub(crate) async fn handle_incoming_tool_calls(
                             Ok(Ok(appr)) => appr,
                             _ => false, // 120 s elapsed or channel dropped -> decline
                         };
-                        // Timeout/decline/drop must not strand the staged
-                        // entry (it would block later GUI calls forever).
                         drop_pending_confirm(&pending_cleanup, &c_id).await;
                         let res = if approved {
                             let app_bg = app_h.clone();
                             let exec_task = tokio::task::spawn_blocking(move || {
-                                os::execute_with_access(action, &app_bg, mon.as_ref(), full_access)
+                                os::execute_with_options(action, &app_bg, mon.as_ref(), &exec_opts)
                             });
                             match tokio::time::timeout(Duration::from_secs(30), exec_task).await {
                                 Ok(Ok(Ok(v))) => v,
@@ -830,7 +1407,17 @@ pub(crate) fn parse_os_action(
                 "middle" => os::Button::Middle,
                 _ => os::Button::Left,
             };
-            Ok(OsAction::Click { x, y, button })
+            let count = args
+                .get("count")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(1)
+                .clamp(1, 3) as u8;
+            Ok(OsAction::Click {
+                x,
+                y,
+                button,
+                count,
+            })
         }
         "os_move_mouse" => {
             let x = parse_grid_coord(args.get("x")).ok_or("missing x")?;
@@ -841,6 +1428,54 @@ pub(crate) fn parse_os_action(
             let dx = args.get("dx").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
             let dy = args.get("dy").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
             Ok(OsAction::Scroll { dx, dy })
+        }
+        "os_gui_batch" => {
+            let arr = args
+                .get("steps")
+                .and_then(|v| v.as_array())
+                .ok_or("missing steps")?;
+            let mut steps: Vec<GuiStep> = Vec::with_capacity(arr.len());
+            for item in arr {
+                steps.push(executor::parse_gui_step(item)?);
+            }
+            os::validate_gui_batch(&steps)?;
+            Ok(OsAction::GuiBatch { steps })
+        }
+        "os_copy_region" => {
+            let x = parse_grid_coord(args.get("x")).ok_or("missing x")?;
+            let y = parse_grid_coord(args.get("y")).ok_or("missing y")?;
+            let w = parse_grid_coord(args.get("w")).ok_or("missing w")?;
+            let h = parse_grid_coord(args.get("h")).ok_or("missing h")?;
+            if w <= 0 || h <= 0 || x + w > 1000 || y + h > 1000 {
+                return Err("invalid_region".into());
+            }
+            Ok(OsAction::CopyRegion { x, y, w, h })
+        }
+        "os_annotate" => {
+            let kind_str = args
+                .get("kind")
+                .and_then(|v| v.as_str())
+                .unwrap_or("label");
+            let kind = AnnotateKind::parse(kind_str)?;
+            let x = parse_grid_coord(args.get("x")).ok_or("missing x")?;
+            let y = parse_grid_coord(args.get("y")).ok_or("missing y")?;
+            let w = parse_grid_coord(args.get("w")).unwrap_or(0);
+            let h = parse_grid_coord(args.get("h")).unwrap_or(0);
+            let text = args
+                .get("text")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            annotate::validate_annotation(kind, x, y, w, h, &text)?;
+            Ok(OsAction::Annotate {
+                kind,
+                x,
+                y,
+                w,
+                h,
+                text,
+            })
         }
         "os_volume" => {
             let delta = args
@@ -1005,8 +1640,25 @@ mod tests {
         .unwrap();
         assert!(matches!(
             action,
-            OsAction::Click { x: 250, y: 750, button: os::Button::Right }
+            OsAction::Click { x: 250, y: 750, button: os::Button::Right, count: 1 }
         ));
+        let dbl = parse_os_action(
+            "os_click",
+            &serde_json::json!({"x": 100, "y": 200, "count": 2}),
+            &mode,
+        )
+        .unwrap();
+        assert!(matches!(
+            dbl,
+            OsAction::Click { x: 100, y: 200, button: os::Button::Left, count: 2 }
+        ));
+        let batch = parse_os_action(
+            "os_gui_batch",
+            &serde_json::json!({"steps": [{"action":"double_click","x":100,"y":200},{"action":"wait","ms":150}]}),
+            &mode,
+        )
+        .unwrap();
+        assert!(matches!(batch, OsAction::GuiBatch { steps } if steps.len() == 2));
         let action = parse_os_action("os_move_mouse", &serde_json::json!({"x": 1, "y": 2}), &mode).unwrap();
         assert!(matches!(action, OsAction::MoveMouse { x: 1, y: 2 }));
         assert!(parse_os_action("os_click", &serde_json::json!({"x": 1}), &mode).is_err());
@@ -1177,11 +1829,19 @@ mod tests {
 
     #[test]
     fn test_pending_os_blocks_gui_tools_only() {
-        for name in ["os_click", "os_move_mouse", "os_scroll", "os_press_keys", "os_type_text"] {
+        for name in [
+            "os_click",
+            "os_move_mouse",
+            "os_scroll",
+            "os_press_keys",
+            "os_type_text",
+            "os_gui_batch",
+            "os_delegate_gui",
+        ] {
             assert!(pending_os_blocks_tool(name, true), "{name} must wait for confirm");
             assert!(!pending_os_blocks_tool(name, false), "{name} must run with empty pending");
         }
-        for name in ["os_shell", "os_launch_app", "os_focus_window", "os_volume", "os_lock_screen", "os_look_at_screen"] {
+        for name in ["os_shell", "os_launch_app", "os_focus_window", "os_volume", "os_lock_screen", "os_look_at_screen", "os_annotate", "os_copy_region"] {
             assert!(!pending_os_blocks_tool(name, true), "{name} is not a gated GUI tool");
         }
     }

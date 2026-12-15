@@ -13,6 +13,7 @@ pub struct SessionConfig {
     pub voice: String,
     pub system_instruction: String,
     pub language_hint: String,
+    pub vad_silence_ms: u32,
 }
 
 pub type WsStream = tokio_tungstenite::WebSocketStream<
@@ -141,6 +142,11 @@ pub fn build_setup_payload(
         },
         "inputAudioTranscription": {},
         "outputAudioTranscription": {},
+        "realtimeInputConfig": {
+            "automaticActivityDetection": {
+                "silenceDurationMs": cfg.vad_silence_ms.clamp(150, 2000)
+            }
+        },
         "contextWindowCompression": {
             "slidingWindow": {}
         }
@@ -808,6 +814,7 @@ mod live_smoke_probe {
             voice: "Puck".into(),
             system_instruction: "Isolated synthetic connectivity probe. When asked, call synthetic_probe_echo exactly once. When the tool result returns, say the returned value aloud.".into(),
             language_hint: "ru-RU".into(),
+            vad_silence_ms: 300,
         };
         let tools = vec![serde_json::json!({
             "name": FN,
@@ -867,6 +874,8 @@ mod live_smoke_probe {
                             id: c.id.clone(),
                             name: c.name.clone(),
                             result: serde_json::json!({"status": "ok", "synthetic": true, "value": VAL, "echo": c.args}),
+                            image_b64: None,
+                            silent: false,
                         }
                         .to_json()
                         .unwrap();

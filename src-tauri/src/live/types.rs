@@ -156,7 +156,49 @@ pub fn guard(level: AccessLevel, auto_approve: bool, class: GuardClass) -> Guard
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ExecutorMode {
+    /// Conversation Gemini Live model executes GUI actions directly.
+    #[default]
+    Same,
+    /// Delegate screen/GUI grounding & batch planning to a dedicated cheaper/local model.
+    External,
+}
+
+impl ExecutorMode {
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        match raw.trim().to_lowercase().as_str() {
+            "same" => Ok(Self::Same),
+            "external" => Ok(Self::External),
+            other => Err(format!("unknown_executor_mode: {other}")),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ExecutorProvider {
+    /// Google Gemini REST `generateContent` (reuses Live key or dedicated executor key).
+    #[default]
+    Gemini,
+    /// OpenAI-compatible vision chat completions (OpenRouter, Ollama, LM Studio, OpenAI, Studio).
+    OpenaiCompatible,
+}
+
+impl ExecutorProvider {
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        match raw.trim().to_lowercase().as_str() {
+            "gemini" | "google" => Ok(Self::Gemini),
+            "openai_compatible" | "openai-compatible" | "openrouter" | "ollama" | "openai" => {
+                Ok(Self::OpenaiCompatible)
+            }
+            other => Err(format!("unknown_executor_provider: {other}")),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct LiveSettings {
     pub model: String,
@@ -189,6 +231,42 @@ pub struct LiveSettings {
     /// Serde-defaulted to `false`.
     #[serde(default)]
     pub auto_approve: bool,
+    /// Dedicated executor routing mode: `same` (Live model) or `external` (cheaper/local Vision model).
+    #[serde(default)]
+    pub executor_mode: ExecutorMode,
+    /// Provider wire protocol for the external executor model.
+    #[serde(default)]
+    pub executor_provider: ExecutorProvider,
+    /// Base URL for `openai_compatible` executor (e.g. `https://openrouter.ai/api/v1` or `http://127.0.0.1:11434/v1`).
+    #[serde(default = "default_executor_base_url")]
+    pub executor_base_url: String,
+    /// Model ID for the external executor (e.g. `gemini-2.5-flash`, `qwen3-vl:2b-instruct`).
+    #[serde(default = "default_executor_model")]
+    pub executor_model: String,
+    /// Gemini Live VAD silence duration in ms (150..2000; lower = faster turn end).
+    #[serde(default = "default_vad_silence_ms")]
+    pub vad_silence_ms: u32,
+    /// Skip sending identical video frames in Continuous mode to save tokens and cost.
+    #[serde(default = "default_true")]
+    pub frame_dedup: bool,
+    /// Attach a fresh inline JPEG screenshot directly inside GUI `toolResponse` frames.
+    #[serde(default = "default_true")]
+    pub post_action_screenshot: bool,
+    /// Immediately pause GUI execution when the user moves the mouse, types, or presses Esc.
+    #[serde(default = "default_true")]
+    pub takeover_guard: bool,
+    /// Interpolate mouse cursor motion smoothly over multiple frames instead of teleporting.
+    #[serde(default)]
+    pub smooth_mouse: bool,
+    /// Temporarily hide an unfocused Tempo window if a click/scroll targets a point behind it.
+    #[serde(default = "default_true")]
+    pub park_window_on_click: bool,
+    /// Use local WinRT OCR to refine/verify coordinates of named UI controls.
+    #[serde(default = "default_true")]
+    pub ocr_grounding: bool,
+    /// Intercept simple deterministic text commands locally in <15ms without calling the LLM.
+    #[serde(default = "default_true")]
+    pub fast_local_commands: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -217,6 +295,22 @@ fn default_endpointing_ms() -> u64 {
     800
 }
 
+fn default_executor_base_url() -> String {
+    "https://generativelanguage.googleapis.com/v1beta".into()
+}
+
+fn default_executor_model() -> String {
+    "gemini-2.5-flash".into()
+}
+
+fn default_vad_silence_ms() -> u32 {
+    300
+}
+
+fn default_true() -> bool {
+    true
+}
+
 impl Default for LiveSettings {
     fn default() -> Self {
         Self {
@@ -231,6 +325,18 @@ impl Default for LiveSettings {
             interruption_mode: InterruptionMode::Server,
             mcp_servers: Vec::new(),
             auto_approve: false,
+            executor_mode: ExecutorMode::Same,
+            executor_provider: ExecutorProvider::Gemini,
+            executor_base_url: default_executor_base_url(),
+            executor_model: default_executor_model(),
+            vad_silence_ms: default_vad_silence_ms(),
+            frame_dedup: true,
+            post_action_screenshot: true,
+            takeover_guard: true,
+            smooth_mouse: false,
+            park_window_on_click: true,
+            ocr_grounding: true,
+            fast_local_commands: true,
         }
     }
 }
@@ -292,7 +398,9 @@ pub fn route_tool_call(name: &str) -> (Tier, CancelScope) {
         return (Tier::Internal, CancelScope::Abandon);
     }
     match name {
-        "os_click" | "os_move_mouse" | "os_press_keys" => (Tier::GuiFallback, CancelScope::Abandon),
+        "os_click" | "os_move_mouse" | "os_press_keys" | "os_gui_batch" | "os_delegate_gui" => {
+            (Tier::GuiFallback, CancelScope::Abandon)
+        }
         _ => (Tier::Internal, CancelScope::Abandon),
     }
 }
@@ -477,10 +585,20 @@ pub enum OutboundMsg {
     Audio(String),
     Video(String),
     Text(String),
+    /// Ordered user turn pairing a fresh screenshot with text so Gemini Live
+    /// cannot reorder video and text streams.
+    TextWithImage {
+        text: String,
+        image_b64: String,
+    },
     ToolResponse {
         id: String,
         name: String,
         result: serde_json::Value,
+        /// Optional fresh post-action JPEG attached inline to the tool response.
+        image_b64: Option<String>,
+        /// When true, sets `scheduling: "SILENT"` so one-shot actions don't force chatter.
+        silent: bool,
     },
     /// Mid-call tool-list replace (`contextUpdate`, 3.8+). Older models
     /// ignore the frame; the registry still merges at next (re)connect.
@@ -527,19 +645,58 @@ impl OutboundMsg {
                     "turnComplete": true
                 }
             })),
-            OutboundMsg::ToolResponse { id, name, result } => Some(serde_json::json!({
-                "toolResponse": {
-                    "functionResponses": [
+            OutboundMsg::TextWithImage { text, image_b64 } => Some(serde_json::json!({
+                "clientContent": {
+                    "turns": [
                         {
-                            "id": id,
-                            "name": name,
-                            "response": {
-                                "output": result
-                            }
+                            "role": "user",
+                            "parts": [
+                                {
+                                    "inlineData": {
+                                        "mimeType": "image/jpeg",
+                                        "data": image_b64
+                                    }
+                                },
+                                { "text": text }
+                            ]
                         }
-                    ]
+                    ],
+                    "turnComplete": true
                 }
             })),
+            OutboundMsg::ToolResponse {
+                id,
+                name,
+                result,
+                image_b64,
+                silent,
+            } => {
+                let mut fr = serde_json::json!({
+                    "id": id,
+                    "name": name,
+                    "response": {
+                        "output": result
+                    }
+                });
+                if let Some(data) = image_b64.as_deref().filter(|s| !s.is_empty()) {
+                    fr["parts"] = serde_json::json!([
+                        {
+                            "inlineData": {
+                                "mimeType": "image/jpeg",
+                                "data": data
+                            }
+                        }
+                    ]);
+                }
+                if *silent {
+                    fr["scheduling"] = serde_json::json!("SILENT");
+                }
+                Some(serde_json::json!({
+                    "toolResponse": {
+                        "functionResponses": [fr]
+                    }
+                }))
+            }
             OutboundMsg::ToolsUpdate(tools) => Some(serde_json::json!({
                 "contextUpdate": { "tools": [{ "functionDeclarations": tools }] }
             })),
@@ -576,12 +733,69 @@ mod tests {
             id: "call-1".into(),
             name: "os_volume".into(),
             result: serde_json::json!({ "ok": true }),
+            image_b64: None,
+            silent: false,
         };
         let wire = msg.to_json().expect("wire frame");
         let fr = &wire["toolResponse"]["functionResponses"][0];
         assert_eq!(fr["id"], "call-1");
         assert_eq!(fr["name"], "os_volume");
         assert_eq!(fr["response"]["output"]["ok"], true);
+        assert!(fr.get("parts").is_none());
+        assert!(fr.get("scheduling").is_none());
+    }
+
+    #[test]
+    fn test_tool_response_wire_with_inline_screenshot_and_silent_scheduling() {
+        let msg = OutboundMsg::ToolResponse {
+            id: "call-2".into(),
+            name: "os_click".into(),
+            result: serde_json::json!({ "ok": true }),
+            image_b64: Some("QUJD".into()),
+            silent: true,
+        };
+        let wire = msg.to_json().expect("wire frame");
+        let fr = &wire["toolResponse"]["functionResponses"][0];
+        assert_eq!(fr["parts"][0]["inlineData"]["mimeType"], "image/jpeg");
+        assert_eq!(fr["parts"][0]["inlineData"]["data"], "QUJD");
+        assert_eq!(fr["scheduling"], "SILENT");
+    }
+
+    #[test]
+    fn test_text_with_image_wire_orders_image_and_text_in_one_turn() {
+        let msg = OutboundMsg::TextWithImage {
+            text: "click save".into(),
+            image_b64: "R0lG".into(),
+        };
+        let wire = msg.to_json().expect("wire frame");
+        assert_eq!(wire["clientContent"]["turnComplete"], true);
+        let parts = wire["clientContent"]["turns"][0]["parts"].as_array().unwrap();
+        assert_eq!(parts.len(), 2);
+        assert_eq!(parts[0]["inlineData"]["data"], "R0lG");
+        assert_eq!(parts[1]["text"], "click save");
+    }
+
+    #[test]
+    fn test_live_settings_legacy_json_deserializes_with_new_defaults() {
+        let legacy = serde_json::json!({
+            "model": "gemini-3.1-flash-live-preview",
+            "voice": "Puck",
+            "language": "ru-RU",
+            "hotkey": "Ctrl+Alt+Space",
+            "visionDefault": "off"
+        });
+        let parsed: LiveSettings = serde_json::from_value(legacy).unwrap();
+        assert_eq!(parsed.executor_mode, ExecutorMode::Same);
+        assert_eq!(parsed.executor_provider, ExecutorProvider::Gemini);
+        assert_eq!(parsed.executor_model, "gemini-2.5-flash");
+        assert_eq!(parsed.vad_silence_ms, 300);
+        assert!(parsed.frame_dedup);
+        assert!(parsed.post_action_screenshot);
+        assert!(parsed.takeover_guard);
+        assert!(!parsed.smooth_mouse);
+        assert!(parsed.park_window_on_click);
+        assert!(parsed.ocr_grounding);
+        assert!(parsed.fast_local_commands);
     }
 
     #[test]

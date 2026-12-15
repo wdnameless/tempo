@@ -2,9 +2,13 @@
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::atomic::AtomicU64;
+use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
-use crate::live::vision::{grid_to_physical, MonitorRect, VisionMode};
+pub use crate::live::annotate::AnnotateKind;
+use crate::live::takeover::{current_cursor_pos, TakeoverGuard};
+use crate::live::vision::{copy_region_to_clipboard, grid_to_physical, MonitorRect, VisionMode};
 use crate::live::{LiveError, LiveErrorCode};
 use crate::stt::dictation::{build_direct_sequence, send_key_actions, KeyAction};
 use tauri::{Emitter, Manager};
@@ -36,6 +40,99 @@ pub enum Button {
     Middle,
 }
 
+pub const MAX_GUI_BATCH_STEPS: usize = 8;
+
+/// One atomic step inside an `os_gui_batch` sequence.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum GuiStep {
+    Move {
+        x: i32,
+        y: i32,
+    },
+    Click {
+        x: i32,
+        y: i32,
+        #[serde(default = "default_left_button")]
+        button: Button,
+        #[serde(default = "default_click_count")]
+        count: u8,
+    },
+    DoubleClick {
+        x: i32,
+        y: i32,
+    },
+    RightClick {
+        x: i32,
+        y: i32,
+    },
+    Scroll {
+        #[serde(default)]
+        dx: i32,
+        #[serde(default)]
+        dy: i32,
+        x: Option<i32>,
+        y: Option<i32>,
+    },
+    Type {
+        text: String,
+    },
+    Press {
+        keys: Vec<String>,
+    },
+    Wait {
+        ms: u64,
+    },
+    Label {
+        x: i32,
+        y: i32,
+        text: String,
+    },
+    Box {
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        #[serde(default)]
+        text: String,
+    },
+    Line {
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        #[serde(default)]
+        text: String,
+    },
+    CopyRegion {
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+    },
+}
+
+fn default_left_button() -> Button {
+    Button::Left
+}
+
+fn default_click_count() -> u8 {
+    1
+}
+
+/// Runtime options for `execute_with_options`, carrying user safety/UX toggles
+/// and cancellation epoch for takeover detection.
+#[derive(Clone, Default)]
+pub struct ExecuteOptions {
+    pub full_access: bool,
+    pub takeover_guard: bool,
+    pub smooth_mouse: bool,
+    pub park_window_on_click: bool,
+    pub monitor_id: Option<u32>,
+    pub epoch: Option<Arc<AtomicU64>>,
+    pub expected_epoch: u64,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum OsAction {
     LaunchApp {
@@ -46,9 +143,15 @@ pub enum OsAction {
     WindowAction { title: String, action: WindowAction },
     TypeText { text: String },
     PressKeys { keys: Vec<String> },
-    Click { x: i32, y: i32, button: Button },
+    Click { x: i32, y: i32, button: Button, count: u8 },
+    /// Click at the current OS cursor position without moving it (used by zero-LLM fast commands).
+    ClickAtCursor { button: Button, count: u8 },
     MoveMouse { x: i32, y: i32 },
     Scroll { dx: i32, dy: i32 },
+    Wait { ms: u64 },
+    CopyRegion { x: i32, y: i32, w: i32, h: i32 },
+    Annotate { kind: AnnotateKind, x: i32, y: i32, w: i32, h: i32, text: String },
+    GuiBatch { steps: Vec<GuiStep> },
     Volume { delta: i32 },
     LockScreen,
     RecycleFile { path: String },
@@ -58,6 +161,89 @@ pub enum OsAction {
         cwd: Option<String>,
     },
     LookAtScreen { mode: VisionMode },
+}
+
+/// Validates an entire GUI batch upfront (fail-closed before any OS input runs).
+pub fn validate_gui_batch(steps: &[GuiStep]) -> Result<(), String> {
+    if steps.is_empty() || steps.len() > MAX_GUI_BATCH_STEPS {
+        return Err(format!("batch_size_must_be_1_to_{MAX_GUI_BATCH_STEPS}"));
+    }
+    for (idx, step) in steps.iter().enumerate() {
+        match step {
+            GuiStep::Move { x, y }
+            | GuiStep::DoubleClick { x, y }
+            | GuiStep::RightClick { x, y } => {
+                if !(0..=1000).contains(x) || !(0..=1000).contains(y) {
+                    return Err(format!("step_{idx}_invalid_coords"));
+                }
+            }
+            GuiStep::Click { x, y, count, .. } => {
+                if !(0..=1000).contains(x) || !(0..=1000).contains(y) {
+                    return Err(format!("step_{idx}_invalid_coords"));
+                }
+                if *count == 0 || *count > 3 {
+                    return Err(format!("step_{idx}_invalid_click_count"));
+                }
+            }
+            GuiStep::Scroll { dx, dy, x, y } => {
+                if dx.abs() > 50 || dy.abs() > 50 {
+                    return Err(format!("step_{idx}_scroll_out_of_range"));
+                }
+                if let (Some(px), Some(py)) = (x, y) {
+                    if !(0..=1000).contains(px) || !(0..=1000).contains(py) {
+                        return Err(format!("step_{idx}_invalid_coords"));
+                    }
+                }
+            }
+            GuiStep::Type { text } => {
+                if text.is_empty() || text.len() > 5000 {
+                    return Err(format!("step_{idx}_invalid_text_len"));
+                }
+            }
+            GuiStep::Press { keys } => {
+                if keys.is_empty() || keys.len() > 5 {
+                    return Err(format!("step_{idx}_invalid_keys_len"));
+                }
+                if is_chord_denylisted(keys) {
+                    return Err(format!("step_{idx}_chord_not_allowed"));
+                }
+                for k in keys {
+                    if map_key_to_vk(k).is_err() {
+                        return Err(format!("step_{idx}_unknown_key:{k}"));
+                    }
+                }
+            }
+            GuiStep::Wait { ms } => {
+                if *ms == 0 || *ms > 5000 {
+                    return Err(format!("step_{idx}_invalid_wait_ms"));
+                }
+            }
+            GuiStep::Label { x, y, text } => {
+                crate::live::annotate::validate_annotation(AnnotateKind::Label, *x, *y, 0, 0, text)
+                    .map_err(|e| format!("step_{idx}_{e}"))?;
+            }
+            GuiStep::Box { x, y, w, h, text } => {
+                crate::live::annotate::validate_annotation(AnnotateKind::Box, *x, *y, *w, *h, text)
+                    .map_err(|e| format!("step_{idx}_{e}"))?;
+            }
+            GuiStep::Line { x, y, w, h, text } => {
+                crate::live::annotate::validate_annotation(AnnotateKind::Line, *x, *y, *w, *h, text)
+                    .map_err(|e| format!("step_{idx}_{e}"))?;
+            }
+            GuiStep::CopyRegion { x, y, w, h } => {
+                if !(0..=1000).contains(x)
+                    || !(0..=1000).contains(y)
+                    || *w <= 0
+                    || *h <= 0
+                    || x + w > 1000
+                    || y + h > 1000
+                {
+                    return Err(format!("step_{idx}_invalid_region"));
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -246,7 +432,48 @@ pub fn classify_action(action: &OsAction, fg_info: Option<&ForegroundWindowInfo>
             ActionClass::Armed
         }
 
+        OsAction::Annotate { .. } => ActionClass::Safe,
+
+        OsAction::CopyRegion { .. } | OsAction::Wait { .. } => ActionClass::Safe,
+
+        OsAction::GuiBatch { steps } => {
+            // If every step is a read-only annotation/copy/wait, batch is Safe.
+            let all_safe = steps.iter().all(|s| {
+                matches!(
+                    s,
+                    GuiStep::Label { .. }
+                        | GuiStep::Box { .. }
+                        | GuiStep::Line { .. }
+                        | GuiStep::CopyRegion { .. }
+                        | GuiStep::Wait { .. }
+                )
+            });
+            if all_safe {
+                return ActionClass::Safe;
+            }
+            // Escalate to Confirm if foreground is a terminal and any step submits Enter/newline.
+            if let Some(fg) = fg_info {
+                if fg.kind.is_terminal() {
+                    for s in steps {
+                        match s {
+                            GuiStep::Type { text }
+                                if text.contains('\n') || text.contains('\r') =>
+                            {
+                                return ActionClass::Confirm;
+                            }
+                            GuiStep::Press { keys } if has_enter_or_newline_keys(keys) => {
+                                return ActionClass::Confirm;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            ActionClass::Armed
+        }
+
         OsAction::Click { .. }
+        | OsAction::ClickAtCursor { .. }
         | OsAction::MoveMouse { .. }
         | OsAction::Scroll { .. } => ActionClass::Armed,
 
@@ -658,7 +885,7 @@ pub fn execute(
     app: &tauri::AppHandle,
     last_monitor: Option<&MonitorRect>,
 ) -> Result<serde_json::Value, LiveError> {
-    execute_with_access(action, app, last_monitor, false)
+    execute_with_options(action, app, last_monitor, &ExecuteOptions::default())
 }
 
 /// Executes an OsAction in Rust. When `full_access` is true (user explicitly
@@ -670,6 +897,218 @@ pub fn execute_with_access(
     last_monitor: Option<&MonitorRect>,
     full_access: bool,
 ) -> Result<serde_json::Value, LiveError> {
+    execute_with_options(
+        action,
+        app,
+        last_monitor,
+        &ExecuteOptions {
+            full_access,
+            ..ExecuteOptions::default()
+        },
+    )
+}
+
+/// RAII self-occlusion guard (inspired by Opensky's `Visibility.park`):
+/// if Tempo's unfocused `main` window covers the target physical screen point,
+/// hides it briefly so the click/scroll lands in the underlying app, then
+/// restores it with `SW_SHOWNOACTIVATE` on drop (never stealing focus).
+struct WindowParkGuard {
+    parked_hwnd: Option<Hwnd>,
+}
+
+impl WindowParkGuard {
+    fn maybe_park(app: &tauri::AppHandle, enabled: bool, phys_x: i32, phys_y: i32) -> Self {
+        if !enabled {
+            return Self { parked_hwnd: None };
+        }
+        let Some(win) = app.get_webview_window("main") else {
+            return Self { parked_hwnd: None };
+        };
+        if win.is_focused().unwrap_or(false) || !win.is_visible().unwrap_or(false) {
+            return Self { parked_hwnd: None };
+        }
+        let Ok(hwnd_wrap) = win.hwnd() else {
+            return Self { parked_hwnd: None };
+        };
+        let hwnd = hwnd_wrap.0 as Hwnd;
+        unsafe {
+            let mut r = windows_sys::Win32::Foundation::RECT {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            };
+            if windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect(hwnd, &mut r) == 0 {
+                return Self { parked_hwnd: None };
+            }
+            if phys_x < r.left || phys_y < r.top || phys_x >= r.right || phys_y >= r.bottom {
+                return Self { parked_hwnd: None };
+            }
+            windows_sys::Win32::UI::WindowsAndMessaging::ShowWindow(
+                hwnd,
+                windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE,
+            );
+        }
+        std::thread::sleep(std::time::Duration::from_millis(35));
+        Self {
+            parked_hwnd: Some(hwnd),
+        }
+    }
+}
+
+impl Drop for WindowParkGuard {
+    fn drop(&mut self) {
+        if let Some(hwnd) = self.parked_hwnd.take() {
+            unsafe {
+                windows_sys::Win32::UI::WindowsAndMessaging::ShowWindow(
+                    hwnd,
+                    windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNOACTIVATE,
+                );
+            }
+        }
+    }
+}
+
+fn grid_to_physical_pixel(x01k: i32, y01k: i32, rect: &MonitorRect) -> (i32, i32) {
+    let fx = (x01k.clamp(0, 1000) as f64) / 1000.0;
+    let fy = (y01k.clamp(0, 1000) as f64) / 1000.0;
+    let px = (rect.x as f64 + fx * rect.w as f64).round() as i32;
+    let py = (rect.y as f64 + fy * rect.h as f64).round() as i32;
+    (px, py)
+}
+
+fn move_mouse_grid(
+    x: i32,
+    y: i32,
+    rect: &MonitorRect,
+    opts: &ExecuteOptions,
+    guard: &mut TakeoverGuard,
+) -> Result<(), serde_json::Value> {
+    let vd = get_virtual_desktop_bounds();
+    if opts.smooth_mouse {
+        let (start_x, start_y) = current_cursor_pos();
+        let (target_px, target_py) = grid_to_physical_pixel(x, y, rect);
+        const FRAMES: i32 = 14;
+        for i in 1..=FRAMES {
+            if let Err(reason) = guard.check(true) {
+                return Err(serde_json::json!({
+                    "ok": false,
+                    "error": "user_took_control",
+                    "reason": reason.as_str()
+                }));
+            }
+            let cur_x = start_x + ((target_px - start_x) * i) / FRAMES;
+            let cur_y = start_y + ((target_py - start_y) * i) / FRAMES;
+            let (vx, vy, vw, vh) = vd;
+            if vw > 0 && vh > 0 {
+                let nx = (((cur_x - vx) as f64 * 65535.0) / vw as f64)
+                    .round()
+                    .clamp(0.0, 65535.0) as i32;
+                let ny = (((cur_y - vy) as f64 * 65535.0) / vh as f64)
+                    .round()
+                    .clamp(0.0, 65535.0) as i32;
+                let _ = send_mouse_move(nx, ny);
+                guard.record_agent_cursor();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        return Ok(());
+    }
+    let (norm_x, norm_y) = grid_to_physical(x, y, rect, vd);
+    send_mouse_move(norm_x, norm_y).map_err(|e| {
+        serde_json::json!({ "ok": false, "error": e.message })
+    })?;
+    guard.record_agent_cursor();
+    Ok(())
+}
+
+fn type_text_chunked(
+    text: &str,
+    guard: &mut TakeoverGuard,
+) -> Result<(), serde_json::Value> {
+    let initial_fg =
+        unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
+    if initial_fg.is_null() {
+        return Err(serde_json::json!({ "ok": false, "error": "no_foreground_window" }));
+    }
+
+    let chars: Vec<char> = text.chars().collect();
+    const CHUNK_LEN: usize = 48;
+    for (idx, chunk) in chars.chunks(CHUNK_LEN).enumerate() {
+        // Check cursor drift / Esc / epoch cancellation (skip key state check after our own typing)
+        if let Err(reason) = guard.check(idx == 0) {
+            return Err(serde_json::json!({
+                "ok": false,
+                "error": "user_took_control",
+                "reason": reason.as_str()
+            }));
+        }
+        let current_fg =
+            unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
+        if current_fg != initial_fg {
+            return Err(serde_json::json!({ "ok": false, "error": "focus_changed" }));
+        }
+        let s: String = chunk.iter().collect();
+        let seq = build_direct_sequence(&s);
+        send_key_actions(&seq).map_err(|e| {
+            serde_json::json!({ "ok": false, "error": format!("SendInput failed: {e}") })
+        })?;
+        if idx + 1 < chars.len().div_ceil(CHUNK_LEN) {
+            std::thread::sleep(std::time::Duration::from_millis(12));
+        }
+    }
+    Ok(())
+}
+
+fn press_keys_native(keys: &[String]) -> Result<(), serde_json::Value> {
+    if is_chord_denylisted(keys) {
+        return Err(serde_json::json!({ "ok": false, "error": "chord_not_allowed" }));
+    }
+    let initial_fg =
+        unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
+    if initial_fg.is_null() {
+        return Err(serde_json::json!({ "ok": false, "error": "no_foreground_window" }));
+    }
+
+    let mut vk_codes = Vec::with_capacity(keys.len());
+    for k in keys {
+        match map_key_to_vk(k) {
+            Ok(vk) => vk_codes.push(vk),
+            Err(_) => {
+                return Err(serde_json::json!({ "ok": false, "error": "unknown_key" }));
+            }
+        }
+    }
+
+    let mut actions = Vec::with_capacity(vk_codes.len() * 2);
+    for &vk in &vk_codes {
+        actions.push(KeyAction::KeyDown(vk));
+    }
+    for &vk in vk_codes.iter().rev() {
+        actions.push(KeyAction::KeyUp(vk));
+    }
+
+    let current_fg =
+        unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
+    if current_fg != initial_fg {
+        return Err(serde_json::json!({ "ok": false, "error": "focus_changed" }));
+    }
+
+    send_key_actions(&actions).map_err(|e| {
+        serde_json::json!({ "ok": false, "error": format!("SendInput failed: {e}") })
+    })?;
+    Ok(())
+}
+
+/// Full-featured OS action executor honoring takeover guard, smooth mouse,
+/// window parking, batching, annotations, and region copy.
+pub fn execute_with_options(
+    action: OsAction,
+    app: &tauri::AppHandle,
+    last_monitor: Option<&MonitorRect>,
+    opts: &ExecuteOptions,
+) -> Result<serde_json::Value, LiveError> {
+    let full_access = opts.full_access;
     match action {
         OsAction::LaunchApp { name, args } => {
             let allowlist = load_allowlist(app);
@@ -764,91 +1203,60 @@ pub fn execute_with_access(
         }
 
         OsAction::TypeText { text } => {
-            let initial_fg =
-                unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
-            if initial_fg.is_null() {
-                return Ok(serde_json::json!({ "ok": false, "error": "no_foreground_window" }));
-            }
-
-            // Immediately before SendInput, check that focus has not changed
-            let current_fg =
-                unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
-            if current_fg != initial_fg {
-                return Ok(serde_json::json!({ "ok": false, "error": "focus_changed" }));
-            }
-
-            let seq = build_direct_sequence(&text);
-            send_key_actions(&seq).map_err(|e| LiveError {
-                code: LiveErrorCode::Unknown,
-                message: format!("SendInput failed: {e}"),
-            })?;
-
-            Ok(serde_json::json!({ "ok": true }))
-        }
-
-        OsAction::PressKeys { keys } => {
-            if is_chord_denylisted(&keys) {
-                return Ok(serde_json::json!({ "ok": false, "error": "chord_not_allowed" }));
-            }
-
-            let initial_fg =
-                unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
-            if initial_fg.is_null() {
-                return Ok(serde_json::json!({ "ok": false, "error": "no_foreground_window" }));
-            }
-
-            let mut vk_codes = Vec::new();
-            for k in &keys {
-                match map_key_to_vk(k) {
-                    Ok(vk) => vk_codes.push(vk),
-                    Err(_) => {
-                        return Ok(serde_json::json!({ "ok": false, "error": "unknown_key" }));
+            let mut guard =
+                TakeoverGuard::new(opts.takeover_guard, opts.epoch.clone(), opts.expected_epoch);
+            match type_text_chunked(&text, &mut guard) {
+                Ok(()) => Ok(serde_json::json!({ "ok": true })),
+                Err(err_val) => {
+                    if err_val.get("error").and_then(|v| v.as_str()) == Some("user_took_control") {
+                        let _ = app.emit("live://takeover", &err_val);
                     }
+                    Ok(err_val)
                 }
             }
-
-            let mut actions = Vec::new();
-            for &vk in &vk_codes {
-                actions.push(KeyAction::KeyDown(vk));
-            }
-            for &vk in vk_codes.iter().rev() {
-                actions.push(KeyAction::KeyUp(vk));
-            }
-
-            // Immediately before SendInput, check focus
-            let current_fg =
-                unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
-            if current_fg != initial_fg {
-                return Ok(serde_json::json!({ "ok": false, "error": "focus_changed" }));
-            }
-
-            send_key_actions(&actions).map_err(|e| LiveError {
-                code: LiveErrorCode::Unknown,
-                message: format!("SendInput failed: {e}"),
-            })?;
-
-            Ok(serde_json::json!({ "ok": true }))
         }
 
-        OsAction::Click { x, y, button } => {
+        OsAction::PressKeys { keys } => match press_keys_native(&keys) {
+            Ok(()) => Ok(serde_json::json!({ "ok": true })),
+            Err(err_val) => Ok(err_val),
+        },
+
+        OsAction::Click {
+            x,
+            y,
+            button,
+            count,
+        } => {
             let rect = match last_monitor {
                 Some(r) => r,
                 None => {
                     return Ok(serde_json::json!({ "ok": false, "error": "vision_required" }));
                 }
             };
+            let mut guard =
+                TakeoverGuard::new(opts.takeover_guard, opts.epoch.clone(), opts.expected_epoch);
+            let (px, py) = grid_to_physical_pixel(x, y, rect);
+            let _park = WindowParkGuard::maybe_park(app, opts.park_window_on_click, px, py);
+            if let Err(err_val) = move_mouse_grid(x, y, rect, opts, &mut guard) {
+                let _ = app.emit("live://takeover", &err_val);
+                return Ok(err_val);
+            }
             let (vx, vy, vw, vh) = get_virtual_desktop_bounds();
             let (norm_x, norm_y) = grid_to_physical(x, y, rect, (vx, vy, vw, vh));
-
-            send_mouse_click(norm_x, norm_y, button)?;
-            // Cursor feedback for the panel overlay: grid coords in, physical
-            // out. Emitted after the click lands so the UI never shows a
-            // target the machine did not actually hit.
+            let clicks = count.clamp(1, 3);
+            send_mouse_click_count(norm_x, norm_y, button, clicks)?;
             let _ = app.emit(
                 "live://cursor",
-                serde_json::json!({ "x": x, "y": y, "action": "click" }),
+                serde_json::json!({ "x": x, "y": y, "action": if clicks >= 2 { "double_click" } else { "click" } }),
             );
-            Ok(serde_json::json!({ "ok": true }))
+            Ok(serde_json::json!({ "ok": true, "count": clicks }))
+        }
+
+        OsAction::ClickAtCursor { button, count } => {
+            let (cx, cy) = current_cursor_pos();
+            let _park = WindowParkGuard::maybe_park(app, opts.park_window_on_click, cx, cy);
+            send_mouse_click_here(button, count.clamp(1, 3))?;
+            Ok(serde_json::json!({ "ok": true, "count": count.clamp(1, 3) }))
         }
 
         OsAction::MoveMouse { x, y } => {
@@ -858,11 +1266,12 @@ pub fn execute_with_access(
                     return Ok(serde_json::json!({ "ok": false, "error": "vision_required" }));
                 }
             };
-
-            let (vx, vy, vw, vh) = get_virtual_desktop_bounds();
-            let (norm_x, norm_y) = grid_to_physical(x, y, rect, (vx, vy, vw, vh));
-
-            send_mouse_move(norm_x, norm_y)?;
+            let mut guard =
+                TakeoverGuard::new(opts.takeover_guard, opts.epoch.clone(), opts.expected_epoch);
+            if let Err(err_val) = move_mouse_grid(x, y, rect, opts, &mut guard) {
+                let _ = app.emit("live://takeover", &err_val);
+                return Ok(err_val);
+            }
             let _ = app.emit(
                 "live://cursor",
                 serde_json::json!({ "x": x, "y": y, "action": "move" }),
@@ -871,8 +1280,283 @@ pub fn execute_with_access(
         }
 
         OsAction::Scroll { dx, dy } => {
+            let (cx, cy) = current_cursor_pos();
+            let _park = WindowParkGuard::maybe_park(app, opts.park_window_on_click, cx, cy);
             send_mouse_scroll(dx, dy)?;
             Ok(serde_json::json!({ "ok": true }))
+        }
+
+        OsAction::Wait { ms } => {
+            let clamped = ms.clamp(50, 5000);
+            std::thread::sleep(std::time::Duration::from_millis(clamped));
+            Ok(serde_json::json!({ "ok": true, "waitedMs": clamped }))
+        }
+
+        OsAction::CopyRegion { x, y, w, h } => {
+            match copy_region_to_clipboard(opts.monitor_id, x, y, w, h) {
+                Ok((pw, ph)) => Ok(serde_json::json!({
+                    "ok": true,
+                    "copied": true,
+                    "width": pw,
+                    "height": ph
+                })),
+                Err(e) => Ok(serde_json::json!({ "ok": false, "error": e })),
+            }
+        }
+
+        OsAction::Annotate {
+            kind,
+            x,
+            y,
+            w,
+            h,
+            text,
+        } => {
+            let payload = crate::live::annotate::AnnotatePayload {
+                kind,
+                x,
+                y,
+                w,
+                h,
+                text,
+                ttl_ms: 7000,
+            };
+            match crate::live::annotate::show_annotation(app, last_monitor, payload) {
+                Ok(()) => Ok(serde_json::json!({ "ok": true })),
+                Err(e) => Ok(serde_json::json!({ "ok": false, "error": e })),
+            }
+        }
+
+        OsAction::GuiBatch { steps } => {
+            if let Err(e) = validate_gui_batch(&steps) {
+                return Ok(serde_json::json!({ "ok": false, "error": e }));
+            }
+            let needs_monitor = steps.iter().any(|s| {
+                matches!(
+                    s,
+                    GuiStep::Move { .. }
+                        | GuiStep::Click { .. }
+                        | GuiStep::DoubleClick { .. }
+                        | GuiStep::RightClick { .. }
+                        | GuiStep::Scroll {
+                            x: Some(_),
+                            y: Some(_),
+                            ..
+                        }
+                )
+            });
+            if needs_monitor && last_monitor.is_none() {
+                return Ok(serde_json::json!({ "ok": false, "error": "vision_required" }));
+            }
+
+            let mut guard =
+                TakeoverGuard::new(opts.takeover_guard, opts.epoch.clone(), opts.expected_epoch);
+            let mut completed: usize = 0;
+
+            for step in steps {
+                let is_passive = matches!(
+                    step,
+                    GuiStep::Label { .. }
+                        | GuiStep::Box { .. }
+                        | GuiStep::Line { .. }
+                        | GuiStep::CopyRegion { .. }
+                        | GuiStep::Wait { .. }
+                );
+                if !is_passive {
+                    if let Err(reason) = guard.check(completed == 0) {
+                        let ev = serde_json::json!({
+                            "ok": false,
+                            "error": "user_took_control",
+                            "reason": reason.as_str(),
+                            "completedSteps": completed
+                        });
+                        let _ = app.emit("live://takeover", &ev);
+                        return Ok(ev);
+                    }
+                }
+
+                match step {
+                    GuiStep::Move { x, y } => {
+                        let rect = last_monitor.unwrap();
+                        if let Err(mut err_val) = move_mouse_grid(x, y, rect, opts, &mut guard) {
+                            err_val["completedSteps"] = serde_json::json!(completed);
+                            let _ = app.emit("live://takeover", &err_val);
+                            return Ok(err_val);
+                        }
+                        let _ = app.emit(
+                            "live://cursor",
+                            serde_json::json!({ "x": x, "y": y, "action": "move" }),
+                        );
+                    }
+                    GuiStep::Click {
+                        x,
+                        y,
+                        button,
+                        count,
+                    } => {
+                        let rect = last_monitor.unwrap();
+                        let (px, py) = grid_to_physical_pixel(x, y, rect);
+                        let _park = WindowParkGuard::maybe_park(app, opts.park_window_on_click, px, py);
+                        if let Err(mut err_val) = move_mouse_grid(x, y, rect, opts, &mut guard) {
+                            err_val["completedSteps"] = serde_json::json!(completed);
+                            let _ = app.emit("live://takeover", &err_val);
+                            return Ok(err_val);
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(15));
+                        let (vx, vy, vw, vh) = get_virtual_desktop_bounds();
+                        let (nx, ny) = grid_to_physical(x, y, rect, (vx, vy, vw, vh));
+                        send_mouse_click_count(nx, ny, button, count.clamp(1, 3))?;
+                        guard.record_agent_cursor();
+                        let _ = app.emit(
+                            "live://cursor",
+                            serde_json::json!({ "x": x, "y": y, "action": if count >= 2 { "double_click" } else { "click" } }),
+                        );
+                    }
+                    GuiStep::DoubleClick { x, y } => {
+                        let rect = last_monitor.unwrap();
+                        let (px, py) = grid_to_physical_pixel(x, y, rect);
+                        let _park = WindowParkGuard::maybe_park(app, opts.park_window_on_click, px, py);
+                        if let Err(mut err_val) = move_mouse_grid(x, y, rect, opts, &mut guard) {
+                            err_val["completedSteps"] = serde_json::json!(completed);
+                            let _ = app.emit("live://takeover", &err_val);
+                            return Ok(err_val);
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(15));
+                        let (vx, vy, vw, vh) = get_virtual_desktop_bounds();
+                        let (nx, ny) = grid_to_physical(x, y, rect, (vx, vy, vw, vh));
+                        send_mouse_click_count(nx, ny, Button::Left, 2)?;
+                        guard.record_agent_cursor();
+                        let _ = app.emit(
+                            "live://cursor",
+                            serde_json::json!({ "x": x, "y": y, "action": "double_click" }),
+                        );
+                    }
+                    GuiStep::RightClick { x, y } => {
+                        let rect = last_monitor.unwrap();
+                        let (px, py) = grid_to_physical_pixel(x, y, rect);
+                        let _park = WindowParkGuard::maybe_park(app, opts.park_window_on_click, px, py);
+                        if let Err(mut err_val) = move_mouse_grid(x, y, rect, opts, &mut guard) {
+                            err_val["completedSteps"] = serde_json::json!(completed);
+                            let _ = app.emit("live://takeover", &err_val);
+                            return Ok(err_val);
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(15));
+                        let (vx, vy, vw, vh) = get_virtual_desktop_bounds();
+                        let (nx, ny) = grid_to_physical(x, y, rect, (vx, vy, vw, vh));
+                        send_mouse_click_count(nx, ny, Button::Right, 1)?;
+                        guard.record_agent_cursor();
+                        let _ = app.emit(
+                            "live://cursor",
+                            serde_json::json!({ "x": x, "y": y, "action": "right_click" }),
+                        );
+                    }
+                    GuiStep::Scroll { dx, dy, x, y } => {
+                        if let (Some(gx), Some(gy), Some(rect)) = (x, y, last_monitor) {
+                            let (px, py) = grid_to_physical_pixel(gx, gy, rect);
+                            let _park =
+                                WindowParkGuard::maybe_park(app, opts.park_window_on_click, px, py);
+                            if let Err(mut err_val) =
+                                move_mouse_grid(gx, gy, rect, opts, &mut guard)
+                            {
+                                err_val["completedSteps"] = serde_json::json!(completed);
+                                let _ = app.emit("live://takeover", &err_val);
+                                return Ok(err_val);
+                            }
+                            send_mouse_scroll(dx, dy)?;
+                        } else {
+                            let (cx, cy) = current_cursor_pos();
+                            let _park =
+                                WindowParkGuard::maybe_park(app, opts.park_window_on_click, cx, cy);
+                            send_mouse_scroll(dx, dy)?;
+                        }
+                    }
+                    GuiStep::Type { text } => {
+                        if let Err(mut err_val) = type_text_chunked(&text, &mut guard) {
+                            err_val["completedSteps"] = serde_json::json!(completed);
+                            if err_val.get("error").and_then(|v| v.as_str())
+                                == Some("user_took_control")
+                            {
+                                let _ = app.emit("live://takeover", &err_val);
+                            }
+                            return Ok(err_val);
+                        }
+                    }
+                    GuiStep::Press { keys } => {
+                        if let Err(mut err_val) = press_keys_native(&keys) {
+                            err_val["completedSteps"] = serde_json::json!(completed);
+                            return Ok(err_val);
+                        }
+                    }
+                    GuiStep::Wait { ms } => {
+                        std::thread::sleep(std::time::Duration::from_millis(ms.clamp(50, 5000)));
+                    }
+                    GuiStep::Label { x, y, text } => {
+                        let _ = crate::live::annotate::show_annotation(
+                            app,
+                            last_monitor,
+                            crate::live::annotate::AnnotatePayload {
+                                kind: AnnotateKind::Label,
+                                x,
+                                y,
+                                w: 0,
+                                h: 0,
+                                text,
+                                ttl_ms: 7000,
+                            },
+                        );
+                    }
+                    GuiStep::Box { x, y, w, h, text } => {
+                        let _ = crate::live::annotate::show_annotation(
+                            app,
+                            last_monitor,
+                            crate::live::annotate::AnnotatePayload {
+                                kind: AnnotateKind::Box,
+                                x,
+                                y,
+                                w,
+                                h,
+                                text,
+                                ttl_ms: 7000,
+                            },
+                        );
+                    }
+                    GuiStep::Line { x, y, w, h, text } => {
+                        let _ = crate::live::annotate::show_annotation(
+                            app,
+                            last_monitor,
+                            crate::live::annotate::AnnotatePayload {
+                                kind: AnnotateKind::Line,
+                                x,
+                                y,
+                                w,
+                                h,
+                                text,
+                                ttl_ms: 7000,
+                            },
+                        );
+                    }
+                    GuiStep::CopyRegion { x, y, w, h } => {
+                        if let Err(e) = copy_region_to_clipboard(opts.monitor_id, x, y, w, h) {
+                            return Ok(serde_json::json!({
+                                "ok": false,
+                                "error": e,
+                                "completedSteps": completed
+                            }));
+                        }
+                    }
+                }
+
+                completed += 1;
+                if !is_passive {
+                    let pause = if opts.smooth_mouse { 140 } else { 55 };
+                    std::thread::sleep(std::time::Duration::from_millis(pause));
+                }
+            }
+
+            Ok(serde_json::json!({
+                "ok": true,
+                "completedSteps": completed
+            }))
         }
 
         OsAction::Volume { delta } => {
@@ -1253,7 +1937,12 @@ fn send_mouse_move(norm_x: i32, norm_y: i32) -> Result<(), LiveError> {
     }
 }
 
-fn send_mouse_click(norm_x: i32, norm_y: i32, button: Button) -> Result<(), LiveError> {
+fn send_mouse_click_count(
+    norm_x: i32,
+    norm_y: i32,
+    button: Button,
+    count: u8,
+) -> Result<(), LiveError> {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         SendInput, INPUT, INPUT_MOUSE, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN,
         MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE,
@@ -1266,11 +1955,12 @@ fn send_mouse_click(norm_x: i32, norm_y: i32, button: Button) -> Result<(), Live
         Button::Middle => (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP),
     };
 
-    let mut inputs: [INPUT; 3] = unsafe { std::mem::zeroed() };
+    let clicks = count.clamp(1, 3) as usize;
+    let mut inputs: Vec<INPUT> = Vec::with_capacity(1 + clicks * 2);
 
-    // 1. Move
-    inputs[0].r#type = INPUT_MOUSE;
-    inputs[0].Anonymous.mi = MOUSEINPUT {
+    let mut move_in: INPUT = unsafe { std::mem::zeroed() };
+    move_in.r#type = INPUT_MOUSE;
+    move_in.Anonymous.mi = MOUSEINPUT {
         dx: norm_x,
         dy: norm_y,
         mouseData: 0,
@@ -1278,36 +1968,105 @@ fn send_mouse_click(norm_x: i32, norm_y: i32, button: Button) -> Result<(), Live
         time: 0,
         dwExtraInfo: 0,
     };
+    inputs.push(move_in);
 
-    // 2. Down
-    inputs[1].r#type = INPUT_MOUSE;
-    inputs[1].Anonymous.mi = MOUSEINPUT {
-        dx: norm_x,
-        dy: norm_y,
-        mouseData: 0,
-        dwFlags: down_flag | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
-        time: 0,
-        dwExtraInfo: 0,
+    for _ in 0..clicks {
+        let mut down_in: INPUT = unsafe { std::mem::zeroed() };
+        down_in.r#type = INPUT_MOUSE;
+        down_in.Anonymous.mi = MOUSEINPUT {
+            dx: norm_x,
+            dy: norm_y,
+            mouseData: 0,
+            dwFlags: down_flag | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+            time: 0,
+            dwExtraInfo: 0,
+        };
+        inputs.push(down_in);
+
+        let mut up_in: INPUT = unsafe { std::mem::zeroed() };
+        up_in.r#type = INPUT_MOUSE;
+        up_in.Anonymous.mi = MOUSEINPUT {
+            dx: norm_x,
+            dy: norm_y,
+            mouseData: 0,
+            dwFlags: up_flag | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+            time: 0,
+            dwExtraInfo: 0,
+        };
+        inputs.push(up_in);
+    }
+
+    let expected = inputs.len() as u32;
+    let sent = unsafe {
+        SendInput(
+            expected,
+            inputs.as_mut_ptr(),
+            std::mem::size_of::<INPUT>() as i32,
+        )
     };
-
-    // 3. Up
-    inputs[2].r#type = INPUT_MOUSE;
-    inputs[2].Anonymous.mi = MOUSEINPUT {
-        dx: norm_x,
-        dy: norm_y,
-        mouseData: 0,
-        dwFlags: up_flag | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
-        time: 0,
-        dwExtraInfo: 0,
-    };
-
-    let sent = unsafe { SendInput(3, inputs.as_mut_ptr(), std::mem::size_of::<INPUT>() as i32) };
-    if sent == 3 {
+    if sent == expected {
         Ok(())
     } else {
         Err(LiveError {
             code: LiveErrorCode::Unknown,
             message: "SendInput mouse click failed".into(),
+        })
+    }
+}
+
+fn send_mouse_click_here(button: Button, count: u8) -> Result<(), LiveError> {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        SendInput, INPUT, INPUT_MOUSE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
+        MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP,
+        MOUSEINPUT,
+    };
+
+    let (down_flag, up_flag) = match button {
+        Button::Left => (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
+        Button::Right => (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
+        Button::Middle => (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP),
+    };
+    let clicks = count.clamp(1, 3) as usize;
+    let mut inputs: Vec<INPUT> = Vec::with_capacity(clicks * 2);
+    for _ in 0..clicks {
+        let mut down_in: INPUT = unsafe { std::mem::zeroed() };
+        down_in.r#type = INPUT_MOUSE;
+        down_in.Anonymous.mi = MOUSEINPUT {
+            dx: 0,
+            dy: 0,
+            mouseData: 0,
+            dwFlags: down_flag,
+            time: 0,
+            dwExtraInfo: 0,
+        };
+        inputs.push(down_in);
+
+        let mut up_in: INPUT = unsafe { std::mem::zeroed() };
+        up_in.r#type = INPUT_MOUSE;
+        up_in.Anonymous.mi = MOUSEINPUT {
+            dx: 0,
+            dy: 0,
+            mouseData: 0,
+            dwFlags: up_flag,
+            time: 0,
+            dwExtraInfo: 0,
+        };
+        inputs.push(up_in);
+    }
+    let expected = inputs.len() as u32;
+    let sent = unsafe {
+        SendInput(
+            expected,
+            inputs.as_mut_ptr(),
+            std::mem::size_of::<INPUT>() as i32,
+        )
+    };
+    if sent == expected {
+        Ok(())
+    } else {
+        Err(LiveError {
+            code: LiveErrorCode::Unknown,
+            message: "SendInput mouse click at cursor failed".into(),
         })
     }
 }
@@ -1623,7 +2382,7 @@ mod tests {
             OsAction::Volume { delta: 10 },
             OsAction::LockScreen,
             OsAction::LookAtScreen { mode: VisionMode::Continuous },
-            OsAction::Click { x: 1, y: 1, button: Button::Left },
+            OsAction::Click { x: 1, y: 1, button: Button::Left, count: 1 },
             OsAction::Scroll { dx: 0, dy: 1 },
         ] {
             assert_eq!(
@@ -1711,5 +2470,104 @@ mod tests {
         for k in ["CTRL", "CONTROL", "LCTRL", "RCTRL"] {
             assert_eq!(map_key_to_vk(k), Ok(17), "{k}");
         }
+    }
+
+    #[test]
+    fn test_validate_gui_batch_enforces_bounds_and_denylist() {
+        let ok = vec![
+            GuiStep::Click {
+                x: 500,
+                y: 300,
+                button: Button::Left,
+                count: 1,
+            },
+            GuiStep::Type {
+                text: "hello".into(),
+            },
+            GuiStep::Press {
+                keys: vec!["ENTER".into()],
+            },
+            GuiStep::Wait { ms: 200 },
+        ];
+        assert!(validate_gui_batch(&ok).is_ok());
+        assert!(validate_gui_batch(&[]).is_err());
+
+        // > 8 steps rejected
+        let too_many = vec![GuiStep::Wait { ms: 100 }; 9];
+        assert!(validate_gui_batch(&too_many).is_err());
+
+        // Out-of-bounds coords rejected
+        let bad_coords = vec![GuiStep::DoubleClick { x: 1001, y: 100 }];
+        assert!(validate_gui_batch(&bad_coords).is_err());
+
+        // Denylisted chord inside batch rejected upfront
+        let bad_chord = vec![GuiStep::Press {
+            keys: vec!["WIN".into(), "R".into()],
+        }];
+        assert!(validate_gui_batch(&bad_chord).is_err());
+    }
+
+    #[test]
+    fn test_classify_gui_batch_safe_armed_and_terminal_confirm() {
+        let passive = OsAction::GuiBatch {
+            steps: vec![
+                GuiStep::Label {
+                    x: 100,
+                    y: 200,
+                    text: "Here".into(),
+                },
+                GuiStep::Wait { ms: 100 },
+            ],
+        };
+        assert_eq!(classify_action(&passive, None), ActionClass::Safe);
+
+        let clicking = OsAction::GuiBatch {
+            steps: vec![GuiStep::DoubleClick { x: 500, y: 500 }],
+        };
+        assert_eq!(classify_action(&clicking, None), ActionClass::Armed);
+
+        let term_enter = OsAction::GuiBatch {
+            steps: vec![
+                GuiStep::Type {
+                    text: "echo hi".into(),
+                },
+                GuiStep::Press {
+                    keys: vec!["ENTER".into()],
+                },
+            ],
+        };
+        let fg = terminal_fg();
+        assert_eq!(classify_action(&term_enter, Some(&fg)), ActionClass::Confirm);
+        assert_eq!(classify_action(&term_enter, None), ActionClass::Armed);
+    }
+
+    #[test]
+    fn test_annotate_and_copy_region_are_safe() {
+        assert_eq!(
+            classify_action(
+                &OsAction::Annotate {
+                    kind: AnnotateKind::Label,
+                    x: 500,
+                    y: 400,
+                    w: 0,
+                    h: 0,
+                    text: "Mute".into()
+                },
+                None
+            ),
+            ActionClass::Safe
+        );
+        assert_eq!(
+            classify_action(
+                &OsAction::CopyRegion {
+                    x: 0,
+                    y: 0,
+                    w: 1000,
+                    h: 1000
+                },
+                None
+            ),
+            ActionClass::Safe
+        );
     }
 }

@@ -62,6 +62,7 @@ pub fn has() -> bool {
 }
 
 const GOOGLE_LIVE_ACCOUNT: &str = "google-live-key";
+const LIVE_EXECUTOR_ACCOUNT: &str = "live-executor-key";
 
 /// Stores the Gemini Live API key, or clears it when `key` is empty.
 pub fn set_live(key: &str) -> Result<(), String> {
@@ -71,6 +72,22 @@ pub fn set_live(key: &str) -> Result<(), String> {
 /// Reads the stored Gemini Live API key. `None` when nothing is stored or the store is absent.
 pub fn get_live() -> Option<String> {
     get_for(GOOGLE_LIVE_ACCOUNT)
+}
+
+/// Stores the optional dedicated Executor model API key (e.g. OpenRouter / OpenAI / custom),
+/// or clears it when `key` is empty.
+pub fn set_live_executor(key: &str) -> Result<(), String> {
+    set_for(LIVE_EXECUTOR_ACCOUNT, key)
+}
+
+/// Reads the dedicated Executor model API key, if stored.
+pub fn get_live_executor() -> Option<String> {
+    get_for(LIVE_EXECUTOR_ACCOUNT)
+}
+
+/// True when a dedicated Executor model API key is stored.
+pub fn has_live_executor() -> bool {
+    get_live_executor().is_some()
 }
 
 /// Validates that a preset key id contains only `[a-z0-9-]` to prevent injection into credential account names.

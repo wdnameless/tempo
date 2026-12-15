@@ -1474,6 +1474,36 @@ export interface Translations {
   // Gemini Live Voice (Slice 5)
   settingsVoiceTab: string;
   settingsVoiceModel: string;
+  settingsVoiceExecutorTitle: string;
+  settingsVoiceExecutorHint: string;
+  settingsVoiceExecutorMode: string;
+  settingsVoiceExecutorModeSame: string;
+  settingsVoiceExecutorModeExternal: string;
+  settingsVoiceExecutorPreset: string;
+  settingsVoiceExecutorProvider: string;
+  settingsVoiceExecutorBaseUrl: string;
+  settingsVoiceExecutorModel: string;
+  settingsVoiceExecutorKey: string;
+  settingsVoiceExecutorKeyPlaceholder: string;
+  settingsVoiceExecutorKeySaved: string;
+  settingsVoiceExecutorFetchModels: string;
+  settingsVoiceVadSilence: string;
+  settingsVoiceControlTitle: string;
+  settingsVoiceFrameDedup: string;
+  settingsVoiceFrameDedupHint: string;
+  settingsVoicePostActionFrame: string;
+  settingsVoicePostActionFrameHint: string;
+  settingsVoiceTakeoverGuard: string;
+  settingsVoiceTakeoverGuardHint: string;
+  settingsVoiceSmoothMouse: string;
+  settingsVoiceSmoothMouseHint: string;
+  settingsVoiceParkWindow: string;
+  settingsVoiceParkWindowHint: string;
+  settingsVoiceOcrGrounding: string;
+  settingsVoiceOcrGroundingHint: string;
+  settingsVoiceFastLocal: string;
+  settingsVoiceFastLocalHint: string;
+  liveTakeoverNotice: string;
   liveModelsLoading: string;
   liveModelsError: string;
   liveModelsRetry: string;
@@ -3068,7 +3098,37 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     notes_canvas_loading: 'Загрузка рисунка...',
     // Gemini Live Voice (Slice 5)
     settingsVoiceTab: 'Голос',
-    settingsVoiceModel: 'Модель',
+    settingsVoiceModel: 'Модель разговора (Live)',
+    settingsVoiceExecutorTitle: 'Модель исполнителя (экран и GUI)',
+    settingsVoiceExecutorHint: 'Разделите роли: дорогая Live-модель ведёт диалог, а дешёвая облачная или бесплатная локальная Vision-модель (Ollama Qwen3-VL / Gemini Flash) находит кнопки и управляет экраном по запросу — без непрерывного видеопотока.',
+    settingsVoiceExecutorMode: 'Режим исполнителя',
+    settingsVoiceExecutorModeSame: 'Та же модель (Gemini Live)',
+    settingsVoiceExecutorModeExternal: 'Отдельная модель исполнителя (дешевле / локально)',
+    settingsVoiceExecutorPreset: 'Быстрый пресет',
+    settingsVoiceExecutorProvider: 'Протокол провайдера',
+    settingsVoiceExecutorBaseUrl: 'Base URL исполнителя',
+    settingsVoiceExecutorModel: 'Модель исполнителя',
+    settingsVoiceExecutorKey: 'API-ключ исполнителя (опционально)',
+    settingsVoiceExecutorKeyPlaceholder: 'Пусто — используется ключ Google Live / локально для Ollama',
+    settingsVoiceExecutorKeySaved: 'Ключ исполнителя сохранён в системном хранилище',
+    settingsVoiceExecutorFetchModels: 'Загрузить модели',
+    settingsVoiceVadSilence: 'Пауза тишины VAD (отклик после речи)',
+    settingsVoiceControlTitle: 'Управление ПК и оптимизация',
+    settingsVoiceFrameDedup: 'Пропускать неизменные кадры',
+    settingsVoiceFrameDedupHint: 'Не отправляет дубликаты экрана в простое (экономия токенов до 4–5×)',
+    settingsVoicePostActionFrame: 'Скриншот сразу в ответе инструмента',
+    settingsVoicePostActionFrameHint: 'Прикрепляет свежий кадр прямо в toolResponse после кликов и ввода',
+    settingsVoiceTakeoverGuard: 'Мгновенный перехват управления (Takeover)',
+    settingsVoiceTakeoverGuardHint: 'Останавливает GUI-действия при сдвиге мыши, нажатии клавиш или Esc',
+    settingsVoiceSmoothMouse: 'Плавное движение курсора',
+    settingsVoiceSmoothMouseHint: 'Интерполирует перемещение мыши, чтобы вы видели траекторию клика',
+    settingsVoiceParkWindow: 'Прятать окно Tempo под кликом',
+    settingsVoiceParkWindowHint: 'Временно скрывает неактивное окно Tempo, если целевая кнопка под ним',
+    settingsVoiceOcrGrounding: 'Локальный WinRT OCR для координат',
+    settingsVoiceOcrGroundingHint: 'Оффлайн-поиск русских и английских кнопок за $0 и <150 мс',
+    settingsVoiceFastLocal: 'Мгновенные локальные команды без LLM',
+    settingsVoiceFastLocalHint: '«прокрути вниз», «открой калькулятор», «нажми ctrl+c», «скриншот» за <15 мс',
+    liveTakeoverNotice: 'Пауза · Вы перехватили управление',
     liveModelsLoading: 'Загрузка моделей…',
     liveModelsError: 'Не удалось загрузить модели Live: {error}',
     liveModelsRetry: 'Повторить',
@@ -4654,7 +4714,37 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     notes_canvas_loading: 'Loading canvas...',
     // Gemini Live Voice (Slice 5)
     settingsVoiceTab: 'Voice',
-    settingsVoiceModel: 'Model',
+    settingsVoiceModel: 'Conversation model (Live)',
+    settingsVoiceExecutorTitle: 'Executor model (screen & GUI)',
+    settingsVoiceExecutorHint: 'Split roles: the Live model handles realtime voice dialogue while a cheaper cloud or free local Vision model (Ollama Qwen3-VL / Gemini Flash) grounds elements and executes screen tasks on demand — without streaming continuous video.',
+    settingsVoiceExecutorMode: 'Executor mode',
+    settingsVoiceExecutorModeSame: 'Same model (Gemini Live)',
+    settingsVoiceExecutorModeExternal: 'Dedicated executor model (cheaper / local)',
+    settingsVoiceExecutorPreset: 'Quick preset',
+    settingsVoiceExecutorProvider: 'Provider protocol',
+    settingsVoiceExecutorBaseUrl: 'Executor Base URL',
+    settingsVoiceExecutorModel: 'Executor model',
+    settingsVoiceExecutorKey: 'Executor API key (optional)',
+    settingsVoiceExecutorKeyPlaceholder: 'Leave empty to reuse Google Live key or keyless local Ollama',
+    settingsVoiceExecutorKeySaved: 'Executor key saved in OS credential store',
+    settingsVoiceExecutorFetchModels: 'Load models',
+    settingsVoiceVadSilence: 'VAD silence pause (turn-end speed)',
+    settingsVoiceControlTitle: 'Computer control & optimization',
+    settingsVoiceFrameDedup: 'Skip unchanged screen frames',
+    settingsVoiceFrameDedupHint: 'Skips duplicate frames while idle (cuts video token cost up to 4–5×)',
+    settingsVoicePostActionFrame: 'Inline post-action screenshot',
+    settingsVoicePostActionFrameHint: 'Attaches a fresh screenshot directly inside toolResponse after GUI actions',
+    settingsVoiceTakeoverGuard: 'Instant human takeover guard',
+    settingsVoiceTakeoverGuardHint: 'Immediately pauses GUI actions on mouse drift, key press, or Esc',
+    settingsVoiceSmoothMouse: 'Smooth mouse movement',
+    settingsVoiceSmoothMouseHint: 'Interpolates cursor travel so you can see where the click is going',
+    settingsVoiceParkWindow: 'Hide Tempo window under click',
+    settingsVoiceParkWindowHint: 'Temporarily parks an unfocused Tempo window if a click targets behind it',
+    settingsVoiceOcrGrounding: 'Local WinRT OCR grounding',
+    settingsVoiceOcrGroundingHint: 'Offline RU/EN button coordinate lookup for $0 in <150 ms',
+    settingsVoiceFastLocal: 'Zero-LLM fast local commands',
+    settingsVoiceFastLocalHint: 'Runs “scroll down”, “open calc”, “press ctrl+c”, “screenshot” in <15 ms',
+    liveTakeoverNotice: 'Paused · You took control',
     liveModelsLoading: 'Loading models…',
     liveModelsError: 'Could not load Live models: {error}',
     liveModelsRetry: 'Retry',

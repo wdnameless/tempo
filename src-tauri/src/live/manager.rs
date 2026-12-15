@@ -6,17 +6,19 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::{mpsc, Mutex};
 
+use super::annotate;
 use super::audio::{AudioOutboundQueue, LiveWatcher, Playback};
 use super::checkpoints::{self, CheckpointPayload, CheckpointStore, RollbackOutcome};
 use super::hermes;
 use super::paseo;
 use super::mcp;
 use super::session::{self, SessionConfig};
+use super::takeover::ActionDeduplicator;
 use super::task_ledger::{self, AgentTaskStatus, TaskLedger};
 use super::types::{
-    bound_text, emit_job, AccessLevel, LiveError, LiveErrorCode, LiveJobEvent, LiveJobKind,
-    LiveJobRecord, LiveJobStatus, LiveSession, LiveSettings, LiveState, LiveStatus, OutboundMsg,
-    PendingOsAction, PendingTool, WorkerHandle,
+    bound_text, emit_job, AccessLevel, ExecutorMode, LiveError, LiveErrorCode, LiveJobEvent,
+    LiveJobKind, LiveJobRecord, LiveJobStatus, LiveSession, LiveSettings, LiveState, LiveStatus,
+    OutboundMsg, PendingOsAction, PendingTool, WorkerHandle,
 };
 
 /// System instruction for the Live session (R02/R03): a proactive Russian
@@ -44,6 +46,7 @@ pub(crate) fn build_live_system_instruction(
         }
     };
     let mut prompt = format!("{LIVE_SYSTEM_INSTRUCTION}{grant_note}");
+    prompt.push_str(" Для серии предсказуемых GUI-шагов (например: клик → ввод текста → Enter) используй os_gui_batch (1–8 шагов за один вызов) вместо отдельных вызовов. Для подсказки/подсветки элемента на экране без клика используй os_annotate (label/box/line) или os_find_element (локальный WinRT OCR + модель исполнителя). Для делегирования экранного действия выделенной модели исполнителя используй os_delegate_gui. Если пользователь перехватил мышь/клавиатуру (user_took_control), остановись и жди новых указаний.");
     prompt.push_str(" Для зависимых шагов указывай dependsOn из taskId предыдущих ответов. Дождись подтверждения пользователя: запуск фоновых задач и изменения всегда требуют согласия. Получение run_id или agent_id означает запуск, а не завершение.");
     if let Some(ctx) = resume_context.map(str::trim).filter(|s| !s.is_empty()) {
         let bounded = bound_text(ctx, 2600);
@@ -110,6 +113,10 @@ pub struct LiveManager {
     pub(crate) task_ledger: Arc<TaskLedger>,
     /// Pre-mutation state checkpoints for one-click rollback (Epic 2).
     pub(crate) checkpoints: Arc<CheckpointStore>,
+    /// Monotonic GUI action epoch: bumped on stop/barge-in/manual takeover to abort in-flight batches.
+    pub(crate) gui_epoch: Arc<AtomicU64>,
+    /// Short-window semantic deduplicator for repeated mutating `os_*` tool calls.
+    pub(crate) action_dedup: Arc<StdMutex<ActionDeduplicator>>,
 }
 
 impl LiveManager {
@@ -146,6 +153,8 @@ impl LiveManager {
             session_task: Arc::new(Mutex::new(None)),
             task_ledger: Arc::new(TaskLedger::new()),
             checkpoints: Arc::new(CheckpointStore::new(None)),
+            gui_epoch: Arc::new(AtomicU64::new(0)),
+            action_dedup: Arc::new(StdMutex::new(ActionDeduplicator::default())),
         }
     }
 
@@ -495,6 +504,8 @@ impl LiveManager {
                             id: id.to_string(),
                             name: record.tool_name.clone(),
                             result: serde_json::json!({ "ok": false, "error": "cancelled" }),
+                            image_b64: None,
+                            silent: false,
                         })
                         .await;
                 }
@@ -586,7 +597,11 @@ impl LiveManager {
         // + screen vision at session start; Ask/Apps stay safely unarmed until
         // the user arms them in-session.
         let start_armed = cfg_snap.access_level == AccessLevel::Full;
-        let start_vision = if start_armed {
+        // When the user routes vision/GUI work to an external executor model,
+        // keep continuous Live video OFF at start to save streaming tokens unless
+        // the user explicitly enables it mid-session (os_delegate_gui / os_find_element
+        // capture a single fresh screenshot on demand).
+        let start_vision = if start_armed && cfg_snap.executor_mode == ExecutorMode::Same {
             VisionMode::Continuous
         } else {
             VisionMode::Off
@@ -610,6 +625,12 @@ impl LiveManager {
             start_vision,
             resume_context.as_deref(),
         );
+        if cfg_snap.executor_mode == ExecutorMode::External {
+            system_instruction.push_str(&format!(
+                " Режим разделённых моделей АКТИВЕН: ты — модель разговора, а для любых действий на экране и поиска элементов используй os_delegate_gui или os_find_element (исполнитель: {}). Тебе не нужен непрерывный видеопоток — эти инструменты сами снимают свежий кадр по запросу.",
+                cfg_snap.executor_model
+            ));
+        }
         if let Some(ext) = self.app.try_state::<crate::extensions::ExtensionsManager>() {
             if let Some(skills_block) = ext.active_skills_prompt_section() {
                 system_instruction.push_str(&skills_block);
@@ -621,6 +642,7 @@ impl LiveManager {
             voice: cfg_snap.voice,
             system_instruction,
             language_hint: cfg_snap.language,
+            vad_silence_ms: cfg_snap.vad_silence_ms,
         };
         // Tier 1 fleet follows settings: register the configured sidecars now
         // so the dispatcher can check out clients mid-turn. Spawns stay lazy
@@ -742,6 +764,8 @@ impl LiveManager {
             Arc::clone(&self.generation),
             my_generation,
             Arc::clone(&self.capture_handle),
+            Arc::clone(&self.gui_epoch),
+            Arc::clone(&self.action_dedup),
         );
 
         *self.session_task.lock().await = Some(session_task);
@@ -754,6 +778,9 @@ impl LiveManager {
         // cleanup FIRST: after this bump, a late start cannot activate
         // and an old loop cannot clear a newer session's state.
         self.generation.fetch_add(1, Ordering::SeqCst);
+        self.gui_epoch.fetch_add(1, Ordering::SeqCst);
+        self.action_dedup.lock().unwrap().reset();
+        annotate::clear_annotations(&self.app);
         // Wait for an in-flight start() to observe the bump and unwind (it
         // holds `starting` until start_inner returns). Bounded so a hung
         // connect cannot block stop() forever; the panel retries start once.

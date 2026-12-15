@@ -1,0 +1,235 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { listen } from '@tauri-apps/api/event';
+import { getCurrentWindow } from '@tauri-apps/api/window';
+
+export interface AnnotateMarker {
+  id: number;
+  kind: 'label' | 'box' | 'line';
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  text: string;
+  ttlMs: number;
+}
+
+/** Computes clamped label pill position so markers never clip off screen edges. */
+export function computeLabelPosition(
+  x01k: number,
+  y01k: number,
+  viewportW: number,
+  viewportH: number,
+  pillW = 160,
+  pillH = 34,
+): { left: number; top: number; below: boolean } {
+  const cx = (x01k * viewportW) / 1000;
+  const cy = (y01k * viewportH) / 1000;
+  const offset = 22;
+  const below = cy < pillH + offset + 12 && cy < viewportH / 2;
+  const left = Math.max(8, Math.min(cx - pillW / 2, viewportW - pillW - 8));
+  const rawTop = below ? cy + offset : cy - offset - pillH;
+  const top = Math.max(8, Math.min(rawTop, viewportH - pillH - 8));
+  return { left, top, below };
+}
+
+export const AnnotateOverlay: React.FC = () => {
+  const [markers, setMarkers] = useState<AnnotateMarker[]>([]);
+  const seqRef = useRef(0);
+  const timerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    const unsubs: Array<() => void> = [];
+
+    const clearAll = () => {
+      if (timerRef.current !== null) {
+        window.clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+      setMarkers([]);
+      void getCurrentWindow().hide().catch(() => {});
+    };
+
+    void listen<Omit<AnnotateMarker, 'id'>>('live://annotate', (ev) => {
+      if (!active || !ev.payload) return;
+      const ttl = Math.max(1000, Math.min(30000, Number(ev.payload.ttlMs) || 7000));
+      const next: AnnotateMarker = {
+        id: ++seqRef.current,
+        kind: ev.payload.kind,
+        x: ev.payload.x,
+        y: ev.payload.y,
+        w: ev.payload.w || 0,
+        h: ev.payload.h || 0,
+        text: ev.payload.text || '',
+        ttlMs: ttl,
+      };
+      setMarkers((prev) => [...prev.slice(-7), next]);
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+      timerRef.current = window.setTimeout(clearAll, ttl);
+    }).then((u) => {
+      if (active) unsubs.push(u);
+      else u();
+    });
+
+    void listen('live://annotate-clear', () => {
+      if (active) clearAll();
+    }).then((u) => {
+      if (active) unsubs.push(u);
+      else u();
+    });
+
+    return () => {
+      active = false;
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+      for (const u of unsubs) u();
+    };
+  }, []);
+
+  const vw = typeof window !== 'undefined' ? window.innerWidth : 1920;
+  const vh = typeof window !== 'undefined' ? window.innerHeight : 1080;
+
+  return (
+    <div
+      data-testid="live-annotate-overlay"
+      style={{
+        position: 'fixed',
+        inset: 0,
+        pointerEvents: 'none',
+        userSelect: 'none',
+        overflow: 'hidden',
+      }}
+    >
+      {markers.map((m) => {
+        if (m.kind === 'label') {
+          const cx = (m.x * vw) / 1000;
+          const cy = (m.y * vh) / 1000;
+          const pill = computeLabelPosition(m.x, m.y, vw, vh);
+          return (
+            <React.Fragment key={m.id}>
+              <div
+                style={{
+                  position: 'fixed',
+                  left: cx - 7,
+                  top: cy - 7,
+                  width: 14,
+                  height: 14,
+                  borderRadius: '9999px',
+                  background: '#2563eb',
+                  border: '2px solid #ffffff',
+                  boxShadow: '0 0 0 4px rgba(37, 99, 235, 0.35), 0 4px 12px rgba(0,0,0,0.4)',
+                }}
+              />
+              <div
+                style={{
+                  position: 'fixed',
+                  left: pill.left,
+                  top: pill.top,
+                  maxWidth: 280,
+                  padding: '6px 12px',
+                  borderRadius: 10,
+                  background: 'rgba(15, 23, 42, 0.92)',
+                  color: '#f8fafc',
+                  border: '1px solid rgba(59, 130, 246, 0.85)',
+                  fontFamily: 'Inter, system-ui, sans-serif',
+                  fontSize: 13,
+                  fontWeight: 600,
+                  boxShadow: '0 8px 24px rgba(0,0,0,0.45)',
+                  whiteSpace: 'nowrap',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                }}
+              >
+                {m.text}
+              </div>
+            </React.Fragment>
+          );
+        }
+
+        if (m.kind === 'box') {
+          return (
+            <div
+              key={m.id}
+              style={{
+                position: 'fixed',
+                left: `${m.x / 10}vw`,
+                top: `${m.y / 10}vh`,
+                width: `${m.w / 10}vw`,
+                height: `${m.h / 10}vh`,
+                border: '3px solid #3b82f6',
+                borderRadius: 10,
+                background: 'rgba(59, 130, 246, 0.12)',
+                boxShadow: '0 0 0 1px rgba(255,255,255,0.4), 0 8px 24px rgba(37,99,235,0.35)',
+              }}
+            >
+              {m.text && (
+                <span
+                  style={{
+                    position: 'absolute',
+                    left: 0,
+                    top: -30,
+                    padding: '3px 9px',
+                    borderRadius: 8,
+                    background: 'rgba(15, 23, 42, 0.92)',
+                    color: '#f8fafc',
+                    fontFamily: 'Inter, system-ui, sans-serif',
+                    fontSize: 12,
+                    fontWeight: 600,
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  {m.text}
+                </span>
+              )}
+            </div>
+          );
+        }
+
+        return (
+          <div
+            key={m.id}
+            style={{
+              position: 'fixed',
+              left: `${m.x / 10}vw`,
+              top: `${m.y / 10}vh`,
+              width: `${Math.max(m.w, 1) / 10}vw`,
+              height: `${Math.max(m.h, 1) / 10}vh`,
+            }}
+          >
+            <svg width="100%" height="100%" style={{ overflow: 'visible' }}>
+              <line
+                x1="0"
+                y1="0"
+                x2="100%"
+                y2="100%"
+                stroke="#3b82f6"
+                strokeWidth="4"
+                strokeLinecap="round"
+              />
+            </svg>
+            {m.text && (
+              <span
+                style={{
+                  position: 'absolute',
+                  left: 4,
+                  top: -28,
+                  padding: '3px 9px',
+                  borderRadius: 8,
+                  background: 'rgba(15, 23, 42, 0.92)',
+                  color: '#f8fafc',
+                  fontFamily: 'Inter, system-ui, sans-serif',
+                  fontSize: 12,
+                  fontWeight: 600,
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                {m.text}
+              </span>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+};
+
+export default AnnotateOverlay;

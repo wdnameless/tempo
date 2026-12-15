@@ -23,6 +23,7 @@ export default defineConfig(() => ({
       input: {
         main: resolve(rootDir, 'index.html'),
         overlay: resolve(rootDir, 'src/overlay/index.html'),
+        annotate: resolve(rootDir, 'src/overlay/annotate.html'),
       },
     },
   },

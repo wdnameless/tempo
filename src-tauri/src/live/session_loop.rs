@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex as StdMutex, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
@@ -10,18 +10,20 @@ use futures_util::{SinkExt, StreamExt};
 use tauri::{AppHandle, Emitter};
 use tokio::sync::{mpsc, Mutex};
 
+use crate::live::annotate;
 use crate::live::audio::AudioOutboundQueue;
 use crate::live::dispatch;
 use crate::live::hermes;
 use crate::live::mcp;
 use crate::live::paseo;
 use crate::live::session::{self, ServerEvent, SessionConfig};
+use crate::live::takeover::ActionDeduplicator;
 use crate::live::types::{
     bound_text, emit_job, AccessLevel, InterruptionMode, LiveError, LiveErrorCode, LiveJobEvent,
     LiveJobKind, LiveJobStatus, LiveJobs, LiveSession, LiveSettings, LiveState, LiveStatus,
     OutboundMsg, PendingOsAction, PendingTool, WorkerHandle,
 };
-use crate::live::vision::{capture_frame_throttled, MonitorRect, VisionMode};
+use crate::live::vision::{capture_frame_throttled, FrameFingerprint, MonitorRect, VisionMode};
 
 /// Pure seal decision for the TurnComplete watchdog: seal unless this
 /// generation already sealed (stale timer) or the buffer holds nothing.
@@ -61,6 +63,8 @@ pub(crate) fn spawn_session_loop(
     generation: Arc<AtomicU64>,
     my_generation: u64,
     capture_handle: Arc<std::sync::Mutex<Option<crate::stt::capture::AudioCaptureHandle>>>,
+    gui_epoch: Arc<AtomicU64>,
+    action_dedup: Arc<StdMutex<ActionDeduplicator>>,
 ) -> tauri::async_runtime::JoinHandle<()> {
     tauri::async_runtime::spawn(async move {
         let (mut ws_sink, mut ws_src) = ws_stream.split();
@@ -89,13 +93,16 @@ pub(crate) fn spawn_session_loop(
             }
         });
 
-        // 2. Continuous vision pump (if enabled)
+        // 2. Continuous vision pump (if enabled) with perceptual frame deduplication
+        //    and non-blocking backpressure (stale frames drop instead of queuing).
         let vision_pump_tx = outbound_tx.clone();
         let vision_mode_clone = Arc::clone(&vision_mode);
         let last_mon_clone = Arc::clone(&last_monitor);
         let vision_target_clone = Arc::clone(&vision_target);
+        let vision_settings_clone = Arc::clone(&settings);
         let vision_pump = tauri::async_runtime::spawn(async move {
             let mut interval = tokio::time::interval(Duration::from_millis(1000));
+            let mut last_sent_fp: Option<FrameFingerprint> = None;
             loop {
                 interval.tick().await;
                 // `stop()` drops `out_rx` by aborting the reader: without
@@ -106,13 +113,29 @@ pub(crate) fn spawn_session_loop(
                 let mode = *vision_mode_clone.read().unwrap();
                 if mode == VisionMode::Continuous {
                     let target = *vision_target_clone.read().unwrap();
+                    let dedup_enabled = vision_settings_clone.read().unwrap().frame_dedup;
                     if let Ok(frame) = capture_frame_throttled(target) {
                         *last_mon_clone.write().unwrap() = Some(frame.monitor);
+                        if dedup_enabled {
+                            if let Some(ref prev) = last_sent_fp {
+                                if !frame.fingerprint.is_meaningfully_different(prev) {
+                                    continue;
+                                }
+                            }
+                        }
                         let b64 = base64::engine::general_purpose::STANDARD.encode(&frame.jpeg);
-                        if vision_pump_tx.send(OutboundMsg::Video(b64)).await.is_err() {
-                            break;
+                        match vision_pump_tx.try_send(OutboundMsg::Video(b64)) {
+                            Ok(()) => {
+                                last_sent_fp = Some(frame.fingerprint);
+                            }
+                            Err(mpsc::error::TrySendError::Closed(_)) => break,
+                            Err(mpsc::error::TrySendError::Full(_)) => {
+                                // Drop stale frame rather than stalling audio/tool traffic
+                            }
                         }
                     }
+                } else {
+                    last_sent_fp = None;
                 }
             }
         });
@@ -662,6 +685,9 @@ pub(crate) fn spawn_session_loop(
                                     }
                                 }
                                 ServerEvent::Interrupted => {
+                                    gui_epoch.fetch_add(1, Ordering::SeqCst);
+                                    action_dedup.lock().unwrap().reset();
+                                    annotate::clear_annotations(&app);
                                     if let Some(sess) = inner.lock().await.as_ref() {
                                         sess.playback.flush();
                                     }
@@ -823,6 +849,8 @@ pub(crate) fn spawn_session_loop(
                                         &workers,
                                         &extra_tools,
                                         &vision_target,
+                                        &gui_epoch,
+                                        &action_dedup,
                                     )
                                     .await;
                                 }
