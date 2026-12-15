@@ -113,6 +113,7 @@ export interface SettingsViewProps {
   alarmEnabled?: boolean;
   onAlarmAudioChange?: (vol: number, en: boolean) => void;
   onNavigate?: (tab: ScreenId) => void;
+  initialSection?: SettingsSection;
   [key: string]: unknown;
 }
 
@@ -151,10 +152,21 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
   const {
     aiSettings,
     onUpdateAISettings,
+    initialSection = 'general',
   } = props;
   const t = I18nService.t();
-  const [activeSection, setActiveSection] = useState<SettingsSection>('general');
-  const [activeSubItem, setActiveSubItem] = useState<string | null>('timer-focus');
+  const [activeSection, setActiveSection] = useState<SettingsSection>(initialSection);
+  const [activeSubItem, setActiveSubItem] = useState<string | null>(
+    SECTION_SUB_ITEMS[initialSection]?.[0]?.id ?? null,
+  );
+  const prevInitialSectionRef = useRef(initialSection);
+  useEffect(() => {
+    if (initialSection !== prevInitialSectionRef.current) {
+      prevInitialSectionRef.current = initialSection;
+      setActiveSection(initialSection);
+      setActiveSubItem(SECTION_SUB_ITEMS[initialSection]?.[0]?.id ?? null);
+    }
+  }, [initialSection]);
   const contentRef = useRef<HTMLDivElement>(null);
   const [, startTransition] = useTransition();
 
@@ -1454,19 +1466,52 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
           </section>
         )}
         {/* ========================================================================= */}
-        {/* VOICE SECTION (Gemini Live)                                               */}
+        {/* VOICE SECTION (Live Agent: Conversation Model vs Executor Model)          */}
         {/* ========================================================================= */}
         {activeSection === 'voice' && (
-          <section id="section-voice" role="tabpanel" aria-label={t.settingsVoiceTab} className="space-y-7">
+          <section id="section-voice" role="tabpanel" aria-label={t.settingsVoiceTab} className="space-y-6">
+            {/* Architecture overview banner */}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <div className="p-3.5 rounded-xl border border-sky-500/30 bg-sky-500/[0.06] space-y-1">
+                <div className="flex items-center gap-2">
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold uppercase tracking-wide bg-sky-500/20 text-sky-300">
+                    1 · Live-модель
+                  </span>
+                  <span className="text-xs font-semibold text-[var(--text)]">Голосовой диалог</span>
+                </div>
+                <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
+                  Слушает микрофон, понимает речь и отвечает голосом с минимальной задержкой.
+                </p>
+              </div>
+              <div className="p-3.5 rounded-xl border border-violet-500/30 bg-violet-500/[0.06] space-y-1">
+                <div className="flex items-center gap-2">
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold uppercase tracking-wide bg-violet-500/20 text-violet-300">
+                    2 · Executor-модель
+                  </span>
+                  <span className="text-xs font-semibold text-[var(--text)]">Действия и инструменты</span>
+                </div>
+                <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
+                  Управляет ПК (UIA/OCR/клики), анализирует файлы/код, запускает команды и MCP.
+                </p>
+              </div>
+            </div>
+
+            {/* CARD 1: Live Conversation Model */}
             <div
+              data-testid="voice-live-model-card"
               className="p-5 rounded-xl border space-y-5"
-              style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
+              style={{ backgroundColor: 'var(--surface)', borderColor: 'rgba(56, 189, 248, 0.28)' }}
             >
-              <div className="flex items-center gap-2">
-                <Mic className="w-4 h-4" style={{ color: 'var(--accent)' }} />
-                <h2 className="text-sm font-semibold tracking-wide" style={{ color: 'var(--text-muted)' }}>
-                  {t.settingsVoiceTab} (Gemini Live)
-                </h2>
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[var(--border)]">
+                <div className="flex items-center gap-2">
+                  <Mic className="w-4 h-4 text-sky-400" />
+                  <h2 className="text-sm font-semibold text-[var(--text)]">
+                    1. Live-модель · Голосовой диалог
+                  </h2>
+                </div>
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-sky-500/15 text-sky-300 border border-sky-500/25">
+                  {liveSettings.voiceTransport === 'local_stt' ? 'Local STT ($0 idle)' : liveSettings.model}
+                </span>
               </div>
 
               {/* Google API Key */}
@@ -1578,39 +1623,94 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
                 </p>
               </div>
 
-              {/* Executor model routing (Conversation vs Executor role split) */}
-              <div
-                data-testid="voice-executor-section"
-                className="space-y-3 pt-3 border-t border-[var(--border)]"
-              >
-                <div className="space-y-1">
-                  <div className="text-xs font-semibold" style={{ color: 'var(--text)' }}>
-                    {t.settingsVoiceExecutorTitle}
-                  </div>
-                  <p className="text-[11px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
-                    {t.settingsVoiceExecutorHint}
-                  </p>
-                </div>
+              {/* Voice select */}
+              <div className="space-y-2 pt-3 border-t border-[var(--border)]">
+                <label className="block text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
+                  {t.settingsVoiceVoice}
+                </label>
+                <select
+                  data-testid="voice-voice-select"
+                  value={LIVE_VOICES.includes(liveSettings.voice) ? liveSettings.voice : 'custom'}
+                  onChange={(e) => handleLiveVoiceChange(e.target.value === 'custom' ? customVoice : e.target.value)}
+                  className="w-full px-3 py-2 rounded-md border text-sm cursor-pointer"
+                  style={{
+                    backgroundColor: 'var(--elevated)',
+                    borderColor: 'var(--border)',
+                    color: 'var(--text)',
+                  }}
+                >
+                  {LIVE_VOICES.map((v) => (
+                    <option key={v} value={v}>
+                      {v}
+                    </option>
+                  ))}
+                  {customVoice && !LIVE_VOICES.includes(customVoice) && (
+                    <option key="custom" value="custom">
+                      {customVoice} ({t.settingsVoiceCustomVoice})
+                    </option>
+                  )}
+                </select>
+                <input
+                  data-testid="voice-voice-custom"
+                  aria-label={t.settingsVoiceCustomVoice}
+                  type="text"
+                  value={customVoice}
+                  placeholder={t.settingsVoiceCustomVoice}
+                  onChange={(e) => {
+                    setCustomVoice(e.target.value);
+                    if (e.target.value.trim()) handleLiveVoiceChange(e.target.value.trim());
+                  }}
+                  className="w-full px-3 py-2 rounded-md border text-sm font-mono"
+                  style={{
+                    backgroundColor: 'var(--elevated)',
+                    borderColor: 'var(--border)',
+                    color: 'var(--text)',
+                  }}
+                />
+              </div>
+            </div>
 
-                <div className="space-y-1.5">
-                  <label className="block text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
-                    {t.settingsVoiceExecutorMode}
-                  </label>
-                  <select
-                    data-testid="voice-executor-mode-select"
-                    value={liveSettings.executorMode}
-                    onChange={(e) => void handleLivePatch({ executorMode: e.target.value as ExecutorMode })}
-                    className="w-full px-3 py-2 rounded-md border text-sm cursor-pointer"
-                    style={{
-                      backgroundColor: 'var(--elevated)',
-                      borderColor: 'var(--border)',
-                      color: 'var(--text)',
-                    }}
-                  >
-                    <option value="same">{t.settingsVoiceExecutorModeSame}</option>
-                    <option value="external">{t.settingsVoiceExecutorModeExternal}</option>
-                  </select>
+            {/* CARD 2: Executor Model (Actions, Desktop Control & Tools) */}
+            <div
+              data-testid="voice-executor-section"
+              className="p-5 rounded-xl border space-y-4"
+              style={{ backgroundColor: 'var(--surface)', borderColor: 'rgba(139, 92, 246, 0.30)' }}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[var(--border)]">
+                <div className="flex items-center gap-2">
+                  <Sparkles className="w-4 h-4 text-violet-400" />
+                  <h2 className="text-sm font-semibold text-[var(--text)]">
+                    2. Executor-модель · Действия и инструменты
+                  </h2>
                 </div>
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-violet-500/15 text-violet-300 border border-violet-500/25">
+                  {liveSettings.executorMode === 'external' ? liveSettings.executorModel : 'Same as Live'}
+                </span>
+              </div>
+
+              <p className="text-[11px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                {t.settingsVoiceExecutorHint}
+              </p>
+
+              <div className="space-y-1.5">
+                <label className="block text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
+                  {t.settingsVoiceExecutorMode}
+                </label>
+                <select
+                  data-testid="voice-executor-mode-select"
+                  value={liveSettings.executorMode}
+                  onChange={(e) => void handleLivePatch({ executorMode: e.target.value as ExecutorMode })}
+                  className="w-full px-3 py-2 rounded-md border text-sm cursor-pointer"
+                  style={{
+                    backgroundColor: 'var(--elevated)',
+                    borderColor: 'var(--border)',
+                    color: 'var(--text)',
+                  }}
+                >
+                  <option value="same">{t.settingsVoiceExecutorModeSame}</option>
+                  <option value="external">{t.settingsVoiceExecutorModeExternal}</option>
+                </select>
+              </div>
 
                 {liveSettings.executorMode === 'external' && (
                   <div className="space-y-3 rounded-lg border border-[var(--border)] bg-[var(--surface)]/50 p-3">
@@ -1770,52 +1870,18 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
                     </div>
                   </div>
                 )}
-              </div>
+            </div>
 
-              {/* Voice select */}
-              <div className="space-y-2 pt-2 border-t border-[var(--border)]">
-                <label className="block text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
-                  {t.settingsVoiceVoice}
-                </label>
-                <select
-                  data-testid="voice-voice-select"
-                  value={LIVE_VOICES.includes(liveSettings.voice) ? liveSettings.voice : 'custom'}
-                  onChange={(e) => handleLiveVoiceChange(e.target.value === 'custom' ? customVoice : e.target.value)}
-                  className="w-full px-3 py-2 rounded-md border text-sm cursor-pointer"
-                  style={{
-                    backgroundColor: 'var(--elevated)',
-                    borderColor: 'var(--border)',
-                    color: 'var(--text)',
-                  }}
-                >
-                  {LIVE_VOICES.map((v) => (
-                    <option key={v} value={v}>
-                      {v}
-                    </option>
-                  ))}
-                  {customVoice && !LIVE_VOICES.includes(customVoice) && (
-                    <option key="custom" value="custom">
-                      {customVoice} ({t.settingsVoiceCustomVoice})
-                    </option>
-                  )}
-                </select>
-                <input
-                  data-testid="voice-voice-custom"
-                  aria-label={t.settingsVoiceCustomVoice}
-                  type="text"
-                  value={customVoice}
-                  placeholder={t.settingsVoiceCustomVoice}
-                  onChange={(e) => {
-                    setCustomVoice(e.target.value);
-                    if (e.target.value.trim()) handleLiveVoiceChange(e.target.value.trim());
-                  }}
-                  className="w-full px-3 py-2 rounded-md border text-sm font-mono"
-                  style={{
-                    backgroundColor: 'var(--elevated)',
-                    borderColor: 'var(--border)',
-                    color: 'var(--text)',
-                  }}
-                />
+            {/* CARD 3: OS Control, Timings & Optimizations */}
+            <div
+              className="p-5 rounded-xl border space-y-5"
+              style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
+            >
+              <div className="flex items-center gap-2 pb-1">
+                <Sliders className="w-4 h-4" style={{ color: 'var(--accent)' }} />
+                <h2 className="text-sm font-semibold text-[var(--text)]">
+                  3. Управление ПК, тайминги и память
+                </h2>
               </div>
 
               {/* Access level select */}

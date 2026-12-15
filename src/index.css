@@ -53,6 +53,20 @@
     font-family: var(--font-sans);
   }
 
+  /* Keep form controls always selectable and clickable inside WebView2. */
+  input,
+  textarea,
+  select,
+  [contenteditable='true'] {
+    user-select: text;
+    -webkit-user-select: text;
+  }
+
+  select option {
+    background-color: var(--surface, #0a0a0c);
+    color: var(--text, #ffffff);
+  }
+
   /* Numeric readouts must not shift while counting down. */
   .tabular,
   input[type='time'] {

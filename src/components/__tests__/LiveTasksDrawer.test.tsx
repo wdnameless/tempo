@@ -245,14 +245,21 @@ describe('LiveTasksDrawer', () => {
     expect(screen.queryByTestId('live-tasks-empty')).toBeNull();
   });
 
-  it('toggles the mirror and clears finished tasks only when present', async () => {
+  it('omits mirror checkbox, collapses/expands the task list, and clears finished tasks', async () => {
     hookMock.state.tasks = [makeTask({ id: 'done', status: 'completed' })];
     render(<LiveTasksDrawer />);
 
-    const toggle = screen.getByTestId('live-tasks-mirror-toggle') as HTMLInputElement;
-    expect(toggle.checked).toBe(false);
-    fireEvent.click(toggle);
-    expect(hookMock.setMirror).toHaveBeenCalledWith(true);
+    expect(screen.queryByTestId('live-tasks-mirror-toggle')).toBeNull();
+    expect(screen.getByTestId('live-task-done')).toBeTruthy();
+
+    const collapseToggle = screen.getByTestId('live-tasks-collapse-toggle');
+    fireEvent.click(collapseToggle);
+    expect(collapseToggle.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByTestId('live-task-done')).toBeNull();
+
+    fireEvent.click(collapseToggle);
+    expect(collapseToggle.getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByTestId('live-task-done')).toBeTruthy();
 
     fireEvent.click(screen.getByTestId('live-tasks-clear-finished'));
     expect(await screen.findByTestId('live-task-done')).toBeTruthy();

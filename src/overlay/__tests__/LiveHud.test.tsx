@@ -38,9 +38,16 @@ describe('LiveHud', () => {
     listenMock.mockResolvedValue(() => {});
   });
 
-  it('renders Skydive floating HUD and submits text commands via live_send_text', async () => {
+  it('renders interactive Live HUD without Skydive branding and focuses main Live window on status click', async () => {
     render(<LiveHud />);
-    expect(screen.getByTestId('live-hud-root')).toBeTruthy();
+    const root = screen.getByTestId('live-hud-root');
+    expect(root).toBeTruthy();
+    expect(root.textContent).not.toMatch(/skydive/i);
+
+    fireEvent.click(screen.getByTestId('live-hud-status-btn'));
+    await waitFor(() => {
+      expect(invokeMock).toHaveBeenCalledWith('focus_main_window', { tab: 'live' });
+    });
 
     const input = screen.getByRole('textbox');
     fireEvent.change(input, { target: { value: 'прокрути вниз' } });

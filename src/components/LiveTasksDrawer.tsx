@@ -150,10 +150,9 @@ const iconBtn =
 export const LiveTasksDrawer: React.FC<LiveTasksDrawerProps> = (props) => {
   const hook = useLiveTasks();
   const tasks = props.tasks ?? hook.tasks;
-  const mirror = props.mirror ?? hook.mirror;
-  const setMirror = props.onMirrorChange ?? hook.setMirror;
   const error = props.error !== undefined ? props.error : hook.error;
 
+  const [collapsed, setCollapsed] = useState(false);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -207,25 +206,84 @@ export const LiveTasksDrawer: React.FC<LiveTasksDrawerProps> = (props) => {
     if (task.kind === 'subagent') subagentCount++;
   }
 
+  const runningTask = tasks.find((t) => t.status === 'running' || t.status === 'pending_approval');
+
   return (
     <div
       data-testid="live-tasks-drawer"
-      className="max-h-[min(30vh,14rem)] overflow-y-auto overscroll-contain px-2 py-1.5 rounded-xl border border-[var(--border)] bg-[var(--surface)] text-[var(--text)]"
+      data-collapsed={collapsed ? 'true' : 'false'}
+      className="px-2 py-1.5 rounded-xl border border-[var(--border)] bg-[var(--surface)] text-[var(--text)]"
     >
+      {/* Collapsible header bar */}
+      {tasks.length > 0 && (
+        <div className="flex items-center gap-1.5 px-1 py-0.5">
+          <button
+            type="button"
+            data-testid="live-tasks-collapse-toggle"
+            aria-expanded={!collapsed}
+            onClick={() => setCollapsed((c) => !c)}
+            className="flex items-center gap-1.5 min-w-0 flex-1 text-left rounded-md py-0.5 hover:bg-[var(--elevated)]/50 transition-colors cursor-pointer"
+          >
+            <span className="text-[var(--text-muted)] shrink-0">
+              {collapsed ? <ChevronRight className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+            </span>
+            <span
+              data-testid="live-tasks-progress"
+              className="px-1.5 py-0.5 rounded-md bg-[var(--elevated)] text-[10px] font-mono text-[var(--text-muted)] shrink-0"
+              title="Завершено"
+              aria-label={`Завершено задач: ${completedCount} из ${tasks.length}`}
+            >
+              Задачи {completedCount}/{tasks.length}
+            </span>
+            {subagentCount > 0 && (
+              <span
+                data-testid="live-tasks-subagent-count"
+                className="px-1.5 py-0.5 rounded-md bg-[var(--elevated)] text-[10px] font-mono text-[var(--text-muted)] shrink-0"
+                title="Субагенты"
+              >
+                Субагенты: {subagentCount}
+              </span>
+            )}
+            {collapsed && runningTask && (
+              <span className="text-[11px] text-[var(--text-muted)] truncate ml-1">
+                · {runningTask.title}
+              </span>
+            )}
+          </button>
+
+          {hasFinished && (
+            <button
+              type="button"
+              data-testid="live-tasks-clear-finished"
+              disabled={busy !== null}
+              title="Очистить завершённые"
+              aria-label="Очистить завершённые"
+              onClick={(e) => {
+                e.stopPropagation();
+                void runAction('clear', clearFinishedLiveTasks);
+              }}
+              className="flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[11px] text-[var(--text-muted)] hover:text-[var(--text)] transition-colors cursor-pointer disabled:opacity-50 shrink-0"
+            >
+              <Trash2 className="w-3 h-3" />
+              Очистить
+            </button>
+          )}
+        </div>
+      )}
+
       {error && (
-        <p data-testid="live-tasks-error" role="alert" className="text-[11px] text-[var(--danger)] pb-1">
+        <p data-testid="live-tasks-error" role="alert" className="text-[11px] text-[var(--danger)] pb-1 px-1">
           {error}
         </p>
       )}
       {actionError && (
-        <p data-testid="live-task-action-error" role="alert" className="text-[11px] text-[var(--danger)] pb-1">
+        <p data-testid="live-task-action-error" role="alert" className="text-[11px] text-[var(--danger)] pb-1 px-1">
           {actionError}
         </p>
       )}
 
-      {tasks.length > 0 && (
-        <>
-          <ul className="space-y-px">
+      {tasks.length > 0 && !collapsed && (
+        <ul className="max-h-[min(28vh,13rem)] overflow-y-auto overscroll-contain space-y-px pt-1">
             {tasks.map((task) => {
               const statusLabel = STATUS_LABELS[task.status] ?? task.status;
               const kindLabel = KIND_LABELS[task.kind] ?? task.kind;
@@ -344,56 +402,7 @@ export const LiveTasksDrawer: React.FC<LiveTasksDrawerProps> = (props) => {
                 </li>
               );
             })}
-          </ul>
-
-          <div className="flex flex-wrap items-center gap-1.5 pt-1.5 px-1">
-            <span
-              data-testid="live-tasks-progress"
-              className="px-1.5 py-0.5 rounded-md bg-[var(--elevated)] text-[10px] font-mono text-[var(--text-muted)]"
-              title="Завершено"
-              aria-label={`Завершено задач: ${completedCount} из ${tasks.length}`}
-            >
-              Задачи {completedCount}/{tasks.length}
-            </span>
-            {subagentCount > 0 && (
-              <span
-                data-testid="live-tasks-subagent-count"
-                className="px-1.5 py-0.5 rounded-md bg-[var(--elevated)] text-[10px] font-mono text-[var(--text-muted)]"
-                title="Субагенты"
-              >
-                Субагенты: {subagentCount}
-              </span>
-            )}
-            <span className="flex-1" />
-            {hasFinished && (
-              <button
-                type="button"
-                data-testid="live-tasks-clear-finished"
-                disabled={busy !== null}
-                title="Очистить завершённые"
-                aria-label="Очистить завершённые"
-                onClick={() => void runAction('clear', clearFinishedLiveTasks)}
-                className="flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[11px] text-[var(--text-muted)] hover:text-[var(--text)] transition-colors cursor-pointer disabled:opacity-50"
-              >
-                <Trash2 className="w-3 h-3" />
-                Очистить
-              </button>
-            )}
-            <label
-              title="Дублировать задачи Live в общий список «Агент»: там их видно и без открытой Live-сессии"
-              className="flex items-center gap-1 text-[11px] text-[var(--text-muted)] cursor-pointer hover:text-[var(--text)]"
-            >
-              <input
-                type="checkbox"
-                data-testid="live-tasks-mirror-toggle"
-                checked={mirror}
-                onChange={(e) => setMirror(e.target.checked)}
-                className="accent-[var(--accent)]"
-              />
-              Зеркало
-            </label>
-          </div>
-        </>
+        </ul>
       )}
     </div>
   );

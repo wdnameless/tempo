@@ -234,6 +234,35 @@ function MainShell() {
     return StoreService.getPreference<boolean>('tempo_sidebar_collapsed', false);
   });
   const [activeTab, setActiveTab] = useState<ScreenId>('live');
+  const [initialSettingsSection, setInitialSettingsSection] = useState<'general' | 'ai' | 'voice' | 'integrations' | 'shortcuts' | 'notifications' | 'about'>('general');
+  const openSettingsSection = (section: 'general' | 'ai' | 'voice' | 'integrations' | 'shortcuts' | 'notifications' | 'about' = 'general') => {
+    setInitialSettingsSection(section);
+    setActiveTab('settings');
+  };
+
+  // Allow the floating Live HUD to focus Tempo directly on the requested tab.
+  useEffect(() => {
+    if (typeof window === 'undefined' || !('__TAURI_INTERNALS__' in window)) return;
+    let unlisten: (() => void) | undefined;
+    let cancelled = false;
+    void import('@tauri-apps/api/event')
+      .then(({ listen }) =>
+        listen<{ tab?: ScreenId }>('tempo://focus-tab', (ev) => {
+          if (!cancelled && ev.payload?.tab) {
+            setActiveTab(ev.payload.tab);
+          }
+        }),
+      )
+      .then((u) => {
+        if (cancelled) u();
+        else unlisten = u;
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  }, []);
   const [liveActive, setLiveActive] = useState<boolean>(() => {
     try {
       const s = typeof LiveVoice.status === 'function' ? LiveVoice.status() : null;
@@ -741,9 +770,9 @@ function MainShell() {
 
           {/* Main content area */}
           <main className="flex-1 flex flex-col overflow-hidden bg-[var(--bg)] relative">
-            <div className={`flex-1 overflow-y-auto overflow-x-hidden ${['live', 'dashboard', 'drawings', 'stats', 'stt', 'translate', 'interview', 'alarms'].includes(activeTab) ? 'p-0' : 'p-6'}`}>
+            <div className={`flex-1 overflow-y-auto overflow-x-hidden ${['live', 'dashboard', 'drawings', 'stats', 'stt', 'translate', 'interview', 'alarms', 'settings'].includes(activeTab) ? 'p-0' : 'p-6'}`}>
               {activeTab === 'live' && (
-                <LiveHubView onOpenSettings={() => setActiveTab('settings')}>
+                <LiveHubView onOpenSettings={(section) => openSettingsSection(section ?? 'voice')}>
                   <AIChat
                     aiSettings={aiSettings}
                     onUpdateAISettings={(settings) => {
@@ -786,7 +815,7 @@ function MainShell() {
                     void StoreService.persist({ alarms: newAlarms });
                   }}
                   onOpenAISettings={() => {
-                    setActiveTab('settings');
+                    openSettingsSection('ai');
                   }}
                   notes={notes}
                   timerMinutes={timerMinutes}
@@ -817,6 +846,7 @@ function MainShell() {
 
               {activeTab === 'settings' && (
                 <SettingsView
+                  initialSection={initialSettingsSection}
                   onNavigate={handleNavigate}
                   theme={theme}
                   accentKey={accentKey}

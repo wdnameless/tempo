@@ -25,7 +25,7 @@ import { I18nService } from '../services/i18n';
 import { LiveVoicePanel } from './LiveVoicePanel';
 
 export interface LiveHubViewProps {
-  onOpenSettings: () => void;
+  onOpenSettings: (section?: 'voice' | 'ai') => void;
   children: React.ReactNode;
 }
 
@@ -141,7 +141,6 @@ export const LiveHubView: React.FC<LiveHubViewProps> = ({ onOpenSettings, childr
     }
   };
 
-  const state = status.state ?? 'idle';
   // Screen sharing can be paused independently. An armed session must still
   // show as armed so the next click actually revokes control.
   const pcControlEnabled = isActive ? status.osArmed : liveSettings.accessLevel === 'full';
@@ -170,21 +169,6 @@ export const LiveHubView: React.FC<LiveHubViewProps> = ({ onOpenSettings, childr
       setStartError(e instanceof Error ? e.message : String(e));
     }
   }, [isActive, pcControlEnabled]);
-
-  const stateLabel =
-    state === 'connecting'
-      ? t.liveStateConnecting
-      : state === 'listening'
-        ? t.liveStateListening
-        : state === 'thinking'
-          ? t.liveStateThinking
-          : state === 'speaking'
-            ? t.liveStateSpeaking
-            : state === 'reconnecting'
-              ? t.liveStateReconnecting
-              : state === 'error'
-                ? t.liveStateError
-                : t.liveStateIdle;
 
   return (
     <div
@@ -251,33 +235,18 @@ export const LiveHubView: React.FC<LiveHubViewProps> = ({ onOpenSettings, childr
             </button>
           )}
 
-          <span className="h-4 w-px bg-[var(--border)]/70 mx-0.5" aria-hidden="true" />
-
-          <span
-            data-testid="live-hub-status-pill"
-            className="inline-flex items-center gap-2 px-2 py-1 text-xs font-medium text-[var(--text-muted)]"
-          >
-            <span
-              className={`h-2 w-2 rounded-full ${
-                state === 'error'
-                  ? 'bg-[var(--danger)]'
-                  : isActive
-                    ? 'animate-pulse bg-emerald-500'
-                    : 'bg-[var(--text-muted)]/50'
-              }`}
-            />
-            <span className="text-[var(--text)]">{stateLabel}</span>
-          </span>
-
           {hasMemoryContext && (
-            <span
-              data-testid="live-memory-badge"
-              title={t.liveSessionMemoryActive}
-              className="hidden md:inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] text-[var(--text-muted)] bg-[var(--surface)] border border-[var(--border)]/60"
-            >
-              <Brain size={11} className="text-[var(--accent)]" />
-              <span>{t.liveSessionMemoryActive}</span>
-            </span>
+            <>
+              <span className="h-4 w-px bg-[var(--border)]/70 mx-0.5" aria-hidden="true" />
+              <span
+                data-testid="live-memory-badge"
+                title={t.liveSessionMemoryActive}
+                className="hidden md:inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] text-[var(--text-muted)] bg-[var(--surface)] border border-[var(--border)]/60"
+              >
+                <Brain size={11} className="text-[var(--accent)]" />
+                <span>{t.liveSessionMemoryActive}</span>
+              </span>
+            </>
           )}
         </div>}
 
@@ -301,7 +270,8 @@ export const LiveHubView: React.FC<LiveHubViewProps> = ({ onOpenSettings, childr
           )}
           <button
             type="button"
-            onClick={onOpenSettings}
+            data-testid="live-header-settings-btn"
+            onClick={() => onOpenSettings(showLive ? 'voice' : 'ai')}
             aria-label={showLive ? t.liveHubSettings : t.liveOpenSettings}
             title={showLive ? t.liveHubSettings : t.liveOpenSettings}
             className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--elevated)]/60 transition-colors cursor-pointer"
@@ -396,7 +366,7 @@ export const LiveHubView: React.FC<LiveHubViewProps> = ({ onOpenSettings, childr
             onToggleLive={() => void (isActive ? handleStop() : handleStart())}
             pcControlEnabled={pcControlEnabled}
             onTogglePcControl={() => void handleTogglePcControl()}
-            onOpenSettings={onOpenSettings}
+            onOpenSettings={() => onOpenSettings('voice')}
             startError={startError}
             onRetryStart={() => void handleStart()}
           />

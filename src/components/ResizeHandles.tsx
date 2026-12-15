@@ -74,22 +74,22 @@ export const ResizeHandles: React.FC = () => {
 
   return (
     <>
-      {/* Right border */}
+      {/* Right border (starts below TitleBar so window controls & top scrollbars stay unobstructed) */}
       <div
         onPointerDown={handleResizeDrag('right')}
-        className="absolute top-3 bottom-3 right-0 w-2 cursor-ew-resize hover:bg-[var(--surface)] active:bg-[var(--elevated)] z-50 transition-colors"
+        className="absolute top-10 bottom-3 right-0 w-1.5 cursor-ew-resize hover:bg-[var(--surface)] active:bg-[var(--elevated)] z-40 transition-colors"
         title="Потяните для изменения ширины"
       />
       {/* Bottom border */}
       <div
         onPointerDown={handleResizeDrag('bottom')}
-        className="absolute left-3 right-3 bottom-0 h-2 cursor-ns-resize hover:bg-[var(--surface)] active:bg-[var(--elevated)] z-50 transition-colors"
+        className="absolute left-3 right-3 bottom-0 h-1.5 cursor-ns-resize hover:bg-[var(--surface)] active:bg-[var(--elevated)] z-40 transition-colors"
         title="Потяните для изменения высоты"
       />
       {/* Bottom-Right corner */}
       <div
         onPointerDown={handleResizeDrag('bottom-right')}
-        className="absolute bottom-0 right-0 w-4 h-4 cursor-nwse-resize z-50 flex items-end justify-end p-1 hover:bg-[var(--surface)] active:bg-[var(--elevated)] rounded-br-2xl transition-colors group"
+        className="absolute bottom-0 right-0 w-3.5 h-3.5 cursor-nwse-resize z-40 flex items-end justify-end p-0.5 hover:bg-[var(--surface)] active:bg-[var(--elevated)] rounded-br-2xl transition-colors group"
         title="Потяните угол для свободного масштабирования"
       >
         <svg

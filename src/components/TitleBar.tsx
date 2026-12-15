@@ -248,15 +248,21 @@ export const TitleBar: React.FC<TitleBarProps> = ({
 
   return (
     <div
-      data-tauri-drag-region
-      onPointerDown={(e) => {
-        // Only drag if clicking the background, not buttons
-        if ((e.target as HTMLElement).closest('button')) return;
-        WindowService.startDragging();
+      onMouseDown={(e) => {
+        if (e.button !== 0) return;
+        const target = e.target as HTMLElement | null;
+        if (target?.closest('button, a, input, select, textarea, [role="button"], [data-no-drag]')) {
+          return;
+        }
+        if (e.detail === 2) {
+          void WindowService.toggleMaximize();
+          return;
+        }
+        void WindowService.startDragging();
       }}
-      className="w-full flex items-center justify-between px-4 py-2.5 select-none cursor-move transition-colors bg-black/60 backdrop-blur-md border-b border-white/5"
+      className="w-full flex items-center justify-between px-4 py-2.5 select-none cursor-default transition-colors bg-black/60 backdrop-blur-md border-b border-white/5 shrink-0"
     >
-      <div className="flex items-center space-x-1.5 cursor-pointer" style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}>
+      <div className="flex items-center space-x-1.5">
         {!isCompact && (
           <div className="flex flex-col select-none pt-0.5">
             <span className="text-sm font-black tracking-[0.25em] uppercase text-white font-sans leading-none">
@@ -265,7 +271,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
           </div>
         )}
         {isCompact && (
-          <div className="flex items-center space-x-1">
+          <div className="flex items-center space-x-1" data-no-drag>
             <button
               type="button"
               data-testid="compact-expand-button"
@@ -282,7 +288,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
         )}
       </div>
 
-      <div className="flex items-center space-x-2" style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}>
+      <div className="flex items-center space-x-2" data-no-drag>
         {displayVersion && (
           <div className="h-7 flex items-center select-none leading-none opacity-60 hover:opacity-90 transition-opacity">
             <span className="text-[9px] font-mono text-white/50 tracking-wider">

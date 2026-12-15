@@ -1084,6 +1084,20 @@ fn quit_app(app: tauri::AppHandle) {
 }
 
 #[tauri::command]
+fn focus_main_window(app: tauri::AppHandle, tab: Option<String>) -> Result<(), String> {
+    use tauri::Emitter;
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.unminimize();
+        let _ = win.show();
+        let _ = win.set_focus();
+    }
+    if let Some(target_tab) = tab {
+        let _ = app.emit("tempo://focus-tab", serde_json::json!({ "tab": target_tab }));
+    }
+    Ok(())
+}
+
+#[tauri::command]
 fn open_local_path(app: tauri::AppHandle, path: String) -> Result<(), String> {
     use tauri_plugin_opener::OpenerExt;
     let p = std::path::Path::new(&path);
@@ -1601,6 +1615,7 @@ pub fn run() {
             translate_doc_cancel,
             pick_document_file,
             quit_app,
+            focus_main_window,
             open_local_path,
             reveal_local_path,
             read_document_preview,

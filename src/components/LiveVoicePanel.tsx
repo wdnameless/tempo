@@ -615,23 +615,45 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
       data-testid="live-voice-panel"
       className="flex h-full min-h-0 max-h-full flex-col overflow-hidden bg-[var(--bg)]"
     >
-      {/* Minimalist Living Agent Status Ribbon (Controls live cleanly in the bottom dock) */}
-      <div hidden={Boolean(onToggleLive) && !live && !cursorFlash} className="px-4 py-2 border-b border-[var(--border)]/40 bg-[var(--bg)] shrink-0">
-        <div className="max-w-3xl mx-auto w-full flex items-center justify-between gap-2">
-          <div data-testid="live-orb-block" className="flex items-center gap-2.5 min-w-0">
+      {/* Dynamic Gemini-style Live Presence Stage (single source of truth for conversation status) */}
+      <div
+        hidden={Boolean(onToggleLive) && !live && !cursorFlash}
+        className="relative px-4 py-3 border-b border-[var(--border)]/40 bg-[var(--bg)] shrink-0 overflow-hidden"
+      >
+        {/* Soft Gemini ambient blur aura behind the active voice stage */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 transition-opacity duration-500"
+          style={{
+            opacity: live ? 1 : 0,
+            background:
+              status.state === 'speaking'
+                ? 'radial-gradient(ellipse 55% 110% at 22% 50%, rgba(56,189,248,0.16), rgba(99,102,241,0.10) 48%, transparent 78%)'
+                : status.state === 'thinking' || status.state === 'connecting'
+                  ? 'radial-gradient(ellipse 55% 110% at 22% 50%, rgba(168,85,247,0.16), rgba(96,165,250,0.09) 48%, transparent 78%)'
+                  : 'radial-gradient(ellipse 55% 110% at 22% 50%, rgba(59,130,246,0.14), rgba(34,211,238,0.08) 48%, transparent 78%)',
+          }}
+        />
+        <div className="relative z-10 max-w-3xl mx-auto w-full flex items-center justify-between gap-3">
+          <div data-testid="live-orb-block" className="flex items-center gap-3.5 min-w-0">
             <div className="relative shrink-0">
-              <AgentPresence level={live ? agentLevel : 0} state={status.state} size={28} />
+              <AgentPresence
+                level={live ? (status.state === 'speaking' ? agentLevel : Math.max(micLevel, agentLevel * 0.6)) : 0}
+                state={status.state}
+                size={44}
+                onClick={live ? () => void handleToggleMute() : onToggleLive}
+              />
               <span
                 data-testid="live-state-dot"
-                className={`absolute -bottom-0.5 -right-0.5 w-2 h-2 rounded-full ring-2 ring-[var(--bg)] ${
+                className={`absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full ring-2 ring-[var(--bg)] pointer-events-none ${
                   isError
                     ? 'bg-[var(--danger)] animate-pulse'
                     : status.state === 'listening'
-                      ? 'bg-[var(--accent)] animate-pulse'
+                      ? 'bg-sky-400 animate-pulse'
                       : status.state === 'speaking'
-                        ? 'bg-emerald-500 animate-pulse'
+                        ? 'bg-emerald-400 animate-pulse'
                         : status.state === 'thinking' || status.state === 'connecting'
-                          ? 'bg-amber-400 animate-pulse'
+                          ? 'bg-violet-400 animate-pulse'
                           : status.state === 'reconnecting'
                             ? 'bg-amber-500 animate-spin'
                             : 'bg-[var(--text-muted)]/50'
@@ -639,15 +661,20 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
               />
             </div>
 
-            <div data-testid="live-hearing-row" className="flex items-center gap-2 min-w-0">
+            <div data-testid="live-hearing-row" className="flex items-center gap-2.5 min-w-0">
               <span
                 data-testid="live-state-label"
-                className="text-xs font-medium text-[var(--text)] truncate"
+                className="text-sm font-medium text-[var(--text)] truncate tracking-tight"
               >
                 {getStateLabel()}
               </span>
               <div className={live ? 'opacity-100 transition-opacity' : 'opacity-35 transition-opacity'}>
-                <LiveAudioVisualizer level={live ? micLevel : 0} state={status.state} barCount={7} height={13} />
+                <LiveAudioVisualizer
+                  level={live ? (status.state === 'speaking' ? agentLevel : micLevel) : 0}
+                  state={status.state}
+                  barCount={9}
+                  height={16}
+                />
               </div>
             </div>
           </div>
@@ -667,7 +694,7 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
         </div>
       </div>
 
-      {/* Skydive Telemetry, Multi-Role Pills & Live Action Timeline */}
+      {/* Live Telemetry, Multi-Role Pills & Live Action Timeline */}
       <div
         data-testid="live-telemetry-strip"
         className="px-4 py-1.5 border-b border-[var(--border)]/35 bg-[var(--surface)]/45 shrink-0"

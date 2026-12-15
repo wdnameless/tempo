@@ -1,9 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
+import { GeminiLiveOrb } from '../components/GeminiLiveOrb';
 
 interface HudStatus {
-  state: 'idle' | 'connecting' | 'listening' | 'thinking' | 'speaking' | 'error';
+  state: 'idle' | 'connecting' | 'listening' | 'thinking' | 'speaking' | 'paused' | 'error';
   model?: string;
   osArmed?: boolean;
 }
@@ -39,6 +40,15 @@ const SOURCE_BADGE: Record<string, { label: string; color: string }> = {
   context: { label: 'CTX', color: '#60a5fa' },
 };
 
+async function startHudDrag(): Promise<void> {
+  try {
+    const { getCurrentWindow } = await import('@tauri-apps/api/window');
+    await getCurrentWindow().startDragging();
+  } catch {
+    // Ignore outside desktop runtime
+  }
+}
+
 export const LiveHud: React.FC = () => {
   const [status, setStatus] = useState<HudStatus>({ state: 'idle' });
   const [text, setText] = useState('');
@@ -47,6 +57,8 @@ export const LiveHud: React.FC = () => {
   const [lastAction, setLastAction] = useState<HudActionLog | null>(null);
   const [telemetry, setTelemetry] = useState<HudTelemetry | null>(null);
   const [micLevel, setMicLevel] = useState(0);
+  const [agentLevel, setAgentLevel] = useState(0);
+  const [micMuted, setMicMuted] = useState(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
   const isActive = status.state !== 'idle' && status.state !== 'error';
@@ -98,7 +110,7 @@ export const LiveHud: React.FC = () => {
     };
   }, []);
 
-  // Poll mic level while active to drive the 5-bar morphing waveform
+  // Poll mic & agent audio levels while active to drive the Gemini orb
   useEffect(() => {
     if (!isActive) return;
     let alive = true;
@@ -106,6 +118,11 @@ export const LiveHud: React.FC = () => {
       void invoke<number>('live_mic_level')
         .then((lvl) => {
           if (alive && typeof lvl === 'number') setMicLevel(Math.min(1, Math.max(0, lvl)));
+        })
+        .catch(() => {});
+      void invoke<number>('live_agent_level')
+        .then((lvl) => {
+          if (alive && typeof lvl === 'number') setAgentLevel(Math.min(1, Math.max(0, lvl)));
         })
         .catch(() => {});
     }, 90);
@@ -117,7 +134,7 @@ export const LiveHud: React.FC = () => {
 
   // Smoothly resize floating HUD window when reply drawer opens/closes
   useEffect(() => {
-    const targetH = lastReply ? 228 : 118;
+    const targetH = lastReply ? 236 : 124;
     void invoke('live_hud_resize', { height: targetH }).catch(() => {});
   }, [lastReply]);
 
@@ -142,6 +159,16 @@ export const LiveHud: React.FC = () => {
     }
   };
 
+  const handleToggleMute = async () => {
+    const next = !micMuted;
+    setMicMuted(next);
+    await invoke('live_set_mic_muted', { muted: next }).catch(() => {});
+  };
+
+  const handleFocusMainLive = async () => {
+    await invoke('focus_main_window', { tab: 'live' }).catch(() => {});
+  };
+
   const handleEscape = async () => {
     if (status.state === 'thinking' || status.state === 'speaking' || sending) {
       await invoke('live_trigger_takeover').catch(() => {});
@@ -154,16 +181,25 @@ export const LiveHud: React.FC = () => {
     await invoke('live_toggle_hud', { open: false }).catch(() => {});
   };
 
+  const handleDragMouseDown = (e: React.MouseEvent) => {
+    if (e.button !== 0) return;
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('button, input, textarea, [data-no-drag]')) return;
+    void startHudDrag();
+  };
+
   const dotColor =
     status.state === 'listening'
-      ? '#34d399'
+      ? '#38bdf8'
       : status.state === 'thinking'
-        ? '#fbbf24'
+        ? '#a855f7'
         : status.state === 'speaking'
-          ? '#60a5fa'
-          : status.state === 'error'
-            ? '#f87171'
-            : '#64748b';
+          ? '#34d399'
+          : status.state === 'paused'
+            ? '#fbbf24'
+            : status.state === 'error'
+              ? '#f87171'
+              : '#64748b';
 
   const statusLabel =
     status.state === 'listening'
@@ -171,18 +207,22 @@ export const LiveHud: React.FC = () => {
       : status.state === 'thinking'
         ? 'Выполняю…'
         : status.state === 'speaking'
-          ? 'Отвечаю'
-          : status.state === 'connecting'
-            ? 'Подключение…'
-            : 'Готов';
+          ? 'Говорю'
+          : status.state === 'paused'
+            ? 'Пауза'
+            : status.state === 'connecting'
+              ? 'Подключение…'
+              : 'Готов';
 
-  const badge = lastAction ? SOURCE_BADGE[lastAction.source] ?? { label: lastAction.source.toUpperCase(), color: '#94a3b8' } : null;
+  const badge = lastAction
+    ? SOURCE_BADGE[lastAction.source] ?? { label: lastAction.source.toUpperCase(), color: '#94a3b8' }
+    : null;
   const hasText = text.trim().length > 0;
-  const effectiveMicLevel = isActive ? micLevel : 0;
-  const waveBars = [0.45, 0.85, 1.0, 0.78, 0.42].map((weight, i) => {
-    const h = Math.max(4, Math.min(18, Math.round(4 + (effectiveMicLevel * 18 + (i % 2) * 2) * weight)));
-    return h;
-  });
+  const orbLevel = isActive
+    ? status.state === 'speaking'
+      ? agentLevel
+      : Math.max(micLevel, agentLevel * 0.5)
+    : 0;
 
   return (
     <div
@@ -204,90 +244,80 @@ export const LiveHud: React.FC = () => {
       }}
     >
       <div
+        onMouseDown={handleDragMouseDown}
         style={{
+          position: 'relative',
           width: '100%',
           height: '100%',
           borderRadius: 20,
-          background: 'linear-gradient(180deg, rgba(16, 20, 31, 0.93) 0%, rgba(10, 13, 21, 0.95) 100%)',
-          border: '1px solid rgba(148, 163, 184, 0.22)',
-          boxShadow: '0 18px 48px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.08)',
-          backdropFilter: 'blur(24px)',
+          background:
+            status.state === 'speaking'
+              ? 'linear-gradient(135deg, rgba(14, 24, 38, 0.94) 0%, rgba(16, 18, 36, 0.96) 100%)'
+              : status.state === 'thinking'
+                ? 'linear-gradient(135deg, rgba(22, 16, 36, 0.94) 0%, rgba(11, 14, 26, 0.96) 100%)'
+                : 'linear-gradient(180deg, rgba(14, 18, 29, 0.94) 0%, rgba(10, 13, 21, 0.96) 100%)',
+          border: `1px solid ${isActive ? 'rgba(96, 165, 250, 0.32)' : 'rgba(148, 163, 184, 0.22)'}`,
+          boxShadow: '0 18px 48px rgba(0, 0, 0, 0.58), inset 0 1px 0 rgba(255, 255, 255, 0.09)',
+          backdropFilter: 'blur(26px)',
           display: 'flex',
           flexDirection: 'column',
           overflow: 'hidden',
+          cursor: 'grab',
         }}
       >
-        {/* Top Skydive command row */}
+        {/* Top interactive command & Gemini orb row */}
         <div
-          data-tauri-drag-region
           style={{
             display: 'flex',
             alignItems: 'center',
             gap: 10,
-            padding: '10px 12px 8px 14px',
+            padding: '9px 12px 7px 12px',
           }}
         >
-          {/* Single morphing orb: Mic -> Waveform -> Send Arrow */}
-          <button
-            type="button"
-            aria-label={hasText ? 'Отправить команду' : isActive ? 'Остановить Live' : 'Запустить Live'}
-            onClick={() => void handleSubmit()}
-            disabled={sending}
-            style={{
-              width: 38,
-              height: 38,
-              borderRadius: '9999px',
-              border: '1px solid rgba(255,255,255,0.16)',
-              background: hasText
-                ? 'linear-gradient(135deg, #3b82f6 0%, #6366f1 100%)'
-                : isActive
-                  ? 'linear-gradient(135deg, #10b981 0%, #059669 100%)'
-                  : 'rgba(30, 41, 59, 0.9)',
-              color: '#ffffff',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              cursor: 'pointer',
-              flexShrink: 0,
-              boxShadow: isActive
-                ? '0 0 0 4px rgba(16, 185, 129, 0.22)'
-                : hasText
-                  ? '0 0 0 4px rgba(99, 102, 241, 0.22)'
-                  : 'none',
-              transition: 'all 160ms ease',
-            }}
-          >
-            {hasText ? (
+          {/* Interactive Gemini Orb / Send Trigger */}
+          {hasText ? (
+            <button
+              type="button"
+              data-no-drag
+              aria-label="Отправить команду"
+              onClick={() => void handleSubmit()}
+              disabled={sending}
+              style={{
+                width: 40,
+                height: 40,
+                borderRadius: '9999px',
+                border: '1px solid rgba(255,255,255,0.2)',
+                background: 'linear-gradient(135deg, #3b82f6 0%, #6366f1 100%)',
+                color: '#ffffff',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                cursor: 'pointer',
+                flexShrink: 0,
+                boxShadow: '0 0 0 4px rgba(99, 102, 241, 0.22)',
+              }}
+            >
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
                 <path d="M12 19V5" />
                 <path d="m5 12 7-7 7 7" />
               </svg>
-            ) : isActive ? (
-              <div style={{ display: 'flex', alignItems: 'center', gap: 2.5, height: 18 }}>
-                {waveBars.map((h, idx) => (
-                  <span
-                    key={idx}
-                    style={{
-                      width: 2.5,
-                      height: h,
-                      borderRadius: 99,
-                      background: '#ffffff',
-                      transition: 'height 80ms linear',
-                    }}
-                  />
-                ))}
-              </div>
-            ) : (
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <rect x="9" y="2" width="6" height="11" rx="3" />
-                <path d="M5 10a7 7 0 0 0 14 0" />
-                <line x1="12" y1="19" x2="12" y2="22" />
-              </svg>
-            )}
-          </button>
+            </button>
+          ) : (
+            <div data-no-drag style={{ flexShrink: 0 }}>
+              <GeminiLiveOrb
+                level={orbLevel}
+                state={status.state}
+                size={42}
+                testId="live-hud-orb"
+                ariaLabel={isActive ? 'Остановить Live' : 'Запустить Live'}
+                onClick={() => void handleSubmit()}
+              />
+            </div>
+          )}
 
           <input
             ref={inputRef}
+            data-no-drag
             type="text"
             value={text}
             onChange={(e) => setText(e.target.value)}
@@ -297,41 +327,130 @@ export const LiveHud: React.FC = () => {
                 void handleSubmit();
               }
             }}
-            placeholder="Скажите или введите команду ПК… (Enter — выполнить, Esc — стоп)"
+            placeholder="Скажите или введите команду ПК… (Enter — выполнить)"
             style={{
               flex: 1,
               background: 'transparent',
               border: 'none',
               outline: 'none',
               color: '#f8fafc',
-              fontSize: 14,
+              fontSize: 13.5,
               fontWeight: 500,
               letterSpacing: '-0.01em',
+              userSelect: 'text',
+              cursor: 'text',
             }}
           />
 
           {(status.state === 'thinking' || status.state === 'speaking' || sending) && (
             <button
               type="button"
+              data-no-drag
               onClick={() => void invoke('live_trigger_takeover').catch(() => {})}
               style={{
                 padding: '5px 10px',
                 borderRadius: 9999,
                 border: '1px solid rgba(248, 113, 113, 0.45)',
-                background: 'rgba(239, 68, 68, 0.18)',
+                background: 'rgba(239, 68, 68, 0.2)',
                 color: '#fecaca',
                 fontSize: 11,
                 fontWeight: 600,
                 cursor: 'pointer',
+                flexShrink: 0,
               }}
             >
               Стоп (Esc)
             </button>
           )}
 
+          {isActive && (
+            <button
+              type="button"
+              data-no-drag
+              data-testid="live-hud-mute-btn"
+              aria-label={micMuted ? 'Включить микрофон' : 'Выключить микрофон'}
+              title={micMuted ? 'Включить микрофон' : 'Выключить микрофон'}
+              onClick={() => void handleToggleMute()}
+              style={{
+                width: 26,
+                height: 26,
+                borderRadius: 8,
+                border: '1px solid rgba(148, 163, 184, 0.25)',
+                background: micMuted ? 'rgba(239, 68, 68, 0.24)' : 'rgba(255,255,255,0.06)',
+                color: micMuted ? '#fca5a5' : '#94a3b8',
+                cursor: 'pointer',
+                fontSize: 12,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                flexShrink: 0,
+              }}
+            >
+              {micMuted ? '🔇' : '🎙'}
+            </button>
+          )}
+
+          {isActive && (
+            <button
+              type="button"
+              data-no-drag
+              data-testid="live-hud-pause-btn"
+              aria-label={status.state === 'paused' ? 'Продолжить' : 'Пауза'}
+              title={status.state === 'paused' ? 'Продолжить' : 'Пауза'}
+              onClick={() =>
+                void invoke(status.state === 'paused' ? 'live_resume' : 'live_pause').catch((err) =>
+                  setLastReply(String(err)),
+                )
+              }
+              style={{
+                width: 26,
+                height: 26,
+                borderRadius: 8,
+                border: '1px solid rgba(148, 163, 184, 0.25)',
+                background: status.state === 'paused' ? 'rgba(59, 130, 246, 0.25)' : 'rgba(255,255,255,0.06)',
+                color: status.state === 'paused' ? '#bfdbfe' : '#94a3b8',
+                cursor: 'pointer',
+                fontSize: 12,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                flexShrink: 0,
+              }}
+            >
+              {status.state === 'paused' ? '▶' : '⏸'}
+            </button>
+          )}
+
           <button
             type="button"
+            data-no-drag
+            data-testid="live-hud-open-main-btn"
+            aria-label="Открыть Tempo Live"
+            title="Открыть окно Tempo Live"
+            onClick={() => void handleFocusMainLive()}
+            style={{
+              width: 26,
+              height: 26,
+              borderRadius: 8,
+              border: '1px solid rgba(148, 163, 184, 0.2)',
+              background: 'rgba(255,255,255,0.06)',
+              color: '#cbd5e1',
+              cursor: 'pointer',
+              fontSize: 12,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              flexShrink: 0,
+            }}
+          >
+            ↗
+          </button>
+
+          <button
+            type="button"
+            data-no-drag
             aria-label="Скрыть HUD"
+            title="Скрыть HUD"
             onClick={() => void invoke('live_toggle_hud', { open: false }).catch(() => {})}
             style={{
               width: 26,
@@ -345,15 +464,15 @@ export const LiveHud: React.FC = () => {
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
+              flexShrink: 0,
             }}
           >
             ✕
           </button>
         </div>
 
-        {/* Skydive identity + live telemetry strip */}
+        {/* Clickable Conversation Status + Live Telemetry Strip */}
         <div
-          data-tauri-drag-region
           style={{
             display: 'flex',
             alignItems: 'center',
@@ -366,17 +485,39 @@ export const LiveHud: React.FC = () => {
           }}
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
-            <span
+            <button
+              type="button"
+              data-no-drag
+              data-testid="live-hud-status-btn"
+              onClick={() => void handleFocusMainLive()}
+              title="Нажмите, чтобы открыть Tempo Live"
               style={{
-                width: 7,
-                height: 7,
-                borderRadius: '9999px',
-                background: dotColor,
-                boxShadow: `0 0 8px ${dotColor}`,
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 6,
+                padding: '2px 8px',
+                borderRadius: 9999,
+                border: '1px solid rgba(148, 163, 184, 0.18)',
+                background: 'rgba(255, 255, 255, 0.05)',
+                color: '#e2e8f0',
+                fontSize: 11,
+                fontWeight: 600,
+                cursor: 'pointer',
                 flexShrink: 0,
               }}
-            />
-            <span style={{ color: '#e2e8f0', fontWeight: 600 }}>{statusLabel}</span>
+            >
+              <span
+                style={{
+                  width: 7,
+                  height: 7,
+                  borderRadius: '9999px',
+                  background: dotColor,
+                  boxShadow: `0 0 8px ${dotColor}`,
+                  flexShrink: 0,
+                }}
+              />
+              <span>{statusLabel}</span>
+            </button>
             {status.osArmed && (
               <span
                 style={{
@@ -391,13 +532,13 @@ export const LiveHud: React.FC = () => {
                 OS ARMED
               </span>
             )}
-            {lastAction && badge && (
+            {badge && lastAction && (
               <span
                 style={{
                   display: 'inline-flex',
                   alignItems: 'center',
                   gap: 4,
-                  maxWidth: 210,
+                  minWidth: 0,
                   overflow: 'hidden',
                   textOverflow: 'ellipsis',
                   whiteSpace: 'nowrap',
@@ -408,6 +549,7 @@ export const LiveHud: React.FC = () => {
                     color: badge.color,
                     fontWeight: 700,
                     fontSize: 10,
+                    fontFamily: 'monospace',
                   }}
                 >
                   {badge.label}
@@ -419,31 +561,30 @@ export const LiveHud: React.FC = () => {
             )}
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
-            {telemetry && (
-              <span title="Сэкономлено за счёт UIA/OCR/Fast/Speech-Gate">
-                ⚡{(telemetry.fastCommandsHit ?? 0) + (telemetry.uiaHits ?? 0) + (telemetry.ocrHits ?? 0)} ·{' '}
-                <span style={{ color: '#34d399' }}>
-                  −${(telemetry.estimatedSavedUsd ?? 0).toFixed(3)}
-                </span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0, fontFamily: 'monospace', fontSize: 10 }}>
+            {telemetry && (telemetry.estimatedSavedUsd > 0 || telemetry.fastCommandsHit + telemetry.uiaHits + telemetry.ocrHits > 0) && (
+              <span style={{ color: '#34d399' }}>
+                UIA:{telemetry.uiaHits} OCR:{telemetry.ocrHits} · −${telemetry.estimatedSavedUsd.toFixed(3)}
               </span>
             )}
+            <span style={{ opacity: 0.55 }}>Live HUD</span>
           </div>
         </div>
 
         {/* Inline response drawer */}
         {lastReply && (
           <div
+            data-no-drag
             style={{
               flex: 1,
-              padding: '8px 14px 10px 14px',
+              padding: '8px 14px 12px 14px',
               borderTop: '1px solid rgba(148, 163, 184, 0.12)',
-              background: 'rgba(15, 23, 42, 0.55)',
               fontSize: 12.5,
               lineHeight: 1.45,
               color: '#e2e8f0',
               overflowY: 'auto',
               userSelect: 'text',
+              cursor: 'text',
             }}
           >
             {lastReply}
@@ -453,3 +594,5 @@ export const LiveHud: React.FC = () => {
     </div>
   );
 };
+
+export default LiveHud;

@@ -114,7 +114,7 @@ export const LiveModelPicker: React.FC<LiveModelPickerProps> = ({
           data-testid={testId}
           aria-label={t.settingsVoiceModel}
           value={value}
-          disabled={busy}
+          disabled={busy && options.length === 0}
           onChange={(e) => onChange(e.target.value)}
           className={
             selectClassName ||

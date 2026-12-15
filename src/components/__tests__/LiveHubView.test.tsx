@@ -10,6 +10,8 @@ vi.mock('../../services/liveTools', () => ({
   setCurrentScreen: vi.fn(),
 }));
 
+const statusListeners = new Set<(s: LiveStatus) => void>();
+
 vi.mock('../../services/liveVoice', () => ({
   isLiveDesktop: vi.fn(() => true),
   LiveVoice: {
@@ -22,24 +24,32 @@ vi.mock('../../services/liveVoice', () => ({
       sinceMs: null,
       error: null,
     })),
-    start: vi.fn(async () => ({
-      state: 'listening',
-      model: 'gemini-3.1-flash-live-preview',
-      vision: 'off',
-      osArmed: false,
-      awaitingArm: false,
-      sinceMs: null,
-      error: null,
-    })),
-    stop: vi.fn(async () => ({
-      state: 'idle',
-      model: 'gemini-3.1-flash-live-preview',
-      vision: 'off',
-      osArmed: false,
-      awaitingArm: false,
-      sinceMs: null,
-      error: null,
-    })),
+    start: vi.fn(async () => {
+      const next: LiveStatus = {
+        state: 'listening',
+        model: 'gemini-3.1-flash-live-preview',
+        vision: 'off',
+        osArmed: false,
+        awaitingArm: false,
+        sinceMs: null,
+        error: null,
+      };
+      statusListeners.forEach((cb) => cb(next));
+      return next;
+    }),
+    stop: vi.fn(async () => {
+      const next: LiveStatus = {
+        state: 'idle',
+        model: 'gemini-3.1-flash-live-preview',
+        vision: 'off',
+        osArmed: false,
+        awaitingArm: false,
+        sinceMs: null,
+        error: null,
+      };
+      statusListeners.forEach((cb) => cb(next));
+      return next;
+    }),
     setVision: vi.fn(async () => ({ state: 'listening' })),
     armOs: vi.fn(async (armed: boolean) => ({ state: 'listening', osArmed: armed })),
     setVolume: vi.fn(async () => {}),
@@ -50,7 +60,12 @@ vi.mock('../../services/liveVoice', () => ({
     sendText: vi.fn(async () => {}),
     micLevel: vi.fn(async () => 0),
     agentLevel: vi.fn(async () => 0),
-    subscribe: vi.fn(() => () => {}),
+    subscribe: vi.fn((cb: (s: LiveStatus) => void) => {
+      statusListeners.add(cb);
+      return () => {
+        statusListeners.delete(cb);
+      };
+    }),
     subscribeTranscript: vi.fn(() => () => {}),
     subscribeCursor: vi.fn(() => () => {}),
     subscribeJobs: vi.fn(() => () => {}),
@@ -81,34 +96,36 @@ describe('LiveHubView', () => {
     })) as unknown as typeof HTMLCanvasElement.prototype.getContext;
   });
 
-  it('renders hub with idle pill and settings shortcut, without bottom guides', () => {
+  it('renders hub without duplicate status pill, opens Live settings on gear click, and labels HUD without Skydive', () => {
     const onOpenSettings = vi.fn();
     render(<LiveHubView onOpenSettings={onOpenSettings}>Chat</LiveHubView>);
     fireEvent.click(screen.getByTestId('assistant-tab-live'));
     const t = I18nService.t();
     expect(screen.getByTestId('live-hub-view')).toBeDefined();
     expect(screen.getByTestId('live-hub-toggle-btn').textContent).toContain(t.liveHubStart);
-    expect(screen.getByTestId('live-hub-status-pill').textContent).toContain(t.liveStateIdle);
+    expect(screen.queryByTestId('live-hub-status-pill')).toBeNull();
+    expect(screen.getByTestId('live-hud-toggle-btn').textContent).toContain('Live HUD');
+    expect(screen.getByTestId('live-hud-toggle-btn').textContent).not.toMatch(/skydive/i);
     expect(screen.queryByTestId('live-hub-guides')).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: new RegExp(t.liveHubSettings) }));
-    expect(onOpenSettings).toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId('live-header-settings-btn'));
+    expect(onOpenSettings).toHaveBeenCalledWith('voice');
   });
 
-  it('starts and stops Live from the hub toggle', async () => {
+  it('starts and stops Live from the hub toggle with single status indicator in LiveVoicePanel', async () => {
     render(<LiveHubView onOpenSettings={vi.fn()}>Chat</LiveHubView>);
     fireEvent.click(screen.getByTestId('assistant-tab-live'));
     const t = I18nService.t();
     fireEvent.click(screen.getByTestId('live-hub-toggle-btn'));
     await waitFor(() => expect(LiveVoice.start).toHaveBeenCalled());
     await waitFor(() =>
-      expect(screen.getByTestId('live-hub-status-pill').textContent).toContain(t.liveStateListening),
+      expect(screen.getByTestId('live-state-label').textContent).toContain(t.liveStateListening),
     );
     expect(screen.queryByTestId('live-hub-guides')).toBeNull();
 
     fireEvent.click(screen.getByTestId('live-hub-toggle-btn'));
     await waitFor(() => expect(LiveVoice.stop).toHaveBeenCalled());
     await waitFor(() =>
-      expect(screen.getByTestId('live-hub-status-pill').textContent).toContain(t.liveStateIdle),
+      expect(screen.getByTestId('live-state-label').textContent).toContain(t.liveStateIdle),
     );
   });
 

@@ -10,7 +10,8 @@
     "tempo_stt_overlay",
     "translate-popup",
     "translate-ocr",
-    "interview-pill"
+    "interview-pill",
+    "live-hud"
   ],
   "permissions": [
     "core:default",
