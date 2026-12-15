@@ -55,6 +55,10 @@ pub struct DictationState {
     pub recording: bool,
     pub level: f32,
     pub since: Option<u64>,
+    /// Session provenance: true only while the active recording was started
+    /// by the user's own recognition hotkey. UI surfaces (overlay window,
+    /// in-app pill) must stay hidden for external/general transcription.
+    pub hotkey: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -286,6 +290,8 @@ pub struct SttState {
     pub current_capture: Arc<Mutex<Option<AudioCaptureHandle>>>,
     pub recording_started_at: Arc<Mutex<Option<Instant>>>,
     pub level_stop: Arc<AtomicBool>,
+    /// Provenance of the current recording session (see `DictationState::hotkey`).
+    pub session_hotkey: Arc<AtomicBool>,
     pub model_unload_secs: Arc<AtomicU64>,
     pub janitor_started: Arc<AtomicBool>,
 }
@@ -298,6 +304,7 @@ impl SttState {
         let current_capture = Arc::new(Mutex::new(None));
         let recording_started_at = Arc::new(Mutex::new(None));
         let level_stop = Arc::new(AtomicBool::new(false));
+        let session_hotkey = Arc::new(AtomicBool::new(false));
 
         let initial_unload_secs = {
             let db_path = crate::storage::db_path_in(&data_dir);
@@ -321,6 +328,7 @@ impl SttState {
             current_capture,
             recording_started_at,
             level_stop,
+            session_hotkey,
             model_unload_secs,
             janitor_started,
         };
@@ -639,6 +647,9 @@ struct OverlayDesired {
     state: String,
     style: String,
     position: String,
+    /// Session provenance ("hotkey" only): the page refuses to paint a show
+    /// that did not originate from the user's own recognition hotkey.
+    origin: String,
     bounds: Option<OverlayBounds>,
 }
 static OVERLAY_DESIRED: std::sync::Mutex<Option<OverlayDesired>> = std::sync::Mutex::new(None);
@@ -732,7 +743,7 @@ fn queue_overlay_present(app: &AppHandle, generation: u64) {
 /// Claims the next generation AND installs the desired snapshot under the
 /// SAME lock hold, so a hide/suppression racing this show can neither
 /// interleave between bump and insert nor be overwritten by one.
-fn claim_overlay_desired(state: &str, style: &str, position: &str) -> Option<u64> {
+fn claim_overlay_desired(state: &str, style: &str, position: &str, origin: &str) -> Option<u64> {
     let mut slot = OVERLAY_DESIRED.lock().ok()?;
     let generation = OVERLAY_GEN.fetch_add(1, Ordering::SeqCst) + 1;
     *slot = Some(OverlayDesired {
@@ -740,6 +751,7 @@ fn claim_overlay_desired(state: &str, style: &str, position: &str) -> Option<u64
         state: state.to_string(),
         style: style.to_string(),
         position: position.to_string(),
+        origin: origin.to_string(),
         bounds: None,
     });
     Some(generation)
@@ -841,6 +853,7 @@ pub struct OverlayCatchup {
     pub style: String,
     pub position: String,
     pub generation: u64,
+    pub origin: String,
 }
 
 /// Current desired snapshot as a catch-up payload, if one is live.
@@ -851,6 +864,7 @@ pub fn overlay_catchup() -> Option<OverlayCatchup> {
         style: desired.style,
         position: desired.position,
         generation: desired.generation,
+        origin: desired.origin,
     })
 }
 
@@ -925,6 +939,11 @@ pub fn ensure_overlay_window(app: &AppHandle) -> bool {
 
 /// Shows the STT overlay with the specified state ("recording" | "streaming" | "transcribing").
 ///
+/// Callers must invoke this only for a dictation started by the user's own
+/// recognition hotkey (the driver gates both call sites on session
+/// provenance); every show is tagged `origin: "hotkey"` and the page
+/// refuses any other explicit origin.
+///
 /// Lifecycle: every suppression path invalidates (bumps generation, clears
 /// the desired snapshot, hides the native window). A real show claims a
 /// fresh generation + snapshot and announces it; the bounded window is
@@ -959,8 +978,12 @@ pub fn show_overlay(app: &AppHandle, state: &str) {
         Some(window) => {
             // Generation claim + snapshot install are one locked step: a
             // racing hide cannot interleave or be overwritten by this show.
-            let Some(generation) =
-                claim_overlay_desired(state, &cfg.overlay_style, &cfg.overlay_position)
+            let Some(generation) = claim_overlay_desired(
+                state,
+                &cfg.overlay_style,
+                &cfg.overlay_position,
+                "hotkey",
+            )
             else {
                 invalidate_overlay(app);
                 return;
@@ -975,6 +998,7 @@ pub fn show_overlay(app: &AppHandle, state: &str) {
                     "style": cfg.overlay_style,
                     "position": cfg.overlay_position,
                     "generation": generation,
+                    "origin": "hotkey",
                 }),
             );
             // State transition while already up (recording -> transcribing):
@@ -1034,6 +1058,10 @@ pub struct TempoDictationDriver {
     pub current_capture: Arc<Mutex<Option<AudioCaptureHandle>>>,
     pub recording_started_at: Arc<Mutex<Option<Instant>>>,
     pub level_stop: Arc<AtomicBool>,
+    /// Provenance of the live session, shared with `SttState` so
+    /// `stt_dictation_state` can report it to the pill. Set on a successful
+    /// capture start, consumed (swap to false) by `stop`.
+    pub session_hotkey: Arc<AtomicBool>,
     pub stream_router: Arc<StreamRouter>,
 }
 pub fn run_options_from_cfg(cfg: &SpeechConfig) -> transcribe_cpp::RunOptions {
@@ -1047,7 +1075,7 @@ pub fn run_options_from_cfg(cfg: &SpeechConfig) -> transcribe_cpp::RunOptions {
 
 
 impl DictationDriver for TempoDictationDriver {
-    fn start(&self) -> bool {
+    fn start(&self, hotkey_origin: bool) -> bool {
         // The PTT coordinator calls us on a bare std thread, but AppHandle::emit
         // needs a Tokio reactor ("there is no reactor running" crash). Enter the
         // app runtime for the whole call; the guard must outlive every emit below.
@@ -1150,9 +1178,15 @@ impl DictationDriver for TempoDictationDriver {
                 if let Ok(mut lock) = self.recording_started_at.try_lock() {
                     *lock = Some(Instant::now());
                 }
-                if cfg.overlay_enabled {
+                // Provenance sticks only once capture actually started; the
+                // pill reads it back via `stt_dictation_state`.
+                self.session_hotkey.store(hotkey_origin, Ordering::SeqCst);
+                if hotkey_origin && cfg.overlay_enabled {
                     // SW_SHOWNOACTIVATE never takes activation, so no
                     // foreground capture/restore dance around the show.
+                    // Only a dictation started by the user's own hotkey may
+                    // raise the floating overlay — external/general starts
+                    // (IPC buttons, tray, interview) transcribe silently.
                     show_overlay(&self.app, overlay_state);
                 }
                 if let Some(reason) = self.capture_state.fallback_reason() {
@@ -1167,7 +1201,10 @@ impl DictationDriver for TempoDictationDriver {
                     ShortcutActivation::PushToTalk => "push_to_talk",
                     ShortcutActivation::HoldOrToggle => "hold_or_toggle",
                 };
-                let _ = self.app.emit("stt://dictation-started", serde_json::json!({ "mode": mode_str }));
+                let _ = self.app.emit(
+                    "stt://dictation-started",
+                    serde_json::json!({ "mode": mode_str, "hotkey": hotkey_origin }),
+                );
 
                 // Handy parity: `recording-ready` fires when hardware delivers
                 // the first chunk, so the overlay leaves its arming state only
@@ -1237,6 +1274,7 @@ impl DictationDriver for TempoDictationDriver {
                 true
             }
             Err(e) => {
+                self.session_hotkey.store(false, Ordering::SeqCst);
                 // Capture never started: make sure no stale overlay survives.
                 hide_overlay(&self.app);
                 let err_str = e.to_string();
@@ -1264,6 +1302,9 @@ impl DictationDriver for TempoDictationDriver {
         // coordinator thread and emits throughout.
         let _rt = tauri::async_runtime::handle().inner().clone();
         let _rt_guard = _rt.enter();
+        // Keep the flag through capture shutdown so a final poll cannot
+        // misidentify a hotkey recording as an external recording.
+        let hotkey_session = self.session_hotkey.load(Ordering::SeqCst);
         // Release any dynamically bound non-Esc cancel shortcut.
         crate::stt::shortcuts::set_cancel_active(&self.app, false);
         self.level_stop.store(true, Ordering::SeqCst);
@@ -1301,6 +1342,7 @@ impl DictationDriver for TempoDictationDriver {
 
         if cancel {
             handle.cancel();
+            self.session_hotkey.store(false, Ordering::SeqCst);
             finish_streaming(&self.app, &self.capture_state, &self.stream_router);
             if cfg.feedback_enabled {
                 feedback::play(SoundKind::Cancel, theme, cfg.feedback_volume);
@@ -1314,6 +1356,7 @@ impl DictationDriver for TempoDictationDriver {
 
 
         let pcm_res = handle.stop();
+        self.session_hotkey.store(false, Ordering::SeqCst);
         let samples = match pcm_res {
             Ok(s) => s,
             Err(CaptureError::NoSpeech) => {
@@ -1354,7 +1397,7 @@ impl DictationDriver for TempoDictationDriver {
         // Empty/failed streams fall through to the regular batch path below.
         let streamed_text = self.stream_router.finalize();
         self.capture_state.set_stream_router(None);
-        if streamed_text.is_none() && cfg.overlay_enabled {
+        if hotkey_session && streamed_text.is_none() && cfg.overlay_enabled {
             show_overlay(&self.app, "transcribing");
         }
 
@@ -1802,6 +1845,7 @@ pub async fn stt_dictation_state(state: State<'_, SttState>) -> Result<Dictation
         recording,
         level,
         since,
+        hotkey: state.session_hotkey.load(Ordering::SeqCst),
     })
 }
 

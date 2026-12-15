@@ -71,7 +71,7 @@ export const UserRulesPanel: React.FC<UserRulesPanelProps> = ({ compact = false,
             <span>User Rules (Инструкции поведения агента)</span>
           </div>
           <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-            Применяются автоматически к Live Operator и AI-чату. Задайте тон, ограничения и рабочие привычки.
+            Правила действуют в обоих режимах AI: в чате и в Live. Задайте тон, ограничения и рабочие привычки.
           </p>
         </div>
       </div>

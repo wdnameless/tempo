@@ -12,6 +12,7 @@ import {
 } from '../store';
 import type { TaskItem, AlarmItem } from '../../types';
 import { deleteAlarm } from '../alarms';
+import { getAlarmMedia, setAlarmMedia } from '../alarmMedia';
 
 const mockInvoke = vi.fn();
 vi.mock('@tauri-apps/api/core', () => ({
@@ -442,10 +443,18 @@ describe('StoreService and Row Mappers', () => {
         sound: 'gentle',
       };
 
+      const kept = { src: '/data/assets/alarms/keep.png', kind: 'image' as const };
+      await setAlarmMedia('a1', kept);
+      await setAlarmMedia('a2', { src: '/data/assets/alarms/old.gif', kind: 'gif' });
       await StoreService.persist({
         alarms: [updatedAlarm1],
         replaceAlarms: true,
       });
+      expect(getAlarmMedia('a1')).toEqual(kept);
+      expect(getAlarmMedia('a2')).toBeNull();
+      expect(mockInvoke).toHaveBeenCalledWith('delete_alarm_media_file', { path: '/data/assets/alarms/old.gif' });
+      expect(mockInvoke).not.toHaveBeenCalledWith('delete_alarm_media_file', { path: kept.src });
+      await setAlarmMedia('a1', null);
 
       expect(mockInvoke).toHaveBeenCalledWith('db_delete', {
         table: 'alarms',
@@ -455,6 +464,19 @@ describe('StoreService and Row Mappers', () => {
       const snapshotAlarms = StoreService.snapshot().alarms;
       expect(snapshotAlarms).toHaveLength(1);
       expect(snapshotAlarms[0]?.id).toBe('a1');
+    });
+
+    it('keeps the attachment until the database confirms deletion', async () => {
+      const media = { src: '/data/assets/alarms/wake.gif', kind: 'gif' as const };
+      await setAlarmMedia('retry', media);
+      mockInvoke.mockRejectedValueOnce(new Error('database busy')).mockResolvedValue([]);
+      await deleteAlarm('retry');
+      expect(getAlarmMedia('retry')).toEqual(media);
+      expect(mockInvoke).not.toHaveBeenCalledWith('delete_alarm_media_file', { path: media.src });
+
+      await deleteAlarm('retry');
+      expect(getAlarmMedia('retry')).toBeNull();
+      expect(mockInvoke).toHaveBeenCalledWith('delete_alarm_media_file', { path: media.src });
     });
 
     it('delete flow removes exactly one', async () => {

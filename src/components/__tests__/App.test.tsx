@@ -3,6 +3,7 @@ import { render, screen, fireEvent, cleanup, act, within } from '@testing-librar
 import App from '../../App';
 import { StoreService } from '../../services/store';
 import { I18nService } from '../../services/i18n';
+import { AIGateway } from '../../services/aiGateway';
 
 vi.mock('../../services/sound', () => ({
   soundService: {
@@ -218,19 +219,32 @@ describe('App Shell', () => {
     expect(within(sidebar).queryByText(/0\.18\.2/)).toBeNull();
   });
 
-  it('does not render AI assistant in sidebar, but right-edge AI control opens drawer', () => {
+  it('requests the initial model list only from the configured provider', async () => {
+    const url = 'https://configured.example/v1';
+    await StoreService.setPreference('tempo_ai_base_url', url);
+    const list = vi.spyOn(AIGateway, 'listModels').mockResolvedValue([]);
+    try {
+      render(<App />);
+      expect(list).toHaveBeenCalledWith(url);
+      expect(list.mock.calls.every(([base]) => base === url)).toBe(true);
+    } finally {
+      list.mockRestore();
+    }
+  });
+
+  it('offers text and Live in AI without opening the microphone just to view Live', async () => {
     render(<App />);
-    const sidebar = screen.getByTestId('sidebar');
-    expect(within(sidebar).queryByRole('button', { name: /AI Ассистент/i })).toBeNull();
-    expect(within(sidebar).queryByText('AI Ассистент')).toBeNull();
-
-    // Drawer is closed initially
-    expect(screen.queryByText('Tempo Assistant')).toBeNull();
-
-    // Right-edge button opens the drawer
-    const rightEdgeButton = screen.getByRole('button', { name: /Раскрыть AI Co-Pilot|AI/i });
-    fireEvent.click(rightEdgeButton);
-    expect(screen.getByText('Tempo Assistant')).toBeDefined();
+    expect(activeScreen()).toBe('AI');
+    expect(screen.queryByRole('button', { name: /Co-Pilot/i })).toBeNull();
+    expect(screen.getByRole('tab', { name: 'Чат' }).getAttribute('aria-selected')).toBe('true');
+    const input = screen.getByPlaceholderText(I18nService.t().chatInputPlaceholder);
+    fireEvent.change(input, { target: { value: 'черновик' } });
+    fireEvent.click(screen.getByRole('tab', { name: 'Live' }));
+    expect(screen.getByTestId('live-chat-input')).toBeDefined();
+    expect(LiveVoice.start).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('tab', { name: 'Чат' }));
+    expect(await screen.findByDisplayValue('черновик')).toBeDefined();
+    expect(screen.queryByTestId('live-voice-panel')).toBeNull();
   });
 
   it('handles tempo:toggle-sidebar event on window', () => {

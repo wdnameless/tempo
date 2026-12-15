@@ -178,22 +178,30 @@ pub async fn complete_plain(
     });
     send_chat_completion(base_url, api_key, model, messages, false).await
 }
-/// Queries an OpenAI-compatible endpoint for available models (`GET /models`).
+/// Queries a provider's model catalog (`GET /models`).
 pub async fn list_models(base_url: &str, api_key: &str) -> Result<Vec<String>, String> {
     let url = format!("{}/models", base_url.trim_end_matches('/'));
     let key = api_key.trim();
 
     let client = match reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(10))
+        .redirect(reqwest::redirect::Policy::none())
         .build()
     {
         Ok(c) => c,
         Err(e) => return Err(format!("Не удалось создать HTTP-клиент: {e}")),
     };
 
-    let mut req = client.get(&url).header("Content-Type", "application/json");
+    let url = reqwest::Url::parse(&url).map_err(|e| format!("Некорректный адрес: {e}"))?;
+    let native_gemini = url.host_str() == Some("generativelanguage.googleapis.com")
+        && matches!(url.path(), "/v1/models" | "/v1beta/models");
+    let mut req = client.get(url);
     if !key.is_empty() {
-        req = req.bearer_auth(key);
+        req = if native_gemini {
+            req.header("x-goog-api-key", key)
+        } else {
+            req.bearer_auth(key)
+        };
     }
 
     let response = req.send().await.map_err(|e| format!("Ошибка сети: {e}"))?;
@@ -250,6 +258,18 @@ mod tests {
 
         assert!(json.contains("\"role\":\"user\""));
         assert!(json.contains("\"content\":\"привет\""));
+    }
+
+    #[test]
+    fn catalogs_normalize_native_names_but_preserve_openai_ids() {
+        let openai = serde_json::json!({"data": [
+            {"id":" o3 "}, {"id":"models/custom"}, {"id":"o3"}, {"id":" "}, {}
+        ]});
+        assert_eq!(catalog_models(&openai), ["models/custom", "o3"]);
+        let gemini = serde_json::json!({"models": [
+            {"name":"models/gemini-pro"}, {"name":"models/"}, {"name":"gemini-pro"}
+        ]});
+        assert_eq!(catalog_models(&gemini), ["gemini-pro"]);
     }
 
     #[tokio::test]

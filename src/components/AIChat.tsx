@@ -1,17 +1,9 @@
 import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
-import { Mic } from 'lucide-react';
+import { Brain, MessageSquare, MessageSquarePlus, Trash2 } from 'lucide-react';
 import { applyAlarmDrafts } from '../services/alarmIntents';
-import { LiveVoice } from '../services/liveVoice';
-import { installLiveToolHost } from '../services/liveTools';
-import { LiveVoicePanel } from './LiveVoicePanel';
-import { LiveConfirmCard } from './LiveConfirmCard';
 import { AIGateway } from '../services/aiGateway';
-import {
-  ThemeColors,
-  DynamicUIConfig,
-  AISettings,
-  AlarmItem,
-} from '../types';
+import type { AISettings, AlarmItem } from '../types';
+import { subscribePrefs } from '../services/settings';
 import { soundService } from '../services/sound';
 import { ChatMessage, AICompilerService, AlarmDraft, AIActionPlan, ConfirmPreviewProps } from '../services/aiCompiler';
 import { emitDataChanged } from '../services/appEvents';
@@ -23,6 +15,11 @@ let messageSeq = 0;
 function createMessageId(prefix: string): string {
   messageSeq += 1;
   return `${prefix}-${Date.now()}-${messageSeq}`;
+}
+
+function createChatSessionId(): string {
+  messageSeq += 1;
+  return `session_${Date.now()}_${messageSeq}`;
 }
 
 const WEEKDAY_NAMES_RU = ['Вс', 'Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб'];
@@ -311,16 +308,9 @@ export interface ChatSessionMeta {
   lastTimestamp: string;
 }
 
-export interface AIChatDrawerProps {
-  isOpen: boolean;
-  hideHeader?: boolean;
-  onClose: () => void;
-  theme?: ThemeColors;
-  currentUi: DynamicUIConfig;
+export interface AIChatProps {
   aiSettings: AISettings;
   onUpdateAISettings?: (settings: AISettings) => void;
-  /** Retained for App.tsx compatibility: will be no-op since UI mutations were removed. */
-  onApplyUI?: (config: DynamicUIConfig) => void;
   /** Receives newly created alarms after confirmation (R02). */
   onApplyAlarms?: (alarms: AlarmItem[]) => void;
   onSetTimerMinutes?: (minutes: number) => void;
@@ -332,10 +322,7 @@ export interface AIChatDrawerProps {
   onOpenAISettings?: () => void;
 }
 
-export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({
-  isOpen,
-  hideHeader = false,
-  onClose,
+export const AIChat: React.FC<AIChatProps> = ({
   aiSettings,
   onUpdateAISettings,
   onApplyAlarms,
@@ -353,77 +340,6 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({
   const [isApplyingAlarms, setIsApplyingAlarms] = useState(false);
   const [hasRemoteKey, setHasRemoteKey] = useState<boolean>(Boolean(aiSettings.apiKey));
   const messagesEndRef = useRef<HTMLDivElement>(null);
-  // One surface, two modes. The voice UI used to hide behind a 28px mic button and
-  // users reported "I cannot find the interface" — a mode nobody can see is a mode
-  // nobody has. The tab is the entry point; the button is gone.
-  const [assistantTab, setAssistantTab] = useState<'chat' | 'live'>('chat');
-  const [voicePendingPlan, setVoicePendingPlan] = useState<{
-    plan: AIActionPlan;
-    resolve: (approved: boolean) => void;
-  } | null>(null);
-
-
-
-  // Start failures surface inside the Live panel (retry without leaving the
-  // tab); the in-flight promise dedupes rapid tab switches into one start.
-  const [liveStartError, setLiveStartError] = useState<string | null>(null);
-  const liveStartPromiseRef = useRef<Promise<boolean> | null>(null);
-  const ensureLiveStarted = useCallback(async (): Promise<boolean> => {
-    if (liveStartPromiseRef.current) return liveStartPromiseRef.current;
-    const state = LiveVoice.status()?.state;
-    if (state && state !== 'idle' && state !== 'error') return true;
-    const attempt = (async (): Promise<boolean> => {
-      try {
-        setLiveStartError(null);
-        await LiveVoice.start();
-        return true;
-      } catch (e) {
-        setLiveStartError(e instanceof Error ? e.message : String(e));
-        return false;
-      } finally {
-        liveStartPromiseRef.current = null;
-      }
-    })();
-    liveStartPromiseRef.current = attempt;
-    return attempt;
-  }, []);
-
-  const selectAssistantTab = async (next: 'chat' | 'live') => {
-    if (next === assistantTab) return;
-    setAssistantTab(next);
-    if (next === 'live') {
-      void ensureLiveStarted();
-    } else {
-      // Leaving the tab ends the session: a microphone left open in a mode the
-      // user is no longer looking at is exactly how "always listening" happens
-      // by accident. If a start is still in flight, let it settle first so
-      // stop cannot race ahead of the session it is meant to end.
-      if (liveStartPromiseRef.current) {
-        await liveStartPromiseRef.current;
-      }
-      const state = LiveVoice.status()?.state;
-      if (state && state !== 'idle') {
-        try {
-          await LiveVoice.stop();
-        } catch {
-          // Session may already be gone; leaving the tab must not throw.
-        }
-      }
-    }
-  };
-
-  // NOTE: OS confirm handlers live in App (os-confirm-overlay) — see NOTE above.
-
-  // Resize state
-  const [drawerWidth, setDrawerWidth] = useState<number>(() =>
-    StoreService.getPreference<number>('tempo_chat_drawer_width', 380),
-  );
-  const [drawerHeight, setDrawerHeight] = useState<number | null>(() =>
-    StoreService.getPreference<number | null>('tempo_chat_drawer_height', null),
-  );
-  const isResizingRef = useRef<'width' | 'height' | 'corner' | null>(null);
-
-  // Sessions state
   const [currentSessionId, setCurrentSessionId] = useState<string>(() =>
     initialSessionId || StoreService.getPreference<string>('tempo_current_chat_session', 'default'),
   );
@@ -441,41 +357,12 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({
     },
     [currentSessionId, onSendMessage],
   );
-  useEffect(() => {
-    const unsubTools = installLiveToolHost({
-      confirm: (plan: AIActionPlan) => {
-        const { promise, resolve } = Promise.withResolvers<boolean>();
-        setVoicePendingPlan({ plan, resolve });
-        return promise;
-      },
-      onOutcome: (outcome) => {
-        if (outcome.explanation) {
-          sendAssistantMsg(outcome.explanation);
-        }
-      },
-    });
-
-    // NOTE: live://confirm is subscribed at App level (os-confirm-overlay),
-    // not here — the drawer unmounts on close and would drop the card.
-    const unsubState = LiveVoice.subscribe((status) => {
-      if (status.state !== 'idle') {
-        setAssistantTab('live');
-      }
-    });
-
-    return () => {
-      unsubTools();
-      unsubState();
-    };
-  }, [sendAssistantMsg]);
-
-  // Model selection state
   const [activeModel, setActiveModel] = useState<string>(() =>
-    aiSettings.model || StoreService.getPreference<string>('tempo_ai_model', 'gpt-4o-mini'),
+    StoreService.getPreference<string>('tempo_ai_model', aiSettings.model || 'gpt-4o-mini'),
   );
   const [availableModels, setAvailableModels] = useState<string[]>(() => {
     const registry = StoreService.getPreference<string[]>('tempo_ai_models', []);
-    const current = aiSettings.model || StoreService.getPreference<string>('tempo_ai_model', 'gpt-4o-mini');
+    const current = activeModel;
     const set = new Set<string>();
     for (const m of registry) {
       if (typeof m === 'string' && m.trim()) set.add(m.trim());
@@ -511,16 +398,12 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({
     };
   }, [aiSettings.baseUrl]);
 
-  useEffect(() => {
-    if (isOpen) {
-      const registry = StoreService.getPreference<string[]>('tempo_ai_models', []);
-      if (registry && registry.length > 0) {
-        queueMicrotask(() => {
-          setAvailableModels((prev) => Array.from(new Set([...prev, ...registry])));
-        });
-      }
+  useEffect(() => subscribePrefs((key, value) => {
+    if (key === 'tempo_ai_model' && typeof value === 'string' && value) {
+      setActiveModel(value);
+      setAvailableModels((prev) => prev.includes(value) ? prev : [...prev, value]);
     }
-  }, [isOpen]);
+  }), []);
 
   useEffect(() => {
     let active = true;
@@ -539,27 +422,8 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({
   }, []);
 
   useEffect(() => {
-    if (isOpen) {
-      scrollToBottom();
-    }
-  }, [messages, pendingAlarms, pendingConfirm, isOpen, currentSessionId, scrollToBottom]);
-
-  // Pending confirmation lifecycle: cancel/reset on close or unmount
-  useEffect(() => {
-    if (!isOpen) {
-      queueMicrotask(() => {
-        setPendingConfirm(null);
-        setPendingAlarms(null);
-      });
-    }
-  }, [isOpen]);
-
-  useEffect(() => {
-    return () => {
-      setPendingConfirm(null);
-      setPendingAlarms(null);
-    };
-  }, []);
+    scrollToBottom();
+  }, [messages, pendingAlarms, pendingConfirm, currentSessionId, scrollToBottom]);
 
   // Build sessions list
   const sessions = useMemo((): ChatSessionMeta[] => {
@@ -607,9 +471,19 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({
   };
 
   const handleNewChat = () => {
-    const nextSid = `session_${Date.now()}`;
+    const nextSid = createChatSessionId();
     setCurrentSessionId(nextSid);
     StoreService.setPreference('tempo_current_chat_session', nextSid);
+    setShowSessionsMenu(false);
+  };
+
+  const handleDeleteSession = (sid: string) => {
+    onResetChat?.(sid);
+    if (sid === currentSessionId) {
+      const nextSid = createChatSessionId();
+      setCurrentSessionId(nextSid);
+      StoreService.setPreference('tempo_current_chat_session', nextSid);
+    }
     setShowSessionsMenu(false);
   };
 
@@ -633,50 +507,6 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({
     setCustomModelInput('');
   };
 
-  // Resize drag handlers
-  const handlePointerDownResize = (e: React.PointerEvent, type: 'width' | 'height' | 'corner') => {
-    e.preventDefault();
-    isResizingRef.current = type;
-    const startX = e.clientX;
-    const startY = e.clientY;
-    const startW = drawerWidth;
-    const startH = drawerHeight ?? (typeof window !== 'undefined' ? window.innerHeight : 600);
-
-    const onPointerMove = (moveEv: PointerEvent) => {
-      if (!isResizingRef.current) return;
-      if (isResizingRef.current === 'width' || isResizingRef.current === 'corner') {
-        const deltaX = startX - moveEv.clientX;
-        const maxW = Math.max(300, (typeof window !== 'undefined' ? window.innerWidth : 1200) - 360);
-        const nextW = Math.min(maxW, Math.max(280, startW + deltaX));
-        setDrawerWidth(nextW);
-      }
-      if (isResizingRef.current === 'height' || isResizingRef.current === 'corner') {
-        const deltaY = startY - moveEv.clientY;
-        const maxH = typeof window !== 'undefined' ? window.innerHeight : 900;
-        const nextH = Math.min(maxH, Math.max(280, startH + deltaY));
-        setDrawerHeight(nextH);
-      }
-    };
-
-    const onPointerUp = () => {
-      isResizingRef.current = null;
-      window.removeEventListener('pointermove', onPointerMove);
-      window.removeEventListener('pointerup', onPointerUp);
-      setDrawerWidth((w) => {
-        StoreService.setPreference('tempo_chat_drawer_width', w);
-        return w;
-      });
-      setDrawerHeight((h) => {
-        StoreService.setPreference('tempo_chat_drawer_height', h);
-        return h;
-      });
-    };
-
-    window.addEventListener('pointermove', onPointerMove);
-    window.addEventListener('pointerup', onPointerUp);
-  };
-
-  if (!isOpen) return null;
 
   const handleConfirmAlarms = async () => {
     if (!pendingAlarms || pendingAlarms.length === 0 || isApplyingAlarms) return;
@@ -839,128 +669,114 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({
 
   return (
     <div
-      data-testid="ai-chat-drawer"
-      className="relative flex flex-col shrink-0 h-full bg-[var(--surface)] text-[var(--text)] border-l border-[var(--border)] shadow-2xl select-none"
-      style={{
-        width: `${drawerWidth}px`,
-        height: '100%',
-      } as React.CSSProperties}
-
+      data-testid="ai-chat"
+      className="flex h-full min-h-0 bg-[var(--bg)] text-[var(--text)] overflow-hidden"
     >
-      {/* Left resize handle */}
-      <div
-        data-testid="chat-resize-handle-left"
-        onPointerDown={(e) => handlePointerDownResize(e, 'width')}
-        className="absolute -left-1 top-0 bottom-0 w-2.5 cursor-ew-resize hover:bg-[var(--accent)]/40 active:bg-[var(--accent)] transition-colors z-50 select-none"
-        title="Потяните для изменения ширины"
-      />
-
-      {/* Top resize handle */}
-      <div
-        data-testid="chat-resize-handle-top"
-        onPointerDown={(e) => handlePointerDownResize(e, 'height')}
-        className="absolute left-0 -top-1 right-0 h-2.5 cursor-ns-resize hover:bg-[var(--accent)]/40 active:bg-[var(--accent)] transition-colors z-50 select-none"
-        title="Потяните для изменения высоты"
-      />
-
-      {/* Top-left corner resize handle */}
-      <div
-        data-testid="chat-resize-handle-corner"
-        onPointerDown={(e) => handlePointerDownResize(e, 'corner')}
-        className="absolute -left-1 -top-1 w-4 h-4 cursor-nwse-resize hover:bg-[var(--accent)] active:bg-[var(--accent)] z-50 rounded-tl"
-        title="Потяните за угол"
-      />
-
-      {/* Header */}
-      {!hideHeader && (
-        <div className="flex flex-col border-b border-[var(--border)] bg-[var(--elevated)]/50 backdrop-blur-md">
-          <div className="flex items-center justify-between px-3 py-2.5">
-            <div className="flex items-center space-x-2">
-              <div className="w-2 h-2 rounded-full bg-[var(--accent)] animate-pulse" />
-              <h3 className="text-xs font-black tracking-wider uppercase text-[var(--accent)]">
-                Tempo Assistant
-              </h3>
+      <aside
+        data-testid="chat-sidebar"
+        className="w-60 shrink-0 border-r border-[var(--border)]/60 bg-[var(--surface)]/50 hidden md:flex flex-col overflow-hidden"
+      >
+        <div className="px-3 py-2.5 border-b border-[var(--border)]/60 flex items-center justify-between gap-2 shrink-0">
+          <span className="text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)] truncate">
+            {t.chatRecentSessions}
+          </span>
+          <button
+            type="button"
+            data-testid="new-chat-button"
+            onClick={handleNewChat}
+            title={t.chatNew}
+            className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-[var(--text)] hover:bg-[var(--elevated)] transition-colors cursor-pointer shrink-0"
+          >
+            <MessageSquarePlus size={12} />
+            <span>{t.chatNew}</span>
+          </button>
+        </div>
+        <div className="flex-1 min-h-0 overflow-y-auto p-2 space-y-0.5 scrollbar-thin">
+          {sessions.length === 0 ? (
+            <div className="px-2.5 py-8 text-[11px] text-[var(--text-muted)] text-center">
+              {t.chatNew}
             </div>
-
-            <div className="flex items-center space-x-1">
+          ) : (
+            sessions.map((s) => {
+              const selected = s.id === currentSessionId;
+              const count = messages.filter((m) => (m.sessionId || 'default') === s.id).length;
+              return (
+                <div
+                  key={s.id}
+                  role="button"
+                  tabIndex={0}
+                  data-testid={`chat-sidebar-item-${s.id}`}
+                  onClick={() => handleSelectSession(s.id)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      handleSelectSession(s.id);
+                    }
+                  }}
+                  className={`group flex items-start justify-between gap-1.5 rounded-lg px-2.5 py-2 text-left transition-colors cursor-pointer ${
+                    selected
+                      ? 'bg-[var(--elevated)] text-[var(--text)]'
+                      : 'text-[var(--text-muted)] hover:bg-[var(--elevated)]/50 hover:text-[var(--text)]'
+                  }`}
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="text-xs font-medium truncate">{s.title}</div>
+                    <div className="text-[10px] text-[var(--text-muted)]/80 mt-0.5 flex items-center gap-1.5">
+                      <span>{s.lastTimestamp ? formatChatTimestamp(s.lastTimestamp, lang) : ''}</span>
+                      {count > 0 && <span>· {count}</span>}
+                    </div>
+                  </div>
+                  {onResetChat && (
+                    <button
+                      type="button"
+                      data-testid={`chat-sidebar-delete-${s.id}`}
+                      aria-label={t.chatClearTitle}
+                      title={t.chatClearTitle}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleDeleteSession(s.id);
+                      }}
+                      className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-1 rounded text-[var(--text-muted)] hover:text-[var(--danger)] transition-opacity cursor-pointer shrink-0"
+                    >
+                      <Trash2 size={12} />
+                    </button>
+                  )}
+                </div>
+              );
+            })
+          )}
+        </div>
+        {onResetChat && (
+          <div className="p-2 border-t border-[var(--border)]/60 shrink-0">
+            <button
+              type="button"
+              data-testid="clear-chat-button"
+              onClick={() => onResetChat(currentSessionId)}
+              title={t.chatClearTitle}
+              className="w-full px-2 py-1.5 rounded-md text-[11px] text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--elevated)]/50 transition-all text-center"
+            >
+              {t.chatClear}
+            </button>
+          </div>
+        )}
+      </aside>
+      <div className="flex flex-col flex-1 min-w-0 min-h-0">
+      <div className="flex items-center gap-3 px-5 py-2 text-xs border-b border-[var(--border)] shrink-0">
+            <div className="flex items-center space-x-1 md:hidden">
               <button
                 type="button"
-                data-testid="new-chat-button"
+                data-testid="new-chat-button-mobile"
                 onClick={handleNewChat}
                 className="px-2 py-1 rounded-md text-xs font-medium bg-[var(--accent)]/15 text-[var(--accent)] hover:bg-[var(--accent)]/25 transition-all flex items-center space-x-1"
                 title={t.chatNew}
               >
                 <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H4" />
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H3" />
                 </svg>
                 <span>{t.chatNew}</span>
               </button>
 
-              {onResetChat && (
-                <button
-                  type="button"
-                  data-testid="clear-chat-button"
-                  onClick={() => onResetChat(currentSessionId)}
-                  title={t.chatClearTitle}
-                  className="p-1 px-2 rounded-md text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface)] transition-all text-xs"
-                >
-                  {t.chatClear}
-                </button>
-              )}
-
-              <button
-                type="button"
-                onClick={onClose}
-                className="p-1 rounded-md text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface)] transition-all"
-                aria-label="Закрыть ассистент"
-              >
-                <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-                </svg>
-              </button>
             </div>
-          </div>
-
-          {/* Mode tabs. Both modes live in this panel; the tab is the only entry. */}
-          <div
-            role="tablist"
-            aria-label="Режим ассистента"
-            className="flex items-center gap-1 px-3 py-1.5 border-t border-[var(--border)]/40 bg-[var(--surface)]/40"
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={assistantTab === 'chat'}
-              data-testid="assistant-tab-chat"
-              onClick={() => void selectAssistantTab('chat')}
-              className={`flex-1 py-1 rounded-lg text-[11px] font-semibold tracking-wide transition-all cursor-pointer ${
-                assistantTab === 'chat'
-                  ? 'bg-[var(--accent)]/15 text-[var(--accent)]'
-                  : 'text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--elevated)]'
-              }`}
-            >
-              {t.assistantTabChat}
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={assistantTab === 'live'}
-              data-testid="assistant-tab-live"
-              onClick={() => void selectAssistantTab('live')}
-              className={`flex-1 py-1 rounded-lg text-[11px] font-semibold tracking-wide transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
-                assistantTab === 'live'
-                  ? 'bg-[var(--accent)]/15 text-[var(--accent)]'
-                  : 'text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--elevated)]'
-              }`}
-            >
-              <Mic className="w-3 h-3" />
-              {t.assistantTabLive}
-            </button>
-          </div>
-
-          {/* Subheader: sessions and model belong to chat only. In Live the model is
-              the Gemini Live one and sessions are conversations, not sessions. */}
-          <div className={`items-center justify-between px-3 py-1.5 border-t border-[var(--border)]/40 bg-[var(--surface)]/60 text-xs ${assistantTab === 'chat' ? 'flex' : 'hidden'}`}>
             {/* Session switcher */}
             <div className="relative">
               <button
@@ -1006,7 +822,7 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({
             </div>
 
             {/* Model picker */}
-            <div className="relative">
+            <div className="relative ml-auto">
               <button
                 type="button"
                 data-testid="chat-model-picker-button"
@@ -1014,7 +830,7 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({
                 className="flex items-center space-x-1 px-2 py-0.5 rounded-lg border border-[var(--border)] bg-[var(--elevated)]/80 hover:border-[var(--accent)] transition-all font-mono text-[11px]"
                 title="Выбрать модель ИИ"
               >
-                <span className="text-[var(--accent)]">🤖</span>
+                <Brain size={14} className="text-[var(--accent)]" />
                 <span className="max-w-[110px] truncate">{activeModel}</span>
                 <svg className="w-2.5 h-2.5 text-[var(--text-muted)]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
@@ -1091,22 +907,21 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({
                 </div>
               )}
             </div>
-          </div>
-        </div>
-      )}
+      </div>
 
       {/* Messages */}
-      <div className={`flex-1 overflow-y-auto p-4 space-y-4 text-sm scrollbar-thin select-text ${assistantTab === 'chat' ? 'block' : 'hidden'}`}>
-        {currentMessages.length === 0 && (
-          <div className="h-full flex flex-col items-center justify-center text-center p-6 text-[var(--text-muted)] space-y-2 select-none">
+      <div className="flex-1 min-h-0 overflow-y-auto px-5 py-6 scrollbar-thin select-text">
+        <div className="relative mx-auto w-full max-w-3xl min-h-full space-y-5 text-sm">
+        {currentMessages.length === 0 && !isCompiling && !pendingAlarms && !pendingConfirm && (
+          <div className="absolute inset-0 flex flex-col items-center justify-center text-center p-6 text-[var(--text-muted)] gap-2 select-none">
             <div className="w-10 h-10 rounded-2xl bg-[var(--accent)]/15 flex items-center justify-center text-[var(--accent)] text-lg">
-              💬
+              <MessageSquare size={20} />
             </div>
-            <div className="text-sm font-medium text-[var(--text)]">{t.chatNew}</div>
+            <h2 className="text-lg font-semibold tracking-tight text-[var(--text)]">{t.liveEmptyGreeting}</h2>
             <div className="text-xs max-w-xs leading-relaxed">
               {lang === 'ru'
-                ? 'Напишите вопрос или задачу: Tempo поможет настроить расписание, будильники или список дел.'
-                : 'Write a question or task: Tempo will help configure schedules, alarms, or a to-do list.'}
+                ? 'Задайте вопрос или попросите Tempo составить расписание.'
+                : 'Ask a question or have Tempo plan your schedule.'}
             </div>
           </div>
         )}
@@ -1227,44 +1042,12 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({
           </div>
         )}
         <div ref={messagesEndRef} />
+        </div>
       </div>
 
-      {/* NOTE: OS confirm renders at App level (os-confirm-overlay), not
-          here — this drawer unmounts on close. */}
-
-      {voicePendingPlan && (
-        <div className="p-3 border-t border-[var(--border)] bg-[var(--surface)]/30">
-          <LiveConfirmCard
-            actionPlan={voicePendingPlan.plan}
-            onApprove={() => {
-              voicePendingPlan.resolve(true);
-              setVoicePendingPlan(null);
-            }}
-            onDecline={() => {
-              voicePendingPlan.resolve(false);
-              setVoicePendingPlan(null);
-            }}
-          />
-        </div>
-      )}
-
-      {/* Live mode body: fills the panel instead of stacking under the chat, so the
-          visualizer and transcript get the whole height. */}
-      {assistantTab === 'live' && (
-        <div className="flex-1 overflow-y-auto p-3 scrollbar-thin">
-          <LiveVoicePanel
-            onOpenSettings={handleOpenAISettings}
-            onClose={() => setAssistantTab('chat')}
-            startError={liveStartError}
-            onRetryStart={() => void ensureLiveStarted()}
-          />
-        </div>
-      )}
-
-      {/* Input bar */}
       <form
         onSubmit={handleSend}
-        className={`p-3 border-t border-[var(--border)] bg-[var(--elevated)]/30 ${assistantTab === 'chat' ? 'block' : 'hidden'}`}
+        className="mx-auto w-full max-w-[50.5rem] px-5 pb-4 pt-1 shrink-0"
       >
         <div className="relative flex items-center">
           <input
@@ -1273,7 +1056,7 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({
             onChange={(e) => setInputText(e.target.value)}
             placeholder={t.chatInputPlaceholder}
             disabled={isCompiling}
-            className="w-full bg-[var(--surface)] text-[var(--text)] placeholder-[var(--text-muted)] text-xs rounded-xl pl-3 pr-10 py-2.5 border border-[var(--border)] focus:outline-none focus:border-[var(--accent)] transition-all shadow-inner"
+            className="w-full bg-[var(--surface)] text-[var(--text)] placeholder-[var(--text-muted)] text-sm rounded-2xl pl-4 pr-12 py-3.5 border border-[var(--border)] focus:outline-none focus:border-[var(--accent)]"
           />
           <button
             type="submit"
@@ -1304,6 +1087,7 @@ export const AIChatDrawer: React.FC<AIChatDrawerProps> = ({
           <span>{hasRemoteKey ? t.chatOnline : t.chatOffline}</span>
         </div>
       </form>
+      </div>
     </div>
   );
 };

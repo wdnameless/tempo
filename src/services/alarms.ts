@@ -245,12 +245,18 @@ export async function saveAlarm(alarm: Alarm): Promise<void> {
   emitDataChanged('alarms', [id]);
 }
 
+/** Shared with bulk replacement, which synchronizes the scheduler separately. */
+export async function removeStoredAlarm(id: string): Promise<void> {
+  await alarmsRepo.remove(id);
+  await setAlarmMedia(id, null);
+}
+
 /**
  * Deletes an alarm by ID, synchronises scheduler, and emits data-changed signal.
  */
 export async function deleteAlarm(id: string): Promise<void> {
   try {
-    await alarmsRepo.remove(id);
+    await removeStoredAlarm(id);
   } catch (err) {
     console.warn('deleteAlarm db error:', err);
   }

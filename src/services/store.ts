@@ -18,7 +18,7 @@ import { asString, isRecord } from '../types/guards';
 import { repo, type EntityMeta } from './db';
 import { DEFAULT_DYNAMIC_UI, type DynamicUIConfig } from '../types/dynamicUi';
 import { getPref, setPref, subscribePrefs, resetSettingsCacheForTesting } from './settings';
-import { alarmFromRow as alarmFromRowEntity, alarmToRow as alarmToRowEntity, type AlarmRepeat } from './alarms';
+import { alarmFromRow as alarmFromRowEntity, alarmToRow as alarmToRowEntity, removeStoredAlarm, type AlarmRepeat } from './alarms';
 
 export interface TaskRow extends EntityMeta {
   title: string;
@@ -596,7 +596,7 @@ export const StoreService = {
       }
       if (patch.replaceAlarms) {
         for (const id of existingIds) {
-          await alarmsRepo.remove(id);
+          await removeStoredAlarm(id);
         }
         cachedSnapshot.alarms = patch.alarms;
       } else {

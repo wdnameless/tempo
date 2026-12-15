@@ -3,9 +3,8 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { AICompilerService, parseLocalAlarms } from '../aiCompiler';
 import * as alarmsService from '../alarms';
 import * as statsService from '../stats';
-import { AIChatDrawer } from '../../components/AIChatDrawer';
-import type { ThemeColors, DynamicUIConfig, AISettings } from '../../types';
-import { DEFAULT_DYNAMIC_UI } from '../../types/dynamicUi';
+import { AIChat } from '../../components/AIChat';
+import type { AISettings } from '../../types';
 
 vi.mock('../sound', () => ({
   soundService: {
@@ -23,23 +22,6 @@ vi.mock('../aiGateway', () => ({
   },
 }));
 
-const mockTheme: ThemeColors = {
-  id: 'dark',
-  name: 'Dark',
-  bg: '#111',
-  surface: '#222',
-  cardBg: '#2a2a2a',
-  border: '#333',
-  text: '#fff',
-  subtext: '#aaa',
-  accent: '#00ffff',
-  accentGlow: 'rgba(0,255,255,0.2)',
-  ringTrack: '#333',
-  ringProgress: '#00ffff',
-  ticks: '#555',
-};
-
-const mockUi: DynamicUIConfig = DEFAULT_DYNAMIC_UI;
 
 const mockAiSettings: AISettings = {
   apiKey: '',
@@ -120,11 +102,7 @@ describe('TrainerFlow regression tests (R02, R03, R04)', () => {
       ]);
 
       const { container } = render(
-        <AIChatDrawer
-          isOpen={true}
-          onClose={vi.fn()}
-          theme={mockTheme}
-          currentUi={mockUi}
+        <AIChat
           aiSettings={mockAiSettings}
           messages={[]}
           onSendMessage={vi.fn()}
@@ -164,11 +142,7 @@ describe('TrainerFlow regression tests (R02, R03, R04)', () => {
       const applySpy = vi.spyOn(alarmsService, 'applyAlarms').mockResolvedValue([]);
 
       const { container } = render(
-        <AIChatDrawer
-          isOpen={true}
-          onClose={vi.fn()}
-          theme={mockTheme}
-          currentUi={mockUi}
+        <AIChat
           aiSettings={mockAiSettings}
           messages={[]}
           onSendMessage={vi.fn()}

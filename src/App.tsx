@@ -5,7 +5,6 @@ import {
   FileText,
   BarChart2,
   Settings,
-  Bot,
   PanelLeftClose,
   PanelLeftOpen,
   Mic,
@@ -23,7 +22,10 @@ import { InterviewView } from './components/interview/InterviewView';
 import { TitleBar } from './components/TitleBar';
 import { MiniOverlay } from './components/MiniOverlay';
 import { ResizeHandles } from './components/ResizeHandles';
-import { AIChatDrawer } from './components/AIChatDrawer';
+import { AIChat } from './components/AIChat';
+import { LiveConfirmCard } from './components/LiveConfirmCard';
+import { installLiveToolHost } from './services/liveTools';
+import type { AIActionPlan } from './services/aiCompiler';
 import { DashboardView } from './components/DashboardView';
 import { SettingsView } from './components/SettingsView';
 import { Alarms } from './components/Alarms';
@@ -61,7 +63,7 @@ import {
   BlockSettings,
 } from './types';
 import { BLOCK_PRESETS } from './types/focus';
-import { StoreService } from './services/store';
+import { DEFAULT_AI_SETTINGS, StoreService } from './services/store';
 import { windowService } from './services/window';
 import {
   detectPortable,
@@ -105,15 +107,6 @@ function mapStoredToChatMessage(msg: ChatMessage | StoredChatShape): ChatMessage
       ('session_id' in msg && typeof (msg as Record<string, unknown>).session_id === 'string'
         ? ((msg as Record<string, unknown>).session_id as string)
         : 'default'),
-  };
-}
-
-function welcomeMessage(): ChatMessage {
-  return {
-    id: 'welcome',
-    sender: 'assistant',
-    text: 'Привет! Я ассистент Tempo. Могу помочь распланировать задачи или настроить интерфейс под твои задачи.',
-    timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
   };
 }
 
@@ -247,9 +240,11 @@ function MainShell() {
       return false;
     }
   });
-  const [isAiOpen, setIsAiOpen] = useState(false);
-  // OS confirms live at App level (not in the drawer): a voice session can
-  // run with the drawer closed, and a card nobody sees is a 120 s hang.
+  const [voicePlan, setVoicePlan] = useState<{
+    plan: AIActionPlan;
+    resolve: (approved: boolean) => void;
+  } | null>(null);
+  // A Live session can continue when the user navigates away from AI.
   // FIFO queue: simultaneous requests are shown one at a time in arrival
   // order — a later request never overwrites an earlier pending one.
   const [osConfirmQueue, setOsConfirmQueue] = useState<Array<{ req: LiveConfirmRequest; at: number }>>([]);
@@ -281,15 +276,26 @@ function MainShell() {
   const [notes, setNotes] = useState<NoteItem[]>([]);
   const [timerMinutes, setTimerMinutes] = useState<number | undefined>(undefined);
 
-  const [aiSettings, setAiSettings] = useState<AISettings>({
-    apiKey: '',
-    baseUrl: 'https://openrouter.ai/api/v1',
-    model: 'google/gemini-2.5-flash',
-  });
+  // The initial AI screen requests the catalog before entity hydration finishes.
+  // Never send a configured provider's key to a hard-coded startup endpoint.
+  const [aiSettings, setAiSettings] = useState<AISettings>(() => ({
+    ...DEFAULT_AI_SETTINGS,
+    baseUrl: StoreService.getPreference('tempo_ai_base_url', DEFAULT_AI_SETTINGS.baseUrl),
+    model: StoreService.getPreference('tempo_ai_model', DEFAULT_AI_SETTINGS.model),
+  }));
 
   const [dynamicUi, setDynamicUi] = useState<DynamicUIConfig>(DEFAULT_DYNAMIC_UI);
 
-  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([welcomeMessage()]);
+  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
+  const chatDirty = useRef(false);
+  const chatWrites = useRef(Promise.resolve());
+  useEffect(() => {
+    if (!chatDirty.current) return;
+    chatDirty.current = false;
+    chatWrites.current = chatWrites.current
+      .then(() => StoreService.persist({ chatMessages }))
+      .catch((error) => console.error('Failed to save chat history:', error));
+  }, [chatMessages]);
 
   const [alarmVolume, setAlarmVolume] = useState<number>(() =>
     StoreService.getPreference<number>('tempo_alarm_volume', 0.8),
@@ -365,8 +371,27 @@ function MainShell() {
     }
   }, []);
 
-  // OS confirm subscription lives here (not in the drawer): the voice
-  // session outlives the drawer, and a card nobody sees is a 120 s hang.
+  useEffect(() => {
+    let pending: ((approved: boolean) => void) | null = null;
+    const unsubscribe = installLiveToolHost({
+      confirm: (plan) => {
+        if (pending) return Promise.resolve(false);
+        const { promise, resolve } = Promise.withResolvers<boolean>();
+        pending = resolve;
+        setVoicePlan({ plan, resolve: (approved) => {
+          pending = null;
+          setVoicePlan(null);
+          resolve(approved);
+        } });
+        return promise;
+      },
+    });
+    return () => {
+      unsubscribe();
+      pending?.(false);
+    };
+  }, []);
+
   useEffect(
     () =>
       LiveVoice.subscribeConfirm((req) => {
@@ -704,7 +729,36 @@ function MainShell() {
           <main className="flex-1 flex flex-col overflow-hidden bg-[var(--bg)] relative">
             <div className={`flex-1 overflow-y-auto overflow-x-hidden ${['live', 'dashboard', 'drawings', 'stats', 'stt', 'translate', 'interview', 'alarms'].includes(activeTab) ? 'p-0' : 'p-6'}`}>
               {activeTab === 'live' && (
-                <LiveHubView onOpenSettings={() => setActiveTab('settings')} />
+                <LiveHubView onOpenSettings={() => setActiveTab('settings')}>
+                  <AIChat
+                    aiSettings={aiSettings}
+                    onUpdateAISettings={(settings) => {
+                      setAiSettings(settings);
+                      void StoreService.persist({ aiSettings: settings });
+                    }}
+                    onApplyAlarms={async () => {
+                      const fresh = await listAlarms();
+                      setAlarms(fresh.map((a) => ({
+                        ...a, title: a.label, note: a.note ?? undefined, voicePrompt: a.voicePrompt ?? undefined,
+                      })));
+                    }}
+                    messages={chatMessages}
+                    onSendMessage={(msg) => {
+                      chatDirty.current = true;
+                      setChatMessages((prev) => [...prev, msg]);
+                    }}
+                    onResetChat={(sessionId = 'default') => {
+                      chatDirty.current = true;
+                      setChatMessages((prev) => prev.filter((m) => (m.sessionId || 'default') !== sessionId));
+                    }}
+                    onSetTimerMinutes={(minutes) => {
+                      setTimerMinutes(minutes);
+                      void TimerService.setDuration(minutes);
+                      setActiveTab('dashboard');
+                    }}
+                    onNavigateToModule={(mod) => setActiveTab(mod === 'alarms' ? 'alarms' : 'dashboard')}
+                  />
+                </LiveHubView>
               )}
 
               {activeTab === 'dashboard' && (
@@ -780,73 +834,16 @@ function MainShell() {
             </div>
           </main>
 
-          {/* AI Drawer */}
-          {isAiOpen && (
-            <AIChatDrawer
-              isOpen={isAiOpen}
-              onClose={() => setIsAiOpen(false)}
-              theme={theme}
-              currentUi={dynamicUi}
-              aiSettings={aiSettings}
-              onUpdateAISettings={(settings) => {
-                setAiSettings(settings);
-                void StoreService.persist({ aiSettings: settings });
-              }}
-              onApplyUI={(cfg: DynamicUIConfig) => {
-                setDynamicUi(cfg);
-              }}
-              onApplyAlarms={async () => {
-                const fresh = await listAlarms();
-                // SAFETY: Alarm with label mapped to title satisfies AlarmItem
-                setAlarms(fresh.map((a) => ({ ...a, title: a.label } as unknown as AlarmItem)));
-              }}
-              messages={chatMessages}
-              onSendMessage={(msg: ChatMessage) =>
-                setChatMessages((prev) => {
-                  const next = [...prev, msg];
-                  void StoreService.persist({ chatMessages: next as never });
-                  return next;
-                })
-              }
-              onResetChat={(sessionId?: string) => {
-                const targetSid = sessionId || 'default';
-                setChatMessages((prev) => {
-                  const filtered = prev.filter((m) => (m.sessionId || 'default') !== targetSid);
-                  void StoreService.persist({ chatMessages: filtered as never });
-                  return filtered;
-                });
-              }}
-              onSetTimerMinutes={(minutes: number) => {
-                setTimerMinutes(minutes);
-                void TimerService.setDuration(minutes);
-                setActiveTab('dashboard');
-              }}
-              onNavigateToModule={(mod) => {
-                if (mod === 'alarms') setActiveTab('alarms');
-                else setActiveTab('dashboard');
-              }}
-            />
+          <DictationIndicator />
+          {voicePlan && !osConfirmReq && (
+            <div className="absolute inset-x-0 bottom-4 z-50 mx-auto w-full max-w-md">
+              <LiveConfirmCard
+                actionPlan={voicePlan.plan}
+                onApprove={() => voicePlan.resolve(true)}
+                onDecline={() => voicePlan.resolve(false)}
+              />
+            </div>
           )}
-
-          {/* Sleek Upright Side Toggle Button on Right Edge for AI */}
-          {!isAiOpen && (
-            <button
-              onClick={() => setIsAiOpen(true)}
-              className="absolute right-0 top-1/2 -translate-y-1/2 z-40 flex items-center space-x-1.5 py-3 px-2 rounded-l-xl border border-r-0 shadow-2xl backdrop-blur-md transition-all active:scale-95 group hover:px-2.5 bg-[var(--surface)] border-[var(--border)]"
-              title="Раскрыть AI Co-Pilot"
-              aria-label="Раскрыть AI Co-Pilot"
-            >
-              <div className="flex flex-col items-center space-y-1.5 opacity-55 group-hover:opacity-100 transition-opacity">
-                <Bot size={16} className="text-[var(--text)]" />
-                <span className="text-[10px] font-medium [writing-mode:vertical-lr] tracking-wider uppercase text-[var(--text-muted)]">
-                  AI
-                </span>
-              </div>
-            </button>
-          )}
-          {/* Dictation pill indicator: visible only while recording and drawer is closed */}
-          {!isAiOpen && <DictationIndicator />}
-          {/* OS confirm overlay: App-level so it shows even with the drawer closed */}
           {osConfirmReq && (
             <div
               data-testid="os-confirm-overlay"

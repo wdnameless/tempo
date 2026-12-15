@@ -1703,6 +1703,7 @@ pub fn run() {
                 current_capture: std::sync::Arc::clone(&stt_state.current_capture),
                 recording_started_at: std::sync::Arc::clone(&stt_state.recording_started_at),
                 level_stop: std::sync::Arc::clone(&stt_state.level_stop),
+                session_hotkey: std::sync::Arc::clone(&stt_state.session_hotkey),
                 stream_router: std::sync::Arc::new(stt::StreamRouter::new()),
             };
             let coordinator = stt::TranscriptionCoordinator::new(driver);

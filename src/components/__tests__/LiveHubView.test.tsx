@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { LiveHubView } from '../LiveHubView';
-import { LiveVoice } from '../../services/liveVoice';
+import { LiveVoice, type LiveStatus } from '../../services/liveVoice';
 import { I18nService } from '../../services/i18n';
 import { resetSettingsCacheForTesting } from '../../services/settings';
 import { clearAllLiveSessions } from '../../services/liveSessions';
@@ -81,21 +81,22 @@ describe('LiveHubView', () => {
     })) as unknown as typeof HTMLCanvasElement.prototype.getContext;
   });
 
-  it('renders hub with idle pill, guides, and settings shortcut', () => {
+  it('renders hub with idle pill and settings shortcut, without bottom guides', () => {
     const onOpenSettings = vi.fn();
-    render(<LiveHubView onOpenSettings={onOpenSettings} />);
+    render(<LiveHubView onOpenSettings={onOpenSettings}>Chat</LiveHubView>);
+    fireEvent.click(screen.getByTestId('assistant-tab-live'));
     const t = I18nService.t();
     expect(screen.getByTestId('live-hub-view')).toBeDefined();
     expect(screen.getByTestId('live-hub-toggle-btn').textContent).toContain(t.liveHubStart);
     expect(screen.getByTestId('live-hub-status-pill').textContent).toContain(t.liveStateIdle);
-    expect(screen.getByTestId('live-hub-guides').textContent).toContain(t.liveHubGuidePcTitle);
-    expect(screen.getByTestId('live-hub-guides').textContent).toContain('Ctrl+Space');
+    expect(screen.queryByTestId('live-hub-guides')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: new RegExp(t.liveHubSettings) }));
     expect(onOpenSettings).toHaveBeenCalled();
   });
 
   it('starts and stops Live from the hub toggle', async () => {
-    render(<LiveHubView onOpenSettings={vi.fn()} />);
+    render(<LiveHubView onOpenSettings={vi.fn()}>Chat</LiveHubView>);
+    fireEvent.click(screen.getByTestId('assistant-tab-live'));
     const t = I18nService.t();
     fireEvent.click(screen.getByTestId('live-hub-toggle-btn'));
     await waitFor(() => expect(LiveVoice.start).toHaveBeenCalled());
@@ -111,6 +112,31 @@ describe('LiveHubView', () => {
     );
   });
 
+  it('waits for one pending start before switching back to text and closing the microphone', async () => {
+    const start = Promise.withResolvers<LiveStatus>();
+    vi.mocked(LiveVoice.start).mockReturnValueOnce(start.promise);
+    render(<LiveHubView onOpenSettings={vi.fn()}>Chat</LiveHubView>);
+    fireEvent.click(screen.getByTestId('assistant-tab-live'));
+    fireEvent.click(screen.getByTestId('live-hub-toggle-btn'));
+    fireEvent.click(screen.getByTestId('live-hub-toggle-btn'));
+    fireEvent.click(screen.getByTestId('assistant-tab-chat'));
+    expect(LiveVoice.start).toHaveBeenCalledOnce();
+    expect(LiveVoice.stop).not.toHaveBeenCalled();
+    start.resolve({ ...LiveVoice.status()!, state: 'listening' });
+    await waitFor(() => expect(LiveVoice.stop).toHaveBeenCalledOnce());
+    expect(screen.getByTestId('assistant-tab-chat').getAttribute('aria-selected')).toBe('true');
+  });
+
+  it('can revoke PC control when screen sharing has been turned off', async () => {
+    vi.mocked(LiveVoice.status).mockReturnValueOnce({ ...LiveVoice.status()!, state: 'listening', osArmed: true, vision: 'off' });
+    render(<LiveHubView onOpenSettings={vi.fn()}>Chat</LiveHubView>);
+    const control = screen.getByTestId('live-hub-pc-control-btn');
+    expect(control.getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(control);
+    await waitFor(() => expect(LiveVoice.armOs).toHaveBeenCalledWith(false));
+    expect(LiveVoice.setVision).not.toHaveBeenCalledWith('continuous');
+  });
+
   it('surfaces a start error and retries from the panel', async () => {
     vi.mocked(LiveVoice.start)
       .mockRejectedValueOnce(new Error('boom-start'))
@@ -123,7 +149,8 @@ describe('LiveHubView', () => {
         sinceMs: null,
         error: null,
       } as never);
-    render(<LiveHubView onOpenSettings={vi.fn()} />);
+    render(<LiveHubView onOpenSettings={vi.fn()}>Chat</LiveHubView>);
+    fireEvent.click(screen.getByTestId('assistant-tab-live'));
     fireEvent.click(screen.getByTestId('live-hub-toggle-btn'));
     await waitFor(() => expect(screen.getByTestId('live-start-error').textContent).toContain('boom-start'));
 
@@ -133,7 +160,8 @@ describe('LiveHubView', () => {
   });
 
   it('toggles full PC control (persisted + arms OS & vision when active)', async () => {
-    render(<LiveHubView onOpenSettings={vi.fn()} />);
+    render(<LiveHubView onOpenSettings={vi.fn()}>Chat</LiveHubView>);
+    fireEvent.click(screen.getByTestId('assistant-tab-live'));
     const pcBtn = screen.getByTestId('live-hub-pc-control-btn');
     expect(pcBtn.getAttribute('aria-pressed')).toBe('false');
 
@@ -158,7 +186,8 @@ describe('LiveHubView', () => {
   });
 
   it('keeps sessions rail collapsed by default and opens, creates, and deletes sessions on demand', async () => {
-    render(<LiveHubView onOpenSettings={vi.fn()} />);
+    render(<LiveHubView onOpenSettings={vi.fn()}>Chat</LiveHubView>);
+    fireEvent.click(screen.getByTestId('assistant-tab-live'));
     // Minimalist Claude Desktop layout: collapsed by default so chat has full focus
     expect(screen.queryByTestId('live-sessions-sidebar')).toBeNull();
 

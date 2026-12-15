@@ -82,6 +82,7 @@ describe('DictationIndicator', () => {
     const startTime = Date.now() - 5000;
     vi.mocked(stt.dictationState).mockResolvedValue({
       recording: true,
+      hotkey: true,
       level: 0.65,
       since: startTime,
     });
@@ -116,6 +117,7 @@ describe('DictationIndicator', () => {
     const startTime = Date.now() - 5000;
     vi.mocked(stt.dictationState).mockResolvedValue({
       recording: true,
+      hotkey: true,
       level: 0.65,
       since: startTime,
     });
@@ -136,6 +138,7 @@ describe('DictationIndicator', () => {
   it('calls stopDictation when Stop button is clicked', async () => {
     vi.mocked(stt.dictationState).mockResolvedValue({
       recording: true,
+      hotkey: true,
       level: 0.3,
       since: Date.now(),
     });
@@ -163,6 +166,7 @@ describe('DictationIndicator', () => {
   it('calls cancelDictation when Cancel button is clicked', async () => {
     vi.mocked(stt.dictationState).mockResolvedValue({
       recording: true,
+      hotkey: true,
       level: 0.3,
       since: Date.now(),
     });
@@ -194,7 +198,7 @@ describe('DictationIndicator', () => {
 
     // Fire dictation-started event
     act(() => {
-      eventHandler?.({ type: 'dictation-started', mode: 'copy' });
+      eventHandler?.({ type: 'dictation-started', mode: 'copy', hotkey: true });
     });
 
     expect(screen.getByTestId('dictation-indicator')).toBeDefined();
@@ -226,6 +230,7 @@ describe('DictationIndicator', () => {
   it('renders overlay variant correctly', async () => {
     vi.mocked(stt.dictationState).mockResolvedValue({
       recording: true,
+      hotkey: true,
       level: 0.5,
       since: Date.now(),
     });
@@ -249,6 +254,7 @@ describe('DictationIndicator', () => {
 
     vi.mocked(stt.dictationState).mockResolvedValue({
       recording: true,
+      hotkey: true,
       level: 0.5,
       since: Date.now(),
     });
@@ -266,6 +272,7 @@ describe('DictationIndicator', () => {
 
     vi.mocked(stt.dictationState).mockResolvedValue({
       recording: true,
+      hotkey: true,
       level: 0.5,
       since: Date.now(),
     });
@@ -285,6 +292,7 @@ describe('DictationIndicator', () => {
 
     vi.mocked(stt.dictationState).mockResolvedValue({
       recording: true,
+      hotkey: true,
       level: 0.5,
       since: Date.now(),
     });
@@ -314,6 +322,7 @@ describe('DictationIndicator', () => {
 
     vi.mocked(stt.dictationState).mockResolvedValue({
       recording: true,
+      hotkey: true,
       level: 0.7,
       since: Date.now(),
     });
@@ -334,6 +343,7 @@ describe('DictationIndicator', () => {
     const startTime = Date.now() - 3000;
     vi.mocked(stt.dictationState).mockResolvedValue({
       recording: true,
+      hotkey: true,
       level: 0.5,
       since: startTime,
     });
@@ -372,6 +382,7 @@ describe('DictationIndicator', () => {
     const startTime = Date.now() - 2000;
     vi.mocked(stt.dictationState).mockResolvedValue({
       recording: true,
+      hotkey: true,
       level: 0.5,
       since: startTime,
     });
@@ -410,6 +421,7 @@ describe('DictationIndicator', () => {
   it('hides immediately on dictation-stopped (no 200ms exit linger)', async () => {
     vi.mocked(stt.dictationState).mockResolvedValue({
       recording: true,
+      hotkey: true,
       level: 0.5,
       since: Date.now() - 2000,
     });
@@ -435,6 +447,7 @@ describe('DictationIndicator', () => {
     const startTime = Date.now() - 2000;
     vi.mocked(stt.dictationState).mockResolvedValue({
       recording: true,
+      hotkey: true,
       level: 0.5,
       since: startTime,
     });
@@ -482,7 +495,7 @@ describe('DictationIndicator', () => {
 
     // Recording starts
     act(() => {
-      eventHandler?.({ type: 'dictation-started', mode: 'insert' });
+      eventHandler?.({ type: 'dictation-started', mode: 'insert', hotkey: true });
     });
 
     expect(screen.getByTestId('dictation-indicator')).toBeDefined();
@@ -509,6 +522,7 @@ describe('DictationIndicator', () => {
     const startTime = Date.now() - 2000;
     vi.mocked(stt.dictationState).mockResolvedValue({
       recording: true,
+      hotkey: true,
       level: 0.4,
       since: startTime,
     });
@@ -536,7 +550,7 @@ describe('DictationIndicator', () => {
   });
 
   it('stays hidden while a live voice session is active', async () => {
-    vi.mocked(stt.dictationState).mockResolvedValue({ recording: true, level: 0.5, since: Date.now() });
+    vi.mocked(stt.dictationState).mockResolvedValue({ recording: true, hotkey: true, level: 0.5, since: Date.now() });
     const { container } = render(<DictationIndicator pollIntervalMs={50} />);
     await waitFor(() => {
       expect(screen.getByTestId('dictation-indicator')).toBeDefined();
@@ -553,5 +567,94 @@ describe('DictationIndicator', () => {
     await waitFor(() => {
       expect(screen.getByTestId('dictation-indicator')).toBeDefined();
     });
+  });
+
+  it('never renders for an external (non-hotkey) dictation start or its levels', async () => {
+    vi.mocked(stt.dictationState).mockResolvedValue({
+      recording: false,
+      level: 0,
+      since: null,
+    });
+
+    const { container } = render(<DictationIndicator pollIntervalMs={500} />);
+
+    act(() => {
+      eventHandler?.({ type: 'dictation-started', mode: 'insert' });
+      eventHandler?.({ type: 'dictation-level', level: 0.9 });
+    });
+    expect(container.firstChild).toBeNull();
+    act(() => {
+      eventHandler?.({ type: 'dictation-started', mode: 'insert', hotkey: false });
+    });
+    act(() => {
+      eventHandler?.({ type: 'dictation-level', level: 0.9 });
+    });
+    expect(container.firstChild).toBeNull();
+
+    // A following hotkey-origin start still raises the pill normally.
+    act(() => {
+      eventHandler?.({ type: 'dictation-started', mode: 'insert', hotkey: true });
+    });
+    expect(screen.getByTestId('dictation-indicator')).toBeDefined();
+  });
+
+  it.each([false, undefined])('ignores a recording without verified hotkey origin (%s)', async (hotkey) => {
+    vi.mocked(stt.dictationState).mockResolvedValue({
+      recording: true,
+      hotkey,
+      level: 0.8,
+      since: Date.now() - 3000,
+    });
+
+    const { container } = render(<DictationIndicator pollIntervalMs={50} />);
+
+    await waitFor(() => {
+      expect(stt.dictationState).toHaveBeenCalled();
+    });
+    expect(container.firstChild).toBeNull();
+  });
+
+  it('does not resurrect a finished transcribing pill after a live session ends', async () => {
+    const startTime = Date.now() - 2000;
+    vi.mocked(stt.dictationState).mockResolvedValue({
+      recording: true,
+      hotkey: true,
+      level: 0.4,
+      since: startTime,
+    });
+
+    const { container } = render(<DictationIndicator pollIntervalMs={50} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('dictation-indicator')).toBeDefined();
+    });
+
+    // Key released: pill becomes processing (TRANSCRIBING…), as in the report.
+    vi.mocked(stt.dictationState).mockResolvedValue({
+      recording: false,
+      level: 0,
+      since: startTime,
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('dictation-processing-spinner')).toBeDefined();
+    });
+
+    // Voice model starts speaking: pill must vanish and stay vanished.
+    act(() => {
+      emitLiveStatus({ state: 'speaking' });
+    });
+    await waitFor(() => {
+      expect(container.firstChild).toBeNull();
+    });
+    act(() => {
+      emitLiveStatus({ state: 'idle' });
+    });
+    // Give the poll a chance to (incorrectly) resurrect it.
+    await act(async () => {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      setTimeout(resolve, 150);
+      await promise;
+    });
+    expect(container.firstChild).toBeNull();
   });
 });

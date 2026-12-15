@@ -1530,9 +1530,6 @@ export interface Translations {
   livePcControl: string;
   livePcControlEnabled: string;
   livePcControlDisabled: string;
-  /** Compact toggle label: "ПК: вкл" / "PC: on". */
-  livePcControlOn: string;
-  livePcControlOff: string;
   /** Monitor picker labels for Live screen sharing. */
   liveMonitorSelectLabel: string;
   liveMonitorAuto: string;
@@ -1577,16 +1574,10 @@ export interface Translations {
   /** Mode tabs inside the assistant panel. */
   assistantTabChat: string;
   assistantTabLive: string;
-  liveAllowPcControl: string;
   liveAwaitingArmPrompt: string;
   liveOpenSettings: string;
   liveScreenPermission: string;
-  liveOsGrant: string;
-  liveOsGrantGranted: string;
-  liveOsGrantNotGranted: string;
-  liveVisionOnceAction: string;
   liveVisionContinuousAction: string;
-  liveJobsTitle: string;
   liveJobRunning: string;
   liveJobCompleted: string;
   liveJobFailed: string;
@@ -2719,7 +2710,7 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     navGroupTime: 'Время и таймеры',
     navGroupCreate: 'Создание',
     navGroupTools: 'Инструменты',
-    navLive: 'Live Оператор',
+    navLive: 'AI',
     liveHubStart: 'Запустить Live',
     liveHubSettings: 'Настройки Voice/Live',
     liveHubGuidePcTitle: 'Голосовое управление ПК',
@@ -3131,8 +3122,6 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     livePcControl: 'Управление ПК',
     livePcControlEnabled: 'Управление ПК разрешено',
     livePcControlDisabled: 'Управление ПК запрещено',
-    livePcControlOn: 'ПК: вкл',
-    livePcControlOff: 'ПК: выкл',
     liveMonitorSelectLabel: 'Монитор для демонстрации',
     liveMonitorAuto: 'Авто (под курсором)',
     liveMonitorPrimary: 'основной',
@@ -3145,7 +3134,7 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     liveChatSend: 'Отправить',
     liveControlsToggle: 'Параметры',
     liveControlsSectionVoice: 'Голос и звук',
-    liveControlsSectionScreen: 'Экран и управление ПК',
+    liveControlsSectionScreen: 'Экран',
     liveEmptyGreeting: 'Чем помочь?',
     sttLivePausedTitle: 'Диктовка временно приостановлена — активен Live-агент',
     sttLivePausedHint: 'Микрофон и аудиопоток заняты разговором с Live-агентом; локальные STT-модели выгружены из памяти во избежание конфликта.',
@@ -3163,22 +3152,16 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     settingsVoiceSessionsSavedCount: 'Сохранено сессий: {count}',
     liveMicMutedLabel: 'Мут',
     liveMicLiveLabel: 'Мик',
-    liveEmptyHint: 'Нажмите «Запустить Live» выше и говорите',
+    liveEmptyHint: 'Нажмите «Запустить Live» и говорите',
     liveAgentVolume: 'Громкость агента',
     liveHistoryTitle: 'История разговора',
     liveHistoryClear: 'Очистить',
     assistantTabChat: 'Чат',
     assistantTabLive: 'Live',
-    liveAllowPcControl: 'Разрешить управление ПК',
-    liveAwaitingArmPrompt: 'Модель запрашивает управление компьютером (клавиатура, мышь)',
+    liveAwaitingArmPrompt: 'Модель запрашивает доступ к клавиатуре и мыши. Чтобы разрешить, включите «Управление ПК» внизу.',
     liveOpenSettings: 'Открыть настройки',
     liveScreenPermission: 'Экран',
-    liveOsGrant: 'Управление ПК',
-    liveOsGrantGranted: 'разрешено',
-    liveOsGrantNotGranted: 'не разрешено',
-    liveVisionOnceAction: 'Один кадр',
     liveVisionContinuousAction: 'Непрерывно',
-    liveJobsTitle: 'Задачи',
     liveJobRunning: 'Выполняется',
     liveJobCompleted: 'Готово',
     liveJobFailed: 'Ошибка',
@@ -4310,7 +4293,7 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     navGroupTime: 'Time & timers',
     navGroupCreate: 'Create',
     navGroupTools: 'Tools',
-    navLive: 'Live Operator',
+    navLive: 'AI',
     liveHubStart: 'Start Live',
     liveHubSettings: 'Voice/Live settings',
     liveHubGuidePcTitle: 'Voice PC control',
@@ -4722,8 +4705,6 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     livePcControl: 'PC Control',
     livePcControlEnabled: 'PC control allowed',
     livePcControlDisabled: 'PC control forbidden',
-    livePcControlOn: 'PC: on',
-    livePcControlOff: 'PC: off',
     liveMonitorSelectLabel: 'Display to share',
     liveMonitorAuto: 'Auto (under cursor)',
     liveMonitorPrimary: 'primary',
@@ -4736,7 +4717,7 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     liveChatSend: 'Send',
     liveControlsToggle: 'Controls',
     liveControlsSectionVoice: 'Voice & audio',
-    liveControlsSectionScreen: 'Screen & PC control',
+    liveControlsSectionScreen: 'Screen',
     liveEmptyGreeting: 'How can I help?',
     sttLivePausedTitle: 'Dictation paused while Live agent is active',
     sttLivePausedHint: 'The microphone is owned by the Live voice session and idle local STT models are unloaded to prevent audio/VRAM conflicts.',
@@ -4754,22 +4735,16 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     settingsVoiceSessionsSavedCount: 'Saved sessions: {count}',
     liveMicMutedLabel: 'Muted',
     liveMicLiveLabel: 'Mic',
-    liveEmptyHint: 'Press Start Live above and speak',
+    liveEmptyHint: 'Press Start Live and speak',
     liveAgentVolume: 'Agent volume',
     liveHistoryTitle: 'Conversation history',
     liveHistoryClear: 'Clear',
     assistantTabChat: 'Chat',
     assistantTabLive: 'Live',
-    liveAllowPcControl: 'Allow PC control',
-    liveAwaitingArmPrompt: 'Model requests computer control (keyboard, mouse)',
+    liveAwaitingArmPrompt: 'The model requests keyboard and mouse access. To allow it, enable PC Control below.',
     liveOpenSettings: 'Open settings',
     liveScreenPermission: 'Screen',
-    liveOsGrant: 'PC control',
-    liveOsGrantGranted: 'granted',
-    liveOsGrantNotGranted: 'not granted',
-    liveVisionOnceAction: 'Once',
     liveVisionContinuousAction: 'Continuous',
-    liveJobsTitle: 'Jobs',
     liveJobRunning: 'Running',
     liveJobCompleted: 'Done',
     liveJobFailed: 'Failed',

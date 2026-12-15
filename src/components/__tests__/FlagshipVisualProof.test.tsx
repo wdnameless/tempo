@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import { DashboardView } from '../DashboardView';
-import { AIChatDrawer, ConfirmPreview } from '../AIChatDrawer';
+import { AIChat, ConfirmPreview } from '../AIChat';
 import { DEFAULT_DYNAMIC_UI } from '../../types/dynamicUi';
 
 vi.mock('../WinterCanvas', () => ({
@@ -52,7 +52,7 @@ vi.mock('../../services/aiGateway', () => ({
   },
 }));
 
-describe('Flagship Visual Proof (State Method: Dashboard + AIChatDrawer)', () => {
+describe('Flagship Visual Proof (State Method: Dashboard + AIChat)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
   });
@@ -135,7 +135,7 @@ describe('Flagship Visual Proof (State Method: Dashboard + AIChatDrawer)', () =>
     });
   });
 
-  describe('2. AIChatDrawer Flagship Visual Language & Preview Cards', () => {
+  describe('2. AIChat Flagship Visual Language & Preview Cards', () => {
     it('renders plan preview card with glass background, tokens and confirm/cancel controls', () => {
       render(
         <ConfirmPreview
@@ -166,12 +166,9 @@ describe('Flagship Visual Proof (State Method: Dashboard + AIChatDrawer)', () =>
       expect(cancelBtn.className).toContain('text-[var(--text-muted)]');
     });
 
-    it('renders AIChatDrawer container with tokenized background and no hardcoded theme bridge', () => {
+    it('renders full-page chat with a theme-aware background and text', () => {
       render(
-        <AIChatDrawer
-          isOpen={true}
-          onClose={vi.fn()}
-          currentUi={DEFAULT_DYNAMIC_UI}
+        <AIChat
           aiSettings={{
             apiKey: 'mock-key',
             baseUrl: 'https://api.openai.com/v1',
@@ -183,10 +180,9 @@ describe('Flagship Visual Proof (State Method: Dashboard + AIChatDrawer)', () =>
         />,
       );
 
-      const drawer = screen.getByTestId('ai-chat-drawer');
-      expect(drawer.className).toContain('bg-[var(--surface)]');
-      expect(drawer.className).toContain('text-[var(--text)]');
-      expect(drawer.className).toContain('border-[var(--border)]');
+      const chat = screen.getByTestId('ai-chat');
+      expect(chat.className).toContain('bg-[var(--bg)]');
+      expect(chat.className).toContain('text-[var(--text)]');
     });
   });
 });

@@ -144,7 +144,7 @@ describe('LiveVoicePanel', () => {
     expect(onOpenSettings).toHaveBeenCalledTimes(1);
   });
 
-  it('awaitingArm shows the arm button and hides it after arming', async () => {
+  it('points to the sole PC control while awaiting permission and dismisses the prompt after arming', () => {
     vi.mocked(LiveVoice.status).mockReturnValueOnce({
       state: 'listening',
       model: 'gemini-3.1-flash-live-preview',
@@ -155,16 +155,12 @@ describe('LiveVoicePanel', () => {
       error: null,
     });
 
-    render(<LiveVoicePanel />);
-
-    // Prompt and button should be visible
-    const armBtn = screen.getByTestId('live-arm-btn');
-    expect(armBtn).toBeTruthy();
+    const toggle = vi.fn();
+    render(<LiveVoicePanel onTogglePcControl={toggle} />);
     expect(screen.getByTestId('live-awaiting-arm-prompt')).toBeTruthy();
-
-    // Click arm
-    fireEvent.click(armBtn);
-    expect(LiveVoice.armOs).toHaveBeenCalledWith(true);
+    expect(screen.queryByTestId('live-arm-btn')).toBeNull();
+    fireEvent.click(screen.getByTestId('live-hub-pc-control-btn'));
+    expect(toggle).toHaveBeenCalledOnce();
 
     // Backend emits armed status -> button must disappear
     act(() => {
@@ -333,16 +329,12 @@ describe('LiveVoicePanel', () => {
     expect(toolbar.className).toContain('max-w-full');
     const stop = screen.getByTestId('live-stop-btn');
     expect(toolbar.contains(stop)).toBe(true);
-    // Labels are not viewport-hidden: the drawer is narrow even on a wide window.
-    expect(screen.getByTestId('live-vision-once-btn').textContent).toContain('Один кадр');
   });
 
-  it('indicates screen permission mode and OS grant, updating with status', () => {
+  it('indicates screen permission mode, updating with status', () => {
     render(<LiveVoicePanel />);
     const screenEl = screen.getByTestId('live-permission-screen');
-    const osEl = screen.getByTestId('live-permission-os');
     expect(screenEl.textContent).toContain('Выключено');
-    expect(osEl.textContent).toContain('не разрешено');
 
     act(() => {
       emitLiveStatus({
@@ -356,38 +348,13 @@ describe('LiveVoicePanel', () => {
       });
     });
     expect(screenEl.textContent).toContain('Непрерывно');
-    expect(osEl.textContent).toContain('разрешено');
-    expect(osEl.textContent).not.toContain('не разрешено');
   });
 
-  it('arm toggle grants proactively when not armed and revokes when armed', async () => {
-    render(<LiveVoicePanel />);
-    const toggle = screen.getByTestId('live-arm-toggle-btn') as HTMLButtonElement;
-    // Not armed, no awaitingArm prompt: the grant must still be clickable.
-    expect(toggle.disabled).toBe(false);
-    fireEvent.click(toggle);
-    expect(LiveVoice.armOs).toHaveBeenCalledWith(true);
-
-    act(() => {
-      emitLiveStatus({
-        state: 'listening',
-        model: 'gemini-3.1-flash-live-preview',
-        vision: 'off',
-        osArmed: true,
-        awaitingArm: false,
-        sinceMs: 100,
-        error: null,
-      });
-    });
-    fireEvent.click(screen.getByTestId('live-arm-toggle-btn'));
-    expect(LiveVoice.armOs).toHaveBeenCalledWith(false);
-  });
-
-  it('once and continuous are separate vision controls', async () => {
-    render(<LiveVoicePanel />);
-    fireEvent.click(screen.getByTestId('live-vision-once-btn'));
-    expect(LiveVoice.setVision).toHaveBeenCalledWith('once');
-    expect(LiveVoice.setVision).not.toHaveBeenCalledWith('continuous');
+  it('keeps only continuous screen sharing and one PC control outside the settings menu', () => {
+    render(<LiveVoicePanel onTogglePcControl={vi.fn()} />);
+    expect(screen.queryByTestId('live-vision-once-btn')).toBeNull();
+    expect(screen.queryByTestId('live-arm-toggle-btn')).toBeNull();
+    expect(screen.getAllByTestId('live-hub-pc-control-btn')).toHaveLength(1);
 
     fireEvent.click(screen.getByTestId('live-vision-continuous-btn'));
     expect(LiveVoice.setVision).toHaveBeenCalledWith('continuous');
@@ -506,7 +473,7 @@ describe('LiveVoicePanel', () => {
   it('surfaces vision action failures instead of swallowing them', async () => {
     vi.mocked(LiveVoice.setVision).mockRejectedValueOnce(new Error('session_not_active'));
     render(<LiveVoicePanel />);
-    fireEvent.click(screen.getByTestId('live-vision-once-btn'));
+    fireEvent.click(screen.getByTestId('live-vision-continuous-btn'));
     expect(await screen.findByTestId('live-action-error')).toBeTruthy();
     expect(screen.getByTestId('live-action-error').textContent).toContain('session_not_active');
   });

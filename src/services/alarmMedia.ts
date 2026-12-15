@@ -70,13 +70,18 @@ export function getAlarmMedia(alarmId: string): AlarmMediaAttachment | null {
   return readAllMedia()[alarmId] ?? null;
 }
 
-export function setAlarmMedia(alarmId: string, attachment: AlarmMediaAttachment | null): void {
-  if (typeof window === 'undefined' || !window.localStorage) return;
+/** Persist the association first. Only the displaced file can become an orphan. */
+export async function setAlarmMedia(
+  alarmId: string,
+  attachment: AlarmMediaAttachment | null,
+): Promise<boolean> {
+  if (typeof window === 'undefined') return false;
   try {
     const all = readAllMedia();
     if (attachment && attachment.src.trim()) {
       all[alarmId] = attachment;
     } else {
+      if (!all[alarmId]) return false;
       delete all[alarmId];
     }
     window.localStorage.setItem(ALARM_MEDIA_KEY, JSON.stringify(all));

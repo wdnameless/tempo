@@ -2,7 +2,7 @@
 // Shared visual bubble for interview turns across live session and history.
 
 import React, { useState } from 'react';
-import { User, Bot, StickyNote, BookmarkPlus, Check, Pencil, X } from 'lucide-react';
+import { User, Bot, StickyNote, BookmarkPlus, Check, Copy, Pencil, X } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
 import { I18nService } from '../../services/i18n';
 import { isTauri } from '../../services/platform';
@@ -27,6 +27,7 @@ export function TurnBubble({
   const [captured, setCaptured] = useState(false);
   const [saving, setSaving] = useState(false);
   const hasBackend = Boolean(invoker || isTauri() || onCaptureRule);
+  const [copied, setCopied] = useState(false);
   const [editingVocab, setEditingVocab] = useState(false);
   const [wrongText, setWrongText] = useState('');
   const [rightText, setRightText] = useState('');
@@ -137,6 +138,17 @@ export function TurnBubble({
     </form>
   );
 
+  const handleCopy = async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    } catch {
+      // clipboard unavailable in some WebView contexts
+    }
+  };
+
   if (role === 'question') {
     return (
       <div className="flex justify-end">
@@ -146,17 +158,28 @@ export function TurnBubble({
               <User size={12} />
               <span>{t.interviewQuestion || 'Вопрос'}</span>
             </div>
-            {hasBackend && (
+            <div className="flex items-center gap-0.5">
               <button
                 type="button"
-                onClick={handleOpenVocab}
-                aria-label={t.vocab_edit || 'Коррекция'}
-                title={t.vocab_edit || 'Добавить в словарь'}
-                className="p-1 rounded text-[var(--text-muted)] hover:text-amber-400 hover:bg-white/5 opacity-0 group-hover/turn:opacity-100 focus:opacity-100 transition-opacity cursor-pointer"
+                onClick={handleCopy}
+                aria-label="Copy"
+                title="Copy"
+                className="p-1 rounded text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-white/5 opacity-0 group-hover/turn:opacity-100 focus:opacity-100 transition-opacity cursor-pointer"
               >
-                <Pencil size={11} />
+                {copied ? <Check size={11} /> : <Copy size={11} />}
               </button>
-            )}
+              {hasBackend && (
+                <button
+                  type="button"
+                  onClick={handleOpenVocab}
+                  aria-label={t.vocab_edit || 'Коррекция'}
+                  title={t.vocab_edit || 'Добавить в словарь'}
+                  className="p-1 rounded text-[var(--text-muted)] hover:text-amber-400 hover:bg-white/5 opacity-0 group-hover/turn:opacity-100 focus:opacity-100 transition-opacity cursor-pointer"
+                >
+                  <Pencil size={11} />
+                </button>
+              )}
+            </div>
           </div>
           <p className="text-xs leading-relaxed whitespace-pre-wrap">{text}</p>
           {editingVocab && renderVocabEditor()}
@@ -206,6 +229,15 @@ export function TurnBubble({
           </div>
 
           <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={handleCopy}
+              aria-label="Copy"
+              title="Copy"
+              className="p-1 rounded text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-white/5 opacity-0 group-hover/turn:opacity-100 focus:opacity-100 transition-opacity cursor-pointer"
+            >
+              {copied ? <Check size={12} /> : <Copy size={12} />}
+            </button>
             {hasBackend && (
               <button
                 type="button"

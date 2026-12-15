@@ -125,6 +125,10 @@ struct PendingRelease {
 struct PendingPress {
     pressed_at: Instant,
     locked: bool,
+    /// True for external triggers (IPC/tray/CLI), false for the physical
+    /// hotkey. Carried through the busy queue so a queued start keeps the
+    /// provenance of the press that queued it.
+    external: bool,
 }
 
 impl PendingPress {
@@ -225,6 +229,11 @@ pub struct CoordinatorState {
     last_press: Option<Instant>,
     pending_release: Option<PendingRelease>,
     pending_press: Option<PendingPress>,
+    /// Provenance of the active recording session: true only when the start
+    /// edge came from the user's own recognition hotkey (never an external
+    /// IPC/tray/CLI trigger). The dictation UI surfaces (overlay window and
+    /// in-app pill) may show only for hotkey-origin sessions.
+    session_hotkey: bool,
 }
 
 impl Default for CoordinatorState {
@@ -241,7 +250,14 @@ impl CoordinatorState {
             last_press: None,
             pending_release: None,
             pending_press: None,
+            session_hotkey: false,
         }
+    }
+
+    /// True when the current recording session was started by the physical
+    /// hotkey rather than an external trigger.
+    pub fn session_hotkey(&self) -> bool {
+        self.session_hotkey
     }
 
     /// Expiry deadline for any deferred release grace, driving coordinator timeout.
@@ -322,6 +338,7 @@ impl CoordinatorState {
                     self.pending_press = Some(PendingPress {
                         locked: input.mode == ShortcutActivation::Toggle,
                         pressed_at: now,
+                        external: input.external,
                     });
                 }
                 BusyAction::Forget => {
@@ -336,7 +353,7 @@ impl CoordinatorState {
             match self.stage {
                 Stage::Idle => {
                     let locked = input.mode == ShortcutActivation::Toggle;
-                    return Some(self.begin_recording(now, locked));
+                    return Some(self.begin_recording(now, locked, !input.external));
                 }
                 Stage::Recording => {
                     if self.is_locked() || input.mode == ShortcutActivation::Toggle {
@@ -371,7 +388,7 @@ impl CoordinatorState {
         self.stage = Stage::Idle;
         self.hold = None;
         let pending = self.pending_press.take()?;
-        Some(self.begin_recording(pending.pressed_at, pending.locked))
+        Some(self.begin_recording(pending.pressed_at, pending.locked, !pending.external))
     }
 
     /// Explicit cancellation requested. Abandons queued starts and resets active recording.
@@ -381,6 +398,7 @@ impl CoordinatorState {
         if self.stage == Stage::Recording {
             self.stage = Stage::Idle;
             self.hold = None;
+            self.session_hotkey = false;
             Some(Effect::Cancel)
         } else {
             None
@@ -392,6 +410,7 @@ impl CoordinatorState {
         if !started && self.stage == Stage::Recording {
             self.stage = Stage::Idle;
             self.hold = None;
+            self.session_hotkey = false;
         }
     }
 
@@ -424,8 +443,9 @@ impl CoordinatorState {
         None
     }
 
-    fn begin_recording(&mut self, pressed_at: Instant, locked: bool) -> Effect {
+    fn begin_recording(&mut self, pressed_at: Instant, locked: bool, hotkey: bool) -> Effect {
         self.stage = Stage::Recording;
+        self.session_hotkey = hotkey;
         self.hold = Some(Hold { pressed_at, locked });
         Effect::Start
     }
@@ -439,15 +459,15 @@ impl CoordinatorState {
 
 /// Abstraction for dictation backend operations so [`ptt`] never depends on `SttState`.
 pub trait DictationDriver: Send + Sync + 'static {
-    /// Begin recording audio. Return true if capture started, false on failure (e.g. mic error).
-    fn start(&self) -> bool;
+    /// Only hotkey starts may raise the dictation UI. Return false on capture failure.
+    fn start(&self, hotkey: bool) -> bool;
     /// Stop audio recording. If `cancel` is true, discard audio without transcribing.
     fn stop(&self, cancel: bool);
 }
 
 impl<T: ?Sized + DictationDriver> DictationDriver for Arc<T> {
-    fn start(&self) -> bool {
-        (**self).start()
+    fn start(&self, hotkey: bool) -> bool {
+        (**self).start(hotkey)
     }
     fn stop(&self, cancel: bool) {
         (**self).stop(cancel);
@@ -455,8 +475,8 @@ impl<T: ?Sized + DictationDriver> DictationDriver for Arc<T> {
 }
 
 impl<T: ?Sized + DictationDriver> DictationDriver for Box<T> {
-    fn start(&self) -> bool {
-        (**self).start()
+    fn start(&self, hotkey: bool) -> bool {
+        (**self).start(hotkey)
     }
     fn stop(&self, cancel: bool) {
         (**self).stop(cancel);
@@ -608,7 +628,7 @@ fn run_effect(
 ) {
     match effect {
         Effect::Start => {
-            let started = driver.start();
+            let started = driver.start(state.session_hotkey());
             state.on_start_result(started);
             is_recording.store(started, Ordering::SeqCst);
         }
@@ -1092,7 +1112,7 @@ mod tests {
         }
 
         impl DictationDriver for TestDriver {
-            fn start(&self) -> bool {
+            fn start(&self, _hotkey: bool) -> bool {
                 self.started.store(true, Ordering::SeqCst);
                 true
             }
@@ -1184,6 +1204,102 @@ mod tests {
     }
 
     #[test]
+    fn session_provenance_distinguishes_hotkey_from_external() {
+        let t0 = Instant::now();
+
+        // Physical hotkey edge: the session is hotkey-origin.
+        let mut hotkey_state = CoordinatorState::new();
+        assert_eq!(
+            hotkey_state.on_input(input(ShortcutActivation::Toggle, true, t0)),
+            Some(Effect::Start)
+        );
+        assert!(hotkey_state.session_hotkey());
+
+        // External edge (IPC/tray/CLI via send_external): same Start effect,
+        // but the session must NOT be marked hotkey-origin.
+        let mut external_state = CoordinatorState::new();
+        let external_press = InputEvent {
+            is_pressed: true,
+            mode: ShortcutActivation::Toggle,
+            hold_threshold: Duration::ZERO,
+            external: true,
+            now: t0,
+        };
+        assert_eq!(external_state.on_input(external_press), Some(Effect::Start));
+        assert!(!external_state.session_hotkey());
+    }
+
+    #[test]
+    fn queued_press_keeps_its_provenance_through_processing() {
+        let t0 = Instant::now();
+        let mode = ShortcutActivation::HoldOrToggle;
+
+        // Hotkey pressed while busy: drained start stays hotkey-origin.
+        let mut state = CoordinatorState::new();
+        drive_into_processing(&mut state, t0);
+        assert_eq!(state.on_input(input(mode, true, t0 + ms(900))), None);
+        assert_eq!(state.on_processing_finished(), Some(Effect::Start));
+        assert!(state.session_hotkey());
+
+        // External press while busy: drained start stays external.
+        let mut state = CoordinatorState::new();
+        drive_into_processing(&mut state, t0);
+        let external_press = InputEvent {
+            is_pressed: true,
+            mode,
+            hold_threshold: Duration::ZERO,
+            external: true,
+            now: t0 + ms(900),
+        };
+        assert_eq!(state.on_input(external_press), None);
+        assert_eq!(state.on_processing_finished(), Some(Effect::Start));
+        assert!(!state.session_hotkey());
+    }
+
+    #[test]
+    fn start_effect_passes_session_provenance_to_driver() {
+        use std::sync::Mutex;
+
+        struct RecordingDriver {
+            origins: Arc<Mutex<Vec<bool>>>,
+        }
+        impl DictationDriver for RecordingDriver {
+            fn start(&self, hotkey: bool) -> bool {
+                self.origins.lock().unwrap().push(hotkey);
+                true
+            }
+            fn stop(&self, _cancel: bool) {}
+        }
+
+        let origins = Arc::new(Mutex::new(Vec::new()));
+        let driver = RecordingDriver {
+            origins: Arc::clone(&origins),
+        };
+        let recording = AtomicBool::new(false);
+        let t0 = Instant::now();
+
+        let mut state = CoordinatorState::new();
+        let effect = state
+            .on_input(input(ShortcutActivation::Toggle, true, t0))
+            .unwrap();
+        run_effect(&driver, &mut state, effect, &recording);
+
+        let mut state = CoordinatorState::new();
+        let effect = state
+            .on_input(InputEvent {
+                is_pressed: true,
+                mode: ShortcutActivation::Toggle,
+                hold_threshold: Duration::ZERO,
+                external: true,
+                now: t0,
+            })
+            .unwrap();
+        run_effect(&driver, &mut state, effect, &recording);
+
+        assert_eq!(*origins.lock().unwrap(), vec![true, false]);
+    }
+
+    #[test]
     fn coordinator_survives_panicking_effect_and_keeps_looping() {
         use std::sync::atomic::AtomicBool;
 
@@ -1194,7 +1310,7 @@ mod tests {
         }
 
         impl DictationDriver for PanicThenOk {
-            fn start(&self) -> bool {
+            fn start(&self, _hotkey: bool) -> bool {
                 self.starts.fetch_add(1, Ordering::SeqCst);
                 if !self.panicked.swap(true, Ordering::SeqCst) {
                     panic!("boom: simulated driver.start panic");

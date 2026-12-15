@@ -1,7 +1,9 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Settings,
   MessageSquarePlus,
+  MessageSquare,
+  AudioWaveform,
   PanelLeft,
   Trash2,
   Brain,
@@ -23,6 +25,7 @@ import { LiveVoicePanel } from './LiveVoicePanel';
 
 export interface LiveHubViewProps {
   onOpenSettings: () => void;
+  children: React.ReactNode;
 }
 
 const IDLE_STATUS: LiveStatus = {
@@ -43,9 +46,13 @@ function formatSessionDate(ts: number): string {
   }
 }
 
-export const LiveHubView: React.FC<LiveHubViewProps> = ({ onOpenSettings }) => {
+export const LiveHubView: React.FC<LiveHubViewProps> = ({ onOpenSettings, children }) => {
   const t = I18nService.t();
   const [status, setStatus] = useState<LiveStatus>(() => LiveVoice.status() ?? IDLE_STATUS);
+  const isActive = status.state !== 'idle' && status.state !== 'error';
+  const [showLive, setShowLive] = useState(isActive);
+  const [stopping, setStopping] = useState(false);
+  const starting = useRef<Promise<boolean> | null>(null);
   const [startError, setStartError] = useState<string | null>(null);
   const [liveSettings, setLiveSettings] = useState(() => loadLiveSettings());
   const [sessions, setSessions] = useState<LiveSessionRecord[]>(() => loadLiveSessions());
@@ -79,28 +86,37 @@ export const LiveHubView: React.FC<LiveHubViewProps> = ({ onOpenSettings }) => {
     });
   }, []);
 
-  const handleStart = useCallback(async (): Promise<boolean> => {
-    try {
-      setStartError(null);
-      const ctx = buildPreviousSessionContext(activeSessionId);
-      const next = await LiveVoice.start(ctx);
-      if (next) setStatus((prev) => ({ ...prev, ...next }));
-      return true;
-    } catch (e) {
-      setStartError(e instanceof Error ? e.message : String(e));
-      return false;
-    }
-  }, [activeSessionId]);
+  const handleStart = (): Promise<boolean> => {
+    if (starting.current) return starting.current;
+    if (stopping) return Promise.resolve(false);
+    setStartError(null);
+    starting.current = LiveVoice.start(buildPreviousSessionContext(activeSessionId))
+      .then((next) => {
+        setStatus(next);
+        return true;
+      })
+      .catch((e: unknown) => {
+        setStartError(e instanceof Error ? e.message : String(e));
+        return false;
+      })
+      .finally(() => { starting.current = null; });
+    return starting.current;
+  };
 
-  const handleStop = useCallback(async () => {
+  const handleStop = async (returnToChat = false) => {
+    if (stopping) return;
+    setStopping(true);
     try {
       setStartError(null);
-      const next = await LiveVoice.stop();
-      if (next) setStatus((prev) => ({ ...prev, ...next }));
+      const started = await starting.current;
+      if (started || isActive) setStatus(await LiveVoice.stop());
+      if (returnToChat) setShowLive(false);
     } catch (e) {
       setStartError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setStopping(false);
     }
-  }, []);
+  };
 
   const handleNewSession = () => {
     const created = createLiveSession();
@@ -125,11 +141,9 @@ export const LiveHubView: React.FC<LiveHubViewProps> = ({ onOpenSettings }) => {
   };
 
   const state = status.state ?? 'idle';
-  const isActive = state !== 'idle' && state !== 'error';
-  const fullAccess = liveSettings.accessLevel === 'full';
-  const pcControlEnabled = isActive
-    ? Boolean(status.osArmed) && status.vision === 'continuous'
-    : fullAccess;
+  // Screen sharing can be paused independently. An armed session must still
+  // show as armed so the next click actually revokes control.
+  const pcControlEnabled = isActive ? status.osArmed : liveSettings.accessLevel === 'full';
   const hasMemoryContext =
     liveSettings.injectPreviousContext && sessions.some((s) => s.turns.length > 0);
 
@@ -137,13 +151,19 @@ export const LiveHubView: React.FC<LiveHubViewProps> = ({ onOpenSettings }) => {
     const enable = !pcControlEnabled;
     try {
       setStartError(null);
+      if (isActive && !enable) {
+        const next = await LiveVoice.armOs(false);
+        setStatus((prev) => ({ ...prev, ...next }));
+      }
       const updated = await saveLiveSettings({ accessLevel: enable ? 'full' : 'ask' });
       setLiveSettings(updated);
       if (isActive) {
-        const armedStatus = await LiveVoice.armOs(enable);
-        if (armedStatus) setStatus((prev) => ({ ...prev, ...armedStatus }));
+        if (enable) {
+          const next = await LiveVoice.armOs(true);
+          setStatus((prev) => ({ ...prev, ...next }));
+        }
         const visionStatus = await LiveVoice.setVision(enable ? 'continuous' : 'off');
-        if (visionStatus) setStatus((prev) => ({ ...prev, ...visionStatus }));
+        setStatus((prev) => ({ ...prev, ...visionStatus }));
       }
     } catch (e) {
       setStartError(e instanceof Error ? e.message : String(e));
@@ -170,9 +190,37 @@ export const LiveHubView: React.FC<LiveHubViewProps> = ({ onOpenSettings }) => {
       data-testid="live-hub-view"
       className="flex h-full min-h-0 flex-col bg-[var(--bg)] overflow-hidden"
     >
-      {/* Minimalist Top Bar (Claude Desktop style) */}
-      <header className="h-12 px-4 border-b border-[var(--border)]/60 flex items-center justify-between gap-3 shrink-0 bg-[var(--bg)]">
-        <div className="flex items-center gap-2 min-w-0">
+      <header className="h-12 px-4 border-b border-[var(--border)]/60 flex items-center gap-3 shrink-0 bg-[var(--bg)]">
+        <div role="tablist" aria-label="AI" className="flex shrink-0 gap-0.5 p-0.5 rounded-lg border border-[var(--border)] bg-[var(--surface)]">
+          {[false, true].map((live) => {
+            const Icon = live ? AudioWaveform : MessageSquare;
+            const mode = live ? 'live' : 'chat';
+            return (
+              <button
+                key={mode}
+                type="button"
+                role="tab"
+                aria-selected={showLive === live}
+                aria-controls={`ai-${mode}`}
+                data-testid={`assistant-tab-${mode}`}
+                disabled={stopping}
+                onClick={() => {
+                  if (live === showLive) return;
+                  if (live) setShowLive(true);
+                  else if (isActive || starting.current) void handleStop(true);
+                  else setShowLive(false);
+                }}
+                className={`flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-medium cursor-pointer ${
+                  showLive === live ? 'bg-[var(--elevated)] text-[var(--text)] shadow-sm' : 'text-[var(--text-muted)] hover:text-[var(--text)]'
+                }`}
+              >
+                <Icon size={14} />
+                {live ? t.assistantTabLive : t.assistantTabChat}
+              </button>
+            );
+          })}
+        </div>
+        {showLive && <div className="flex items-center gap-2 min-w-0">
           <button
             type="button"
             data-testid="live-sessions-toggle-btn"
@@ -230,14 +278,14 @@ export const LiveHubView: React.FC<LiveHubViewProps> = ({ onOpenSettings }) => {
               <span>{t.liveSessionMemoryActive}</span>
             </span>
           )}
-        </div>
+        </div>}
 
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="ml-auto flex items-center gap-1.5 shrink-0">
           <button
             type="button"
             onClick={onOpenSettings}
-            aria-label={t.liveHubSettings}
-            title={t.liveHubSettings}
+            aria-label={showLive ? t.liveHubSettings : t.liveOpenSettings}
+            title={showLive ? t.liveHubSettings : t.liveOpenSettings}
             className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--elevated)]/60 transition-colors cursor-pointer"
           >
             <Settings size={15} />
@@ -245,8 +293,11 @@ export const LiveHubView: React.FC<LiveHubViewProps> = ({ onOpenSettings }) => {
         </div>
       </header>
 
-      {/* Main Chat Workspace: Optional Sessions Drawer + Pure Centered Chat Canvas */}
-      <div className="min-h-0 flex-1 flex overflow-hidden">
+      <div role="tabpanel" id="ai-chat" aria-label={t.assistantTabChat} hidden={showLive} className="min-h-0 flex-1">
+        {children}
+      </div>
+      {showLive && (
+      <div role="tabpanel" id="ai-live" aria-label={t.assistantTabLive} className="min-h-0 flex-1 flex overflow-hidden">
         {showSessionsRail && (
           <aside
             data-testid="live-sessions-sidebar"
@@ -333,29 +384,8 @@ export const LiveHubView: React.FC<LiveHubViewProps> = ({ onOpenSettings }) => {
           />
         </div>
       </div>
-
-      {/* Whisper-quiet idle hint footer (zero card clutter) */}
-      {state === 'idle' && (
-        <div
-          data-testid="live-hub-guides"
-          className="px-4 py-2 border-t border-[var(--border)]/40 text-[11px] text-[var(--text-muted)]/80 flex flex-wrap items-center justify-center gap-x-4 gap-y-1 shrink-0 [@media(max-height:700px)]:hidden"
-        >
-          <span>
-            <strong className="font-medium text-[var(--text-muted)]">{t.liveHubGuidePcTitle}:</strong>{' '}
-            {t.liveHubGuidePcBody}
-          </span>
-          <span className="opacity-30">·</span>
-          <span>
-            <strong className="font-medium text-[var(--text-muted)]">{t.liveHubGuideDevTitle}:</strong>{' '}
-            {t.liveHubGuideDevBody}
-          </span>
-          <span className="opacity-30">·</span>
-          <span>
-            <strong className="font-medium text-[var(--text-muted)]">{t.liveHubGuideDictationTitle}:</strong>{' '}
-            {t.liveHubGuideDictationBody}
-          </span>
-        </div>
       )}
+
     </div>
   );
 };

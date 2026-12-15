@@ -16,6 +16,8 @@ export interface DictationState {
   recording: boolean;
   level: number;
   since: number | null;
+  /** Only a positive hotkey flag may start the floating indicator. */
+  hotkey?: boolean;
 }
 import { onSttEvent } from '../services/sttEvents';
 import { LiveVoice } from '../services/liveVoice';
@@ -66,6 +68,12 @@ export const DictationIndicator: React.FC<DictationIndicatorProps> = ({
   const [isCancelling, setIsCancelling] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
   const exitTimerRef = useRef<number | null>(null);
+  // Provenance of the session currently driving this pill. Set only by a
+  // hotkey-origin dictation-started (or a poll reporting one); level and
+  // processing transitions are honored only while it is set, so general
+  // transcription events (streaming worker, Live-adjacent STT) can never
+  // raise or resurrect the pill.
+  const hotkeySessionRef = useRef(false);
   const [overlayEnabled, setOverlayEnabled] = useState<boolean>(() => {
     try {
       return loadSpeechConfig().overlayEnabled;
@@ -149,18 +157,17 @@ export const DictationIndicator: React.FC<DictationIndicatorProps> = ({
     }
   }, []);
 
-  // Track live voice sessions: the pill yields the screen while one is active.
   useEffect(() => {
-    try {
-      return LiveVoice.subscribe((s) => {
-        setLiveActive(s.state !== 'idle' && s.state !== 'error');
-      });
-    } catch {
-      return undefined;
-    }
+    return LiveVoice.subscribe(({ state: phase }) => {
+      const active = phase !== 'idle' && phase !== 'error';
+      setLiveActive(active);
+      if (active) {
+        hotkeySessionRef.current = false;
+        setIsProcessing(false);
+        setState({ recording: false, level: 0, since: null });
+      }
+    });
   }, []);
-
-  // Suppress indicator while external overlay window is active (R06)
 
   // Timer ticker while recording. Ten hertz so the tenths digit actually moves.
   useEffect(() => {
@@ -183,8 +190,18 @@ export const DictationIndicator: React.FC<DictationIndicatorProps> = ({
 
   // Primary: subscribe to real-time STT events
   useEffect(() => {
+    if (liveActive) return;
     const unsubscribe = onSttEvent((e) => {
       if (e.type === 'dictation-started') {
+        if (e.hotkey !== true) {
+          // External/general start (IPC button, tray, interview…): the pill
+          // stays down; transcription and injection still happen backend-side.
+          hotkeySessionRef.current = false;
+          setIsProcessing(false);
+          setState({ recording: false, level: 0, since: null });
+          return;
+        }
+        hotkeySessionRef.current = true;
         if (exitTimerRef.current !== null) {
           window.clearTimeout(exitTimerRef.current);
           exitTimerRef.current = null;
@@ -200,6 +217,9 @@ export const DictationIndicator: React.FC<DictationIndicatorProps> = ({
           since: prev.since ?? start,
         }));
       } else if (e.type === 'dictation-level') {
+        // Bare level ticks are emitted for every capture session; only a
+        // hotkey-origin session (started event or poll above) may animate.
+        if (!hotkeySessionRef.current) return;
         if (exitTimerRef.current !== null) {
           window.clearTimeout(exitTimerRef.current);
           exitTimerRef.current = null;
@@ -213,6 +233,7 @@ export const DictationIndicator: React.FC<DictationIndicatorProps> = ({
           since: prev.since ?? Date.now(),
         }));
       } else if (e.type === 'dictation-stopped' || e.type === 'dictation-cancelled' || e.type === 'speech-error') {
+        hotkeySessionRef.current = false;
         if (exitTimerRef.current !== null) {
           window.clearTimeout(exitTimerRef.current);
           exitTimerRef.current = null;
@@ -234,9 +255,10 @@ export const DictationIndicator: React.FC<DictationIndicatorProps> = ({
         exitTimerRef.current = null;
       }
     };
-  }, [onStop, prefersReducedMotion]);
+  }, [onStop, liveActive]);
   // Fallback: poll dictationState()
   useEffect(() => {
+    if (liveActive) return;
     let mounted = true;
     let timer: number | null = null;
 
@@ -250,6 +272,15 @@ export const DictationIndicator: React.FC<DictationIndicatorProps> = ({
           return;
         }
         if (current.recording) {
+          if (current.hotkey !== true) {
+            // Backend reports a non-hotkey session: never raise the pill for
+            // it, and drop any stale hotkey-session state.
+            hotkeySessionRef.current = false;
+            setIsProcessing(false);
+            setState({ recording: false, level: 0, since: null });
+            return;
+          }
+          hotkeySessionRef.current = true;
           if (exitTimerRef.current !== null) {
             window.clearTimeout(exitTimerRef.current);
             exitTimerRef.current = null;
@@ -268,6 +299,9 @@ export const DictationIndicator: React.FC<DictationIndicatorProps> = ({
           // current.recording is false
           setState((prev) => {
             if (prev.recording) {
+              if (!hotkeySessionRef.current) {
+                return { recording: false, level: 0, since: null };
+              }
               // Transition from recording to processing
               setIsProcessing(true);
               setNow(Date.now());
@@ -297,7 +331,7 @@ export const DictationIndicator: React.FC<DictationIndicatorProps> = ({
         window.clearTimeout(timer);
       }
     };
-  }, [pollIntervalMs]);
+  }, [pollIntervalMs, liveActive]);
 
   // Gate indicator when disabled by user preference (governs both pill and overlay variants)
   if (!overlayEnabled) {

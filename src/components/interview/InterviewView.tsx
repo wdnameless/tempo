@@ -18,8 +18,6 @@ import {
   AppWindow,
   Volume2,
   Zap,
-  Check,
-  BookmarkPlus,
 } from 'lucide-react';
 import { I18nService } from '../../services/i18n';
 import { isTauri } from '../../services/platform';
@@ -114,7 +112,6 @@ export function InterviewView(): React.ReactElement {
   }, []);
   const [status, setStatus] = useState<InterviewStatus>('idle');
   const [activeMode, setActiveMode] = useState<AnswerMode>(getAnswerMode);
-  const [capturedAnswerIds, setCapturedAnswerIds] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
     return subscribeAnswerMode((m) => {
@@ -592,13 +589,10 @@ export function InterviewView(): React.ReactElement {
     setErrorMessage(null);
     assemblerRef.current?.clearBuffer();
   };
-  const handleCaptureRule = useCallback(async (text: string, turnId?: string) => {
+  const handleCaptureRule = useCallback(async (text: string) => {
     if (isTauri()) {
       await saveRule(invoke, text, 'answer');
       cachedRulesRef.current = undefined;
-    }
-    if (turnId) {
-      setCapturedAnswerIds((prev) => ({ ...prev, [turnId]: true }));
     }
   }, []);
 
@@ -644,9 +638,10 @@ export function InterviewView(): React.ReactElement {
       data-testid="interview-view"
       className="flex flex-col h-full w-full overflow-hidden bg-[var(--bg)] text-[var(--text)] select-text"
     >
-      {/* Header bar: controls, scenarios, status */}
-      <header className="flex items-center justify-between px-6 py-3 border-b border-[var(--border)] bg-[var(--card)]/50 backdrop-blur-sm shrink-0">
-        <div className="flex items-center gap-3">
+      {/* Header: tabs + session on top, work controls below — was one overflowing row */}
+      <header className="px-4 py-2 border-b border-[var(--border)] bg-[var(--card)]/50 backdrop-blur-sm shrink-0 space-y-2">
+        <div className="flex items-center justify-between gap-3 flex-wrap">
+          <div className="flex items-center gap-2 min-w-0">
           {/* Sub-tab switcher: Live | History | Prompts */}
           <div className="flex items-center p-0.5 rounded-lg bg-[var(--surface)] border border-[var(--border)]">
             {(['live', 'history', 'prompts', 'context', 'learn', 'setup'] as const).map((tab) => {
@@ -679,7 +674,6 @@ export function InterviewView(): React.ReactElement {
             })}
           </div>
 
-          {/* Start/Stop Button */}
           {isRunning ? (
             <button
               onClick={() => void handleStopSession()}
@@ -724,7 +718,6 @@ export function InterviewView(): React.ReactElement {
             })}
           </div>
 
-          {/* Mode switch */}
           <div
             data-testid="mode-switch"
             role="radiogroup"
@@ -758,8 +751,9 @@ export function InterviewView(): React.ReactElement {
               );
             })}
           </div>
-
-          {/* Auto-ask toggle */}
+        </div>
+        </div>
+        <div className="flex items-center gap-2 flex-wrap">
           <button
             type="button"
             data-testid="interview-auto-ask-btn"
@@ -783,7 +777,6 @@ export function InterviewView(): React.ReactElement {
             <span>{autoAsk ? (t.interviewAutoAskOn || t.autoAsk_on) : (t.interviewAutoAskOff || t.autoAsk_off)}</span>
           </button>
 
-          {/* Loopback toggle */}
           <button
             type="button"
             data-testid="interview-loopback-btn"
@@ -955,22 +948,6 @@ export function InterviewView(): React.ReactElement {
                   invoker={isTauri() ? invoke : undefined}
                   onRuleSaved={handleRuleSaved}
                 />
-                <button
-                  type="button"
-                  onClick={() => void handleCaptureRule(turn.text, turn.id)}
-                  disabled={Boolean(capturedAnswerIds[turn.id])}
-                  aria-label={t.interviewLearnCapture || 'Сохранить как правило'}
-                  title={t.interviewLearnCapture || 'Сохранить как правило'}
-                  data-testid="answer-capture-btn"
-                  className={`flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] transition-all cursor-pointer ${
-                    capturedAnswerIds[turn.id]
-                      ? 'text-purple-400 bg-purple-500/10'
-                      : 'text-[var(--text-muted)] hover:text-purple-400 hover:bg-white/5'
-                  }`}
-                >
-                  {capturedAnswerIds[turn.id] ? <Check size={11} /> : <BookmarkPlus size={11} />}
-                  <span>{capturedAnswerIds[turn.id] ? (t.vocab_saved || 'Сохранено') : (t.interviewLearnCapture || 'В правила')}</span>
-                </button>
               </div>
             )}
           </div>

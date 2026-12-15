@@ -1,5 +1,5 @@
 import React, { useEffect, useRef } from 'react';
-import { ConfirmPreview } from './AIChatDrawer';
+import { ConfirmPreview } from './AIChat';
 import { AIActionPlan } from '../services/aiCompiler';
 import { LiveVoice, type LiveStatus } from '../services/liveVoice';
 

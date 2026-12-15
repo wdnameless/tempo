@@ -146,10 +146,12 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
   const [isSendingText, setIsSendingText] = useState(false);
   const [controlsMenuOpen, setControlsMenuOpen] = useState(false);
   const [rulesPopoverOpen, setRulesPopoverOpen] = useState(false);
-  const [reasoningModel, setReasoningModel] = useState<string>(() => loadUserRules().reasoningModel);
+  const [reasoningModel, setReasoningModel] = useState<string>(
+    () => getPref<string>('tempo_ai_model', '') || loadUserRules().reasoningModel,
+  );
 
   useEffect(() => {
-    return subscribeUserRules((next) => setReasoningModel(next.reasoningModel));
+    return subscribeUserRules((next) => setReasoningModel(getPref<string>('tempo_ai_model', '') || next.reasoningModel));
   }, []);
 
   const [agentVolume, setAgentVolume] = useState<number>(() => {
@@ -370,40 +372,10 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
     }
   };
 
-  const handleVisionOnce = async () => {
-    try {
-      setActionError(null);
-      await LiveVoice.setVision('once');
-    } catch (e) {
-      reportAction(e);
-    }
-  };
-
   const handleToggleContinuous = async () => {
     try {
       setActionError(null);
       await LiveVoice.setVision(status.vision === 'continuous' ? 'off' : 'continuous');
-    } catch (e) {
-      reportAction(e);
-    }
-  };
-
-  const handleTogglePcControl = async () => {
-    try {
-      setActionError(null);
-      await LiveVoice.armOs(!status.osArmed);
-    } catch (e) {
-      reportAction(e);
-    }
-  };
-
-  const handleArmOs = async () => {
-    try {
-      setActionError(null);
-      await LiveVoice.armOs(true);
-      if (status.vision === 'off') {
-        await LiveVoice.setVision('continuous');
-      }
     } catch (e) {
       reportAction(e);
     }
@@ -574,7 +546,7 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
       className="flex h-full min-h-0 max-h-full flex-col overflow-hidden bg-[var(--bg)]"
     >
       {/* Minimalist Living Agent Status Ribbon (Controls live cleanly in the bottom dock) */}
-      <div className="px-4 py-2 border-b border-[var(--border)]/40 bg-[var(--bg)] shrink-0">
+      <div hidden={Boolean(onToggleLive) && !live && !cursorFlash} className="px-4 py-2 border-b border-[var(--border)]/40 bg-[var(--bg)] shrink-0">
         <div className="max-w-3xl mx-auto w-full flex items-center justify-between gap-2">
           <div data-testid="live-orb-block" className="flex items-center gap-2.5 min-w-0">
             <div className="relative shrink-0">
@@ -676,14 +648,6 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
                   <ShieldAlert className="w-4 h-4 shrink-0" />
                   <span>{t.liveAwaitingArmPrompt}</span>
                 </div>
-                <button
-                  type="button"
-                  data-testid="live-arm-btn"
-                  onClick={handleArmOs}
-                  className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-amber-500 text-black hover:bg-amber-400 transition-colors shrink-0 cursor-pointer"
-                >
-                  {t.liveAllowPcControl}
-                </button>
               </div>
             )}
 
@@ -718,91 +682,6 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
             )}
 
             {jobs.length > 0 && (
-              <div
-                data-testid="live-jobs"
-                className="p-2.5 rounded-xl border border-[var(--border)] bg-[var(--surface)]/70 space-y-1.5"
-              >
-                <div className="text-[10px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
-                  {t.liveJobsTitle}
-                </div>
-                <div className="space-y-1">
-                  {jobs.map((job) => {
-                    const isRunning = job.status === 'running';
-                    const isFailed = job.status === 'failed';
-                    const isCompleted = job.status === 'completed';
-                    const kindBadge =
-                      job.kind === 'hermes' ? 'Hermes' : job.kind === 'paseo' ? 'OMP / Paseo' : 'MCP';
-                    return (
-                      <div key={job.id} className="space-y-0.5">
-                        <div
-                          data-testid={`live-job-${job.id}`}
-                          data-status={job.status}
-                          className="flex items-center justify-between gap-2 text-xs"
-                        >
-                          <div className="flex items-center gap-1.5 min-w-0">
-                            {isRunning ? (
-                              <Loader2 className="w-3.5 h-3.5 shrink-0 text-[var(--accent)] animate-spin" />
-                            ) : (
-                              <span
-                                className={`w-2 h-2 rounded-full shrink-0 ${
-                                  isFailed
-                                    ? 'bg-[var(--danger)]'
-                                    : isCompleted
-                                      ? 'bg-emerald-500'
-                                      : 'bg-[var(--text-muted)]'
-                                }`}
-                              />
-                            )}
-                            <span className="px-1.5 py-0.5 rounded bg-[var(--elevated)] text-[10px] font-mono text-[var(--text-muted)] shrink-0">
-                              {kindBadge}
-                            </span>
-                            <span className="truncate text-[var(--text)]">{job.label}</span>
-                          </div>
-                          <div className="flex items-center gap-2 shrink-0">
-                            <span
-                              className={`text-[10px] font-medium ${
-                                isFailed ? 'text-[var(--danger)]' : 'text-[var(--text-muted)]'
-                              }`}
-                            >
-                              {getJobStatusLabel(job.status)}
-                            </span>
-                            {isRunning && (
-                              <button
-                                type="button"
-                                data-testid={`live-job-cancel-${job.id}`}
-                                onClick={() => void handleCancelJob(job.id)}
-                                aria-label={t.liveJobCancel}
-                                title={t.liveJobCancel}
-                                className="p-0.5 rounded text-[var(--text-muted)] hover:text-[var(--danger)] hover:bg-[var(--danger-soft)] transition-colors cursor-pointer"
-                              >
-                                <X className="w-3.5 h-3.5" />
-                              </button>
-                            )}
-                          </div>
-                        </div>
-                        {job.message && (isFailed || (isCompleted && (job.kind === 'hermes' || job.kind === 'paseo'))) && (
-                          <p
-                            data-testid={`live-job-message-${job.id}`}
-                            className={`text-[11px] pl-5 break-words ${
-                              isFailed ? 'text-[var(--danger)]' : 'text-[var(--text-muted)]'
-                            }`}
-                          >
-                            {isCompleted && (job.kind === 'hermes' || job.kind === 'paseo')
-                              ? `${kindBadge}: ${job.message.length > 260 ? `${job.message.slice(0, 260)}…` : job.message}`
-                              : job.message}
-                          </p>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-                {jobError && (
-                  <p data-testid="live-job-error" className="text-[11px] text-[var(--danger)]">
-                    {jobError}
-                  </p>
-                )}
-              </div>
-            )}
           </div>
         </div>
       )}
@@ -869,8 +748,40 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
         </div>
       </div>
 
-      {/* Unified Bottom Claude/ChatGPT-Style Composer + Control Dock */}
       <div className="px-5 pb-4 pt-1 shrink-0">
+        <div className="max-w-3xl mx-auto w-full empty:hidden mb-2">
+          <LiveTasksDrawer />
+          {!liveTasks.hasLedger && !liveTasks.tasks.length && jobs.length > 0 && (
+            <div data-testid="live-jobs" className="max-h-[24vh] overflow-y-auto rounded-xl border border-[var(--border)] bg-[var(--surface)] p-2 text-xs">
+              {jobs.map((job) => {
+                const kind = job.kind === 'hermes' ? 'Hermes' : job.kind === 'paseo' ? 'OMP / Paseo' : 'MCP';
+                const completed = job.status === 'completed';
+                return (
+                  <div key={job.id} className="px-1 py-1">
+                    <div data-testid={`live-job-${job.id}`} data-status={job.status} className="flex items-center gap-2">
+                      {job.status === 'running' && <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--accent)]" />}
+                      <span className="text-[var(--text-muted)]">{kind}</span>
+                      <span className={`truncate flex-1 ${completed ? 'line-through text-[var(--text-muted)]' : ''}`}>{job.label}</span>
+                      <span className="text-[var(--text-muted)]">{getJobStatusLabel(job.status)}</span>
+                      {job.status === 'running' && (
+                        <button type="button" aria-label={t.liveJobCancel} data-testid={`live-job-cancel-${job.id}`}
+                          onClick={() => void handleCancelJob(job.id)} className="p-1 hover:text-[var(--danger)]">
+                          <X size={14} />
+                        </button>
+                      )}
+                    </div>
+                    {job.message && (job.status === 'failed' || (completed && job.kind !== 'mcp')) && (
+                      <p data-testid={`live-job-message-${job.id}`} className={`break-words ${completed ? 'text-[var(--text-muted)]' : 'text-[var(--danger)]'}`}>
+                        {completed ? `${kind}: ${job.message.length > 260 ? `${job.message.slice(0, 260)}…` : job.message}` : job.message}
+                      </p>
+                    )}
+                  </div>
+                );
+              })}
+              {jobError && <p data-testid="live-job-error" className="text-[var(--danger)]">{jobError}</p>}
+            </div>
+          )}
+        </div>
         <div
           data-testid="live-chat-composer"
           className="max-w-3xl mx-auto w-full rounded-2xl border border-[var(--border)] bg-[var(--surface)] focus-within:border-[var(--accent)]/60 transition-colors px-3.5 pt-2.5 pb-2 space-y-2 relative"
@@ -1065,15 +976,12 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
                 onClick={handleStop}
                 aria-label={t.liveStop}
                 title={t.liveStop}
-                className={
-                  onToggleLive
-                    ? 'sr-only'
-                    : `p-1.5 rounded-lg transition-colors cursor-pointer shrink-0 ${
-                        live
-                          ? 'text-[var(--danger)] bg-[var(--danger-soft)] hover:bg-[var(--danger)] hover:text-white'
-                          : 'text-[var(--text-muted)]/60 hover:text-[var(--danger)] hover:bg-[var(--danger-soft)]'
-                      }`
-                }
+                hidden={Boolean(onToggleLive)}
+                className={`p-1.5 rounded-lg transition-colors cursor-pointer shrink-0 ${
+                  live
+                    ? 'text-[var(--danger)] bg-[var(--danger-soft)] hover:bg-[var(--danger)] hover:text-white'
+                    : 'text-[var(--text-muted)]/60 hover:text-[var(--danger)] hover:bg-[var(--danger-soft)]'
+                }`}
               >
                 <Square className="w-3.5 h-3.5" />
               </button>
@@ -1167,44 +1075,12 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
                     </select>
                   )}
 
-                  <div className="grid grid-cols-2 gap-1.5">
-                    <button
-                      type="button"
-                      data-testid="live-vision-once-btn"
-                      onClick={() => void handleVisionOnce()}
-                      title={`${t.liveScreenPermission}: ${t.liveVisionOnceAction}`}
-                      className="px-2.5 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--bg)] text-[11px] font-medium text-[var(--text)] hover:bg-[var(--elevated)] transition-colors cursor-pointer flex items-center justify-center gap-1.5"
-                    >
-                      <Eye className="w-3.5 h-3.5 shrink-0 text-[var(--text-muted)]" />
-                      <span>{t.liveVisionOnceAction}</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      data-testid="live-arm-toggle-btn"
-                      onClick={() => void handleTogglePcControl()}
-                      aria-pressed={status.osArmed}
-                      title={status.osArmed ? t.livePcControlEnabled : t.livePcControlDisabled}
-                      className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-medium transition-colors cursor-pointer flex items-center justify-center gap-1.5 ${
-                        status.osArmed
-                          ? 'border-emerald-500/50 text-emerald-500 bg-emerald-500/10'
-                          : 'border-[var(--border)] bg-[var(--bg)] text-[var(--text)] hover:bg-[var(--elevated)]'
-                      }`}
-                    >
-                      {status.osArmed ? <ShieldCheck className="w-3.5 h-3.5 shrink-0" /> : <ShieldAlert className="w-3.5 h-3.5 shrink-0" />}
-                      <span>{status.osArmed ? t.livePcControlOn : t.livePcControlOff}</span>
-                    </button>
-                  </div>
-
                   <div
                     data-testid="live-permissions"
                     className="text-[11px] text-[var(--text-muted)] space-y-0.5 pt-1"
                   >
                     <div data-testid="live-permission-screen">
                       {t.liveScreenPermission}: {getVisionLabel()}
-                    </div>
-                    <div data-testid="live-permission-os">
-                      {t.liveOsGrant}: {status.osArmed ? t.liveOsGrantGranted : t.liveOsGrantNotGranted}
                     </div>
                   </div>
                 </div>

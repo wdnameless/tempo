@@ -224,7 +224,7 @@ export const AlarmEditorSheet: React.FC<AlarmEditorSheetProps> = ({
     await onSave(alarmData);
     if (alarmData.id) {
       setAlarmSoundOverride(alarmData.id, soundMode === 'default' ? null : (sound || 'gentle'));
-      setAlarmMedia(alarmData.id, media);
+      await setAlarmMedia(alarmData.id, media);
     }
     onClose();
   };

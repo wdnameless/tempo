@@ -8,7 +8,7 @@ import * as sttEvents from '../../services/sttEvents';
 import * as speechSettings from '../../services/speechSettings';
 
 type EventCallback = (e: { payload: unknown }) => void;
-const listeners = new Map<string, Set<EventCallback>>();
+const listeners = vi.hoisted(() => new Map<string, Set<EventCallback>>());
 
 // The overlay asks the backend for its current state on mount (late-mount
 // catch-up). Without this stub that call throws and the component never paints.
@@ -66,6 +66,7 @@ describe('RecordingOverlay', () => {
     listeners.clear();
     vi.mocked(stt.dictationState).mockResolvedValue({
       recording: true,
+      hotkey: true,
       level: 0.5,
       since: Date.now() - 2000,
     });
@@ -84,7 +85,7 @@ describe('RecordingOverlay', () => {
     render(<RecordingOverlay />);
 
     await act(async () => {
-      emitEvent('stt://overlay-show', { state: 'recording' });
+      emitEvent('stt://overlay-show', { state: 'recording', origin: 'hotkey' });
     });
 
     const overlay = screen.getByTestId('recording-overlay');
@@ -106,7 +107,7 @@ describe('RecordingOverlay', () => {
     render(<RecordingOverlay />);
 
     await act(async () => {
-      emitEvent('stt://overlay-show', { state: 'recording' });
+      emitEvent('stt://overlay-show', { state: 'recording', origin: 'hotkey' });
     });
 
     const barsBefore = screen.getAllByTestId('overlay-wave-bar');
@@ -139,7 +140,7 @@ describe('RecordingOverlay', () => {
     render(<RecordingOverlay />);
 
     await act(async () => {
-      emitEvent('stt://overlay-show', { state: 'streaming' });
+      emitEvent('stt://overlay-show', { state: 'streaming', origin: 'hotkey' });
     });
 
     // In streaming state, live panel is present
@@ -170,7 +171,7 @@ describe('RecordingOverlay', () => {
     render(<RecordingOverlay />);
 
     await act(async () => {
-      emitEvent('stt://overlay-show', { state: 'streaming' });
+      emitEvent('stt://overlay-show', { state: 'streaming', origin: 'hotkey' });
     });
 
     // A streaming session with nothing heard yet must stay a compact pill; the
@@ -183,7 +184,7 @@ describe('RecordingOverlay', () => {
     render(<RecordingOverlay />);
 
     await act(async () => {
-      emitEvent('stt://overlay-show', { state: 'transcribing' });
+      emitEvent('stt://overlay-show', { state: 'transcribing', origin: 'hotkey' });
     });
 
     expect(screen.queryByTestId('overlay-live-panel')).toBeNull();
@@ -196,7 +197,7 @@ describe('RecordingOverlay', () => {
 
     // Test overlay-hide
     await act(async () => {
-      emitEvent('stt://overlay-show', { state: 'recording' });
+      emitEvent('stt://overlay-show', { state: 'recording', origin: 'hotkey' });
     });
     expect(screen.getByTestId('recording-overlay')).toBeDefined();
     await act(async () => {
@@ -206,7 +207,7 @@ describe('RecordingOverlay', () => {
 
     // Test dictation-stopped
     await act(async () => {
-      emitEvent('stt://overlay-show', { state: 'recording' });
+      emitEvent('stt://overlay-show', { state: 'recording', origin: 'hotkey' });
     });
     expect(screen.getByTestId('recording-overlay')).toBeDefined();
     await act(async () => {
@@ -216,7 +217,7 @@ describe('RecordingOverlay', () => {
 
     // Test dictation-cancelled
     await act(async () => {
-      emitEvent('stt://overlay-show', { state: 'recording' });
+      emitEvent('stt://overlay-show', { state: 'recording', origin: 'hotkey' });
     });
     expect(screen.getByTestId('recording-overlay')).toBeDefined();
     await act(async () => {
@@ -226,7 +227,7 @@ describe('RecordingOverlay', () => {
 
     // Test speech-error
     await act(async () => {
-      emitEvent('stt://overlay-show', { state: 'recording' });
+      emitEvent('stt://overlay-show', { state: 'recording', origin: 'hotkey' });
     });
     expect(screen.getByTestId('recording-overlay')).toBeDefined();
     await act(async () => {
@@ -239,7 +240,7 @@ describe('RecordingOverlay', () => {
     const { container } = render(<RecordingOverlay />);
 
     await act(async () => {
-      emitEvent('stt://overlay-show', { state: 'recording' });
+      emitEvent('stt://overlay-show', { state: 'recording', origin: 'hotkey' });
     });
 
     const cancelBtn = screen.getByTestId('overlay-cancel-button');
@@ -270,7 +271,7 @@ describe('RecordingOverlay', () => {
       render(<RecordingOverlay />);
 
       await act(async () => {
-        emitEvent('stt://overlay-show', { state: 'recording', generation: 5 });
+        emitEvent('stt://overlay-show', { state: 'recording', generation: 5, origin: 'hotkey' });
       });
       await act(async () => {
         await Promise.resolve();
@@ -312,7 +313,7 @@ describe('RecordingOverlay', () => {
     const { container } = render(<RecordingOverlay />);
 
     await act(async () => {
-      emitEvent('stt://overlay-show', { state: 'recording', generation: 5 });
+      emitEvent('stt://overlay-show', { state: 'recording', generation: 5, origin: 'hotkey' });
     });
     expect(screen.getByTestId('recording-overlay').getAttribute('data-state')).toBe(
       'recording',
@@ -320,7 +321,7 @@ describe('RecordingOverlay', () => {
 
     // Older generation arriving late must not regress the live session.
     await act(async () => {
-      emitEvent('stt://overlay-show', { state: 'transcribing', generation: 3 });
+      emitEvent('stt://overlay-show', { state: 'transcribing', generation: 3, origin: 'hotkey' });
     });
     expect(screen.getByTestId('recording-overlay').getAttribute('data-state')).toBe(
       'recording',
@@ -333,13 +334,13 @@ describe('RecordingOverlay', () => {
 
     // Replay of the pre-hide show must not resurrect the overlay.
     await act(async () => {
-      emitEvent('stt://overlay-show', { state: 'recording', generation: 5 });
+      emitEvent('stt://overlay-show', { state: 'recording', generation: 5, origin: 'hotkey' });
     });
     expect(container.firstChild).toBeNull();
 
     // A genuinely newer generation still shows.
     await act(async () => {
-      emitEvent('stt://overlay-show', { state: 'recording', generation: 7 });
+      emitEvent('stt://overlay-show', { state: 'recording', generation: 7, origin: 'hotkey' });
     });
     expect(screen.getByTestId('recording-overlay')).toBeDefined();
   });
@@ -363,7 +364,7 @@ describe('RecordingOverlay', () => {
       render(<RecordingOverlay />);
 
       await act(async () => {
-        emitEvent('stt://overlay-show', { state: 'recording', generation: 5 });
+        emitEvent('stt://overlay-show', { state: 'recording', generation: 5, origin: 'hotkey' });
       });
       const boundsCalls = () =>
         vi
@@ -389,6 +390,7 @@ describe('RecordingOverlay', () => {
       } as DOMRect);
       await act(async () => {
         emitEvent('stt://overlay-show', {
+          origin: 'hotkey',
           state: 'recording',
           generation: 7,
           position: 'top',
@@ -406,7 +408,7 @@ describe('RecordingOverlay', () => {
   it('applies mount catch-up only when no hide intervened', async () => {
     vi.mocked(invoke).mockImplementation(((cmd: string) =>
       cmd === 'stt_overlay_state'
-        ? Promise.resolve({ state: 'recording', generation: 3 })
+        ? Promise.resolve({ state: 'recording', generation: 3, origin: 'hotkey' })
         : Promise.resolve(null)) as never);
 
     render(<RecordingOverlay />);
@@ -417,9 +419,42 @@ describe('RecordingOverlay', () => {
     expect(screen.getByTestId('recording-overlay')).toBeDefined();
   });
 
+  it('refuses shows without hotkey provenance and ignores stream events while hidden', async () => {
+    // An earlier test installs a catch-up payload on the invoke mock; clear it.
+    vi.mocked(invoke).mockImplementation((() => Promise.resolve(null)) as never);
+    const { container } = render(<RecordingOverlay />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(container.firstChild).toBeNull();
+
+    // A general/external transcription must never raise the floating window.
+    await act(async () => {
+      emitEvent('stt://overlay-show', { state: 'transcribing', origin: 'external' });
+      emitEvent('stt://overlay-show', { state: 'transcribing' });
+    });
+    expect(container.firstChild).toBeNull();
+
+    // Stream text/phase/level events arriving while hidden are dropped, not
+    // queued for the next paint.
+    await act(async () => {
+      emitEvent('stt://stream-phase', { phase: 'finalizing', kind: 'transcribing' });
+      emitEvent('stt://stream-text', { committed: 'модель говорит', tentative: '' });
+      emitEvent('stt://dictation-level', { level: 0.9 });
+    });
+    expect(container.firstChild).toBeNull();
+
+    // The user's own hotkey-origin show still works.
+    await act(async () => {
+      emitEvent('stt://overlay-show', { state: 'recording', origin: 'hotkey' });
+    });
+    expect(screen.getByTestId('recording-overlay')).toBeDefined();
+    expect(screen.queryByText('модель говорит')).toBeNull();
+  });
+
   it('drops stale catch-up that resolves after a hide (no resurrect)', async () => {
     const { promise: pending, resolve: resolveState } =
-      Promise.withResolvers<{ state: string; generation: number }>();
+      Promise.withResolvers<{ state: string; generation: number; origin: string }>();
     vi.mocked(invoke).mockImplementation(((cmd: string) =>
       cmd === 'stt_overlay_state' ? pending : Promise.resolve(null)) as never);
 
@@ -434,7 +469,7 @@ describe('RecordingOverlay', () => {
       emitEvent('stt://overlay-hide', { generation: 2 });
     });
     await act(async () => {
-      resolveState({ state: 'recording', generation: 1 });
+      resolveState({ state: 'recording', generation: 1, origin: 'hotkey' });
     });
     expect(container.firstChild).toBeNull();
   });
@@ -457,6 +492,7 @@ describe('DictationIndicator overlay suppression (R06)', () => {
 
     vi.mocked(stt.dictationState).mockResolvedValue({
       recording: true,
+      hotkey: true,
       level: 0.5,
       since: Date.now() - 3000,
     });
@@ -470,12 +506,12 @@ describe('DictationIndicator overlay suppression (R06)', () => {
     render(<DictationIndicator variant="pill" pollIntervalMs={50} />);
 
     await act(async () => {
-      eventHandler?.({ type: 'dictation-started', mode: 'insert' });
+      eventHandler?.({ type: 'dictation-started', mode: 'insert', hotkey: true });
     });
     expect(screen.getByTestId('dictation-indicator')).toBeDefined();
 
     await act(async () => {
-      emitEvent('stt://overlay-show', { state: 'recording' });
+      emitEvent('stt://overlay-show', { state: 'recording', origin: 'hotkey' });
     });
     expect(screen.getByTestId('dictation-indicator')).toBeDefined();
   });
@@ -484,7 +520,7 @@ describe('DictationIndicator overlay suppression (R06)', () => {
     render(<DictationIndicator variant="pill" pollIntervalMs={50} />);
 
     await act(async () => {
-      eventHandler?.({ type: 'dictation-started', mode: 'insert' });
+      eventHandler?.({ type: 'dictation-started', mode: 'insert', hotkey: true });
     });
 
     expect(screen.getByTestId('dictation-wave')).toBeDefined();

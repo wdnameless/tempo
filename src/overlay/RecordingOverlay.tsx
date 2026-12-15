@@ -27,6 +27,8 @@ export interface OverlayShowPayload {
   /** Backend lifecycle generation; bumped on every show and hide. Stale
    * generations must never reveal the window (see stt_overlay_present). */
   generation?: number;
+  /** Missing or unknown origins may not raise the overlay. */
+  origin?: string;
 }
 
 export interface OverlayHidePayload {
@@ -82,6 +84,10 @@ export const RecordingOverlay: React.FC<RecordingOverlayProps> = ({
   // if no event arrived while its IPC round-trip was in flight.
   const eventSeqRef = useRef(0);
   const boundsRafRef = useRef<number>(0);
+  // Mirror of isVisible for event handlers: general transcription events
+  // (stream-text/stream-phase/level from the streaming worker) must never
+  // mutate — let alone resurrect — a hidden overlay.
+  const visibleRef = useRef(initialVisible);
 
   // The single present report: painted card rect (logical px,
   // viewport-relative) + current generation. The backend stores it in the
@@ -175,6 +181,12 @@ export const RecordingOverlay: React.FC<RecordingOverlayProps> = ({
     const setup = async () => {
       const showHandler = (payload?: OverlayShowPayload) => {
         if (!isMounted) return;
+        // Provenance gate: only a dictation started by the user's own
+        // recognition hotkey may raise this window. The backend tags every
+        // legitimate show with origin "hotkey".
+        if (payload?.origin !== 'hotkey') {
+          return;
+        }
         // Stale show (issued before a newer show/hide but delivered late):
         // never resurrect or regress state/transcript.
         if (
@@ -187,6 +199,7 @@ export const RecordingOverlay: React.FC<RecordingOverlayProps> = ({
         if (typeof payload?.generation === 'number') {
           generationRef.current = payload.generation;
         }
+        visibleRef.current = true;
         setIsVisible(true);
         if (payload?.state) {
           setState(payload.state);
@@ -201,7 +214,7 @@ export const RecordingOverlay: React.FC<RecordingOverlayProps> = ({
       };
 
       const readyHandler = () => {
-        if (!isMounted) return;
+        if (!isMounted || !visibleRef.current) return;
         setCaptureReady(true);
       };
 
@@ -212,6 +225,7 @@ export const RecordingOverlay: React.FC<RecordingOverlayProps> = ({
           generationRef.current = payload.generation;
           lastHideGenRef.current = payload.generation;
         }
+        visibleRef.current = false;
         setIsVisible(false);
         setElapsed(0);
         setCaptureReady(false);
@@ -219,7 +233,7 @@ export const RecordingOverlay: React.FC<RecordingOverlayProps> = ({
       };
 
       const textHandler = (payload: StreamTextPayload) => {
-        if (!isMounted || !payload) return;
+        if (!isMounted || !payload || !visibleRef.current) return;
         setStreamText({
           committed: payload.committed || '',
           tentative: payload.tentative || '',
@@ -227,7 +241,7 @@ export const RecordingOverlay: React.FC<RecordingOverlayProps> = ({
       };
 
       const phaseHandler = (payload: StreamPhasePayload) => {
-        if (!isMounted || !payload) return;
+        if (!isMounted || !payload || !visibleRef.current) return;
         setPhase(payload.phase || 'listening');
         if (payload.phase === 'done') {
           hideHandler();
@@ -235,7 +249,7 @@ export const RecordingOverlay: React.FC<RecordingOverlayProps> = ({
       };
 
       const levelHandler = (payload: { level?: number } | number | number[]) => {
-        if (!isMounted) return;
+        if (!isMounted || !visibleRef.current) return;
         let normalized = 0;
         if (typeof payload === 'number') {
           normalized = payload;
@@ -300,6 +314,7 @@ export const RecordingOverlay: React.FC<RecordingOverlayProps> = ({
           style?: string;
           position?: string;
           generation: number;
+          origin?: string;
         } | null>('stt_overlay_state');
         if (!isMounted || !current || eventSeqRef.current !== seqAtCatchup) return;
         if (current.generation > lastHideGenRef.current) {
@@ -308,6 +323,7 @@ export const RecordingOverlay: React.FC<RecordingOverlayProps> = ({
             style: current.style as OverlayShowPayload['style'],
             position: current.position as OverlayShowPayload['position'],
             generation: current.generation,
+            origin: current.origin,
           });
         }
       } catch {
@@ -366,6 +382,7 @@ export const RecordingOverlay: React.FC<RecordingOverlayProps> = ({
     } catch {
       // Ignored outside Tauri
     }
+    visibleRef.current = false;
     setIsVisible(false);
   };
 

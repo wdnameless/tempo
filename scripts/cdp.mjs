@@ -224,20 +224,12 @@ try {
         window.__TAURI__ = { core: { invoke: window.__TAURI_INTERNALS__.invoke } };
       }
     })()`);
-    // Step B2: Open AI Chat Drawer
-    console.log('Step B2: Opening AI Chat Drawer...');
-    await evaluate(`(() => {
-      const btn = document.querySelector('button[aria-label="Раскрыть AI Co-Pilot"]')
-        || document.querySelector('button[title*="AI Co-Pilot"]')
-        || document.querySelector('button[aria-label="AI-помощник"]')
-        || document.querySelector('[data-testid="ai-drawer-toggle"]')
-        || Array.from(document.querySelectorAll('button')).find(b => (b.getAttribute('aria-label') || '').includes('AI') || (b.title || '').includes('AI') || (b.textContent || '').includes('AI'));
-      if (btn) btn.click();
-      else window.dispatchEvent(new CustomEvent('tempo:toggle-ai-drawer'));
-    })()`);
-
-    // Step B3: Drive plan dialogue / stub draft path
-    console.log('Step B3: Driving plan dialogue intent in AI Drawer...');
+    console.log('Step B2: Opening AI chat...');
+    await evaluate(`document.querySelector('nav button[aria-label="AI"]').click()`);
+    await waitFor(`!!document.querySelector('[data-testid="assistant-tab-chat"]')`, 'AI workspace');
+    await evaluate(`document.querySelector('[data-testid="assistant-tab-chat"]').click()`);
+    await waitFor(`document.querySelector('[data-testid="assistant-tab-chat"]').getAttribute('aria-selected') === 'true'`, 'text mode');
+    console.log('Step B3: Driving plan dialogue intent in AI chat...');
     await evaluate(`(async () => {
       const input = document.querySelector('form input');
       if (input) {

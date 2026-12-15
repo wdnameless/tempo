@@ -5,9 +5,8 @@ import { listAlarms } from '../alarms';
 import { recordAlarmEvent, alarmStats, getAlarmHistory, _clearRecentlyRecordedForTest } from '../alarmEvents';
 import { computeStatsDigest } from '../stats';
 import { AIGateway } from '../aiGateway';
-import { AIChatDrawer } from '../../components/AIChatDrawer';
-import type { ThemeColors, DynamicUIConfig, AISettings } from '../../types';
-import { DEFAULT_DYNAMIC_UI } from '../../types/dynamicUi';
+import { AIChat } from '../../components/AIChat';
+import type { AISettings } from '../../types';
 import type { EntityMeta } from '../db';
 
 type GenericEntity = EntityMeta & Record<string, unknown>;
@@ -81,23 +80,6 @@ vi.mock('../aiGateway', () => ({
   },
 }));
 
-const mockTheme: ThemeColors = {
-  id: 'dark',
-  name: 'Dark',
-  bg: '#111',
-  surface: '#222',
-  cardBg: '#2a2a2a',
-  border: '#333',
-  text: '#fff',
-  subtext: '#aaa',
-  accent: '#00ffff',
-  accentGlow: 'rgba(0,255,255,0.2)',
-  ringTrack: '#333',
-  ringProgress: '#00ffff',
-  ticks: '#555',
-};
-
-const mockUi: DynamicUIConfig = DEFAULT_DYNAMIC_UI;
 
 const mockAiSettings: AISettings = {
   apiKey: 'test-key',
@@ -198,11 +180,7 @@ describe('aiTrainerMock pipeline proof (R06, R07)', () => {
     vi.mocked(AIGateway.generateCompletion).mockResolvedValueOnce(mockPlanJson);
 
     const { container } = render(
-      <AIChatDrawer
-        isOpen={true}
-        onClose={vi.fn()}
-        theme={mockTheme}
-        currentUi={mockUi}
+      <AIChat
         aiSettings={mockAiSettings}
         messages={[]}
         onSendMessage={vi.fn()}
@@ -255,11 +233,7 @@ describe('aiTrainerMock pipeline proof (R06, R07)', () => {
     vi.mocked(AIGateway.generateCompletion).mockResolvedValueOnce(mockPlanJson);
 
     const { container } = render(
-      <AIChatDrawer
-        isOpen={true}
-        onClose={vi.fn()}
-        theme={mockTheme}
-        currentUi={mockUi}
+      <AIChat
         aiSettings={mockAiSettings}
         messages={[]}
         onSendMessage={vi.fn()}
