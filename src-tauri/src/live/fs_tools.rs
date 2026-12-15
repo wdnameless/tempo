@@ -35,6 +35,50 @@ fn is_ignored_dir(name: &str) -> bool {
     IGNORED_DIRS.iter().any(|d| d.eq_ignore_ascii_case(name))
 }
 
+/// Blocks reading, editing, or searching secret/credential files so the live
+/// voice operator cannot accidentally exfiltrate `.env` secrets or private keys
+/// into the remote Gemini Live session.
+pub fn is_sensitive_path(path: &Path) -> bool {
+    let Some(file_name) = path.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    let lower = file_name.to_ascii_lowercase();
+    if lower == ".env" || lower.starts_with(".env.") {
+        let allowed_template = matches!(
+            lower.as_str(),
+            ".env.example" | ".env.sample" | ".env.template" | ".env.dist" | ".env.schema"
+        );
+        return !allowed_template;
+    }
+    if matches!(
+        lower.as_str(),
+        ".npmrc"
+            | ".netrc"
+            | ".pypirc"
+            | "id_rsa"
+            | "id_ed25519"
+            | "id_ecdsa"
+            | "id_dsa"
+            | "credentials.json"
+            | "secrets.json"
+            | "secrets.yaml"
+            | "secrets.yml"
+            | "secrets.toml"
+    ) {
+        return true;
+    }
+    if lower.starts_with("service-account") && lower.ends_with(".json") {
+        return true;
+    }
+    matches!(
+        path.extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())
+            .as_deref(),
+        Some("pem" | "key" | "p12" | "pfx" | "jks")
+    )
+}
+
 fn looks_binary(bytes: &[u8]) -> bool {
     let probe = &bytes[..bytes.len().min(4096)];
     probe.contains(&0)
@@ -48,6 +92,9 @@ pub fn read_file(
     let path = Path::new(path_str.trim());
     if path.as_os_str().is_empty() {
         return Err("missing_path".into());
+    }
+    if is_sensitive_path(path) {
+        return Err("sensitive_file_blocked".into());
     }
     if !path.is_file() {
         return Err(format!("file_not_found: {}", path.display()));
@@ -97,6 +144,9 @@ pub fn write_file(path_str: &str, content: &str, append: bool) -> Result<Value, 
     if path.as_os_str().is_empty() {
         return Err("missing_path".into());
     }
+    if is_sensitive_path(path) {
+        return Err("sensitive_file_blocked".into());
+    }
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             fs::create_dir_all(parent).map_err(|e| format!("mkdir_failed: {e}"))?;
@@ -125,6 +175,9 @@ pub fn edit_file(path_str: &str, target: &str, replacement: &str) -> Result<Valu
     let path = Path::new(path_str.trim());
     if path.as_os_str().is_empty() {
         return Err("missing_path".into());
+    }
+    if is_sensitive_path(path) {
+        return Err("sensitive_file_blocked".into());
     }
     if target.is_empty() {
         return Err("empty_target".into());
@@ -311,6 +364,9 @@ fn search_walk(
             }
             continue;
         }
+        if is_sensitive_path(&path) {
+            continue;
+        }
         if let Some(ext) = ext_filter {
             let matches_ext = path
                 .extension()
@@ -414,5 +470,49 @@ mod tests {
             read_file(&dir.path().join("src/bin.dat").to_string_lossy(), None, None).unwrap_err(),
             "binary_file_not_supported"
         );
+    }
+
+    #[test]
+    fn sensitive_secret_files_are_blocked_in_read_edit_write_and_search() {
+        let dir = tempdir().unwrap();
+        let env_file = dir.path().join(".env");
+        let env_example = dir.path().join(".env.example");
+        let key_file = dir.path().join("server.pem");
+        let ssh_key = dir.path().join("id_rsa");
+
+        fs::write(&env_file, "API_KEY=super_secret_token\n").unwrap();
+        fs::write(&env_example, "API_KEY=your_key_here\n").unwrap();
+        fs::write(&key_file, "-----BEGIN PRIVATE KEY-----\n").unwrap();
+        fs::write(&ssh_key, "private_ssh_material\n").unwrap();
+
+        assert_eq!(
+            read_file(&env_file.to_string_lossy(), None, None).unwrap_err(),
+            "sensitive_file_blocked"
+        );
+        assert_eq!(
+            edit_file(&env_file.to_string_lossy(), "super", "x").unwrap_err(),
+            "sensitive_file_blocked"
+        );
+        assert_eq!(
+            write_file(&env_file.to_string_lossy(), "x", false).unwrap_err(),
+            "sensitive_file_blocked"
+        );
+        assert_eq!(
+            read_file(&key_file.to_string_lossy(), None, None).unwrap_err(),
+            "sensitive_file_blocked"
+        );
+        assert_eq!(
+            read_file(&ssh_key.to_string_lossy(), None, None).unwrap_err(),
+            "sensitive_file_blocked"
+        );
+
+        // Template `.env.example` stays readable for documentation/debugging.
+        let example = read_file(&env_example.to_string_lossy(), None, None).unwrap();
+        assert_eq!(example["ok"], true);
+        assert!(example["content"].as_str().unwrap().contains("your_key_here"));
+
+        // Recursive search skips `.env` secrets completely.
+        let found = search_files(&dir.path().to_string_lossy(), "super_secret_token", None).unwrap();
+        assert_eq!(found["count"], 0);
     }
 }

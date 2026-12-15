@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::{mpsc, oneshot, Mutex};
 
 use super::fs_tools;
@@ -298,7 +298,19 @@ pub(crate) async fn handle_incoming_tool_calls(
         let (_tier, cancel) = route_tool_call(&name);
         if name.starts_with("fs_") {
             let is_write = matches!(name.as_str(), "fs_write_file" | "fs_edit_file");
-            let full_access = settings.read().unwrap().access_level == AccessLevel::Full;
+            let access_level = settings.read().unwrap().access_level;
+            if is_write && access_level == AccessLevel::Apps {
+                respond_tool(
+                    outbound_tx,
+                    app,
+                    &call_id,
+                    &name,
+                    serde_json::json!({ "ok": false, "error": "access_denied_apps_only" }),
+                )
+                .await;
+                continue;
+            }
+            let full_access = access_level == AccessLevel::Full;
             let armed = os_armed.load(Ordering::SeqCst);
             let needs_confirm = is_write && !(full_access && armed);
             let rx = if needs_confirm {
@@ -379,7 +391,19 @@ pub(crate) async fn handle_incoming_tool_calls(
         }
         if name.starts_with("git_") {
             let is_write = matches!(name.as_str(), "git_clone" | "git_checkout" | "git_commit");
-            let full_access = settings.read().unwrap().access_level == AccessLevel::Full;
+            let access_level = settings.read().unwrap().access_level;
+            if is_write && access_level == AccessLevel::Apps {
+                respond_tool(
+                    outbound_tx,
+                    app,
+                    &call_id,
+                    &name,
+                    serde_json::json!({ "ok": false, "error": "access_denied_apps_only" }),
+                )
+                .await;
+                continue;
+            }
+            let full_access = access_level == AccessLevel::Full;
             let armed = os_armed.load(Ordering::SeqCst);
             let needs_confirm = is_write && !(full_access && armed);
             let rx = if needs_confirm {
@@ -420,6 +444,12 @@ pub(crate) async fn handle_incoming_tool_calls(
                     "git_diff" => git_tools::diff(
                         c_args.get("repo_path").and_then(|v| v.as_str()).unwrap_or(""),
                         c_args.get("staged").and_then(|v| v.as_bool()).unwrap_or(false),
+                        c_args.get("path").and_then(|v| v.as_str()),
+                        c_args.get("stat_only").and_then(|v| v.as_bool()).unwrap_or(false),
+                    ).await,
+                    "git_show" => git_tools::show(
+                        c_args.get("repo_path").and_then(|v| v.as_str()).unwrap_or(""),
+                        c_args.get("rev").and_then(|v| v.as_str()).unwrap_or(""),
                         c_args.get("path").and_then(|v| v.as_str()),
                     ).await,
                     "git_log" => git_tools::log(
@@ -1174,6 +1204,144 @@ pub(crate) async fn handle_incoming_tool_calls(
             respond_tool(outbound_tx, app, &call_id, &name, res).await;
             continue;
         }
+        if name.starts_with("plugin__") {
+            let app_h = app.clone();
+            let out_tx = outbound_tx.clone();
+            let c_id = call_id.clone();
+            let c_name = name.clone();
+            let args_val = args.clone();
+            spawn_tool_worker(workers, &call_id, &group_id, cancel, async move {
+                let Some(ext) = app_h.try_state::<crate::extensions::ExtensionsManager>() else {
+                    respond_tool(
+                        &out_tx,
+                        &app_h,
+                        &c_id,
+                        &c_name,
+                        serde_json::json!({ "ok": false, "error": "extensions_not_initialized" }),
+                    )
+                    .await;
+                    return;
+                };
+                let Some((plugin, tool)) = ext.resolve_wire_tool(&c_name) else {
+                    respond_tool(
+                        &out_tx,
+                        &app_h,
+                        &c_id,
+                        &c_name,
+                        serde_json::json!({ "ok": false, "error": "plugin_tool_not_found" }),
+                    )
+                    .await;
+                    return;
+                };
+                let exec = ext.execute_plugin_tool(&plugin.id, &tool.name, args_val).await;
+                let res = serde_json::json!({
+                    "ok": exec.ok,
+                    "pluginId": exec.plugin_id,
+                    "tool": exec.tool_name,
+                    "durationMs": exec.duration_ms,
+                    "output": exec.output,
+                    "error": exec.error,
+                });
+                respond_tool(&out_tx, &app_h, &c_id, &c_name, res).await;
+            })
+            .await;
+            continue;
+        }
+        if name == "mcp_list_resources" {
+            let server = args
+                .get("server")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let mcp_pool = Arc::clone(mcp);
+            let out_tx = outbound_tx.clone();
+            let app_h = app.clone();
+            let c_id = call_id.clone();
+            let c_name = name.clone();
+            spawn_tool_worker(workers, &call_id, &group_id, cancel, async move {
+                if server.is_empty() {
+                    respond_tool(&out_tx, &app_h, &c_id, &c_name, serde_json::json!({ "ok": false, "error": "missing_server" })).await;
+                    return;
+                }
+                let key = format!("res-list:{c_id}");
+                let srv = server.clone();
+                let res = match tokio::task::spawn_blocking(move || mcp::list_resources_with_key(&mcp_pool, &key, &srv)).await {
+                    Ok(Ok(resources)) => serde_json::json!({ "ok": true, "server": server, "resources": resources }),
+                    Ok(Err(e)) => serde_json::json!({ "ok": false, "error": e.to_string() }),
+                    Err(e) => serde_json::json!({ "ok": false, "error": format!("worker_failed: {e}") }),
+                };
+                respond_tool(&out_tx, &app_h, &c_id, &c_name, res).await;
+            })
+            .await;
+            continue;
+        }
+        if name == "mcp_read_resource" {
+            let server = args
+                .get("server")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let uri = args
+                .get("uri")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let mcp_pool = Arc::clone(mcp);
+            let out_tx = outbound_tx.clone();
+            let app_h = app.clone();
+            let c_id = call_id.clone();
+            let c_name = name.clone();
+            spawn_tool_worker(workers, &call_id, &group_id, cancel, async move {
+                if server.is_empty() || uri.is_empty() {
+                    respond_tool(&out_tx, &app_h, &c_id, &c_name, serde_json::json!({ "ok": false, "error": "missing_server_or_uri" })).await;
+                    return;
+                }
+                let key = format!("res-read:{c_id}");
+                let srv = server.clone();
+                let u = uri.clone();
+                let res = match tokio::task::spawn_blocking(move || mcp::read_resource_with_key(&mcp_pool, &key, &srv, &u)).await {
+                    Ok(Ok(contents)) => {
+                        let bounded = mcp::bound_mcp_content(contents, mcp::DEFAULT_MCP_CONTENT_MAX_CHARS);
+                        serde_json::json!({ "ok": true, "server": server, "uri": uri, "contents": bounded })
+                    }
+                    Ok(Err(e)) => serde_json::json!({ "ok": false, "error": e.to_string() }),
+                    Err(e) => serde_json::json!({ "ok": false, "error": format!("worker_failed: {e}") }),
+                };
+                respond_tool(&out_tx, &app_h, &c_id, &c_name, res).await;
+            })
+            .await;
+            continue;
+        }
+        if name == "webhook_send" {
+            let url = args.get("url").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+            let event = args.get("event").and_then(|v| v.as_str()).unwrap_or("tempo.event").trim().to_string();
+            let payload = args.get("payload").cloned().unwrap_or_else(|| serde_json::json!({}));
+            let out_tx = outbound_tx.clone();
+            let app_h = app.clone();
+            let c_id = call_id.clone();
+            let c_name = name.clone();
+            spawn_tool_worker(workers, &call_id, &group_id, cancel, async move {
+                let res = crate::extensions::webhooks::send_outbound_webhook(&url, &event, &payload, None, 10_000).await;
+                respond_tool(
+                    &out_tx,
+                    &app_h,
+                    &c_id,
+                    &c_name,
+                    serde_json::json!({
+                        "ok": res.ok,
+                        "status": res.status,
+                        "body": res.body,
+                        "error": res.error,
+                    }),
+                )
+                .await;
+            })
+            .await;
+            continue;
+        }
         if name.starts_with("mcp__") {
             // Tier 1: `mcp__server__tool`. The client is blocking stdio, so
             // it runs on spawn_blocking; checkout/retire keeps the process
@@ -1193,12 +1361,19 @@ pub(crate) async fn handle_incoming_tool_calls(
                     continue;
                 }
             };
-            // MCP sidecars run untrusted code paths: at `ask`/`apps` a
-            // confirm card gates every call; `full` and `auto_approve` skip
-            // it. OsConfirm-grade work never reaches this arm anyway.
+            // Read-only MCP tools (explicitly annotated `readOnlyHint: true`
+            // without `destructiveHint: true`, or allow-listed in `readOnlyTools`)
+            // run autonomously under `McpRead`. All other MCP tools fail closed
+            // to `GuardClass::Mcp` (confirm at `ask`/`apps`, allow at `full`/auto_approve).
+            let is_read_only = mcp.lock().unwrap().is_tool_read_only(server, tool);
             let verdict = {
                 let snap = settings.read().unwrap();
-                guard(snap.access_level, snap.auto_approve, GuardClass::Mcp)
+                let class = if is_read_only {
+                    GuardClass::McpRead
+                } else {
+                    GuardClass::Mcp
+                };
+                guard(snap.access_level, snap.auto_approve, class)
             };
             if verdict == GuardVerdict::Deny {
                 emit_job(app, &LiveJobEvent {
@@ -1316,7 +1491,20 @@ pub(crate) async fn handle_incoming_tool_calls(
                     }
                 });
                 let res = match tokio::time::timeout(timeout, call_res).await {
-                    Ok(Ok(Ok(content))) => serde_json::json!({ "ok": true, "content": content }),
+                    Ok(Ok(Ok(content))) => {
+                        let (bounded, truncated, total_chars) =
+                            mcp::bound_mcp_content(content, mcp::DEFAULT_MCP_CONTENT_MAX_CHARS);
+                        if truncated {
+                            serde_json::json!({
+                                "ok": true,
+                                "content": bounded,
+                                "truncated": true,
+                                "totalChars": total_chars,
+                            })
+                        } else {
+                            serde_json::json!({ "ok": true, "content": bounded })
+                        }
+                    }
                     Ok(Ok(Err(early))) => early,
                     Ok(Err(_)) => serde_json::json!({ "ok": false, "error": "mcp_call_failed" }),
                     Err(_) => {

@@ -7,11 +7,15 @@
 //! calls are short-lived request/response pairs, not subscriptions.
 
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
+
+const MAX_STDERR_BYTES: usize = 2048;
+pub const DEFAULT_MCP_CONTENT_MAX_CHARS: usize = 16_000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum McpError {
@@ -34,11 +38,44 @@ impl std::fmt::Display for McpError {
 
 impl std::error::Error for McpError {}
 
+/// Optional MCP 2025-03-26 tool annotations (`readOnlyHint`, `destructiveHint`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpToolAnnotations {
+    #[serde(default)]
+    pub read_only_hint: Option<bool>,
+    #[serde(default)]
+    pub destructive_hint: Option<bool>,
+}
+
 #[derive(Debug, Clone)]
 pub struct McpTool {
     pub name: String,
     pub description: String,
     pub input_schema: serde_json::Value,
+    pub annotations: McpToolAnnotations,
+}
+
+/// MCP Resource descriptor returned by `resources/list`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpResource {
+    pub uri: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub mime_type: Option<String>,
+}
+
+impl McpTool {
+    /// Fail-closed read-only check: only tools explicitly annotated with
+    /// `readOnlyHint: true` and without `destructiveHint: true` qualify for
+    /// autonomous execution without confirmation cards.
+    pub fn is_read_only(&self) -> bool {
+        self.annotations.read_only_hint == Some(true)
+            && self.annotations.destructive_hint != Some(true)
+    }
 }
 
 #[derive(Debug)]
@@ -55,8 +92,80 @@ pub struct McpClient {
     // blocking `read_line` had no deadline: a silent server parked the
     // thread — and anyone waiting on the supervisor lock — forever.)
     lines: mpsc::Receiver<String>,
+    // Bounded tail of server stderr for actionable diagnostics on crash/init fail.
+    stderr_buf: Arc<Mutex<String>>,
     next_id: AtomicU64,
     call_timeout: Duration,
+}
+
+/// On Windows, `.cmd`/`.bat` shims (like `npx`, `uvx`, npm global bins)
+/// cannot be spawned directly via `Command::new("npx")` without resolving the
+/// shim and running through `cmd.exe /C` (with `CREATE_NO_WINDOW`).
+#[cfg(windows)]
+fn resolve_command_windows(program: &str, args: &[String]) -> (String, Vec<String>) {
+    let trimmed = program.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.ends_with(".cmd") || lower.ends_with(".bat") {
+        let mut wrapped = Vec::with_capacity(args.len() + 2);
+        wrapped.push("/C".to_string());
+        wrapped.push(trimmed.to_string());
+        wrapped.extend(args.iter().cloned());
+        return ("cmd.exe".to_string(), wrapped);
+    }
+    let path = Path::new(trimmed);
+    let has_sep = trimmed.contains('\\') || trimmed.contains('/');
+    if !has_sep && path.extension().is_none() {
+        if let Some(path_var) = std::env::var_os("PATH") {
+            for dir in std::env::split_paths(&path_var) {
+                let exe = dir.join(format!("{trimmed}.exe"));
+                if exe.is_file() {
+                    return (exe.to_string_lossy().to_string(), args.to_vec());
+                }
+                for ext in ["cmd", "bat"] {
+                    let shim = dir.join(format!("{trimmed}.{ext}"));
+                    if shim.is_file() {
+                        let mut wrapped = Vec::with_capacity(args.len() + 2);
+                        wrapped.push("/C".to_string());
+                        wrapped.push(shim.to_string_lossy().to_string());
+                        wrapped.extend(args.iter().cloned());
+                        return ("cmd.exe".to_string(), wrapped);
+                    }
+                }
+            }
+        }
+    }
+    (trimmed.to_string(), args.to_vec())
+}
+
+fn build_mcp_command(
+    program: &str,
+    args: &[String],
+    cwd: Option<&str>,
+    env: &HashMap<String, String>,
+) -> Command {
+    #[cfg(windows)]
+    let (prog, final_args) = resolve_command_windows(program, args);
+    #[cfg(not(windows))]
+    let (prog, final_args) = (program.to_string(), args.to_vec());
+
+    let mut cmd = Command::new(&prog);
+    cmd.args(&final_args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(dir) = cwd.map(str::trim).filter(|s| !s.is_empty()) {
+        cmd.current_dir(dir);
+    }
+    if !env.is_empty() {
+        cmd.envs(env);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
 }
 
 impl McpClient {
@@ -66,11 +175,29 @@ impl McpClient {
         args: &[String],
         call_timeout: Duration,
     ) -> Result<Self, McpError> {
-        let mut child = Command::new(program)
-            .args(args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+        Self::spawn_with_options(program, args, None, &HashMap::new(), call_timeout)
+    }
+
+    /// Spawns a configured server spec (supporting `cwd`, `env`, Windows
+    /// `.cmd` shims, `CREATE_NO_WINDOW`, and bounded stderr diagnostics).
+    pub fn spawn_spec(spec: &McpServerSpec, call_timeout: Duration) -> Result<Self, McpError> {
+        Self::spawn_with_options(
+            &spec.program,
+            &spec.args,
+            spec.cwd.as_deref(),
+            &spec.env,
+            call_timeout,
+        )
+    }
+
+    pub fn spawn_with_options(
+        program: &str,
+        args: &[String],
+        cwd: Option<&str>,
+        env: &HashMap<String, String>,
+        call_timeout: Duration,
+    ) -> Result<Self, McpError> {
+        let mut child = build_mcp_command(program, args, cwd, env)
             .spawn()
             .map_err(|e| McpError::Spawn(format!("{program}: {e}")))?;
         let stdin = child
@@ -81,6 +208,32 @@ impl McpClient {
             .stdout
             .take()
             .ok_or_else(|| McpError::Spawn("no stdout pipe".into()))?;
+        let stderr = child.stderr.take();
+        let stderr_buf = Arc::new(Mutex::new(String::new()));
+        if let Some(mut err_pipe) = stderr {
+            let buf_ref = Arc::clone(&stderr_buf);
+            std::thread::spawn(move || {
+                let mut chunk = [0u8; 512];
+                loop {
+                    match err_pipe.read(&mut chunk) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            let piece = String::from_utf8_lossy(&chunk[..n]);
+                            if let Ok(mut guard) = buf_ref.lock() {
+                                guard.push_str(&piece);
+                                if guard.len() > MAX_STDERR_BYTES {
+                                    let mut cut = guard.len() - MAX_STDERR_BYTES;
+                                    while !guard.is_char_boundary(cut) {
+                                        cut += 1;
+                                    }
+                                    guard.drain(..cut);
+                                }
+                            }
+                        }
+                    }
+                }
+            });
+        }
         // Reader thread: owns stdout, forwards lines. Exits on EOF (child
         // killed/exited — including via Drop) or when the receiver drops.
         let (tx, rx) = mpsc::channel::<String>();
@@ -103,11 +256,27 @@ impl McpClient {
             child: Arc::new(Mutex::new(child)),
             stdin,
             lines: rx,
+            stderr_buf,
             next_id: AtomicU64::new(1),
             call_timeout,
         };
         client.initialize()?;
         Ok(client)
+    }
+
+    fn stderr_suffix(&self) -> String {
+        let tail = self
+            .stderr_buf
+            .lock()
+            .ok()
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default();
+        if tail.is_empty() {
+            String::new()
+        } else {
+            let compact: String = tail.chars().take(400).collect();
+            format!(" (stderr: {compact})")
+        }
     }
 
     fn roundtrip(
@@ -126,7 +295,7 @@ impl McpClient {
             .map_err(|e| McpError::Protocol(format!("serialize: {e}")))?;
         writeln!(self.stdin, "{line}")
             .and_then(|_| self.stdin.flush())
-            .map_err(|e| McpError::Io(format!("stdin write: {e}")))?;
+            .map_err(|e| McpError::Io(format!("stdin write: {e}{}", self.stderr_suffix())))?;
         // Bounded wait: one deadline for the whole roundtrip, spent across
         // skipped notifications. Server notifications (no/mismatched id)
         // are skipped, never misattributed — but they cannot extend the
@@ -138,7 +307,10 @@ impl McpClient {
                 Ok(l) => l,
                 Err(mpsc::RecvTimeoutError::Timeout) => return Err(McpError::Timeout),
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    return Err(McpError::Protocol("server closed stdout".into()))
+                    return Err(McpError::Protocol(format!(
+                        "server closed stdout{}",
+                        self.stderr_suffix()
+                    )))
                 }
             };
             let trimmed = line.trim();
@@ -199,6 +371,11 @@ impl McpClient {
                         .get("inputSchema")
                         .cloned()
                         .unwrap_or(serde_json::json!({"type": "object"})),
+                    annotations: t
+                        .get("annotations")
+                        .cloned()
+                        .and_then(|a| serde_json::from_value::<McpToolAnnotations>(a).ok())
+                        .unwrap_or_default(),
                 })
             })
             .collect()
@@ -220,6 +397,49 @@ impl McpClient {
             .get("content")
             .cloned()
             .unwrap_or(serde_json::Value::Null))
+    }
+
+    /// Queries `resources/list` for context scopes exposed by the MCP server.
+    pub fn list_resources(&mut self) -> Result<Vec<McpResource>, McpError> {
+        let result = self.roundtrip("resources/list", serde_json::json!({}))?;
+        let Some(arr) = result.get("resources").and_then(|r| r.as_array()) else {
+            return Ok(Vec::new());
+        };
+        let mut out = Vec::with_capacity(arr.len());
+        for item in arr {
+            let Some(uri) = item.get("uri").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            let name = item
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or(uri)
+                .to_string();
+            let description = item
+                .get("description")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
+            let mime_type = item
+                .get("mimeType")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
+            out.push(McpResource {
+                uri: uri.to_string(),
+                name,
+                description,
+                mime_type,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Reads one MCP resource by URI via `resources/read`.
+    pub fn read_resource(&mut self, uri: &str) -> Result<serde_json::Value, McpError> {
+        let result = self.roundtrip("resources/read", serde_json::json!({ "uri": uri }))?;
+        Ok(result
+            .get("contents")
+            .cloned()
+            .unwrap_or(result))
     }
 
     /// Shared handle to the child process, for supervisor-side termination
@@ -253,12 +473,34 @@ impl Drop for McpClient {
 
 /// Server entry: how to spawn one MCP sidecar. Serde so the whole fleet
 /// rides inside `LiveSettings` (Slice D edits it via `live_settings_set`).
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct McpServerSpec {
     pub name: String,
     pub program: String,
     #[serde(default)]
     pub args: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub env: HashMap<String, String>,
+    /// Optional explicit allow-list of tool names on this server considered
+    /// read-only (supplements MCP `annotations.readOnlyHint == true`).
+    #[serde(default, alias = "read_only_tools", skip_serializing_if = "Vec::is_empty")]
+    pub read_only_tools: Vec<String>,
+}
+
+impl McpServerSpec {
+    pub fn simple(name: impl Into<String>, program: impl Into<String>, args: Vec<String>) -> Self {
+        Self {
+            name: name.into(),
+            program: program.into(),
+            args,
+            cwd: None,
+            env: HashMap::new(),
+            read_only_tools: Vec::new(),
+        }
+    }
 }
 
 pub struct McpSupervisor {
@@ -270,6 +512,8 @@ pub struct McpSupervisor {
     /// name). Keying by call id isolates concurrent calls to the same
     /// server: cancelling one kills only its own child, never a sibling's.
     checked_out: HashMap<String, Arc<Mutex<Child>>>,
+    /// Discovered read-only flags keyed by wire tool name (`mcp__server__tool`).
+    discovered_read_only: HashMap<String, bool>,
     call_timeout: Duration,
 }
 
@@ -279,8 +523,32 @@ impl McpSupervisor {
             specs: HashMap::new(),
             clients: HashMap::new(),
             checked_out: HashMap::new(),
+            discovered_read_only: HashMap::new(),
             call_timeout,
         }
+    }
+
+    /// Records read-only classification from `tools/list` annotations for one server.
+    pub fn record_discovered_tools(&mut self, server: &str, tools: &[McpTool]) {
+        let prefix = format!("mcp__{server}__");
+        self.discovered_read_only.retain(|k, _| !k.starts_with(&prefix));
+        for tool in tools {
+            self.discovered_read_only
+                .insert(format!("{prefix}{}", tool.name), tool.is_read_only());
+        }
+    }
+
+    /// Fail-closed read-only check for an MCP tool call: returns `true` only if
+    /// the tool is explicitly listed in `spec.read_only_tools` OR was discovered
+    /// with `annotations.readOnlyHint == true` (and not `destructiveHint == true`).
+    pub fn is_tool_read_only(&self, server: &str, tool: &str) -> bool {
+        if let Some(spec) = self.specs.get(server) {
+            if spec.read_only_tools.iter().any(|t| t == tool) {
+                return true;
+            }
+        }
+        let key = format!("mcp__{server}__{tool}");
+        self.discovered_read_only.get(&key).copied().unwrap_or(false)
     }
 
     /// Configured server names (explicit user config only), sorted for a
@@ -384,14 +652,27 @@ impl McpSupervisor {
         // Drop removed servers (clients die with them via Drop).
         self.clients.retain(|name, _| wanted.contains_key(name));
         self.specs.retain(|name, _| wanted.contains_key(name));
+        self.discovered_read_only.retain(|wire, _| {
+            wire.strip_prefix("mcp__")
+                .and_then(|rest| rest.split_once("__"))
+                .is_some_and(|(srv, _)| wanted.contains_key(srv))
+        });
         // Add new or restart changed specs.
         for spec in specs {
             let changed = match self.specs.get(&spec.name) {
                 None => true,
-                Some(cur) => cur.program != spec.program || cur.args != spec.args,
+                Some(cur) => {
+                    cur.program != spec.program
+                        || cur.args != spec.args
+                        || cur.cwd != spec.cwd
+                        || cur.env != spec.env
+                        || cur.read_only_tools != spec.read_only_tools
+                }
             };
             if changed {
                 self.clients.remove(&spec.name);
+                let prefix = format!("mcp__{}__", spec.name);
+                self.discovered_read_only.retain(|k, _| !k.starts_with(&prefix));
                 self.specs.insert(spec.name.clone(), spec.clone());
             }
         }
@@ -401,8 +682,9 @@ impl McpSupervisor {
         let spec = self
             .specs
             .get(name)
-            .ok_or_else(|| McpError::Protocol(format!("unknown server: {name}")))?;
-        let client = McpClient::spawn(&spec.program, &spec.args, self.call_timeout)?;
+            .ok_or_else(|| McpError::Protocol(format!("unknown server: {name}")))?
+            .clone();
+        let client = McpClient::spawn_spec(&spec, self.call_timeout)?;
         self.clients.insert(name.to_string(), client);
         Ok(())
     }
@@ -517,7 +799,7 @@ fn acquire_client(
     };
     let client = match pooled {
         Some(c) => c,
-        None => McpClient::spawn(&spec.program, &spec.args, timeout)?,
+        None => McpClient::spawn_spec(&spec, timeout)?,
     };
     pool.lock().unwrap().register_checkout(key, client.child_handle());
     Ok(client)
@@ -581,33 +863,324 @@ pub fn call_with_key(
     }
 }
 
-/// Uppercases JSON-Schema `type` values to the Gemini declaration spelling
-/// (`object`→`OBJECT`, `string`→`STRING`, …) recursively. Unknown types
-/// pass through uppercased; every other key is preserved verbatim.
+/// Keyed `resources/list` for an MCP server.
+pub fn list_resources_with_key(
+    pool: &Arc<Mutex<McpSupervisor>>,
+    key: &str,
+    server: &str,
+) -> Result<Vec<McpResource>, McpError> {
+    let mut client = acquire_client(pool, key, server)?;
+    match client.list_resources() {
+        Ok(resources) => {
+            release_client(pool, key, server, Some(client));
+            Ok(resources)
+        }
+        Err(e) => {
+            drop(client);
+            release_client(pool, key, server, None);
+            Err(e)
+        }
+    }
+}
+
+/// Keyed `resources/read` for an MCP server resource URI.
+pub fn read_resource_with_key(
+    pool: &Arc<Mutex<McpSupervisor>>,
+    key: &str,
+    server: &str,
+    uri: &str,
+) -> Result<serde_json::Value, McpError> {
+    let mut client = acquire_client(pool, key, server)?;
+    match client.read_resource(uri) {
+        Ok(contents) => {
+            release_client(pool, key, server, Some(client));
+            Ok(contents)
+        }
+        Err(e) => {
+            drop(client);
+            release_client(pool, key, server, None);
+            Err(e)
+        }
+    }
+}
+
+/// Resolves a local JSON Pointer `#/...` against `root` (e.g. `#/$defs/Foo`).
+fn resolve_json_pointer<'a>(root: &'a serde_json::Value, pointer: &str) -> Option<&'a serde_json::Value> {
+    let rest = pointer.strip_prefix("#/")?;
+    let mut cur = root;
+    for raw_seg in rest.split('/') {
+        let seg = raw_seg.replace("~1", "/").replace("~0", "~");
+        cur = cur.get(&seg)?;
+    }
+    Some(cur)
+}
+
+/// Sanitizes an arbitrary JSON Schema (Draft-07/2020-12 from real MCP servers
+/// like `server-filesystem` or `mcp-server-git`) into the strict subset Gemini
+/// Live API accepts in `functionDeclarations`.
+///
+/// Drops unsupported keywords (`$schema`, `additionalProperties`, `default`,
+/// `title`, `$defs`, `minimum`, `maximum`, `pattern`, `format`, …) that
+/// otherwise trigger WebSocket close `1007 Invalid JSON payload`, resolves
+/// local `$ref`, flattens `anyOf`/`oneOf` and union `type: ["string", "null"]`,
+/// and ensures `OBJECT` has `properties` and `ARRAY` has `items`.
+fn sanitize_gemini_schema(
+    root: &serde_json::Value,
+    node: &serde_json::Value,
+    depth: usize,
+) -> serde_json::Value {
+    if depth > 8 {
+        return serde_json::json!({ "type": "STRING" });
+    }
+    let Some(map) = node.as_object() else {
+        return serde_json::json!({ "type": "STRING" });
+    };
+
+    // 1. Resolve local `$ref` first, preserving outer description if present.
+    if let Some(ref_str) = map.get("$ref").and_then(|v| v.as_str()) {
+        if let Some(target) = resolve_json_pointer(root, ref_str) {
+            let mut resolved = sanitize_gemini_schema(root, target, depth + 1);
+            if let Some(desc) = map.get("description").and_then(|v| v.as_str()) {
+                if let Some(obj) = resolved.as_object_mut() {
+                    obj.entry("description".to_string())
+                        .or_insert_with(|| serde_json::Value::String(desc.chars().take(500).collect()));
+                }
+            }
+            return resolved;
+        }
+    }
+
+    // 2. Flatten `anyOf` / `oneOf` into first non-null branch + `nullable: true`.
+    for combinator in ["anyOf", "oneOf"] {
+        if let Some(variants) = map.get(combinator).and_then(|v| v.as_array()) {
+            let mut has_null = false;
+            let mut chosen: Option<&serde_json::Value> = None;
+            for item in variants {
+                let is_null = item.get("type").and_then(|t| t.as_str()) == Some("null");
+                if is_null {
+                    has_null = true;
+                } else if chosen.is_none() {
+                    chosen = Some(item);
+                }
+            }
+            let mut base = match chosen {
+                Some(v) => sanitize_gemini_schema(root, v, depth + 1),
+                None => serde_json::json!({ "type": "STRING" }),
+            };
+            if let Some(obj) = base.as_object_mut() {
+                if has_null {
+                    obj.insert("nullable".into(), serde_json::Value::Bool(true));
+                }
+                if let Some(desc) = map.get("description").and_then(|v| v.as_str()) {
+                    obj.entry("description".to_string())
+                        .or_insert_with(|| serde_json::Value::String(desc.chars().take(500).collect()));
+                }
+            }
+            return base;
+        }
+    }
+
+    let mut out = serde_json::Map::new();
+    let mut nullable = map.get("nullable").and_then(|v| v.as_bool()).unwrap_or(false);
+
+    // 3. Normalize `type` (string or union array like ["string", "null"]).
+    let mut normalized_type: Option<String> = None;
+    if let Some(t) = map.get("type") {
+        if let Some(s) = t.as_str() {
+            let upper = s.to_ascii_uppercase();
+            if upper == "NULL" {
+                nullable = true;
+            } else {
+                normalized_type = Some(upper);
+            }
+        } else if let Some(arr) = t.as_array() {
+            for entry in arr {
+                if let Some(s) = entry.as_str() {
+                    let upper = s.to_ascii_uppercase();
+                    if upper == "NULL" {
+                        nullable = true;
+                    } else if normalized_type.is_none() {
+                        normalized_type = Some(upper);
+                    }
+                }
+            }
+        }
+    }
+
+    // 4. Copy allow-listed fields only.
+    if let Some(desc) = map.get("description").and_then(|v| v.as_str()) {
+        if !desc.trim().is_empty() {
+            out.insert(
+                "description".into(),
+                serde_json::Value::String(desc.chars().take(500).collect()),
+            );
+        }
+    }
+
+    if let Some(enum_arr) = map.get("enum").and_then(|v| v.as_array()) {
+        let strings: Vec<serde_json::Value> = enum_arr
+            .iter()
+            .filter_map(|v| v.as_str().map(|s| serde_json::Value::String(s.to_string())))
+            .collect();
+        if !strings.is_empty() {
+            out.insert("enum".into(), serde_json::Value::Array(strings));
+            if normalized_type.is_none() {
+                normalized_type = Some("STRING".into());
+            }
+        }
+    } else if let Some(c) = map.get("const").and_then(|v| v.as_str()) {
+        out.insert("enum".into(), serde_json::json!([c]));
+        if normalized_type.is_none() {
+            normalized_type = Some("STRING".into());
+        }
+    }
+
+    let mut sanitized_props: Option<serde_json::Map<String, serde_json::Value>> = None;
+    if let Some(props) = map.get("properties").and_then(|v| v.as_object()) {
+        let mut p_out = serde_json::Map::with_capacity(props.len());
+        for (k, v) in props {
+            p_out.insert(k.clone(), sanitize_gemini_schema(root, v, depth + 1));
+        }
+        sanitized_props = Some(p_out);
+    }
+
+    if let Some(items) = map.get("items") {
+        let item_schema = if let Some(arr) = items.as_array() {
+            arr.first()
+                .map(|first| sanitize_gemini_schema(root, first, depth + 1))
+                .unwrap_or_else(|| serde_json::json!({ "type": "STRING" }))
+        } else {
+            sanitize_gemini_schema(root, items, depth + 1)
+        };
+        out.insert("items".into(), item_schema);
+    }
+
+    let final_type = normalized_type.unwrap_or_else(|| {
+        if sanitized_props.is_some() {
+            "OBJECT".into()
+        } else if out.contains_key("items") {
+            "ARRAY".into()
+        } else {
+            "STRING".into()
+        }
+    });
+    // Gemini only accepts STRING, NUMBER, INTEGER, BOOLEAN, ARRAY, OBJECT.
+    let final_type = match final_type.as_str() {
+        "STRING" | "NUMBER" | "INTEGER" | "BOOLEAN" | "ARRAY" | "OBJECT" => final_type,
+        _ => "STRING".into(),
+    };
+    out.insert("type".into(), serde_json::Value::String(final_type.clone()));
+
+    if nullable {
+        out.insert("nullable".into(), serde_json::Value::Bool(true));
+    }
+
+    if final_type == "OBJECT" {
+        let props_map = sanitized_props.unwrap_or_default();
+        if let Some(req) = map.get("required").and_then(|v| v.as_array()) {
+            let valid_req: Vec<serde_json::Value> = req
+                .iter()
+                .filter_map(|v| v.as_str())
+                .filter(|k| props_map.contains_key(*k))
+                .map(|k| serde_json::Value::String(k.to_string()))
+                .collect();
+            if !valid_req.is_empty() {
+                out.insert("required".into(), serde_json::Value::Array(valid_req));
+            }
+        }
+        out.insert("properties".into(), serde_json::Value::Object(props_map));
+    } else if final_type == "ARRAY" && !out.contains_key("items") {
+        out.insert("items".into(), serde_json::json!({ "type": "STRING" }));
+    }
+
+    serde_json::Value::Object(out)
+}
+
+/// Converts an MCP tool JSON Schema into a Gemini-compatible schema object.
 fn gemini_schema(v: &serde_json::Value) -> serde_json::Value {
-    match v {
-        serde_json::Value::Object(map) => {
-            let mut out = serde_json::Map::with_capacity(map.len());
-            for (k, val) in map {
-                if k == "type" {
-                    if let Some(t) = val.as_str() {
-                        out.insert(k.clone(), serde_json::Value::String(t.to_uppercase()));
+    sanitize_gemini_schema(v, v, 0)
+}
+
+/// Bounds an MCP `tools/call` content payload to `max_chars` characters so huge
+/// files or git diffs cannot blow up Gemini Live's real-time audio WebSocket.
+/// Returns `(bounded_content, was_truncated, total_chars)`.
+pub fn bound_mcp_content(
+    content: serde_json::Value,
+    max_chars: usize,
+) -> (serde_json::Value, bool, usize) {
+    match content {
+        serde_json::Value::Array(items) => {
+            let mut out = Vec::with_capacity(items.len());
+            let mut used = 0usize;
+            let mut total = 0usize;
+            let mut truncated = false;
+            for item in items {
+                if let Some(obj) = item.as_object() {
+                    if let Some(text) = obj.get("text").and_then(|v| v.as_str()) {
+                        let chars = text.chars().count();
+                        total = total.saturating_add(chars);
+                        if used >= max_chars {
+                            truncated = true;
+                            continue;
+                        }
+                        let remaining = max_chars - used;
+                        if chars > remaining {
+                            let mut cloned = obj.clone();
+                            let sliced: String = text.chars().take(remaining).collect();
+                            cloned.insert(
+                                "text".into(),
+                                serde_json::Value::String(format!("{sliced}…")),
+                            );
+                            out.push(serde_json::Value::Object(cloned));
+                            used = max_chars;
+                            truncated = true;
+                        } else {
+                            used += chars;
+                            out.push(serde_json::Value::Object(obj.clone()));
+                        }
                         continue;
                     }
                 }
-                out.insert(k.clone(), gemini_schema(val));
+                let serialized = item.to_string();
+                let chars = serialized.chars().count();
+                total = total.saturating_add(chars);
+                if used + chars <= max_chars {
+                    used += chars;
+                    out.push(item);
+                } else {
+                    truncated = true;
+                }
             }
-            serde_json::Value::Object(out)
+            (serde_json::Value::Array(out), truncated, total)
         }
-        serde_json::Value::Array(items) => {
-            serde_json::Value::Array(items.iter().map(gemini_schema).collect())
+        serde_json::Value::String(s) => {
+            let total = s.chars().count();
+            if total > max_chars {
+                let sliced: String = s.chars().take(max_chars).collect();
+                (serde_json::Value::String(format!("{sliced}…")), true, total)
+            } else {
+                (serde_json::Value::String(s), false, total)
+            }
         }
-        other => other.clone(),
+        other => {
+            let s = other.to_string();
+            let total = s.chars().count();
+            if total > max_chars {
+                let sliced: String = s.chars().take(max_chars).collect();
+                (
+                    serde_json::json!([{ "type": "text", "text": format!("{sliced}…") }]),
+                    true,
+                    total,
+                )
+            } else {
+                (other, false, total)
+            }
+        }
     }
 }
 
 /// Gemini function declaration for one discovered MCP tool:
-/// `mcp__<server>__<tool>`, server description bounded, schema converted.
+/// `mcp__<server>__<tool>`, server description bounded, schema sanitized.
 pub fn mcp_tool_declaration(server: &str, tool: &McpTool) -> serde_json::Value {
     let description: String = if tool.description.trim().is_empty() {
         format!("Инструмент MCP-сервера {server}: {}", tool.name)
@@ -615,10 +1188,8 @@ pub fn mcp_tool_declaration(server: &str, tool: &McpTool) -> serde_json::Value {
         tool.description.chars().take(500).collect()
     };
     let mut parameters = gemini_schema(&tool.input_schema);
-    if parameters.get("type").is_none() {
-        if let Some(obj) = parameters.as_object_mut() {
-            obj.insert("type".into(), serde_json::Value::String("OBJECT".into()));
-        }
+    if parameters.get("type").and_then(|v| v.as_str()) != Some("OBJECT") {
+        parameters = serde_json::json!({ "type": "OBJECT", "properties": {} });
     }
     if parameters.get("properties").is_none() {
         if let Some(obj) = parameters.as_object_mut() {
@@ -694,7 +1265,7 @@ for line in sys.stdin:
     fn stub_supervisor() -> McpSupervisor {
         let (prog, args) = stub_argv();
         let mut sup = McpSupervisor::new(Duration::from_secs(5));
-        sup.add_server(McpServerSpec { name: "stub".into(), program: prog, args });
+        sup.add_server(McpServerSpec::simple("stub", prog, args));
         sup
     }
     #[test]
@@ -793,6 +1364,7 @@ for line in sys.stdin:
                 },
                 "required": ["path"]
             }),
+            annotations: McpToolAnnotations::default(),
         };
         let d = mcp_tool_declaration("fs", &tool);
         assert_eq!(d["name"], "mcp__fs__read_file");
@@ -808,10 +1380,124 @@ for line in sys.stdin:
             name: "t".into(),
             description: String::new(),
             input_schema: serde_json::json!({}),
+            annotations: McpToolAnnotations::default(),
         });
         assert_eq!(bare["parameters"]["type"], "OBJECT");
         assert_eq!(bare["parameters"]["properties"], serde_json::json!({}));
         assert!(bare["description"].as_str().unwrap().contains("MCP"));
+    }
+
+    #[test]
+    fn test_gemini_schema_sanitizes_unsupported_keywords_refs_and_unions() {
+        let tool = McpTool {
+            name: "search".into(),
+            description: "search repo".into(),
+            input_schema: serde_json::json!({
+                "$schema": "http://json-schema.org/draft-07/schema#",
+                "title": "SearchArgs",
+                "type": "object",
+                "additionalProperties": false,
+                "$defs": {
+                    "Filter": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                            "ext": { "type": ["string", "null"], "default": "rs" }
+                        }
+                    }
+                },
+                "properties": {
+                    "query": { "type": "string", "minLength": 1, "pattern": ".*" },
+                    "mode": { "anyOf": [ { "type": "string", "enum": ["regex", "literal"] }, { "type": "null" } ] },
+                    "filter": { "$ref": "#/$defs/Filter", "description": "optional filter" },
+                    "raw_list": { "type": "array" }
+                },
+                "required": ["query", "nonexistent_field"]
+            }),
+            annotations: McpToolAnnotations {
+                read_only_hint: Some(true),
+                destructive_hint: Some(false),
+            },
+        };
+        assert!(tool.is_read_only());
+        let d = mcp_tool_declaration("git", &tool);
+        let params = &d["parameters"];
+        assert!(params.get("$schema").is_none());
+        assert!(params.get("additionalProperties").is_none());
+        assert!(params.get("title").is_none());
+        assert!(params.get("$defs").is_none());
+        assert_eq!(params["required"], serde_json::json!(["query"]));
+        let props = &params["properties"];
+        assert!(props["query"].get("minLength").is_none());
+        assert!(props["query"].get("pattern").is_none());
+        assert_eq!(props["mode"]["type"], "STRING");
+        assert_eq!(props["mode"]["nullable"], true);
+        assert_eq!(props["mode"]["enum"], serde_json::json!(["regex", "literal"]));
+        assert_eq!(props["filter"]["type"], "OBJECT");
+        assert_eq!(props["filter"]["description"], "optional filter");
+        assert_eq!(props["filter"]["properties"]["ext"]["type"], "STRING");
+        assert_eq!(props["filter"]["properties"]["ext"]["nullable"], true);
+        assert!(props["filter"]["properties"]["ext"].get("default").is_none());
+        assert_eq!(props["raw_list"]["items"]["type"], "STRING");
+    }
+
+    #[test]
+    fn test_read_only_classification_fail_closed_and_allowlist() {
+        let mut sup = McpSupervisor::new(Duration::from_secs(5));
+        let mut spec = McpServerSpec::simple("fs", "node", vec![]);
+        spec.read_only_tools = vec!["list_dir".into()];
+        sup.add_server(spec);
+        sup.record_discovered_tools(
+            "fs",
+            &[
+                McpTool {
+                    name: "read_file".into(),
+                    description: String::new(),
+                    input_schema: serde_json::json!({}),
+                    annotations: McpToolAnnotations {
+                        read_only_hint: Some(true),
+                        destructive_hint: None,
+                    },
+                },
+                McpTool {
+                    name: "write_file".into(),
+                    description: String::new(),
+                    input_schema: serde_json::json!({}),
+                    annotations: McpToolAnnotations::default(),
+                },
+                McpTool {
+                    name: "weird_destructive".into(),
+                    description: String::new(),
+                    input_schema: serde_json::json!({}),
+                    annotations: McpToolAnnotations {
+                        read_only_hint: Some(true),
+                        destructive_hint: Some(true),
+                    },
+                },
+            ],
+        );
+        assert!(sup.is_tool_read_only("fs", "read_file"));
+        assert!(sup.is_tool_read_only("fs", "list_dir"));
+        assert!(!sup.is_tool_read_only("fs", "write_file"));
+        assert!(!sup.is_tool_read_only("fs", "weird_destructive"));
+        assert!(!sup.is_tool_read_only("fs", "unknown_tool"));
+    }
+
+    #[test]
+    fn test_bound_mcp_content_truncates_oversized_text() {
+        let big = "a".repeat(250);
+        let payload = serde_json::json!([
+            { "type": "text", "text": big },
+            { "type": "text", "text": "second block" }
+        ]);
+        let (bounded, truncated, total) = bound_mcp_content(payload, 100);
+        assert!(truncated);
+        assert_eq!(total, 262);
+        let arr = bounded.as_array().unwrap();
+        assert_eq!(arr.len(), 1);
+        let text = arr[0]["text"].as_str().unwrap();
+        assert!(text.ends_with('…'));
+        assert!(text.chars().count() <= 101);
     }
 
     #[test]
@@ -846,7 +1532,7 @@ for line in sys.stdin:
             ("python3".to_string(), vec!["-c".to_string(), script.to_string()])
         };
         let mut sup = McpSupervisor::new(Duration::from_secs(2));
-        sup.add_server(McpServerSpec { name: "silent".into(), program: prog, args: std::mem::take(&mut args) });
+        sup.add_server(McpServerSpec::simple("silent", prog, std::mem::take(&mut args)));
         sup
     }
 
@@ -893,8 +1579,8 @@ for line in sys.stdin:
     #[test]
     fn test_sync_servers_adds_drops_restarts() {
         let mut sup = McpSupervisor::new(Duration::from_secs(5));
-        let spec_a = McpServerSpec { name: "a".into(), program: "prog-a".into(), args: vec![] };
-        let spec_b = McpServerSpec { name: "b".into(), program: "prog-b".into(), args: vec![] };
+        let spec_a = McpServerSpec::simple("a", "prog-a", vec![]);
+        let spec_b = McpServerSpec::simple("b", "prog-b", vec![]);
         sup.sync_servers(&[spec_a.clone(), spec_b.clone()]);
         assert!(sup.specs.contains_key("a"));
         assert!(sup.specs.contains_key("b"));
@@ -903,11 +1589,48 @@ for line in sys.stdin:
         assert!(sup.specs.contains_key("a"));
         assert!(!sup.specs.contains_key("b"));
         // Changed program restarts: spec replaced.
-        let spec_a2 = McpServerSpec { name: "a".into(), program: "prog-a2".into(), args: vec![] };
+        let spec_a2 = McpServerSpec::simple("a", "prog-a2", vec![]);
         sup.sync_servers(std::slice::from_ref(&spec_a2));
         assert_eq!(sup.specs.get("a").unwrap().program, "prog-a2");
         // Empty fleet clears everything.
         sup.sync_servers(&[]);
         assert!(sup.specs.is_empty());
+    }
+
+    #[test]
+    fn test_sdk_mcp_server_tools_and_resources_roundtrip() {
+        let server_path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("sdk")
+            .join("examples")
+            .join("test-mcp-server.mjs");
+        assert!(server_path.is_file(), "SDK test MCP server must exist");
+
+        let spec = McpServerSpec::simple(
+            "tempo_demo",
+            "node",
+            vec![server_path.to_string_lossy().to_string()],
+        );
+        let mut client = McpClient::spawn_spec(&spec, Duration::from_secs(10))
+            .expect("spawn SDK test MCP server");
+
+        let tools = client.list_tools().expect("tools/list");
+        assert!(tools.iter().any(|t| t.name == "echo" && t.is_read_only()));
+        assert!(tools.iter().any(|t| t.name == "system_time" && t.is_read_only()));
+
+        let echo_res = client
+            .call_tool("echo", serde_json::json!({ "message": "tempo-mcp-ok" }))
+            .expect("tools/call echo");
+        assert!(echo_res.to_string().contains("tempo-mcp-ok"));
+
+        let resources = client.list_resources().expect("resources/list");
+        assert!(resources.iter().any(|r| r.uri == "tempo://mcp/status"));
+        assert!(resources.iter().any(|r| r.uri == "tempo://mcp/readme"));
+
+        let status_body = client
+            .read_resource("tempo://mcp/status")
+            .expect("resources/read");
+        assert!(status_body.to_string().contains("tempo-test-mcp-server"));
+        client.close();
     }
 }

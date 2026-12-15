@@ -177,6 +177,24 @@ impl LiveManager {
         self.emit_state();
     }
 
+    /// Injects background context text into an active Gemini Live session.
+    pub async fn inject_context(&self, text: String) -> Result<(), String> {
+        if !self.is_active() {
+            return Err("session_not_active".into());
+        }
+        if text.trim().is_empty() {
+            return Err("empty_context".into());
+        }
+        if let Some(tx) = self.outbound_tx.lock().await.as_ref() {
+            tx.send(OutboundMsg::ContextInject(text))
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(())
+        } else {
+            Err("session_not_active".into())
+        }
+    }
+
     /// Current smoothed microphone RMS level from the Live capture stream.
     pub fn current_mic_level(&self) -> f32 {
         if self.mic_muted.load(Ordering::SeqCst) {
@@ -472,14 +490,21 @@ impl LiveManager {
         self.since_ms.store(now_ms, Ordering::SeqCst);
         self.set_state(LiveState::Connecting);
 
+        let mut system_instruction = build_live_system_instruction(
+            start_armed,
+            start_vision,
+            resume_context.as_deref(),
+        );
+        if let Some(ext) = self.app.try_state::<crate::extensions::ExtensionsManager>() {
+            if let Some(skills_block) = ext.active_skills_prompt_section() {
+                system_instruction.push_str(&skills_block);
+            }
+        }
+
         let session_cfg = SessionConfig {
             model: cfg_snap.model,
             voice: cfg_snap.voice,
-            system_instruction: build_live_system_instruction(
-                start_armed,
-                start_vision,
-                resume_context.as_deref(),
-            ),
+            system_instruction,
             language_hint: cfg_snap.language,
         };
         // Tier 1 fleet follows settings: register the configured sidecars now

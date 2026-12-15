@@ -20,7 +20,10 @@ async fn run_git(
 ) -> Result<(bool, i32, String, String), String> {
     let blocked = tokio::task::spawn_blocking(move || {
         let mut cmd = std::process::Command::new("git");
-        cmd.args(&args)
+        cmd.arg("--no-pager")
+            .arg("-c")
+            .arg("core.fsmonitor=false")
+            .args(&args)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
@@ -72,18 +75,55 @@ pub async fn status(repo_path: &str) -> Result<Value, String> {
     Ok(json!({ "ok": ok, "repo": dir, "exitCode": code, "output": stdout, "stderr": stderr }))
 }
 
-pub async fn diff(repo_path: &str, staged: bool, path: Option<&str>) -> Result<Value, String> {
+pub async fn diff(
+    repo_path: &str,
+    staged: bool,
+    path: Option<&str>,
+    stat_only: bool,
+) -> Result<Value, String> {
     let dir = ensure_repo_dir(repo_path)?;
     let mut args = vec!["diff".into(), "--no-color".into()];
     if staged {
         args.push("--cached".into());
+    }
+    if stat_only {
+        args.push("--stat".into());
     }
     if let Some(p) = path.map(str::trim).filter(|p| !p.is_empty()) {
         args.push("--".into());
         args.push(p.to_string());
     }
     let (ok, code, stdout, stderr) = run_git(args, Some(dir.clone()), DEFAULT_GIT_TIMEOUT).await?;
-    Ok(json!({ "ok": ok, "repo": dir, "exitCode": code, "diff": stdout, "stderr": stderr }))
+    Ok(json!({
+        "ok": ok,
+        "repo": dir,
+        "exitCode": code,
+        "statOnly": stat_only,
+        "diff": stdout,
+        "stderr": stderr,
+    }))
+}
+
+pub async fn show(repo_path: &str, rev: &str, path: Option<&str>) -> Result<Value, String> {
+    let dir = ensure_repo_dir(repo_path)?;
+    let rev_t = rev.trim();
+    if rev_t.is_empty() || rev_t.starts_with('-') {
+        return Err("invalid_rev".into());
+    }
+    let mut args = vec!["show".into(), "--no-color".into(), rev_t.to_string()];
+    if let Some(p) = path.map(str::trim).filter(|p| !p.is_empty()) {
+        args.push("--".into());
+        args.push(p.to_string());
+    }
+    let (ok, code, stdout, stderr) = run_git(args, Some(dir.clone()), DEFAULT_GIT_TIMEOUT).await?;
+    Ok(json!({
+        "ok": ok,
+        "repo": dir,
+        "rev": rev_t,
+        "exitCode": code,
+        "output": stdout,
+        "stderr": stderr,
+    }))
 }
 
 pub async fn log(repo_path: &str, limit: Option<usize>) -> Result<Value, String> {
@@ -148,8 +188,8 @@ pub async fn clone_repo(url: &str, dest_path: &str, depth: Option<u32>) -> Resul
 pub async fn checkout(repo_path: &str, branch: &str, create: bool) -> Result<Value, String> {
     let dir = ensure_repo_dir(repo_path)?;
     let br = branch.trim();
-    if br.is_empty() {
-        return Err("missing_branch".into());
+    if br.is_empty() || br.starts_with('-') {
+        return Err("invalid_branch".into());
     }
     let mut args = vec!["checkout".into()];
     if create {
@@ -250,9 +290,20 @@ mod tests {
         assert!(br["branches"].as_str().unwrap().contains("feat/test-branch"));
 
         std::fs::write(repo.join("README.md"), "# Tempo Test Updated\n").unwrap();
-        let df = diff(&repo_str, false, Some("README.md")).await.unwrap();
+        let df = diff(&repo_str, false, Some("README.md"), false).await.unwrap();
         assert_eq!(df["ok"], true);
         assert!(df["diff"].as_str().unwrap().contains("Tempo Test Updated"));
+
+        let df_stat = diff(&repo_str, false, None, true).await.unwrap();
+        assert_eq!(df_stat["ok"], true);
+        assert_eq!(df_stat["statOnly"], true);
+        assert!(df_stat["diff"].as_str().unwrap().contains("README.md"));
+
+        let shown = show(&repo_str, "HEAD", Some("README.md")).await.unwrap();
+        assert_eq!(shown["ok"], true);
+        assert!(shown["output"].as_str().unwrap().contains("initial commit"));
+        assert_eq!(show(&repo_str, "--exec=evil", None).await.unwrap_err(), "invalid_rev");
+        assert_eq!(checkout(&repo_str, "--orphan", false).await.unwrap_err(), "invalid_branch");
 
         // Clone local repo into sibling directory
         let clone_dest = dir.path().join("cloned-repo");

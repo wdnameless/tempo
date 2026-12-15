@@ -108,6 +108,10 @@ pub enum GuardClass {
     OsArmed,
     OsSafe,
     Mcp,
+    /// Read-only MCP tools (explicitly annotated `readOnlyHint: true` without
+    /// `destructiveHint: true`, or listed in `spec.read_only_tools`): always
+    /// run autonomously so code/git inspection never stalls on confirm cards.
+    McpRead,
     /// Read-only dev tools (`dev_list_*`, `dev_inspect_session`): always run.
     DevSafe,
     /// Dev write tools (`dev_start_task`, `dev_send_followup`,
@@ -138,6 +142,7 @@ pub fn guard(level: AccessLevel, auto_approve: bool, class: GuardClass) -> Guard
         (AccessLevel::Full, GuardClass::Hermes) => GuardVerdict::Allow,
         (AccessLevel::Full, GuardClass::DevWrite) => GuardVerdict::Allow,
         (AccessLevel::Full, GuardClass::Mcp) => GuardVerdict::Allow,
+        (_, GuardClass::McpRead) => GuardVerdict::Allow,
         (_, GuardClass::DevSafe) => GuardVerdict::Allow,
         (_, GuardClass::OsSafe) => GuardVerdict::Allow,
         (_, GuardClass::OsArmed) => GuardVerdict::Allow,
@@ -770,12 +775,13 @@ mod tests {
     #[test]
     fn test_dev_guard_route_and_job_kind() {
         use AccessLevel::{Apps, Ask, Full};
-        use GuardClass::{DevSafe, DevWrite};
+        use GuardClass::{DevSafe, DevWrite, McpRead};
         use GuardVerdict::{Allow, Confirm, Deny};
-        // DevSafe always allows, at every level and auto_approve setting.
+        // DevSafe and McpRead always allow, at every level and auto_approve setting.
         for level in [Ask, Apps, Full] {
             for auto in [false, true] {
                 assert_eq!(guard(level, auto, DevSafe), Allow);
+                assert_eq!(guard(level, auto, McpRead), Allow);
             }
         }
         // DevWrite mirrors Hermes: Ask confirms (auto-approve allows),

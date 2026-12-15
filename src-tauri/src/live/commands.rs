@@ -4,7 +4,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use base64::Engine as _;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 
 use super::manager::LiveManager;
 use super::types::{
@@ -25,6 +25,9 @@ pub fn is_reserved_tool_name(name: &str) -> bool {
         || name.starts_with("fs_")
         || name.starts_with("git_")
         || name.starts_with("mcp__")
+        || name.starts_with("mcp_")
+        || name.starts_with("plugin__")
+        || name.starts_with("webhook_")
         || name.starts_with("dev_")
         || name.starts_with("web_")
 }
@@ -207,7 +210,52 @@ pub fn default_tool_declarations() -> Vec<serde_json::Value> {
 
     tools.extend(fs_and_git_tool_declarations());
     tools.extend(os_and_dev_tool_declarations());
+    tools.extend(extensions_tool_declarations());
     tools
+}
+
+fn extensions_tool_declarations() -> Vec<serde_json::Value> {
+    serde_json::json!([
+        {
+            "name": "mcp_list_resources",
+            "description": "Получить список MCP-ресурсов (скоупов контекста), доступных на подключённом MCP-сервере.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "server": { "type": "STRING", "description": "Имя MCP-сервера из настроек" }
+                },
+                "required": ["server"]
+            }
+        },
+        {
+            "name": "mcp_read_resource",
+            "description": "Прочитать содержимое MCP-ресурса по его URI с подключённого MCP-сервера.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "server": { "type": "STRING", "description": "Имя MCP-сервера" },
+                    "uri": { "type": "STRING", "description": "URI ресурса из mcp_list_resources" }
+                },
+                "required": ["server", "uri"]
+            }
+        },
+        {
+            "name": "webhook_send",
+            "description": "Отправить исходящий JSON-вебхук (HTTP POST) во внешний сервис, автоматизацию (n8n/Zapier/Slack/Telegram) или API.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "url": { "type": "STRING", "description": "URL вебхука (http:// или https://)" },
+                    "event": { "type": "STRING", "description": "Имя события (например tempo.alert)" },
+                    "payload": { "type": "OBJECT", "description": "JSON-данные события" }
+                },
+                "required": ["url", "event"]
+            }
+        }
+    ])
+    .as_array()
+    .cloned()
+    .unwrap_or_default()
 }
 
 fn fs_and_git_tool_declarations() -> Vec<serde_json::Value> {
@@ -300,15 +348,29 @@ fn fs_and_git_tool_declarations() -> Vec<serde_json::Value> {
         },
         {
             "name": "git_diff",
-            "description": "Показать diff изменений в git-репозитории (рабочее дерево или staged).",
+            "description": "Показать diff изменений в git-репозитории (рабочее дерево или staged). Для обзора больших изменений сначала используй stat_only=true.",
             "parameters": {
                 "type": "OBJECT",
                 "properties": {
                     "repo_path": { "type": "STRING", "description": "Путь к локальному репозиторию" },
                     "staged": { "type": "BOOLEAN", "description": "Показать staged (--cached) diff" },
-                    "path": { "type": "STRING", "description": "Необязательный путь к конкретному файлу" }
+                    "path": { "type": "STRING", "description": "Необязательный путь к конкретному файлу" },
+                    "stat_only": { "type": "BOOLEAN", "description": "Показать только сводку --stat вместо полного diff" }
                 },
                 "required": ["repo_path"]
+            }
+        },
+        {
+            "name": "git_show",
+            "description": "Показать детали конкретного коммита, тега или файла на ревизии (например HEAD, хэш коммита или HEAD:src/main.rs).",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "repo_path": { "type": "STRING", "description": "Путь к локальному репозиторию" },
+                    "rev": { "type": "STRING", "description": "Ревизия, хэш коммита или <rev>:<path>" },
+                    "path": { "type": "STRING", "description": "Необязательный путь файла внутри коммита" }
+                },
+                "required": ["repo_path", "rev"]
             }
         },
         {
@@ -749,12 +811,25 @@ pub fn merge_tool_declarations(
     tools
 }
 
-/// Merged declarations from the manager's live registries (extras + MCP).
+/// Merged declarations from the manager's live registries (extras + MCP + enabled script plugins).
 pub fn merged_tool_declarations(manager: &LiveManager) -> Vec<serde_json::Value> {
-    merge_tool_declarations(
+    let mut tools = merge_tool_declarations(
         &manager.extra_tools.read().unwrap(),
         &manager.mcp_tools.read().unwrap(),
-    )
+    );
+    if let Some(ext) = manager.app.try_state::<crate::extensions::ExtensionsManager>() {
+        for decl in ext.active_plugin_tool_declarations() {
+            let name = decl.get("name").and_then(|n| n.as_str()).unwrap_or("");
+            if !name.is_empty()
+                && !tools
+                    .iter()
+                    .any(|t| t.get("name").and_then(|n| n.as_str()) == Some(name))
+            {
+                tools.push(decl);
+            }
+        }
+    }
+    tools
 }
 
 // ---------------------------------------------------------------------------
