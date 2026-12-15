@@ -95,7 +95,8 @@ jobs:
           const path = require('path');
           const tag = process.env.GITHUB_REF_NAME;
           const version = tag.replace(/^v/, '');
-          const base = 'https://get-tempo.space/dl';
+          const distRepo = 'wdnameless/tempo-dist';
+          const base = `https://github.com/${distRepo}/releases/download/${tag}`;
           const files = [];
           (function walk(dir) {
             if (!fs.existsSync(dir)) return;
@@ -142,8 +143,37 @@ jobs:
             latest.json
           fail_on_unmatched_files: false
 
-      - name: Upload binaries and latest.json to VPS
+      - name: Publish payload to wdnameless/tempo-dist
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.TEMPO_DIST_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:GH_TOKEN)) {
+            Write-Warning "TEMPO_DIST_TOKEN secret is not configured — skipping auto-publish to wdnameless/tempo-dist. Add a fine-grained PAT with contents:write on wdnameless/tempo-dist or run 'node tools/release.mjs publish'."
+            exit 0
+          }
+          $version = $env:TAG -replace '^v', ''
+          $setup = Get-ChildItem -Recurse 'src-tauri/target/release/bundle' -Filter '*-setup.exe' | Select-Object -First 1 -ExpandProperty FullName
+          $zip = "tempo-$($env:TAG)-portable-windows.zip"
+          if (-not $setup) { throw "setup exe not found" }
+          if (-not (Test-Path $zip)) { throw "portable zip not found: $zip" }
+          gh release view $env:TAG --repo wdnameless/tempo-dist *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $env:TAG 'latest.json' "$setup" "$zip" --repo wdnameless/tempo-dist --clobber
+          } else {
+            gh release create $env:TAG 'latest.json' "$setup" "$zip" `
+              --repo wdnameless/tempo-dist `
+              --target main `
+              --title "Tempo $version" `
+              --notes "Payload for the Tempo updater ($($env:TAG))."
+          }
+          if ($LASTEXITCODE -ne 0) { throw "Failed to publish payload to wdnameless/tempo-dist" }
+          Write-Host "Published $($env:TAG) payload + latest.json to wdnameless/tempo-dist"
+
+      - name: Upload binaries and latest.json to VPS (legacy mirror)
+        shell: pwsh
+        continue-on-error: true
         timeout-minutes: 10
         env:
           VPS_HOST: ${{ secrets.VPS_HOST }}
@@ -151,6 +181,10 @@ jobs:
           VPS_KEY_B64: ${{ secrets.VPS_KEY_B64 }}
           DL_PATH: ${{ secrets.DL_PATH }}
         run: |
+          if ([string]::IsNullOrWhiteSpace($env:VPS_HOST) -or [string]::IsNullOrWhiteSpace($env:VPS_KEY_B64)) {
+            Write-Host "VPS mirror secrets not set — skipping legacy VPS upload."
+            exit 0
+          }
           $keyFile = Join-Path $env:RUNNER_TEMP 'vps_key'
           [IO.File]::WriteAllBytes($keyFile, [Convert]::FromBase64String($env:VPS_KEY_B64))
           icacls $keyFile /inheritance:r /grant:r "$($env:USERNAME):R" | Out-Null
