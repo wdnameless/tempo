@@ -52,6 +52,10 @@ pub struct ModelInfo {
     pub language_count: u32,
     pub speed_score: f32,
     pub accuracy_score: f32,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub language_grades: HashMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed_bars: Option<u8>,
     pub parameters: String,
     pub recommended: bool,
     pub supports_translation: bool,
@@ -231,6 +235,8 @@ impl ModelManager {
                 language_count: cat.language_count,
                 speed_score: cat.speed_score,
                 accuracy_score: cat.accuracy_score,
+                language_grades: cat.language_grades.clone(),
+                speed_bars: cat.speed_bars,
                 parameters: cat.parameters.clone(),
                 recommended: cat.recommended,
                 supports_translation: cat.supports_translation,
@@ -299,6 +305,8 @@ impl ModelManager {
             loaded: false,
             loaded_location: None,
             recommended_rank: None,
+            language_grades: HashMap::new(),
+            speed_bars: Some(4),
         });
         // Both spellings the Silero file has shipped under; discovery must not
         // report them as custom models.
@@ -360,6 +368,8 @@ impl ModelManager {
                     language_count: 0,
                     speed_score: 0.5,
                     accuracy_score: 0.5,
+                    language_grades: HashMap::new(),
+                    speed_bars: None,
                     parameters: "Custom".to_string(),
                     recommended: false,
                     supports_translation: true,
@@ -788,13 +798,18 @@ impl ModelManager {
             return Ok(());
         }
 
-        // If catalog model, delete its quant files
+        // If catalog model, delete its quant files AND extracted archive directory (ONNX models)
         if let Some(cat) = catalog::find(model_id) {
             for f in &cat.files {
                 let target = self.models_dir.join(&f.filename);
                 let partial = self.models_dir.join(format!("{}.part", f.filename));
                 if target.is_file() {
-                    let _ = fs::remove_file(target);
+                    fs::remove_file(&target)
+                        .map_err(|e| format!("delete_error: failed to remove {}: {e}", f.filename))?;
+                    deleted = true;
+                } else if target.is_dir() {
+                    fs::remove_dir_all(&target)
+                        .map_err(|e| format!("delete_error: failed to remove dir {}: {e}", f.filename))?;
                     deleted = true;
                 }
                 if partial.is_file() {
@@ -802,9 +817,15 @@ impl ModelManager {
                     deleted = true;
                 }
             }
+            let arch_dir = self.models_dir.join(&cat.filename);
+            if arch_dir.is_dir() {
+                fs::remove_dir_all(&arch_dir)
+                    .map_err(|e| format!("delete_error: failed to remove dir {}: {e}", cat.filename))?;
+                deleted = true;
+            }
         }
 
-        // Also check direct match
+        // Also check direct match (files or extracted folders)
         let direct_candidates = [
             self.models_dir.join(model_id),
             self.models_dir.join(format!("{model_id}.gguf")),
@@ -814,7 +835,12 @@ impl ModelManager {
 
         for cand in direct_candidates {
             if cand.is_file() {
-                let _ = fs::remove_file(cand);
+                fs::remove_file(&cand)
+                    .map_err(|e| format!("delete_error: failed to remove {}: {e}", cand.display()))?;
+                deleted = true;
+            } else if cand.is_dir() {
+                fs::remove_dir_all(&cand)
+                    .map_err(|e| format!("delete_error: failed to remove dir {}: {e}", cand.display()))?;
                 deleted = true;
             }
         }
@@ -884,6 +910,8 @@ impl ModelManager {
             language_count: 0,
             speed_score: 0.5,
             accuracy_score: 0.5,
+            language_grades: HashMap::new(),
+            speed_bars: None,
             parameters: "Custom".to_string(),
             recommended: false,
             supports_translation: true,

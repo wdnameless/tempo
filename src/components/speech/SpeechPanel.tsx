@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 
 import { ModelLibrary } from './ModelLibrary';
+import { CloudByokSettings } from './CloudByokSettings';
 import { PttSettings } from './PttSettings';
 import { AudioSettings } from './AudioSettings';
 import { OverlaySettings } from './OverlaySettings';
@@ -376,16 +377,13 @@ export const SpeechPanel: React.FC<SpeechPanelProps> = ({
                 />
               </div>
 
-              {/* Cloud Mode Explanation */}
+              {/* Cloud (BYOK) Provider & Key Configuration */}
               {engineValue === 'cloud' && (
-                <div
-                  className="p-4 rounded-xl border text-xs"
-                  style={{ borderColor: 'var(--border)', backgroundColor: 'var(--elevated)' }}
-                >
-                  <p style={{ color: 'var(--text-muted)' }}>
-                    {t.settingsSpeechHint}
-                  </p>
-                </div>
+                <CloudByokSettings
+                  config={config}
+                  onChange={handleChange}
+                  disabled={disabled}
+                />
               )}
 
               {/* Local Model Library */}

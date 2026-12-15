@@ -487,12 +487,13 @@ describe('Speech components localization (ru/en)', () => {
     expect(screen.getByText('Сохранённые')).toBeDefined();
     unmountHistory();
 
-    // 4. ModelLibrary: Multilingual (99+), English only options
+    // 4. ModelLibrary: All languages, Fastest, Most accurate filters
     const { unmount: unmountModels } = render(
       <ModelLibrary activeModelId="whisper-small" onSelectModel={vi.fn()} />,
     );
-    expect(screen.getByText('Многоязычные (99+)')).toBeDefined();
-    expect(screen.getByText('Только английский')).toBeDefined();
+    expect(screen.getByText('Все языки')).toBeDefined();
+    expect(screen.getByText('Самые быстрые')).toBeDefined();
+    expect(screen.getByText('Самые качественные')).toBeDefined();
     unmountModels();
 
     // 5. SpeechOnboarding: Ready
@@ -564,8 +565,9 @@ describe('Speech components localization (ru/en)', () => {
     const { unmount: unmountModels } = render(
       <ModelLibrary activeModelId="whisper-small" onSelectModel={vi.fn()} />,
     );
-    expect(screen.getByText('Multilingual (99+)')).toBeDefined();
-    expect(screen.getByText('English only')).toBeDefined();
+    expect(screen.getByText('All languages')).toBeDefined();
+    expect(screen.getByText('Fastest')).toBeDefined();
+    expect(screen.getByText('Most accurate')).toBeDefined();
     unmountModels();
 
     // 5. HotkeyRecorder
@@ -1028,7 +1030,7 @@ describe('STT Loaded Models and Model Library Layout', () => {
     expect(stt.deleteModel).toHaveBeenCalledWith('whisper-small-own');
   });
 
-  it('active model is marked with active badge and cannot be deleted', async () => {
+  it('active model is marked with active badge and still offers delete button', async () => {
     render(<ModelLibrary activeModelId="whisper-small-own" onSelectModel={vi.fn()} />);
 
     await waitFor(() => {
@@ -1038,8 +1040,14 @@ describe('STT Loaded Models and Model Library Layout', () => {
     const activeCard = screen.getByTestId('model-card-whisper-small-own');
     expect(activeCard.textContent).toContain('Активная');
 
-    // Active model does not have a delete button even if it is our own
-    expect(activeCard.querySelector('[data-testid="model-delete-whisper-small-own"]')).toBeNull();
+    // Installed active model can still be deleted (with 2-click confirmation)
+    const deleteBtn = activeCard.querySelector('[data-testid="model-delete-whisper-small-own"]') as HTMLButtonElement;
+    expect(deleteBtn).not.toBeNull();
+    fireEvent.click(deleteBtn);
+    fireEvent.click(deleteBtn);
+    await waitFor(() => {
+      expect(stt.deleteModel).toHaveBeenCalledWith('whisper-small-own');
+    });
   });
 
   it('shows Streaming badge, Russian badge, accuracy/speed bars, and size', async () => {

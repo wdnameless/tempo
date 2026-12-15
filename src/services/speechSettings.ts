@@ -68,7 +68,63 @@ export interface SpeechConfig {
   denoise_agc_target_db: number;
   dictationWave: boolean;
   dictationWaveBars: number;
+  cloudProvider?: string;
+  cloudBaseUrl?: string;
+  cloudModel?: string;
+  capitalizeSentences: boolean;
+  fixDoubleInitialCapitals: boolean;
+  phraseExpansions: PhraseExpansion[];
+  applyInterviewVocabCorrections: boolean;
 }
+
+export interface PhraseExpansion {
+  trigger: string;
+  replacement: string;
+}
+
+export interface CloudSttPreset {
+  id: string;
+  label: string;
+  baseUrl: string;
+  defaultModel: string;
+  models: string[];
+  keyHint: string;
+}
+
+export const CLOUD_STT_PRESETS: readonly CloudSttPreset[] = [
+  {
+    id: 'openai',
+    label: 'OpenAI',
+    baseUrl: 'https://api.openai.com/v1',
+    defaultModel: 'gpt-4o-mini-transcribe',
+    models: ['gpt-4o-mini-transcribe', 'gpt-4o-transcribe', 'whisper-1'],
+    keyHint: 'sk-…',
+  },
+  {
+    id: 'groq',
+    label: 'Groq (Ultra-Fast)',
+    baseUrl: 'https://api.groq.com/openai/v1',
+    defaultModel: 'whisper-large-v3-turbo',
+    models: ['whisper-large-v3-turbo', 'whisper-large-v3'],
+    keyHint: 'gsk_…',
+  },
+  {
+    id: 'fireworks',
+    label: 'Fireworks AI',
+    baseUrl: 'https://audio-turbo.us-virginia-1.direct.fireworks.ai/v1',
+    defaultModel: 'whisper-v3-turbo',
+    models: ['whisper-v3-turbo', 'whisper-v3'],
+    keyHint: 'fw_…',
+  },
+  {
+    id: 'custom',
+    label: 'Custom / Self-Hosted',
+    baseUrl: 'http://127.0.0.1:8000/v1',
+    defaultModel: 'whisper-1',
+    models: ['whisper-1'],
+    keyHint: 'Bearer token (optional for local)',
+  },
+];
 
 export type SpeechSettings = SpeechConfig;
 
@@ -124,6 +180,13 @@ export const DEFAULT_SPEECH_CONFIG: SpeechConfig = {
   denoise_agc_target_db: -20,
   dictationWave: true,
   dictationWaveBars: 24,
+  cloudProvider: 'openai',
+  cloudBaseUrl: 'https://api.openai.com/v1',
+  cloudModel: 'whisper-1',
+  capitalizeSentences: false,
+  fixDoubleInitialCapitals: false,
+  phraseExpansions: [],
+  applyInterviewVocabCorrections: false,
 };
 
 export const DEFAULT_SPEECH_SETTINGS: SpeechSettings = DEFAULT_SPEECH_CONFIG;
@@ -191,6 +254,28 @@ function parseStringArray(val: unknown, fallback: string[]): string[] {
       }
     }
     return val.split(/[,;\n]+/).map((s) => s.trim()).filter(Boolean);
+  }
+  return fallback;
+}
+
+function parsePhraseExpansions(val: unknown, fallback: PhraseExpansion[]): PhraseExpansion[] {
+  if (Array.isArray(val)) {
+    return val.flatMap((item) => {
+      if (item && typeof item === 'object') {
+        const record = item as Record<string, unknown>;
+        const trigger = typeof record.trigger === 'string' ? record.trigger.trim() : '';
+        const replacement = typeof record.replacement === 'string' ? record.replacement : '';
+        return trigger ? [{ trigger, replacement }] : [];
+      }
+      return [];
+    });
+  }
+  if (typeof val === 'string' && val.trim().startsWith('[')) {
+    try {
+      return parsePhraseExpansions(JSON.parse(val), fallback);
+    } catch {
+      return fallback;
+    }
   }
   return fallback;
 }
@@ -418,6 +503,34 @@ export function loadSpeechConfig(): SpeechConfig {
       getSpeechPref('dictation_wave_bars', DEFAULT_SPEECH_CONFIG.dictationWaveBars),
       DEFAULT_SPEECH_CONFIG.dictationWaveBars,
     ),
+    cloudProvider: parseString(
+      getSpeechPref('cloud_provider', DEFAULT_SPEECH_CONFIG.cloudProvider ?? 'openai'),
+      DEFAULT_SPEECH_CONFIG.cloudProvider ?? 'openai',
+    ),
+    cloudBaseUrl: parseString(
+      getSpeechPref('cloud_base_url', DEFAULT_SPEECH_CONFIG.cloudBaseUrl ?? 'https://api.openai.com/v1'),
+      DEFAULT_SPEECH_CONFIG.cloudBaseUrl ?? 'https://api.openai.com/v1',
+    ),
+    cloudModel: parseString(
+      getSpeechPref('cloud_model', DEFAULT_SPEECH_CONFIG.cloudModel ?? 'whisper-1'),
+      DEFAULT_SPEECH_CONFIG.cloudModel ?? 'whisper-1',
+    ),
+    capitalizeSentences: parseBoolean(
+      getSpeechPref('capitalize_sentences', DEFAULT_SPEECH_CONFIG.capitalizeSentences),
+      DEFAULT_SPEECH_CONFIG.capitalizeSentences,
+    ),
+    fixDoubleInitialCapitals: parseBoolean(
+      getSpeechPref('fix_double_initial_capitals', DEFAULT_SPEECH_CONFIG.fixDoubleInitialCapitals),
+      DEFAULT_SPEECH_CONFIG.fixDoubleInitialCapitals,
+    ),
+    phraseExpansions: parsePhraseExpansions(
+      getSpeechPref('phrase_expansions', DEFAULT_SPEECH_CONFIG.phraseExpansions),
+      DEFAULT_SPEECH_CONFIG.phraseExpansions,
+    ),
+    applyInterviewVocabCorrections: parseBoolean(
+      getSpeechPref('apply_interview_vocab_corrections', DEFAULT_SPEECH_CONFIG.applyInterviewVocabCorrections),
+      DEFAULT_SPEECH_CONFIG.applyInterviewVocabCorrections,
+    ),
   };
 }
 
@@ -537,6 +650,34 @@ export function mergeSpeechConfig(base: SpeechConfig, patch: Partial<SpeechConfi
       patch.dictationWaveBars !== undefined
         ? parseNumber(patch.dictationWaveBars, base.dictationWaveBars)
         : base.dictationWaveBars,
+    cloudProvider:
+      patch.cloudProvider !== undefined
+        ? parseString(patch.cloudProvider, base.cloudProvider ?? 'openai')
+        : (base.cloudProvider ?? 'openai'),
+    cloudBaseUrl:
+      patch.cloudBaseUrl !== undefined
+        ? parseString(patch.cloudBaseUrl, base.cloudBaseUrl ?? 'https://api.openai.com/v1')
+        : (base.cloudBaseUrl ?? 'https://api.openai.com/v1'),
+    cloudModel:
+      patch.cloudModel !== undefined
+        ? parseString(patch.cloudModel, base.cloudModel ?? 'whisper-1')
+        : (base.cloudModel ?? 'whisper-1'),
+    capitalizeSentences:
+      patch.capitalizeSentences !== undefined
+        ? parseBoolean(patch.capitalizeSentences, base.capitalizeSentences)
+        : base.capitalizeSentences,
+    fixDoubleInitialCapitals:
+      patch.fixDoubleInitialCapitals !== undefined
+        ? parseBoolean(patch.fixDoubleInitialCapitals, base.fixDoubleInitialCapitals)
+        : base.fixDoubleInitialCapitals,
+    phraseExpansions:
+      patch.phraseExpansions !== undefined
+        ? parsePhraseExpansions(patch.phraseExpansions, base.phraseExpansions)
+        : base.phraseExpansions,
+    applyInterviewVocabCorrections:
+      patch.applyInterviewVocabCorrections !== undefined
+        ? parseBoolean(patch.applyInterviewVocabCorrections, base.applyInterviewVocabCorrections)
+        : base.applyInterviewVocabCorrections,
     overlayStyle:
       patch.overlayStyle !== undefined
         ? parseEnum(patch.overlayStyle, ['none', 'minimal', 'live'] as const, base.overlayStyle)
@@ -624,6 +765,13 @@ const FIELD_TO_PREF: Record<keyof SpeechConfig, string> = {
   denoise_agc_target_db: 'tempo_speech_denoise_agc_target_db',
   dictationWave: 'tempo_speech_dictation_wave',
   dictationWaveBars: 'tempo_speech_dictation_wave_bars',
+  cloudProvider: 'tempo_speech_cloud_provider',
+  cloudBaseUrl: 'tempo_speech_cloud_base_url',
+  cloudModel: 'tempo_speech_cloud_model',
+  capitalizeSentences: 'tempo_speech_capitalize_sentences',
+  fixDoubleInitialCapitals: 'tempo_speech_fix_double_initial_capitals',
+  phraseExpansions: 'tempo_speech_phrase_expansions',
+  applyInterviewVocabCorrections: 'tempo_speech_apply_interview_vocab_corrections',
 };
 
 async function persistToLocalPrefs(config: SpeechConfig, patch: Partial<SpeechConfig>): Promise<void> {

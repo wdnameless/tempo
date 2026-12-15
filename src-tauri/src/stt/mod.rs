@@ -151,6 +151,20 @@ pub struct SpeechConfig {
     pub denoise_agc: bool,
     #[serde(rename = "denoise_agc_target_db", alias = "denoiseAgcTargetDb")]
     pub denoise_agc_target_db: f32,
+    #[serde(default)]
+    pub cloud_provider: String,
+    #[serde(default)]
+    pub cloud_base_url: String,
+    #[serde(default)]
+    pub cloud_model: String,
+    #[serde(default)]
+    pub capitalize_sentences: bool,
+    #[serde(default)]
+    pub fix_double_initial_capitals: bool,
+    #[serde(default)]
+    pub phrase_expansions: Vec<dictation::PhraseExpansion>,
+    #[serde(default)]
+    pub apply_interview_vocab_corrections: bool,
 }
 impl Default for SpeechConfig {
     fn default() -> Self {
@@ -206,6 +220,13 @@ impl Default for SpeechConfig {
             denoise_rnnoise: false,
             denoise_agc: false,
             denoise_agc_target_db: -20.0,
+            cloud_provider: "openai".to_string(),
+            cloud_base_url: "https://api.openai.com/v1".to_string(),
+            cloud_model: "whisper-1".to_string(),
+            capitalize_sentences: false,
+            fix_double_initial_capitals: false,
+            phrase_expansions: Vec::new(),
+            apply_interview_vocab_corrections: false,
         }
     }
 }
@@ -281,6 +302,13 @@ pub struct SpeechConfigPatch {
     pub denoise_agc: Option<bool>,
     #[serde(rename = "denoise_agc_target_db", alias = "denoiseAgcTargetDb")]
     pub denoise_agc_target_db: Option<f32>,
+    pub cloud_provider: Option<String>,
+    pub cloud_base_url: Option<String>,
+    pub cloud_model: Option<String>,
+    pub capitalize_sentences: Option<bool>,
+    pub fix_double_initial_capitals: Option<bool>,
+    pub phrase_expansions: Option<Vec<dictation::PhraseExpansion>>,
+    pub apply_interview_vocab_corrections: Option<bool>,
 }
 
 pub struct SttState {
@@ -478,6 +506,7 @@ pub fn pref_read_cancel_hotkey(conn: &rusqlite::Connection) -> String {
     resolve_cancel_hotkey(&raw)
 }
 
+
 pub fn load_speech_config(app: &AppHandle) -> SpeechConfig {
     crate::storage::with_db(app, |conn| {
         let enabled: bool = pref_read(conn, "tempo_speech_enabled", Some("alarmer_speech_enabled"), true);
@@ -547,6 +576,18 @@ pub fn load_speech_config(app: &AppHandle) -> SpeechConfig {
         let denoise_rnnoise: bool = pref_read(conn, "tempo_speech_denoise_rnnoise", None, false);
         let denoise_agc: bool = pref_read(conn, "tempo_speech_denoise_agc", None, false);
         let denoise_agc_target_db: f32 = pref_read(conn, "tempo_speech_denoise_agc_target_db", None, -20.0);
+        let cloud_provider = pref_read_string(conn, "tempo_speech_cloud_provider", None, "openai");
+        let cloud_base_url = pref_read_string(
+            conn,
+            "tempo_speech_cloud_base_url",
+            None,
+            "https://api.openai.com/v1",
+        );
+        let cloud_model = pref_read_string(conn, "tempo_speech_cloud_model", None, "whisper-1");
+        let capitalize_sentences: bool = pref_read(conn, "tempo_speech_capitalize_sentences", None, false);
+        let fix_double_initial_capitals: bool = pref_read(conn, "tempo_speech_fix_double_initial_capitals", None, false);
+        let phrase_expansions: Vec<dictation::PhraseExpansion> = pref_read(conn, "tempo_speech_phrase_expansions", None, Vec::new());
+        let apply_interview_vocab_corrections: bool = pref_read(conn, "tempo_speech_apply_interview_vocab_corrections", None, false);
 
         // Resolved before the struct literal: the reason is derived from the backend
         // value that the literal moves into the config.
@@ -614,6 +655,13 @@ pub fn load_speech_config(app: &AppHandle) -> SpeechConfig {
             denoise_rnnoise,
             denoise_agc,
             denoise_agc_target_db,
+            cloud_provider,
+            cloud_base_url,
+            cloud_model,
+            capitalize_sentences,
+            fix_double_initial_capitals,
+            phrase_expansions,
+            apply_interview_vocab_corrections,
         })
     })
     .unwrap_or_default()
@@ -1239,6 +1287,18 @@ impl DictationDriver for TempoDictationDriver {
                 #[cfg(windows)]
                 let observe_escape = shortcuts::parse_accelerator(&cfg.cancel_hotkey).ok()
                     == shortcuts::parse_accelerator("Escape").ok();
+                #[cfg(windows)]
+                let watch_hotkey_vks = if self.session_hotkey.load(Ordering::SeqCst)
+                    && cfg.activation != ShortcutActivation::Toggle
+                {
+                    shortcuts::accelerator_vk_codes(&cfg.hotkey)
+                } else {
+                    Vec::new()
+                };
+                #[cfg(windows)]
+                let watch_activation = cfg.activation;
+                #[cfg(windows)]
+                let watch_hold_threshold = Duration::from_millis(cfg.hold_threshold_ms);
                 std::thread::spawn(move || {
                     // Same reactor requirement as start(): this thread outlives the
                     // start() guard but keeps emitting level events at 20 Hz.
@@ -1248,6 +1308,8 @@ impl DictationDriver for TempoDictationDriver {
                     let mut escape_was_down = unsafe {
                         windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(0x1B) < 0
                     };
+                    #[cfg(windows)]
+                    let mut release_synthesized = false;
                     while !stop_flag.load(Ordering::SeqCst) && state_level.is_recording() {
                         // Observe instead of reserving Esc: the focused app still
                         // receives it. Reuse the meter thread (50 ms resolution).
@@ -1262,6 +1324,29 @@ impl DictationDriver for TempoDictationDriver {
                                 }
                             }
                             escape_was_down = down;
+                        }
+                        // Windows RegisterHotKey can miss ShortcutState::Released for chords like
+                        // Ctrl+Space when the modifier is released before Space. Poll physical key
+                        // state at 20 Hz and synthesize key-up cleanly so recording never sticks.
+                        #[cfg(windows)]
+                        if !release_synthesized && !watch_hotkey_vks.is_empty() {
+                            let all_down = watch_hotkey_vks.iter().all(|&vk| unsafe {
+                                let primary = windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(vk) < 0;
+                                if vk == 0x5B {
+                                    primary
+                                        || windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(0x5C) < 0
+                                } else {
+                                    primary
+                                }
+                            });
+                            if !all_down {
+                                release_synthesized = true;
+                                if let Some(coordinator) = app_level.try_state::<TranscriptionCoordinator>() {
+                                    if coordinator.is_recording() && !coordinator.is_locked() {
+                                        coordinator.send_input(false, watch_activation, watch_hold_threshold);
+                                    }
+                                }
+                            }
                         }
                         let level = state_level.level();
                         let _ = app_level.emit("stt://dictation-level", serde_json::json!({ "level": level }));
@@ -1403,8 +1488,15 @@ impl DictationDriver for TempoDictationDriver {
 
         tauri::async_runtime::spawn(async move {
             let text_res = if cfg.engine == "cloud" {
-                // Cloud transcription fallback
-                Err("cloud_refused: Cloud transcription not configured".to_string())
+                let params = cloud::CloudTranscriptionParams {
+                    base_url: Some(cfg.cloud_base_url.clone()),
+                    api_key: None,
+                    model: Some(cfg.cloud_model.clone()),
+                    language: cfg.language.clone(),
+                };
+                cloud::transcribe_audio_cloud(&samples, 16000, params)
+                    .await
+                    .map(|(text, _lang)| text)
             } else if let Some(text) = streamed_text.filter(|t| !t.trim().is_empty()) {
                 Ok(text)
             } else {
@@ -1520,6 +1612,24 @@ impl DictationDriver for TempoDictationDriver {
             } else {
                 cleaned_text
             };
+
+            let mut final_text = final_text;
+            if !cfg.phrase_expansions.is_empty() {
+                final_text = dictation::apply_phrase_expansions(&final_text, &cfg.phrase_expansions);
+            }
+            if cfg.apply_interview_vocab_corrections {
+                if let Ok(records) = crate::storage::with_db(&app_handle, crate::interview::store::list_vocab) {
+                    if !records.is_empty() {
+                        final_text = dictation::apply_vocabulary_corrections(&final_text, &records);
+                    }
+                }
+            }
+            if cfg.capitalize_sentences {
+                final_text = dictation::capitalize_sentences(&final_text);
+            }
+            if cfg.fix_double_initial_capitals {
+                final_text = dictation::fix_double_initial_capitals(&final_text);
+            }
 
             // Text injection
             let method = match cfg.paste_method.to_ascii_lowercase().as_str() {
@@ -1651,6 +1761,8 @@ pub async fn stt_model_delete(
     state: State<'_, SttState>,
     model_id: String,
 ) -> Result<(), String> {
+    // Release any memory-mapped / open handle on Windows before unlinking files.
+    state.engine.unload().await;
     state.models.delete(&model_id)
 }
 
@@ -1912,10 +2024,74 @@ pub async fn stt_transcribe_file(
 
 #[tauri::command]
 pub async fn stt_transcribe_cloud(
-    _app: AppHandle,
-    _path: String,
+    app: AppHandle,
+    path: String,
 ) -> Result<TranscriptionResult, String> {
-    Err("cloud_refused: Cloud transcription is not available".to_string())
+    let p = Path::new(&path);
+    if !p.is_file() {
+        return Err(format!("File not found: {path}"));
+    }
+    let cfg = load_speech_config(&app);
+    let started = Instant::now();
+    let mut reader = hound::WavReader::open(p).map_err(|e| format!("Failed to open WAV: {e}"))?;
+    let spec = reader.spec();
+    let raw_samples: Vec<f32> = match spec.sample_format {
+        hound::SampleFormat::Float => reader.samples::<f32>().filter_map(|s| s.ok()).collect(),
+        hound::SampleFormat::Int => {
+            let max_val = (1i64 << (spec.bits_per_sample - 1)) as f32;
+            reader
+                .samples::<i32>()
+                .filter_map(|s| s.ok())
+                .map(|s| s as f32 / max_val)
+                .collect()
+        }
+    };
+    let mono: Vec<f32> = if spec.channels > 1 {
+        raw_samples
+            .chunks_exact(spec.channels as usize)
+            .map(|chunk| chunk.iter().sum::<f32>() / chunk.len() as f32)
+            .collect()
+    } else {
+        raw_samples
+    };
+    let pcm = capture::resample_linear(&mono, spec.sample_rate, 16000);
+    let params = cloud::CloudTranscriptionParams {
+        base_url: Some(cfg.cloud_base_url),
+        api_key: None,
+        model: Some(cfg.cloud_model),
+        language: cfg.language,
+    };
+    let (text, _lang) = cloud::transcribe_audio_cloud(&pcm, 16000, params).await?;
+    Ok(TranscriptionResult {
+        text,
+        duration_ms: started.elapsed().as_millis() as u64,
+        engine: "cloud".to_string(),
+        outcome: None,
+        inserted: None,
+    })
+}
+
+#[tauri::command]
+pub async fn stt_set_cloud_key(key: String) -> Result<(), String> {
+    crate::credentials::set_stt_cloud(&key)
+}
+
+#[tauri::command]
+pub async fn stt_has_cloud_key() -> Result<bool, String> {
+    Ok(crate::credentials::has_stt_cloud())
+}
+
+#[tauri::command]
+pub async fn stt_test_cloud(
+    base_url: Option<String>,
+    api_key: Option<String>,
+    app: AppHandle,
+) -> Result<String, String> {
+    let cfg = load_speech_config(&app);
+    let url = base_url
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(cfg.cloud_base_url);
+    cloud::test_cloud_connection(&url, api_key.as_deref()).await
 }
 
 #[tauri::command]
@@ -2136,6 +2312,27 @@ pub async fn stt_apply_speech_settings(
         if let Some(v) = &patch.accelerator {
             pref_write(conn, "tempo_speech_accelerator", v)?;
         }
+        if let Some(v) = &patch.cloud_provider {
+            pref_write(conn, "tempo_speech_cloud_provider", v)?;
+        }
+        if let Some(v) = &patch.cloud_base_url {
+            pref_write(conn, "tempo_speech_cloud_base_url", v)?;
+        }
+        if let Some(v) = &patch.cloud_model {
+            pref_write(conn, "tempo_speech_cloud_model", v)?;
+        }
+        if let Some(v) = patch.capitalize_sentences {
+            pref_write(conn, "tempo_speech_capitalize_sentences", &v)?;
+        }
+        if let Some(v) = patch.fix_double_initial_capitals {
+            pref_write(conn, "tempo_speech_fix_double_initial_capitals", &v)?;
+        }
+        if let Some(v) = &patch.phrase_expansions {
+            pref_write(conn, "tempo_speech_phrase_expansions", v)?;
+        }
+        if let Some(v) = patch.apply_interview_vocab_corrections {
+            pref_write(conn, "tempo_speech_apply_interview_vocab_corrections", &v)?;
+        }
         if patch.gpu_device.is_some() {
             pref_write(conn, "tempo_speech_gpu_device", &patch.gpu_device)?;
         }
@@ -2243,13 +2440,17 @@ fn validate_field_is_transcribe(field: Option<&str>) -> Result<bool, String> {
 #[tauri::command]
 pub async fn stt_suspend_shortcuts(app: AppHandle) -> Result<(), String> {
     shortcuts::suspend(&app);
+    crate::selection::suspend(&app);
     Ok(())
 }
 
 #[tauri::command]
 pub async fn stt_resume_shortcuts(app: AppHandle) -> Result<(), String> {
+    if !crate::global_hotkeys_enabled(&app) {
+        return Ok(());
+    }
     shortcuts::resume(&app);
-    Ok(())
+    crate::selection::resume(&app)
 }
 
 #[tauri::command]

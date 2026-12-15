@@ -39,6 +39,10 @@ export interface ModelInfo {
   speed_score?: number;
   accuracyScore?: number;
   accuracy_score?: number;
+  languageGrades?: Record<string, string>;
+  language_grades?: Record<string, string>;
+  speedBars?: number;
+  speed_bars?: number;
   parameters?: string;
   recommended?: boolean;
   recommendedRank?: number | null;
@@ -836,6 +840,25 @@ export async function accelerators(): Promise<AcceleratorInfo[]> {
   } catch (err) {
     throw mapSttError(err);
   }
+}
+
+export async function setCloudSttKey(key: string): Promise<void> {
+  if (!isTauri()) return;
+  await invoke('stt_set_cloud_key', { key });
+}
+
+export async function hasCloudSttKey(): Promise<boolean> {
+  if (!isTauri()) return false;
+  try {
+    return await invoke<boolean>('stt_has_cloud_key');
+  } catch {
+    return false;
+  }
+}
+
+export async function testCloudStt(baseUrl?: string, apiKey?: string): Promise<string> {
+  if (!isTauri()) return 'OK (browser preview)';
+  return invoke<string>('stt_test_cloud', { baseUrl, apiKey });
 }
 
 /**

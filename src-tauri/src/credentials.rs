@@ -64,6 +64,7 @@ pub fn has() -> bool {
 const GOOGLE_LIVE_ACCOUNT: &str = "google-live-key";
 const LIVE_EXECUTOR_ACCOUNT: &str = "live-executor-key";
 const LIVE_HINDSIGHT_ACCOUNT: &str = "live-hindsight-key";
+const STT_CLOUD_ACCOUNT: &str = "stt-cloud-key";
 
 /// Stores the Gemini Live API key, or clears it when `key` is empty.
 pub fn set_live(key: &str) -> Result<(), String> {
@@ -104,6 +105,21 @@ pub fn get_live_hindsight() -> Option<String> {
 /// True when a Hindsight Memory API key is stored.
 pub fn has_live_hindsight() -> bool {
     get_live_hindsight().is_some()
+}
+
+/// Stores the dedicated Cloud (BYOK) STT API key, or clears it when `key` is empty.
+pub fn set_stt_cloud(key: &str) -> Result<(), String> {
+    set_for(STT_CLOUD_ACCOUNT, key)
+}
+
+/// Reads the dedicated Cloud (BYOK) STT API key, if stored.
+pub fn get_stt_cloud() -> Option<String> {
+    get_for(STT_CLOUD_ACCOUNT)
+}
+
+/// True when a dedicated Cloud (BYOK) STT API key is stored.
+pub fn has_stt_cloud() -> bool {
+    get_stt_cloud().is_some()
 }
 
 /// Validates that a preset key id contains only `[a-z0-9-]` to prevent injection into credential account names.

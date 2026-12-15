@@ -13,7 +13,7 @@ export type UpdateButtonState =
   | { stage: 'available'; info: UpdateInfo }
   | { stage: 'downloading'; info: UpdateInfo; percent: number }
   | { stage: 'ready'; info: UpdateInfo }
-  | { stage: 'failed' };
+  | { stage: 'failed'; message?: string };
 
 export interface TitleBarProps {
   theme?: ThemeColors;
@@ -71,8 +71,8 @@ export const TitleBar: React.FC<TitleBarProps> = ({
       ? { stage: 'available', info: initialUpdateInfo }
       : updateState;
 
-  const triggerFailed = () => {
-    setUpdateState({ stage: 'failed' });
+  const triggerFailed = (message?: string) => {
+    setUpdateState({ stage: 'failed', message });
     resetTimerRef.current = window.setTimeout(() => {
       setUpdateState({ stage: 'idle' });
     }, 3000);
@@ -81,7 +81,11 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   const handleUpdateClick = async (e: React.MouseEvent) => {
     e.stopPropagation();
 
-    if (effectiveUpdateState.stage === 'idle') {
+    if (effectiveUpdateState.stage === 'idle' || effectiveUpdateState.stage === 'failed') {
+      if (resetTimerRef.current) {
+        window.clearTimeout(resetTimerRef.current);
+        resetTimerRef.current = undefined;
+      }
       setUpdateState({ stage: 'checking' });
       try {
         const res = await checkForUpdate();
@@ -93,10 +97,10 @@ export const TitleBar: React.FC<TitleBarProps> = ({
             setUpdateState({ stage: 'idle' });
           }, 3000);
         } else {
-          triggerFailed();
+          triggerFailed(res.message);
         }
-      } catch {
-        triggerFailed();
+      } catch (err) {
+        triggerFailed(err instanceof Error ? err.message : String(err));
       }
       return;
     }
@@ -110,12 +114,12 @@ export const TitleBar: React.FC<TitleBarProps> = ({
           setUpdateState({ stage: 'downloading', info, percent: pct });
         });
         if (result && !result.ok) {
-          triggerFailed();
+          triggerFailed(result.message);
         } else {
           setUpdateState({ stage: 'ready', info });
         }
-      } catch {
-        triggerFailed();
+      } catch (err) {
+        triggerFailed(err instanceof Error ? err.message : String(err));
       }
       return;
     }
@@ -123,8 +127,8 @@ export const TitleBar: React.FC<TitleBarProps> = ({
     if (effectiveUpdateState.stage === 'ready') {
       try {
         await installUpdate(effectiveUpdateState.info);
-      } catch {
-        triggerFailed();
+      } catch (err) {
+        triggerFailed(err instanceof Error ? err.message : String(err));
       }
     }
   };
@@ -230,10 +234,10 @@ export const TitleBar: React.FC<TitleBarProps> = ({
           <button
             type="button"
             data-testid="update-button"
-            disabled
-            title={t.updateFailed}
+            onClick={handleUpdateClick}
+            title={effectiveUpdateState.message || t.updateFailed}
             aria-label={t.updateFailed}
-            className="h-6 px-2 rounded-lg flex items-center space-x-1.5 bg-red-500/20 text-red-400 text-[10px] font-medium"
+            className="h-6 px-2 rounded-lg flex items-center space-x-1.5 bg-red-500/20 hover:bg-red-500/30 text-red-400 text-[10px] font-medium cursor-pointer"
           >
             <AlertCircle size={11} />
             <span>{t.updateFailed}</span>

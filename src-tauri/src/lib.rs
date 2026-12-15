@@ -20,6 +20,7 @@ pub mod sync;
 pub mod vault;
 pub mod translate;
 pub mod screenshot;
+mod selection;
 pub mod live;
 pub mod interview;
 pub mod extensions;
@@ -1172,10 +1173,12 @@ pub fn is_portable_running() -> bool {
             }
         }
         let exe_str = exe.to_string_lossy().to_lowercase();
-        // Check Windows standard installation directories
+        // Check Windows standard installation directories (system-wide Program Files
+        // AND NSIS per-user installs under AppData\Local\Programs or AppData\Local\Tempo).
         let in_program_files = exe_str.contains("program files");
         let in_appdata_programs = exe_str.contains(r"appdata\local\programs");
-        if !in_program_files && !in_appdata_programs {
+        let in_appdata_tempo = exe_str.contains(r"appdata\local\tempo");
+        if !in_program_files && !in_appdata_programs && !in_appdata_tempo {
             return true;
         }
     }
@@ -1383,6 +1386,7 @@ pub fn run() {
             timer::timer_skip_phase,
             timer::timer_get_state,
             register_shortcuts,
+            selection::selection_set_config,
             toggle_mini_overlay,
             storage::db_path,
             storage::db_ready,
@@ -1445,6 +1449,9 @@ pub fn run() {
             stt::stt_dictation_state,
             stt::stt_transcribe_file,
             stt::stt_transcribe_cloud,
+            stt::stt_set_cloud_key,
+            stt::stt_has_cloud_key,
+            stt::stt_test_cloud,
             stt::stt_rescan_models,
             stt::stt_import_model,
             stt::stt_models_dir,
@@ -1489,6 +1496,7 @@ pub fn run() {
             pick_document_file,
             screenshot::screenshot_list_sources,
             screenshot::screenshot_capture,
+            screenshot::screenshot_ocr,
             screenshot::screenshot_copy_png,
             screenshot::screenshot_save_png,
             live::live_start,
@@ -1660,7 +1668,15 @@ pub fn run() {
                         let _ = crate::storage::with_db(app, |conn| {
                             crate::storage::repo::pref_set(conn, "tempo_global_hotkeys_enabled", if enabled { "false" } else { "true" })
                         });
-                        if enabled { stt::shortcuts::suspend(app); } else { stt::shortcuts::resume(app); }
+                        if enabled {
+                            stt::shortcuts::suspend(app);
+                            selection::suspend(app);
+                        } else {
+                            stt::shortcuts::resume(app);
+                            if let Err(error) = selection::resume(app) {
+                                eprintln!("[selection] {error}");
+                            }
+                        }
                     }
                     "quit" => {
                         app.exit(0);
@@ -1748,6 +1764,7 @@ pub fn run() {
                     eprintln!("[stt] Failed to register speech shortcuts on startup: {e}");
                 }
             }
+            selection::init(app.handle());
             // Kill-switch R03: user-disabled globals start suspended (no PTT bind).
             if !global_hotkeys_enabled(app.handle()) {
                 stt::shortcuts::suspend(app.handle());

@@ -159,6 +159,7 @@ pub fn launch_swap_and_restart() -> Result<(), String> {
 /// an installer.
 pub async fn download(url: &str) -> Result<Vec<u8>, String> {
     let client = reqwest::Client::builder()
+        .user_agent(concat!("Tempo/", env!("CARGO_PKG_VERSION")))
         .timeout(std::time::Duration::from_secs(300))
         .build()
         .map_err(|e| format!("cannot create the HTTP client: {e}"))?;
@@ -194,6 +195,7 @@ pub async fn download_with_progress(url: &str, app: &tauri::AppHandle) -> Result
     }
 
     let client = reqwest::Client::builder()
+        .user_agent(concat!("Tempo/", env!("CARGO_PKG_VERSION")))
         .timeout(std::time::Duration::from_secs(300))
         .build()
         .map_err(|e| format!("cannot create the HTTP client: {e}"))?;

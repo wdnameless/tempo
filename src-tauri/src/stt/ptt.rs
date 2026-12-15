@@ -494,6 +494,7 @@ enum Command {
 pub struct TranscriptionCoordinator {
     tx: mpsc::Sender<Command>,
     is_recording: Arc<AtomicBool>,
+    is_locked: Arc<AtomicBool>,
 }
 
 impl TranscriptionCoordinator {
@@ -503,6 +504,8 @@ impl TranscriptionCoordinator {
         let driver = Arc::new(dictation);
         let is_recording = Arc::new(AtomicBool::new(false));
         let is_recording_thread = Arc::clone(&is_recording);
+        let is_locked = Arc::new(AtomicBool::new(false));
+        let is_locked_thread = Arc::clone(&is_locked);
 
         thread::Builder::new()
             .name("stt-transcription-coordinator".into())
@@ -542,6 +545,7 @@ impl TranscriptionCoordinator {
                                 if let Some(effect) = state.on_grace_expired() {
                                     guarded(&*driver, &mut state, effect);
                                 }
+                                is_locked_thread.store(state.is_locked(), Ordering::SeqCst);
                                 continue;
                             }
                             Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -570,16 +574,26 @@ impl TranscriptionCoordinator {
                             }
                         }
                     }
+                    is_locked_thread.store(state.is_locked(), Ordering::SeqCst);
                 }
             })
             .expect("failed to spawn transcription coordinator thread");
 
-        Self { tx, is_recording }
+        Self {
+            tx,
+            is_recording,
+            is_locked,
+        }
     }
 
     /// Fast, non-blocking check whether dictation is currently recording.
     pub fn is_recording(&self) -> bool {
         self.is_recording.load(Ordering::SeqCst)
+    }
+
+    /// Fast, non-blocking check whether recording is locked in hands-free toggle mode.
+    pub fn is_locked(&self) -> bool {
+        self.is_locked.load(Ordering::SeqCst)
     }
 
     /// Forward a keyboard shortcut edge to the coordinator.

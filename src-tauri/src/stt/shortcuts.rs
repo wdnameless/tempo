@@ -175,6 +175,54 @@ pub fn parse_accelerator(s: &str) -> Result<Shortcut, String> {
 /// bare `Escape` would break Esc in every program while Tempo runs. Such
 /// bindings register only for the moments they are needed (cancel while
 /// recording, pill keys while the pill is visible).
+/// Maps a human-readable accelerator string (e.g. `"Ctrl+Space"`, `"Ctrl+Alt+Shift+D"`)
+/// into Win32 virtual-key codes so the recording loop can observe physical key release
+/// reliably even when Windows `RegisterHotKey` drops key-up events (e.g. releasing
+/// `Ctrl` before `Space`).
+pub fn accelerator_vk_codes(accelerator: &str) -> Vec<i32> {
+    let mut out = Vec::new();
+    for raw in accelerator.split('+').map(str::trim).filter(|t| !t.is_empty()) {
+        let upper = raw.to_ascii_uppercase();
+        let vk = match upper.as_str() {
+            "CTRL" | "CONTROL" | "CMDORCTRL" | "COMMANDORCONTROL" | "COMMANDORCTRL" => Some(0x11),
+            "SHIFT" => Some(0x10),
+            "ALT" | "OPTION" => Some(0x12),
+            "SUPER" | "CMD" | "COMMAND" | "WIN" | "WINDOWS" | "META" => Some(0x5B),
+            "SPACE" | "SPACEBAR" => Some(0x20),
+            "TAB" => Some(0x09),
+            "ENTER" | "RETURN" => Some(0x0D),
+            "ESC" | "ESCAPE" => Some(0x1B),
+            "BACKSPACE" => Some(0x08),
+            "DEL" | "DELETE" => Some(0x2E),
+            "INS" | "INSERT" => Some(0x2D),
+            "UP" | "ARROWUP" => Some(0x26),
+            "DOWN" | "ARROWDOWN" => Some(0x28),
+            "LEFT" | "ARROWLEFT" => Some(0x25),
+            "RIGHT" | "ARROWRIGHT" => Some(0x27),
+            s if s.len() == 1 => {
+                let b = s.as_bytes()[0];
+                if b.is_ascii_uppercase() || b.is_ascii_digit() {
+                    Some(i32::from(b))
+                } else {
+                    None
+                }
+            }
+            s if s.starts_with('F') => s[1..]
+                .parse::<i32>()
+                .ok()
+                .filter(|&n| (1..=24).contains(&n))
+                .map(|n| 0x6F + n),
+            _ => None,
+        };
+        if let Some(code) = vk {
+            if !out.contains(&code) {
+                out.push(code);
+            }
+        }
+    }
+    out
+}
+
 pub fn accelerator_has_modifier(s: &str) -> bool {
     s.split('+').any(|tok| {
         matches!(
@@ -542,6 +590,16 @@ fn get_hold_threshold(app: &AppHandle) -> Duration {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn test_accelerator_vk_codes_maps_ctrl_space_and_fkeys() {
+        assert_eq!(accelerator_vk_codes("Ctrl+Space"), vec![0x11, 0x20]);
+        assert_eq!(
+            accelerator_vk_codes("Ctrl+Alt+Shift+D"),
+            vec![0x11, 0x12, 0x10, 0x44]
+        );
+        assert_eq!(accelerator_vk_codes("Alt+F12"), vec![0x12, 0x7B]);
+    }
+
     #[test]
     fn test_accelerator_has_modifier() {
         assert!(accelerator_has_modifier("Ctrl+Space"));

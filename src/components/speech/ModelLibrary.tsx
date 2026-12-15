@@ -1,10 +1,13 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import {
   Search,
   RefreshCw,
-  FolderOpen,
-  Upload,
-  HardDrive,
+  Globe,
+  Zap,
+  Target,
+  Sparkles,
+  Check,
+  X,
 } from 'lucide-react';
 import {
   listModels,
@@ -13,9 +16,6 @@ import {
   downloadProgress,
   deleteModel,
   rescanModels,
-  importModel,
-  openModelsDir,
-  freeDiskSpace,
   setEngine,
   type ModelInfo,
   type DownloadProgress,
@@ -24,22 +24,37 @@ import { onSttEvent } from '../../services/sttEvents';
 import { I18nService } from '../../services/i18n';
 import { ModelCard } from './ModelCard';
 import { DownloadBar } from './DownloadBar';
+import { WHISPER_LANGUAGES } from './LanguageSettings';
 import {
-  formatBytes,
   groupAndSortModels,
   sortModelsFastToAccurate,
+  getModelSpeedScore,
+  getModelAccuracyScore,
   isRussianModel,
-  isEnglishOnlyModel,
   isModelSupported,
 } from './utils';
+
 export interface ModelLibraryProps {
   activeModelId: string | null;
   onSelectModel: (modelId: string) => void;
   disabled?: boolean;
 }
 
-type StatusFilter = 'all' | 'installed' | 'recommended';
-type SizeFilter = 'all' | 'small' | 'medium' | 'large';
+type PresetFilter = 'all' | 'recommended' | 'fastest' | 'accurate' | 'installed';
+
+/** Checks whether a model supports a given ISO-639-1 language code (e.g. 'ru', 'en', 'de'). */
+function modelSupportsLanguage(m: ModelInfo, code: string): boolean {
+  const target = code.toLowerCase();
+  if (target === 'ru' && isRussianModel(m)) return true;
+  const langs = m.languages ?? [];
+  if (langs.some((l) => l.toLowerCase() === 'multilingual' || l.toLowerCase() === 'auto')) {
+    return true;
+  }
+  return langs.some((l) => {
+    const base = l.toLowerCase().split(/[-_]/)[0];
+    return base === target || l.toLowerCase() === target;
+  });
+}
 
 export const ModelLibrary: React.FC<ModelLibraryProps> = ({
   activeModelId,
@@ -47,31 +62,28 @@ export const ModelLibrary: React.FC<ModelLibraryProps> = ({
   disabled = false,
 }) => {
   const t = I18nService.t();
+  const isRu = I18nService.getLang() === 'ru';
+
   const [models, setModels] = useState<ModelInfo[]>([]);
   const [downloads, setDownloads] = useState<Record<string, DownloadProgress>>({});
   const [searchQuery, setSearchQuery] = useState('');
   const [streamingOnly, setStreamingOnly] = useState(false);
   const [translateOnly, setTranslateOnly] = useState(false);
-  const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
-  const [sizeFilter] = useState<SizeFilter>('all');
-  const [languageFilter, setLanguageFilter] = useState<string>('all');
-  const [freeDisk, setFreeDisk] = useState<number | null>(null);
+  const [presetFilter, setPresetFilter] = useState<PresetFilter>('all');
+  const [selectedLanguages, setSelectedLanguages] = useState<string[]>([]);
+  const [langPopoverOpen, setLangPopoverOpen] = useState(false);
+  const [langSearch, setLangSearch] = useState('');
   const [isRescanning, setIsRescanning] = useState(false);
   const [loading, setLoading] = useState(true);
-  const [importPath, setImportPath] = useState<string | null>(null);
-  const [showImportDialog, setShowImportDialog] = useState(false);
-  const [importError, setImportError] = useState<string | null>(null);
+  const langPopoverRef = useRef<HTMLDivElement>(null);
 
-  const fetchModelsAndDisk = useCallback(async () => {
+  const fetchModels = useCallback(async () => {
     try {
-      const [list, space, progressList] = await Promise.all([
+      const [list, progressList] = await Promise.all([
         listModels(),
-        freeDiskSpace(),
         downloadProgress().catch(() => [] as DownloadProgress[]),
       ]);
       setModels(list);
-      setFreeDisk(space);
-
       const map: Record<string, DownloadProgress> = {};
       for (const p of progressList) {
         const id = p.modelId || p.model_id;
@@ -89,13 +101,11 @@ export const ModelLibrary: React.FC<ModelLibraryProps> = ({
     let active = true;
     void Promise.all([
       listModels(),
-      freeDiskSpace(),
       downloadProgress().catch(() => [] as DownloadProgress[]),
     ])
-      .then(([list, space, progressList]) => {
+      .then(([list, progressList]) => {
         if (!active) return;
         setModels(list);
-        setFreeDisk(space);
         const map: Record<string, DownloadProgress> = {};
         for (const p of progressList) {
           const id = p.modelId || p.model_id;
@@ -114,6 +124,18 @@ export const ModelLibrary: React.FC<ModelLibraryProps> = ({
     };
   }, []);
 
+  // Close language popover on outside click
+  useEffect(() => {
+    if (!langPopoverOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (langPopoverRef.current && !langPopoverRef.current.contains(e.target as Node)) {
+        setLangPopoverOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDown);
+    return () => document.removeEventListener('mousedown', onDown);
+  }, [langPopoverOpen]);
+
   // Subscribe to backend STT events
   useEffect(() => {
     const unsubscribe = onSttEvent((e) => {
@@ -128,7 +150,7 @@ export const ModelLibrary: React.FC<ModelLibraryProps> = ({
           delete next[e.modelId];
           return next;
         });
-        fetchModelsAndDisk();
+        void fetchModels();
       } else if (e.type === 'model-failed') {
         setDownloads((prev) => {
           const next = { ...prev };
@@ -136,20 +158,50 @@ export const ModelLibrary: React.FC<ModelLibraryProps> = ({
           return next;
         });
       } else if (e.type === 'models-updated') {
-        fetchModelsAndDisk();
+        void fetchModels();
       }
     });
 
     return unsubscribe;
-  }, [fetchModelsAndDisk]);
+  }, [fetchModels]);
+
+  // Build full language list: all 99 Whisper ISO-639-1 languages + any extra model codes
+  const allLanguageOptions = useMemo(() => {
+    const byCode = new Map<string, string>();
+    for (const lang of WHISPER_LANGUAGES) {
+      byCode.set(lang.code.toLowerCase(), lang.name);
+    }
+    for (const m of models) {
+      for (const raw of m.languages ?? []) {
+        const base = raw.toLowerCase().split(/[-_]/)[0];
+        if (!base || base === 'multilingual' || base === 'auto') continue;
+        if (!byCode.has(base)) {
+          byCode.set(base, base.toUpperCase());
+        }
+      }
+    }
+    return Array.from(byCode.entries()).map(([code, name]) => ({ code, name }));
+  }, [models]);
+
+  const filteredLanguageOptions = useMemo(() => {
+    const q = langSearch.trim().toLowerCase();
+    if (!q) return allLanguageOptions;
+    return allLanguageOptions.filter(
+      (l) => l.code.includes(q) || l.name.toLowerCase().includes(q),
+    );
+  }, [allLanguageOptions, langSearch]);
+
+  const toggleLanguage = (code: string) => {
+    setSelectedLanguages((prev) =>
+      prev.includes(code) ? prev.filter((c) => c !== code) : [...prev, code],
+    );
+  };
 
   const handleRescan = async () => {
     setIsRescanning(true);
     try {
       const updated = await rescanModels();
       setModels(updated);
-      const space = await freeDiskSpace();
-      setFreeDisk(space);
     } catch (err) {
       console.error('Rescan failed:', err);
     } finally {
@@ -159,7 +211,6 @@ export const ModelLibrary: React.FC<ModelLibraryProps> = ({
 
   const handleDownload = async (modelId: string, quant?: string) => {
     try {
-      // Optimistic download bar
       setDownloads((prev) => ({
         ...prev,
         [modelId]: {
@@ -198,7 +249,12 @@ export const ModelLibrary: React.FC<ModelLibraryProps> = ({
   const handleDelete = async (modelId: string) => {
     try {
       await deleteModel(modelId);
-      await fetchModelsAndDisk();
+      const nextList = await listModels();
+      setModels(nextList);
+      if (modelId === activeModelId) {
+        const fallback = nextList.find((m) => m.installed && m.id !== modelId && m.id !== 'silero-vad');
+        onSelectModel(fallback ? fallback.id : '');
+      }
     } catch (err) {
       console.error('Failed to delete model:', err);
     }
@@ -217,23 +273,9 @@ export const ModelLibrary: React.FC<ModelLibraryProps> = ({
     }
   };
 
-  const handleImport = async () => {
-    if (!importPath?.trim()) return;
-    setImportError(null);
-    try {
-      await importModel(importPath.trim());
-      setShowImportDialog(false);
-      setImportPath(null);
-      await fetchModelsAndDisk();
-    } catch (err) {
-      setImportError(err instanceof Error ? err.message : String(err));
-    }
-  };
-
-  // Filter and search models
+  // Filter and sort models according to search, preset filter, languages, and capabilities
   const filteredModels = useMemo(() => {
-    return models.filter((m) => {
-      // Search
+    const matched = models.filter((m) => {
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase();
         const matchesName = m.name?.toLowerCase().includes(q);
@@ -242,110 +284,56 @@ export const ModelLibrary: React.FC<ModelLibraryProps> = ({
         const matchesEngine = m.engine?.toLowerCase().includes(q);
         const matchesLang = m.languages?.some((l) => l.toLowerCase().includes(q));
         const matchesRussian = (q === 'ru' || q === 'russian' || q === 'русский' || q === 'рус') && isRussianModel(m);
-        if (!matchesName && !matchesDesc && !matchesId && !matchesEngine && !matchesLang && !matchesRussian) return false;
+        if (!matchesName && !matchesDesc && !matchesId && !matchesEngine && !matchesLang && !matchesRussian) {
+          return false;
+        }
       }
 
-      // Status
-      if (statusFilter === 'installed' && !m.installed) return false;
-      if (statusFilter === 'recommended' && !m.recommended) return false;
+      if (presetFilter === 'installed' && !m.installed) return false;
+      if (presetFilter === 'recommended' && !m.recommended) return false;
+      if (presetFilter === 'fastest' && getModelSpeedScore(m) < 0.72) return false;
+      if (presetFilter === 'accurate' && getModelAccuracyScore(m) < 0.88) return false;
 
-      // Size
-      if (sizeFilter === 'small' && m.bytes > 150 * 1024 * 1024) return false;
-      if (sizeFilter === 'medium' && (m.bytes <= 150 * 1024 * 1024 || m.bytes > 600 * 1024 * 1024)) return false;
-      if (sizeFilter === 'large' && m.bytes <= 600 * 1024 * 1024) return false;
-
-      // Language
-      if (languageFilter === 'ru') {
-        if (!isRussianModel(m) && !m.languages?.includes('ru')) return false;
-      } else if (languageFilter === 'en') {
-        const isEnglishOnly = isEnglishOnlyModel(m);
-        if (!isEnglishOnly) return false;
-      } else if (languageFilter === 'multilingual') {
-        const isMulti = !isRussianModel(m) && !isEnglishOnlyModel(m);
-        if (!isMulti) return false;
+      if (selectedLanguages.length > 0) {
+        for (const langCode of selectedLanguages) {
+          if (!modelSupportsLanguage(m, langCode)) return false;
+        }
       }
-      // Capability filters. `streaming` is the one that matters: only these show
-      // live text while you speak, so filtering on it is how you find them.
+
       if (streamingOnly && !m.streaming) return false;
       if (translateOnly && !(m.supportsTranslation ?? m.supports_translation)) return false;
 
       return true;
     });
-  }, [models, searchQuery, statusFilter, sizeFilter, languageFilter, streamingOnly, translateOnly]);
 
-  const groupedModels = useMemo(() => {
-    return groupAndSortModels(filteredModels);
-  }, [filteredModels]);
+    if (presetFilter === 'fastest') {
+      return [...matched].sort((a, b) => {
+        const diff = getModelSpeedScore(b) - getModelSpeedScore(a);
+        if (Math.abs(diff) > 0.005) return diff;
+        return getModelAccuracyScore(b) - getModelAccuracyScore(a);
+      });
+    }
+    if (presetFilter === 'accurate') {
+      return [...matched].sort((a, b) => {
+        const diff = getModelAccuracyScore(b) - getModelAccuracyScore(a);
+        if (Math.abs(diff) > 0.005) return diff;
+        return getModelSpeedScore(b) - getModelSpeedScore(a);
+      });
+    }
+    return sortModelsFastToAccurate(matched);
+  }, [models, searchQuery, presetFilter, selectedLanguages, streamingOnly, translateOnly]);
 
-  const downloadedModels = useMemo(() => {
-    return sortModelsFastToAccurate(filteredModels.filter((m) => Boolean(m.installed)));
-  }, [filteredModels]);
+  const groupedModels = useMemo(() => groupAndSortModels(filteredModels), [filteredModels]);
+  const downloadedModels = useMemo(() => filteredModels.filter((m) => Boolean(m.installed)), [filteredModels]);
+  const availableModels = useMemo(() => filteredModels.filter((m) => !m.installed), [filteredModels]);
 
-  const availableModels = useMemo(() => {
-    return sortModelsFastToAccurate(filteredModels.filter((m) => !m.installed));
-  }, [filteredModels]);
-
-  const activeDownloadsList = useMemo(() => {
-    return Object.values(downloads).filter(
-      (d) => d.phase === 'downloading' || d.phase === 'verifying'
-    );
-  }, [downloads]);
+  const activeDownloadsList = useMemo(
+    () => Object.values(downloads).filter((d) => d.phase === 'downloading' || d.phase === 'verifying'),
+    [downloads],
+  );
 
   return (
     <div className="space-y-4">
-      {/* Top Action Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-[10px] border"
-        style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}>
-        <div className="flex items-center gap-2">
-          {freeDisk !== null && freeDisk > 0 && (
-            <div className="flex items-center gap-1.5 text-xs" style={{ color: 'var(--text-muted)' }}>
-              <HardDrive className="w-3.5 h-3.5" />
-              <span>
-                {t.settingsSpeechModelsFreeDisk}: <strong className="font-mono text-[var(--text)]">{formatBytes(freeDisk)}</strong>
-              </span>
-            </div>
-          )}
-        </div>
-
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={handleRescan}
-            disabled={isRescanning || disabled}
-            className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-[6px] border hover:bg-[var(--elevated)] transition-colors cursor-pointer"
-            style={{ borderColor: 'var(--border)', color: 'var(--text)' }}
-            title={t.settingsSpeechModelsRescan}
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${isRescanning ? 'animate-spin' : ''}`} />
-            <span>{t.settingsSpeechModelsRescan}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setShowImportDialog(true)}
-            disabled={disabled}
-            className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-[6px] border hover:bg-[var(--elevated)] transition-colors cursor-pointer"
-            style={{ borderColor: 'var(--border)', color: 'var(--text)' }}
-            title={t.settingsSpeechModelsImport}
-          >
-            <Upload className="w-3.5 h-3.5" />
-            <span>{t.settingsSpeechModelsImport}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => openModelsDir()}
-            disabled={disabled}
-            className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-[6px] border hover:bg-[var(--elevated)] transition-colors cursor-pointer"
-            style={{ borderColor: 'var(--border)', color: 'var(--text)' }}
-            title={t.settingsSpeechModelsOpenDir}
-          >
-            <FolderOpen className="w-3.5 h-3.5" />
-            <span>{t.settingsSpeechModelsOpenDir}</span>
-          </button>
-        </div>
-      </div>
-
       {/* Active Downloads Bar */}
       {activeDownloadsList.length > 0 && (
         <div className="space-y-2">
@@ -364,72 +352,153 @@ export const ModelLibrary: React.FC<ModelLibraryProps> = ({
         </div>
       )}
 
-      {/* Search & Filters */}
-      <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
-        {/* Search */}
-        <div className="relative flex-1">
-          <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2" style={{ color: 'var(--text-muted)' }} />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder={t.settingsSpeechModelsSearch}
-            className="w-full pl-9 pr-3 py-1.5 text-xs rounded-[8px] border focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
-            style={{
-              backgroundColor: 'var(--surface)',
-              borderColor: 'var(--border)',
-              color: 'var(--text)',
-            }}
-          />
-        </div>
+      {/* Search, Capability Toggles & Handy-style Multi-Language Picker */}
+      <div className="flex flex-col gap-2.5">
+        <div className="flex flex-wrap items-center gap-2">
+          {/* Search */}
+          <div className="relative flex-1 min-w-[200px]">
+            <Search
+              className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2"
+              style={{ color: 'var(--text-muted)' }}
+            />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder={t.settingsSpeechModelsSearch}
+              className="w-full pl-9 pr-3 py-1.5 text-xs rounded-[8px] border focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
+              style={{
+                backgroundColor: 'var(--surface)',
+                borderColor: 'var(--border)',
+                color: 'var(--text)',
+              }}
+            />
+          </div>
 
-        {/* Status Filter */}
-        <div
-          className="inline-flex p-1 rounded-[8px] border gap-1 shrink-0"
-          style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
-        >
-          {(['all', 'installed', 'recommended'] as StatusFilter[]).map((st) => (
+          {/* All-Languages Multi-Select Popover (Handy-style "Change languages") */}
+          <div className="relative" ref={langPopoverRef}>
             <button
-              key={st}
               type="button"
-              onClick={() => setStatusFilter(st)}
-              className={`px-2.5 py-1 text-xs font-medium rounded-[6px] transition-colors cursor-pointer ${
-                statusFilter === st
-                  ? 'bg-[var(--accent)] text-[var(--bg)] shadow-xs'
-                  : 'text-[var(--text-muted)] hover:text-[var(--text)]'
-              }`}
+              data-testid="speech-language-picker-btn"
+              onClick={() => setLangPopoverOpen((v) => !v)}
+              className="inline-flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-[8px] border font-medium cursor-pointer transition-colors"
+              style={{
+                backgroundColor: selectedLanguages.length > 0 ? 'var(--accent-soft)' : 'var(--surface)',
+                borderColor: selectedLanguages.length > 0 ? 'var(--accent)' : 'var(--border)',
+                color: selectedLanguages.length > 0 ? 'var(--accent)' : 'var(--text)',
+              }}
             >
-              {st === 'all'
-                ? t.settingsSpeechModelsFilterAll
-                : st === 'installed'
-                ? t.settingsSpeechModelsFilterInstalled
-                : t.settingsSpeechModelsFilterRecommended}
+              <Globe className="w-3.5 h-3.5" />
+              <span>
+                {selectedLanguages.length === 0
+                  ? isRu
+                    ? 'Все языки'
+                    : 'All languages'
+                  : selectedLanguages.map((c) => c.toUpperCase()).join(', ')}
+              </span>
             </button>
-          ))}
-        </div>
 
-        {/* Language Filter */}
-        <select
-          value={languageFilter}
-          onChange={(e) => setLanguageFilter(e.target.value)}
-          className="text-xs px-2.5 py-1.5 rounded-[8px] border font-medium cursor-pointer focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
-          style={{
-            backgroundColor: 'var(--surface)',
-            borderColor: 'var(--border)',
-            color: 'var(--text)',
-          }}
-        >
-          <option value="all">{t.settingsSpeechModelsFilterLanguages}</option>
-          <option value="ru">{t.speechModelRussian}</option>
-          <option value="multilingual">{t.speechModelMultilingual}</option>
-          <option value="en">{t.speechModelEnglishOnly}</option>
-        </select>
+            {langPopoverOpen && (
+              <div
+                data-testid="speech-language-picker-popover"
+                className="absolute right-0 mt-1.5 w-72 rounded-xl border shadow-xl z-40 p-3 space-y-2.5"
+                style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold" style={{ color: 'var(--text)' }}>
+                    {isRu ? 'Языки моделей' : 'Model languages'} ({allLanguageOptions.length})
+                  </span>
+                  {selectedLanguages.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setSelectedLanguages([])}
+                      className="text-[11px] hover:underline cursor-pointer"
+                      style={{ color: 'var(--accent)' }}
+                    >
+                      {isRu ? 'Сбросить' : 'Clear'}
+                    </button>
+                  )}
+                </div>
 
-        {/* Capability chips: streaming is what enables live text. */}
-        <div className="flex items-center gap-1.5">
+                {/* Quick Presets */}
+                <div className="flex flex-wrap gap-1">
+                  {[
+                    { label: 'RU + EN', codes: ['ru', 'en'] },
+                    { label: 'RU', codes: ['ru'] },
+                    { label: 'EN', codes: ['en'] },
+                    { label: isRu ? 'Все' : 'All', codes: [] },
+                  ].map((p) => (
+                    <button
+                      key={p.label}
+                      type="button"
+                      onClick={() => setSelectedLanguages(p.codes)}
+                      className="px-2 py-0.5 rounded text-[11px] font-medium border hover:border-[var(--accent)] cursor-pointer"
+                      style={{
+                        backgroundColor: 'var(--elevated)',
+                        borderColor: 'var(--border)',
+                        color: 'var(--text)',
+                      }}
+                    >
+                      {p.label}
+                    </button>
+                  ))}
+                </div>
+
+                <input
+                  type="text"
+                  data-testid="speech-language-search-input"
+                  value={langSearch}
+                  onChange={(e) => setLangSearch(e.target.value)}
+                  placeholder={isRu ? 'Поиск языка (ru, en, de, zh…)' : 'Search language (ru, en, de, zh…)'}
+                  className="w-full px-2.5 py-1.5 text-xs rounded-md border focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
+                  style={{
+                    backgroundColor: 'var(--elevated)',
+                    borderColor: 'var(--border)',
+                    color: 'var(--text)',
+                  }}
+                />
+
+                <div className="max-h-52 overflow-y-auto space-y-0.5 pr-1">
+                  {filteredLanguageOptions.map((lang) => {
+                    const checked = selectedLanguages.includes(lang.code);
+                    return (
+                      <button
+                        key={lang.code}
+                        type="button"
+                        data-testid={`speech-lang-opt-${lang.code}`}
+                        onClick={() => toggleLanguage(lang.code)}
+                        className="w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-md text-xs text-left hover:bg-[var(--elevated)] cursor-pointer"
+                        style={{ color: checked ? 'var(--accent)' : 'var(--text)' }}
+                      >
+                        <span className="truncate">
+                          <span className="font-mono uppercase text-[10px] opacity-70 mr-1.5">
+                            {lang.code}
+                          </span>
+                          {lang.name}
+                        </span>
+                        {checked && <Check className="w-3.5 h-3.5 shrink-0" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Capability chips */}
           {[
-            { on: streamingOnly, toggle: () => setStreamingOnly((v) => !v), label: t.settingsSpeechCapabilityStreaming, tid: 'filter-streaming' },
-            { on: translateOnly, toggle: () => setTranslateOnly((v) => !v), label: t.settingsSpeechCapabilityTranslate, tid: 'filter-translate' },
+            {
+              on: streamingOnly,
+              toggle: () => setStreamingOnly((v) => !v),
+              label: t.settingsSpeechCapabilityStreaming,
+              tid: 'filter-streaming',
+            },
+            {
+              on: translateOnly,
+              toggle: () => setTranslateOnly((v) => !v),
+              label: t.settingsSpeechCapabilityTranslate,
+              tid: 'filter-translate',
+            },
           ].map((chip) => (
             <button
               key={chip.tid}
@@ -448,43 +517,69 @@ export const ModelLibrary: React.FC<ModelLibraryProps> = ({
             </button>
           ))}
         </div>
-      </div>
 
-      {/* Import Modal */}
-      {showImportDialog && (
-        <div className="p-4 rounded-[10px] border space-y-3" style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}>
-          <h4 className="text-sm font-semibold" style={{ color: 'var(--text)' }}>{t.settingsSpeechModelsImport}</h4>
-          <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-            Enter full file path to local .gguf model file:
-          </p>
-          <input
-            type="text"
-            value={importPath || ''}
-            onChange={(e) => setImportPath(e.target.value)}
-            placeholder="C:\models\whisper-small-q4.gguf"
-            className="w-full px-3 py-1.5 text-xs font-mono rounded-[6px] border focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
-            style={{ backgroundColor: 'var(--elevated)', borderColor: 'var(--border)', color: 'var(--text)' }}
-          />
-          {importError && <p className="text-xs text-red-400">{importError}</p>}
-          <div className="flex justify-end gap-2">
+        {/* Speed / Quality / Recommended Smart Filter Pills */}
+        <div className="flex flex-wrap items-center gap-1.5">
+          {(
+            [
+              { id: 'all', label: t.settingsSpeechModelsFilterAll, icon: null },
+              {
+                id: 'recommended',
+                label: t.settingsSpeechModelsFilterRecommended,
+                icon: <Sparkles className="w-3 h-3" />,
+              },
+              {
+                id: 'fastest',
+                label: isRu ? 'Самые быстрые' : 'Fastest',
+                icon: <Zap className="w-3 h-3" />,
+              },
+              {
+                id: 'accurate',
+                label: isRu ? 'Самые качественные' : 'Most accurate',
+                icon: <Target className="w-3 h-3" />,
+              },
+              { id: 'installed', label: t.settingsSpeechModelsFilterInstalled, icon: null },
+            ] as Array<{ id: PresetFilter; label: string; icon: React.ReactNode }>
+          ).map((pill) => {
+            const active = presetFilter === pill.id;
+            return (
+              <button
+                key={pill.id}
+                type="button"
+                data-testid={`models-filter-${pill.id}`}
+                aria-pressed={active}
+                onClick={() => setPresetFilter(pill.id)}
+                className="inline-flex items-center gap-1.5 px-3 py-1 text-xs font-medium rounded-full border transition-colors cursor-pointer"
+                style={{
+                  backgroundColor: active ? 'var(--accent)' : 'var(--surface)',
+                  borderColor: active ? 'var(--accent)' : 'var(--border)',
+                  color: active ? 'var(--bg)' : 'var(--text-muted)',
+                }}
+              >
+                {pill.icon}
+                <span>{pill.label}</span>
+              </button>
+            );
+          })}
+
+          {selectedLanguages.map((code) => (
             <button
+              key={`chip-${code}`}
               type="button"
-              onClick={() => { setShowImportDialog(false); setImportError(null); }}
-              className="px-3 py-1 text-xs rounded-[6px] border hover:bg-[var(--elevated)] cursor-pointer"
-              style={{ borderColor: 'var(--border)', color: 'var(--text-muted)' }}
+              onClick={() => toggleLanguage(code)}
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-mono border cursor-pointer"
+              style={{
+                backgroundColor: 'var(--accent-soft)',
+                borderColor: 'var(--accent)',
+                color: 'var(--accent)',
+              }}
             >
-              Cancel
+              <span>{code.toUpperCase()}</span>
+              <X className="w-3 h-3" />
             </button>
-            <button
-              type="button"
-              onClick={handleImport}
-              className="px-3 py-1 text-xs font-medium rounded-[6px] bg-[var(--accent)] text-[var(--bg)] cursor-pointer"
-            >
-              Import
-            </button>
-          </div>
+          ))}
         </div>
-      )}
+      </div>
 
       {/* Model Cards Grid */}
       {loading ? (
@@ -492,34 +587,62 @@ export const ModelLibrary: React.FC<ModelLibraryProps> = ({
           Loading models...
         </div>
       ) : filteredModels.length === 0 ? (
-        <div className="p-8 text-center text-xs border rounded-[10px]" style={{ borderColor: 'var(--border)', color: 'var(--text-muted)' }}>
+        <div
+          className="p-8 text-center text-xs border rounded-[10px]"
+          style={{ borderColor: 'var(--border)', color: 'var(--text-muted)' }}
+        >
           No models match current search or filters.
         </div>
       ) : (
         <div className="space-y-6">
-          {([
-            {
-              testId: 'models-section-downloaded',
-              title: t.settingsSpeechModelsGroupDownloaded,
-              list: downloadedModels,
-              emptyText: searchQuery ? t.settingsSpeechModelsNoMatches : 'No downloaded models yet',
-            },
-            {
-              testId: 'models-section-available',
-              title: t.settingsSpeechModelsGroupAvailable,
-              list: availableModels,
-              emptyText: searchQuery ? t.settingsSpeechModelsNoMatches : 'All available models are installed',
-            },
-          ] as const).map((sec) => (
+          {(
+            [
+              {
+                testId: 'models-section-downloaded',
+                title: t.settingsSpeechModelsGroupDownloaded,
+                list: downloadedModels,
+                emptyText: searchQuery ? t.settingsSpeechModelsNoMatches : 'No downloaded models yet',
+                showRescan: true,
+              },
+              {
+                testId: 'models-section-available',
+                title: t.settingsSpeechModelsGroupAvailable,
+                list: availableModels,
+                emptyText: searchQuery ? t.settingsSpeechModelsNoMatches : 'All available models are installed',
+                showRescan: false,
+              },
+            ] as const
+          ).map((sec) => (
             <div key={sec.testId} data-testid={sec.testId} className="space-y-2.5">
-              <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
+              <div
+                className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider"
+                style={{ color: 'var(--text-muted)' }}
+              >
                 <span>{sec.title}</span>
-                <span className="text-[10px] font-mono px-1.5 py-0.5 rounded-full bg-[var(--elevated)] border" style={{ borderColor: 'var(--border)' }}>
+                <span
+                  className="text-[10px] font-mono px-1.5 py-0.5 rounded-full bg-[var(--elevated)] border"
+                  style={{ borderColor: 'var(--border)' }}
+                >
                   {sec.list.length}
                 </span>
+                {sec.showRescan && (
+                  <button
+                    type="button"
+                    onClick={handleRescan}
+                    disabled={isRescanning || disabled}
+                    title={t.settingsSpeechModelsRescan}
+                    aria-label={t.settingsSpeechModelsRescan}
+                    className="p-1 rounded hover:bg-[var(--elevated)] text-[var(--text-muted)] hover:text-[var(--text)] transition-colors cursor-pointer"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${isRescanning ? 'animate-spin' : ''}`} />
+                  </button>
+                )}
               </div>
               {sec.list.length === 0 ? (
-                <div className="p-4 text-center text-xs border border-dashed rounded-[10px]" style={{ borderColor: 'var(--border)', color: 'var(--text-muted)' }}>
+                <div
+                  className="p-4 text-center text-xs border border-dashed rounded-[10px]"
+                  style={{ borderColor: 'var(--border)', color: 'var(--text-muted)' }}
+                >
                   {sec.emptyText}
                 </div>
               ) : (
@@ -530,6 +653,7 @@ export const ModelLibrary: React.FC<ModelLibraryProps> = ({
                       model={model}
                       isActive={model.id === activeModelId}
                       progress={downloads[model.id]}
+                      selectedLanguages={selectedLanguages}
                       onSelect={handleSelect}
                       onDownload={handleDownload}
                       onCancelDownload={handleCancelDownload}

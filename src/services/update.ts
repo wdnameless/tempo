@@ -91,14 +91,13 @@ export async function checkForUpdate(): Promise<
   if (!isTauri()) return { status: 'error', message: 'Обновления доступны только в приложении.' };
 
   try {
-    // Check if the build is portable (synchronously from store, or probe from backend)
+    // Always ask the running backend whether this build is portable so a stale
+    // cached preference from a dev/portable run never misroutes an installed build.
     let portable = isPortable();
-    if (!portable && isTauri()) {
-      try {
-        portable = await detectPortable();
-      } catch {
-        portable = false;
-      }
+    try {
+      portable = await detectPortable();
+    } catch {
+      // Keep last known preference if backend probe fails
     }
 
     if (portable) {
@@ -134,9 +133,15 @@ export async function checkForUpdate(): Promise<
       },
     };
   } catch (e) {
+    const raw =
+      e instanceof Error
+        ? e.message
+        : typeof e === 'string' && e.trim().length > 0
+          ? e
+          : 'Не удалось проверить обновления.';
     return {
       status: 'error',
-      message: e instanceof Error ? e.message : 'Не удалось проверить обновления.',
+      message: raw,
     };
   }
 }

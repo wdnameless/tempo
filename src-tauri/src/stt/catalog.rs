@@ -3,6 +3,7 @@
 //! Provides metadata and quant download targets for bundled whisper models,
 //! parsed once from `catalog.json` at startup via [`std::sync::LazyLock`].
 
+use std::collections::HashMap;
 use std::sync::LazyLock;
 use serde::{Deserialize, Serialize};
 
@@ -32,6 +33,10 @@ pub struct CatalogModel {
     pub streaming: bool,
     pub speed_score: f32,      // 0..1
     pub accuracy_score: f32,   // 0..1
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub language_grades: HashMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed_bars: Option<u8>,
     pub recommended: bool,
     pub recommended_rank: Option<u32>,
     pub repo_id: String,       // "handy-computer/whisper-small-gguf"
@@ -68,6 +73,9 @@ struct RawCatalogModel {
     capabilities: Option<RawCatalogCaps>,
     speed_score: Option<f32>,
     accuracy_score: Option<f32>,
+    #[serde(default)]
+    language_grades: HashMap<String, String>,
+    speed_bars: Option<u8>,
     recommended: Option<bool>,
     recommended_rank: Option<u32>,
     #[serde(default)]
@@ -151,6 +159,8 @@ pub static CATALOG: LazyLock<Vec<CatalogModel>> = LazyLock::new(|| {
             streaming: caps.map(|c| c.streaming).unwrap_or(false),
             speed_score: normalized_speed,
             accuracy_score: normalized_acc,
+            language_grades: raw.language_grades.clone(),
+            speed_bars: raw.speed_bars,
             recommended: raw.recommended.unwrap_or(false),
             recommended_rank: raw.recommended_rank,
             repo_id,

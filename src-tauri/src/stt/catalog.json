@@ -25,8 +25,8 @@
         "lang_detect": false,
         "timestamps": "token"
       },
-      "speed_score": 55,
-      "accuracy_score": 75,
+      "speed_score": 96,
+      "accuracy_score": 93,
       "files": [
         {
           "filename": "parakeet-unified-en-0.6b-Q4_K_M.gguf",
@@ -67,7 +67,11 @@
       ],
       "default_quant": "Q8_0",
       "recommended": true,
-      "recommended_rank": 1
+      "recommended_rank": 4,
+      "speed_bars": 4,
+      "language_grades": {
+        "en": "A-"
+      }
     },
     {
       "id": "handy-computer/nemotron-3.5-asr-streaming-0.6b-gguf",
@@ -120,8 +124,8 @@
         "lang_detect": true,
         "timestamps": "token"
       },
-      "speed_score": 55,
-      "accuracy_score": 75,
+      "speed_score": 88,
+      "accuracy_score": 84,
       "files": [
         {
           "filename": "nemotron-3.5-asr-streaming-0.6b-Q4_K_M.gguf",
@@ -162,7 +166,38 @@
       ],
       "default_quant": "Q8_0",
       "recommended": true,
-      "recommended_rank": 2
+      "recommended_rank": 5,
+      "speed_bars": 4,
+      "language_grades": {
+        "ar": "C+",
+        "bg": "D",
+        "cs": "D",
+        "da": "D",
+        "de": "B-",
+        "en": "B",
+        "es": "B+",
+        "et": "F",
+        "fi": "C",
+        "fr": "B-",
+        "hi": "B",
+        "hr": "D",
+        "hu": "F",
+        "it": "B+",
+        "ja": "C+",
+        "ko": "B",
+        "nb": "C",
+        "nl": "C+",
+        "pl": "C",
+        "pt": "B",
+        "ro": "D",
+        "ru": "B-",
+        "sk": "D",
+        "sv": "D",
+        "tr": "C+",
+        "uk": "C+",
+        "vi": "C+",
+        "zh": "C"
+      }
     },
     {
       "id": "handy-computer/canary-180m-flash-gguf",
@@ -187,8 +222,8 @@
         "lang_detect": false,
         "timestamps": "none"
       },
-      "speed_score": 55,
-      "accuracy_score": 75,
+      "speed_score": 99,
+      "accuracy_score": 87,
       "files": [
         {
           "filename": "canary-180m-flash-Q4_K_M.gguf",
@@ -229,7 +264,14 @@
       ],
       "default_quant": "Q8_0",
       "recommended": true,
-      "recommended_rank": 3
+      "recommended_rank": 10,
+      "speed_bars": 4,
+      "language_grades": {
+        "de": "B",
+        "en": "B+",
+        "es": "B",
+        "fr": "B"
+      }
     },
     {
       "id": "handy-computer/cohere-transcribe-2.0-gguf",
@@ -264,8 +306,8 @@
         "lang_detect": true,
         "timestamps": "token"
       },
-      "speed_score": 55,
-      "accuracy_score": 75,
+      "speed_score": 72,
+      "accuracy_score": 95,
       "files": [
         {
           "filename": "cohere-transcribe-2.0-Q4_K_M.gguf",
@@ -306,7 +348,24 @@
       ],
       "default_quant": "Q8_0",
       "recommended": true,
-      "recommended_rank": 4
+      "recommended_rank": 11,
+      "speed_bars": 3,
+      "language_grades": {
+        "ar": "B",
+        "de": "A",
+        "el": "B+",
+        "en": "A",
+        "es": "A",
+        "fr": "A",
+        "it": "A+",
+        "ja": "A",
+        "ko": "A-",
+        "nl": "A-",
+        "pl": "A",
+        "pt": "A",
+        "vi": "A-",
+        "zh": "B"
+      }
     },
     {
       "id": "handy-computer/whisper-medium-gguf",
@@ -426,8 +485,8 @@
         "lang_detect": true,
         "timestamps": "token"
       },
-      "speed_score": 55,
-      "accuracy_score": 75,
+      "speed_score": 50,
+      "accuracy_score": 90,
       "files": [
         {
           "filename": "whisper-medium-Q4_K_M.gguf",
@@ -468,7 +527,92 @@
       ],
       "default_quant": "Q8_0",
       "recommended": true,
-      "recommended_rank": 5
+      "recommended_rank": 12,
+      "speed_bars": 2,
+      "language_grades": {
+        "af": "F",
+        "am": "F",
+        "ar": "C",
+        "as": "F",
+        "az": "F",
+        "be": "F",
+        "bg": "D",
+        "bn": "F",
+        "bs": "D",
+        "ca": "B",
+        "cs": "D",
+        "cy": "F",
+        "da": "C",
+        "de": "B+",
+        "el": "C",
+        "en": "A-",
+        "es": "A",
+        "et": "F",
+        "fa": "F",
+        "fi": "C+",
+        "fil": "C",
+        "fr": "B",
+        "gl": "D",
+        "gu": "F",
+        "ha": "F",
+        "he": "F",
+        "hi": "D",
+        "hr": "C",
+        "hu": "D",
+        "hy": "F",
+        "id": "B-",
+        "is": "F",
+        "it": "A-",
+        "ja": "B",
+        "jv": "F",
+        "ka": "F",
+        "kk": "F",
+        "km": "F",
+        "kn": "F",
+        "ko": "B+",
+        "lb": "F",
+        "ln": "F",
+        "lo": "F",
+        "lt": "F",
+        "lv": "F",
+        "mi": "F",
+        "mk": "D",
+        "ml": "F",
+        "mn": "F",
+        "mr": "F",
+        "ms": "C+",
+        "mt": "F",
+        "my": "F",
+        "nb": "C+",
+        "ne": "F",
+        "nl": "B-",
+        "oc": "F",
+        "pa": "F",
+        "pl": "B",
+        "ps": "F",
+        "pt": "A-",
+        "ro": "D",
+        "ru": "B",
+        "sd": "F",
+        "sk": "C",
+        "sl": "F",
+        "sn": "F",
+        "so": "F",
+        "sr": "F",
+        "sv": "B-",
+        "sw": "F",
+        "ta": "D",
+        "te": "F",
+        "tg": "F",
+        "th": "C+",
+        "tr": "B",
+        "uk": "B-",
+        "ur": "D",
+        "uz": "F",
+        "vi": "C+",
+        "yo": "F",
+        "zh": "C+"
+      }
     },
     {
       "id": "handy-computer/cohere-transcribe-03-2026-gguf",
@@ -503,8 +647,8 @@
         "lang_detect": false,
         "timestamps": "none"
       },
-      "speed_score": 55,
-      "accuracy_score": 75,
+      "speed_score": 68,
+      "accuracy_score": 91,
       "files": [
         {
           "filename": "cohere-transcribe-03-2026-Q4_K_M.gguf",
@@ -545,7 +689,24 @@
       ],
       "default_quant": "Q8_0",
       "recommended": false,
-      "recommended_rank": 6
+      "recommended_rank": 6,
+      "speed_bars": 3,
+      "language_grades": {
+        "ar": "C+",
+        "de": "A-",
+        "el": "B",
+        "en": "A-",
+        "es": "A-",
+        "fr": "B+",
+        "it": "A",
+        "ja": "B+",
+        "ko": "B",
+        "nl": "B",
+        "pl": "B+",
+        "pt": "B+",
+        "vi": "B",
+        "zh": "B-"
+      }
     },
     {
       "id": "handy-computer/Voxtral-Mini-4B-Realtime-2602-gguf",
@@ -579,8 +740,8 @@
         "lang_detect": true,
         "timestamps": "none"
       },
-      "speed_score": 55,
-      "accuracy_score": 75,
+      "speed_score": 17,
+      "accuracy_score": 92,
       "files": [
         {
           "filename": "Voxtral-Mini-4B-Realtime-2602-Q4_K_M.gguf",
@@ -621,7 +782,23 @@
       ],
       "default_quant": "Q8_0",
       "recommended": false,
-      "recommended_rank": 7
+      "recommended_rank": 7,
+      "speed_bars": 1,
+      "language_grades": {
+        "ar": "C+",
+        "de": "A-",
+        "en": "B+",
+        "es": "A",
+        "fr": "B+",
+        "hi": "C+",
+        "it": "A+",
+        "ja": "B+",
+        "ko": "B+",
+        "nl": "B+",
+        "pt": "A-",
+        "ru": "B+",
+        "zh": "B-"
+      }
     },
     {
       "id": "handy-computer/parakeet-tdt-0.6b-v3-gguf",
@@ -667,8 +844,8 @@
         "lang_detect": true,
         "timestamps": "token"
       },
-      "speed_score": 55,
-      "accuracy_score": 75,
+      "speed_score": 96,
+      "accuracy_score": 91,
       "files": [
         {
           "filename": "parakeet-tdt-0.6b-v3-Q4_K_M.gguf",
@@ -708,8 +885,36 @@
         }
       ],
       "default_quant": "Q8_0",
-      "recommended": false,
-      "recommended_rank": 8
+      "recommended": true,
+      "recommended_rank": 3,
+      "speed_bars": 4,
+      "language_grades": {
+        "bg": "B-",
+        "cs": "B-",
+        "da": "C",
+        "de": "B+",
+        "el": "F",
+        "en": "A-",
+        "es": "A",
+        "et": "C",
+        "fi": "C+",
+        "fr": "B+",
+        "hr": "B-",
+        "hu": "C+",
+        "it": "A",
+        "lt": "D",
+        "lv": "D",
+        "mt": "C",
+        "nl": "B",
+        "pl": "B",
+        "pt": "A-",
+        "ro": "B-",
+        "ru": "B",
+        "sk": "B-",
+        "sl": "D",
+        "sv": "C+",
+        "uk": "B"
+      }
     },
     {
       "id": "handy-computer/gigaam-v4-e2e-rnnt-gguf",
@@ -732,8 +937,8 @@
         "lang_detect": false,
         "timestamps": "token"
       },
-      "speed_score": 55,
-      "accuracy_score": 75,
+      "speed_score": 99,
+      "accuracy_score": 92,
       "files": [
         {
           "filename": "gigaam-v4-e2e-rnnt-Q4_K_M.gguf",
@@ -774,7 +979,12 @@
       ],
       "default_quant": "Q8_0",
       "recommended": true,
-      "recommended_rank": 9
+      "recommended_rank": 7,
+      "speed_bars": 4,
+      "language_grades": {
+        "en": "A-",
+        "ru": "A-"
+      }
     },
     {
       "id": "handy-computer/parakeet-tdt-0.6b-v2-gguf",
@@ -796,8 +1006,8 @@
         "lang_detect": false,
         "timestamps": "token"
       },
-      "speed_score": 55,
-      "accuracy_score": 75,
+      "speed_score": 97,
+      "accuracy_score": 93,
       "files": [
         {
           "filename": "parakeet-tdt-0.6b-v2-Q4_K_M.gguf",
@@ -838,7 +1048,11 @@
       ],
       "default_quant": "Q8_0",
       "recommended": false,
-      "recommended_rank": 10
+      "recommended_rank": 10,
+      "speed_bars": 4,
+      "language_grades": {
+        "en": "A-"
+      }
     },
     {
       "id": "handy-computer/Qwen3-ASR-0.6B-gguf",
@@ -889,8 +1103,8 @@
         "lang_detect": true,
         "timestamps": "none"
       },
-      "speed_score": 55,
-      "accuracy_score": 75,
+      "speed_score": 73,
+      "accuracy_score": 89,
       "files": [
         {
           "filename": "Qwen3-ASR-0.6B-Q4_K_M.gguf",
@@ -931,7 +1145,40 @@
       ],
       "default_quant": "Q8_0",
       "recommended": false,
-      "recommended_rank": 11
+      "recommended_rank": 11,
+      "speed_bars": 3,
+      "language_grades": {
+        "ar": "D",
+        "cs": "F",
+        "da": "F",
+        "de": "B",
+        "el": "F",
+        "en": "A-",
+        "es": "A-",
+        "fa": "F",
+        "fi": "F",
+        "fil": "F",
+        "fr": "B",
+        "hi": "B-",
+        "hu": "F",
+        "id": "B",
+        "it": "B+",
+        "ja": "B",
+        "ko": "B+",
+        "mk": "F",
+        "ms": "C",
+        "nl": "C+",
+        "pl": "D",
+        "pt": "B",
+        "ro": "F",
+        "ru": "B-",
+        "sv": "F",
+        "th": "B",
+        "tr": "C+",
+        "vi": "B",
+        "yue": "B",
+        "zh": "B"
+      }
     },
     {
       "id": "handy-computer/Fun-ASR-MLT-Nano-2512-gguf",
@@ -983,8 +1230,8 @@
         "lang_detect": false,
         "timestamps": "none"
       },
-      "speed_score": 55,
-      "accuracy_score": 75,
+      "speed_score": 72,
+      "accuracy_score": 88,
       "files": [
         {
           "filename": "Fun-ASR-MLT-Nano-2512-Q4_K_M.gguf",
@@ -1025,7 +1272,41 @@
       ],
       "default_quant": "Q8_0",
       "recommended": false,
-      "recommended_rank": 12
+      "recommended_rank": 12,
+      "speed_bars": 3,
+      "language_grades": {
+        "ar": "D",
+        "bg": "F",
+        "cs": "F",
+        "da": "F",
+        "el": "F",
+        "en": "A-",
+        "et": "F",
+        "fi": "F",
+        "fil": "C+",
+        "ga": "F",
+        "hi": "D",
+        "hr": "F",
+        "hu": "F",
+        "id": "B",
+        "ja": "A+",
+        "ko": "B+",
+        "lt": "F",
+        "lv": "F",
+        "ms": "B",
+        "mt": "F",
+        "nl": "F",
+        "pl": "F",
+        "pt": "D",
+        "ro": "F",
+        "sk": "F",
+        "sl": "F",
+        "sv": "F",
+        "th": "B",
+        "vi": "B",
+        "yue": "B",
+        "zh": "B"
+      }
     },
     {
       "id": "handy-computer/cohere-transcribe-2.0-nano-gguf",
@@ -1060,8 +1341,8 @@
         "lang_detect": true,
         "timestamps": "token"
       },
-      "speed_score": 55,
-      "accuracy_score": 75,
+      "speed_score": 99,
+      "accuracy_score": 93,
       "files": [
         {
           "filename": "cohere-transcribe-2.0-nano-Q4_K_M.gguf",
@@ -1101,7 +1382,24 @@
         }
       ],
       "default_quant": "Q8_0",
-      "recommended": true
+      "recommended": true,
+      "speed_bars": 4,
+      "language_grades": {
+        "ar": "B-",
+        "de": "A-",
+        "el": "B",
+        "en": "A-",
+        "es": "A",
+        "fr": "A-",
+        "it": "A+",
+        "ja": "A-",
+        "ko": "A-",
+        "nl": "B+",
+        "pl": "B+",
+        "pt": "A-",
+        "vi": "B",
+        "zh": "B-"
+      }
     },
     {
       "id": "handy-computer/parakeet-ultra-gguf",
@@ -1147,8 +1445,8 @@
         "lang_detect": true,
         "timestamps": "token"
       },
-      "speed_score": 55,
-      "accuracy_score": 75,
+      "speed_score": 94,
+      "accuracy_score": 92,
       "files": [
         {
           "filename": "parakeet-ultra-Q4_K_M.gguf",
@@ -1188,7 +1486,36 @@
         }
       ],
       "default_quant": "Q8_0",
-      "recommended": true
+      "recommended": true,
+      "speed_bars": 4,
+      "language_grades": {
+        "bg": "B-",
+        "cs": "B-",
+        "da": "C+",
+        "de": "A-",
+        "el": "F",
+        "en": "A-",
+        "es": "A",
+        "et": "C+",
+        "fi": "B-",
+        "fr": "A-",
+        "hr": "B-",
+        "hu": "C+",
+        "it": "A+",
+        "lt": "C",
+        "lv": "C",
+        "mt": "C",
+        "nl": "B",
+        "pl": "B+",
+        "pt": "A-",
+        "ro": "B-",
+        "ru": "B+",
+        "sk": "B",
+        "sl": "C",
+        "sv": "B-",
+        "uk": "B+"
+      },
+      "recommended_rank": 1
     },
     {
       "id": "handy-computer/canary-1b-v2-gguf",
@@ -1234,8 +1561,8 @@
         "lang_detect": false,
         "timestamps": "none"
       },
-      "speed_score": 55,
-      "accuracy_score": 75,
+      "speed_score": 83,
+      "accuracy_score": 92,
       "files": [
         {
           "filename": "canary-1b-v2-Q4_K_M.gguf",
@@ -1275,7 +1602,36 @@
         }
       ],
       "default_quant": "Q8_0",
-      "recommended": true
+      "recommended": true,
+      "speed_bars": 3,
+      "language_grades": {
+        "bg": "B",
+        "cs": "B",
+        "da": "B-",
+        "de": "A-",
+        "el": "D",
+        "en": "A-",
+        "es": "A",
+        "et": "B-",
+        "fi": "B",
+        "fr": "A-",
+        "hr": "B",
+        "hu": "C+",
+        "it": "A",
+        "lt": "C+",
+        "lv": "B-",
+        "mt": "C",
+        "nl": "B+",
+        "pl": "B",
+        "pt": "A-",
+        "ro": "B",
+        "ru": "B",
+        "sk": "B",
+        "sl": "B-",
+        "sv": "B-",
+        "uk": "B-"
+      },
+      "recommended_rank": 6
     },
     {
       "id": "handy-computer/canary-qwen-2.5b-gguf",
@@ -1297,8 +1653,8 @@
         "lang_detect": false,
         "timestamps": "none"
       },
-      "speed_score": 55,
-      "accuracy_score": 75,
+      "speed_score": 54,
+      "accuracy_score": 94,
       "files": [
         {
           "filename": "canary-qwen-2.5b-Q4_K_M.gguf",
@@ -1338,7 +1694,11 @@
         }
       ],
       "default_quant": "Q8_0",
-      "recommended": true
+      "recommended": true,
+      "speed_bars": 2,
+      "language_grades": {
+        "en": "A"
+      }
     },
     {
       "id": "handy-computer/cohere-transcribe-arabic-07-2026-gguf",
@@ -1361,8 +1721,8 @@
         "lang_detect": false,
         "timestamps": "none"
       },
-      "speed_score": 55,
-      "accuracy_score": 75,
+      "speed_score": 69,
+      "accuracy_score": 85,
       "files": [
         {
           "filename": "cohere-transcribe-arabic-07-2026-Q4_K_M.gguf",
@@ -1402,7 +1762,12 @@
         }
       ],
       "default_quant": "Q8_0",
-      "recommended": true
+      "recommended": true,
+      "speed_bars": 3,
+      "language_grades": {
+        "ar": "B-",
+        "en": "A-"
+      }
     },
     {
       "id": "handy-computer/Fun-ASR-Nano-2512-gguf",
@@ -1426,8 +1791,8 @@
         "lang_detect": false,
         "timestamps": "none"
       },
-      "speed_score": 55,
-      "accuracy_score": 75,
+      "speed_score": 80,
+      "accuracy_score": 86,
       "files": [
         {
           "filename": "Fun-ASR-Nano-2512-Q4_K_M.gguf",
@@ -1467,7 +1832,13 @@
         }
       ],
       "default_quant": "Q8_0",
-      "recommended": true
+      "recommended": true,
+      "speed_bars": 3,
+      "language_grades": {
+        "en": "B+",
+        "ja": "B",
+        "zh": "B"
+      }
     },
     {
       "id": "handy-computer/gigaam-v3-e2e-ctc-gguf",
@@ -1489,8 +1860,8 @@
         "lang_detect": false,
         "timestamps": "token"
       },
-      "speed_score": 55,
-      "accuracy_score": 75,
+      "speed_score": 99,
+      "accuracy_score": 90,
       "files": [
         {
           "filename": "gigaam-v3-e2e-ctc-Q4_K_M.gguf",
@@ -1530,7 +1901,11 @@
         }
       ],
       "default_quant": "Q8_0",
-      "recommended": true
+      "recommended": true,
+      "speed_bars": 4,
+      "language_grades": {
+        "ru": "B+"
+      }
     },
     {
       "id": "handy-computer/gigaam-v3-e2e-rnnt-gguf",
@@ -1552,8 +1927,8 @@
         "lang_detect": false,
         "timestamps": "token"
       },
-      "speed_score": 55,
-      "accuracy_score": 75,
+      "speed_score": 87,
+      "accuracy_score": 90,
       "files": [
         {
           "filename": "gigaam-v3-e2e-rnnt-Q4_K_M.gguf",
@@ -1593,7 +1968,11 @@
         }
       ],
       "default_quant": "Q8_0",
-      "recommended": true
+      "recommended": true,
+      "speed_bars": 3,
+      "language_grades": {
+        "ru": "B+"
+      }
     },
     {
       "id": "handy-computer/granite-speech-5.0-470m-turboctc-gguf",
@@ -1615,8 +1994,8 @@
         "lang_detect": false,
         "timestamps": "none"
       },
-      "speed_score": 55,
-      "accuracy_score": 75,
+      "speed_score": 98,
+      "accuracy_score": 92,
       "files": [
         {
           "filename": "granite-speech-5.0-470m-turboctc-Q4_K_M.gguf",
@@ -1656,7 +2035,11 @@
         }
       ],
       "default_quant": "Q8_0",
-      "recommended": true
+      "recommended": true,
+      "speed_bars": 4,
+      "language_grades": {
+        "en": "A-"
+      }
     },
     {
       "id": "handy-computer/granite-speech-4.1-2b-gguf",
@@ -1683,8 +2066,8 @@
         "lang_detect": false,
         "timestamps": "none"
       },
-      "speed_score": 55,
-      "accuracy_score": 75,
+      "speed_score": 57,
+      "accuracy_score": 88,
       "files": [
         {
           "filename": "granite-speech-4.1-2b-Q4_K_M.gguf",
@@ -1724,7 +2107,16 @@
         }
       ],
       "default_quant": "Q8_0",
-      "recommended": true
+      "recommended": true,
+      "speed_bars": 2,
+      "language_grades": {
+        "de": "B+",
+        "en": "A-",
+        "es": "B+",
+        "fr": "B",
+        "ja": "B+",
+        "pt": "B-"
+      }
     },
     {
       "id": "handy-computer/medasr-gguf",
@@ -1746,8 +2138,8 @@
         "lang_detect": false,
         "timestamps": "token"
       },
-      "speed_score": 55,
-      "accuracy_score": 75,
+      "speed_score": 99,
+      "accuracy_score": 35,
       "files": [
         {
           "filename": "medasr-Q4_K_M.gguf",
@@ -1787,7 +2179,11 @@
         }
       ],
       "default_quant": "Q8_0",
-      "recommended": true
+      "recommended": true,
+      "speed_bars": 4,
+      "language_grades": {
+        "en": "F"
+      }
     },
     {
       "id": "handy-computer/parakeet-tdt_ctc-110m-gguf",
@@ -1809,8 +2205,8 @@
         "lang_detect": false,
         "timestamps": "token"
       },
-      "speed_score": 55,
-      "accuracy_score": 75,
+      "speed_score": 99,
+      "accuracy_score": 89,
       "files": [
         {
           "filename": "parakeet-tdt_ctc-110m-Q4_K_M.gguf",
@@ -1850,7 +2246,11 @@
         }
       ],
       "default_quant": "Q8_0",
-      "recommended": true
+      "recommended": true,
+      "speed_bars": 4,
+      "language_grades": {
+        "en": "B+"
+      }
     },
     {
       "id": "handy-computer/multitalker-parakeet-streaming-0.6b-v1-gguf",
@@ -1872,8 +2272,8 @@
         "lang_detect": false,
         "timestamps": "token"
       },
-      "speed_score": 55,
-      "accuracy_score": 75,
+      "speed_score": 96,
+      "accuracy_score": 88,
       "files": [
         {
           "filename": "multitalker-parakeet-streaming-0.6b-v1-Q4_K_M.gguf",
@@ -1913,7 +2313,11 @@
         }
       ],
       "default_quant": "Q8_0",
-      "recommended": true
+      "recommended": true,
+      "speed_bars": 4,
+      "language_grades": {
+        "en": "B"
+      }
     },
     {
       "id": "handy-computer/Qwen3-ASR-1.7B-gguf",
@@ -1964,8 +2368,8 @@
         "lang_detect": true,
         "timestamps": "none"
       },
-      "speed_score": 55,
-      "accuracy_score": 75,
+      "speed_score": 54,
+      "accuracy_score": 93,
       "files": [
         {
           "filename": "Qwen3-ASR-1.7B-Q4_K_M.gguf",
@@ -2005,7 +2409,41 @@
         }
       ],
       "default_quant": "Q8_0",
-      "recommended": true
+      "recommended": true,
+      "speed_bars": 2,
+      "language_grades": {
+        "ar": "C+",
+        "cs": "D",
+        "da": "C",
+        "de": "A-",
+        "el": "D",
+        "en": "A",
+        "es": "A",
+        "fa": "D",
+        "fi": "D",
+        "fil": "D",
+        "fr": "A-",
+        "hi": "B",
+        "hu": "F",
+        "id": "B+",
+        "it": "A",
+        "ja": "B+",
+        "ko": "A-",
+        "mk": "C",
+        "ms": "B-",
+        "nl": "B",
+        "pl": "B-",
+        "pt": "A-",
+        "ro": "C",
+        "ru": "B+",
+        "sv": "C",
+        "th": "B",
+        "tr": "B",
+        "vi": "B+",
+        "yue": "B+",
+        "zh": "B"
+      },
+      "recommended_rank": 2
     },
     {
       "id": "handy-computer/SenseVoiceSmall-gguf",
@@ -2031,8 +2469,8 @@
         "lang_detect": true,
         "timestamps": "none"
       },
-      "speed_score": 55,
-      "accuracy_score": 75,
+      "speed_score": 99,
+      "accuracy_score": 73,
       "files": [
         {
           "filename": "SenseVoiceSmall-Q4_K_M.gguf",
@@ -2072,7 +2510,15 @@
         }
       ],
       "default_quant": "Q8_0",
-      "recommended": true
+      "recommended": true,
+      "speed_bars": 4,
+      "language_grades": {
+        "en": "B",
+        "ja": "B",
+        "ko": "B",
+        "yue": "F",
+        "zh": "B-"
+      }
     },
     {
       "id": "handy-computer/Voxtral-Mini-3B-2507-gguf",
@@ -2101,8 +2547,8 @@
         "lang_detect": true,
         "timestamps": "none"
       },
-      "speed_score": 55,
-      "accuracy_score": 75,
+      "speed_score": 20,
+      "accuracy_score": 91,
       "files": [
         {
           "filename": "Voxtral-Mini-3B-2507-Q4_K_M.gguf",
@@ -2142,7 +2588,18 @@
         }
       ],
       "default_quant": "Q8_0",
-      "recommended": true
+      "recommended": true,
+      "speed_bars": 1,
+      "language_grades": {
+        "de": "A-",
+        "en": "A-",
+        "es": "A",
+        "fr": "A-",
+        "hi": "B",
+        "it": "A",
+        "nl": "B",
+        "pt": "A-"
+      }
     },
     {
       "id": "handy-computer/whisper-small-gguf",
@@ -2262,8 +2719,8 @@
         "lang_detect": true,
         "timestamps": "token"
       },
-      "speed_score": 55,
-      "accuracy_score": 75,
+      "speed_score": 76,
+      "accuracy_score": 83,
       "files": [
         {
           "filename": "whisper-small-Q4_K_M.gguf",
@@ -2303,7 +2760,92 @@
         }
       ],
       "default_quant": "Q8_0",
-      "recommended": true
+      "recommended": true,
+      "speed_bars": 3,
+      "language_grades": {
+        "af": "F",
+        "am": "F",
+        "ar": "F",
+        "as": "F",
+        "az": "F",
+        "be": "F",
+        "bg": "F",
+        "bn": "F",
+        "bs": "F",
+        "ca": "C+",
+        "cs": "F",
+        "cy": "F",
+        "da": "F",
+        "de": "B-",
+        "el": "F",
+        "en": "B",
+        "es": "B+",
+        "et": "F",
+        "fa": "F",
+        "fi": "D",
+        "fil": "D",
+        "fr": "C+",
+        "gl": "F",
+        "gu": "F",
+        "ha": "F",
+        "he": "F",
+        "hi": "F",
+        "hr": "F",
+        "hu": "F",
+        "hy": "F",
+        "id": "C",
+        "is": "F",
+        "it": "B",
+        "ja": "B-",
+        "jv": "F",
+        "ka": "F",
+        "kk": "F",
+        "km": "F",
+        "kn": "F",
+        "ko": "B",
+        "lb": "F",
+        "ln": "F",
+        "lo": "F",
+        "lt": "F",
+        "lv": "F",
+        "mi": "F",
+        "mk": "F",
+        "ml": "F",
+        "mn": "F",
+        "mr": "F",
+        "ms": "C",
+        "mt": "F",
+        "my": "F",
+        "nb": "D",
+        "ne": "F",
+        "nl": "C",
+        "oc": "F",
+        "pa": "F",
+        "pl": "C+",
+        "ps": "F",
+        "pt": "B",
+        "ro": "F",
+        "ru": "B-",
+        "sd": "F",
+        "sk": "F",
+        "sl": "F",
+        "sn": "F",
+        "so": "F",
+        "sr": "F",
+        "sv": "D",
+        "sw": "F",
+        "ta": "F",
+        "te": "F",
+        "tg": "F",
+        "th": "D",
+        "tr": "C+",
+        "uk": "C",
+        "ur": "F",
+        "uz": "F",
+        "vi": "D",
+        "yo": "F",
+        "zh": "D"
+      }
     },
     {
       "id": "handy-computer/whisper-large-v3-turbo-gguf",
@@ -2424,8 +2966,8 @@
         "lang_detect": true,
         "timestamps": "token"
       },
-      "speed_score": 55,
-      "accuracy_score": 75,
+      "speed_score": 44,
+      "accuracy_score": 92,
       "files": [
         {
           "filename": "whisper-large-v3-turbo-Q4_K_M.gguf",
@@ -2459,7 +3001,94 @@
         }
       ],
       "default_quant": "Q8_0",
-      "recommended": true
+      "recommended": true,
+      "speed_bars": 2,
+      "language_grades": {
+        "af": "F",
+        "am": "F",
+        "ar": "C+",
+        "as": "F",
+        "az": "D",
+        "be": "F",
+        "bg": "C+",
+        "bn": "F",
+        "bs": "C+",
+        "ca": "B+",
+        "cs": "B-",
+        "cy": "F",
+        "da": "C+",
+        "de": "A-",
+        "el": "C+",
+        "en": "A-",
+        "es": "A",
+        "et": "C",
+        "fa": "F",
+        "fi": "B",
+        "fil": "B-",
+        "fr": "B+",
+        "gl": "B-",
+        "gu": "F",
+        "ha": "F",
+        "he": "D",
+        "hi": "C",
+        "hr": "B-",
+        "hu": "C+",
+        "hy": "F",
+        "id": "B",
+        "is": "C",
+        "it": "A",
+        "ja": "A-",
+        "jv": "F",
+        "ka": "F",
+        "kk": "C",
+        "km": "F",
+        "kn": "F",
+        "ko": "B+",
+        "lb": "F",
+        "ln": "F",
+        "lo": "F",
+        "lt": "D",
+        "lv": "C",
+        "mi": "F",
+        "mk": "C",
+        "ml": "F",
+        "mn": "F",
+        "mr": "F",
+        "ms": "B",
+        "mt": "F",
+        "my": "F",
+        "nb": "B",
+        "ne": "F",
+        "nl": "B+",
+        "oc": "F",
+        "pa": "F",
+        "pl": "B+",
+        "ps": "F",
+        "pt": "A-",
+        "ro": "B-",
+        "ru": "B+",
+        "sd": "F",
+        "sk": "B-",
+        "sl": "C",
+        "sn": "F",
+        "so": "F",
+        "sr": "F",
+        "sv": "B",
+        "sw": "F",
+        "ta": "D",
+        "te": "F",
+        "tg": "F",
+        "th": "C+",
+        "tr": "B",
+        "uk": "B",
+        "ur": "D",
+        "uz": "F",
+        "vi": "B",
+        "yo": "F",
+        "yue": "F",
+        "zh": "B"
+      },
+      "recommended_rank": 8
     },
     {
       "id": "handy-computer/Breeze-ASR-25-gguf",
@@ -2482,8 +3111,8 @@
         "lang_detect": true,
         "timestamps": "token"
       },
-      "speed_score": 55,
-      "accuracy_score": 75,
+      "speed_score": 34,
+      "accuracy_score": 89,
       "files": [
         {
           "filename": "Breeze-ASR-25-Q4_K_M.gguf",
@@ -2523,7 +3152,12 @@
         }
       ],
       "default_quant": "Q8_0",
-      "recommended": true
+      "recommended": true,
+      "speed_bars": 1,
+      "language_grades": {
+        "en": "A-",
+        "zh": "B"
+      }
     },
     {
       "id": "handy-computer/whisper-large-v3-gguf",
@@ -2644,8 +3278,8 @@
         "lang_detect": true,
         "timestamps": "token"
       },
-      "speed_score": 55,
-      "accuracy_score": 75,
+      "speed_score": 34,
+      "accuracy_score": 93,
       "files": [
         {
           "filename": "whisper-large-v3-Q4_K_M.gguf",
@@ -2679,7 +3313,94 @@
         }
       ],
       "default_quant": "Q8_0",
-      "recommended": true
+      "recommended": true,
+      "speed_bars": 1,
+      "language_grades": {
+        "af": "F",
+        "am": "F",
+        "ar": "C+",
+        "as": "F",
+        "az": "C",
+        "be": "F",
+        "bg": "B-",
+        "bn": "F",
+        "bs": "C+",
+        "ca": "A-",
+        "cs": "B-",
+        "cy": "F",
+        "da": "B-",
+        "de": "A-",
+        "el": "B-",
+        "en": "A-",
+        "es": "A",
+        "et": "C",
+        "fa": "F",
+        "fi": "B",
+        "fil": "B-",
+        "fr": "B+",
+        "gl": "C+",
+        "gu": "F",
+        "ha": "F",
+        "he": "D",
+        "hi": "C",
+        "hr": "B-",
+        "hu": "C+",
+        "hy": "F",
+        "id": "B+",
+        "is": "F",
+        "it": "A",
+        "ja": "A-",
+        "jv": "F",
+        "ka": "F",
+        "kk": "F",
+        "km": "F",
+        "kn": "F",
+        "ko": "A-",
+        "lb": "F",
+        "ln": "F",
+        "lo": "F",
+        "lt": "D",
+        "lv": "C",
+        "mi": "F",
+        "mk": "C+",
+        "ml": "F",
+        "mn": "F",
+        "mr": "F",
+        "ms": "B",
+        "mt": "F",
+        "my": "F",
+        "nb": "B",
+        "ne": "F",
+        "nl": "B+",
+        "oc": "F",
+        "pa": "F",
+        "pl": "A-",
+        "ps": "F",
+        "pt": "A-",
+        "ro": "B",
+        "ru": "A-",
+        "sd": "F",
+        "sk": "B",
+        "sl": "C",
+        "sn": "F",
+        "so": "F",
+        "sr": "D",
+        "sv": "B",
+        "sw": "F",
+        "ta": "C",
+        "te": "F",
+        "tg": "F",
+        "th": "B",
+        "tr": "B",
+        "uk": "B+",
+        "ur": "C",
+        "uz": "F",
+        "vi": "B",
+        "yo": "F",
+        "yue": "D",
+        "zh": "B"
+      },
+      "recommended_rank": 9
     },
     {
       "id": "handy-computer/canary-1b-gguf",
@@ -2704,8 +3425,8 @@
         "lang_detect": false,
         "timestamps": "none"
       },
-      "speed_score": 55,
-      "accuracy_score": 75,
+      "speed_score": 76,
+      "accuracy_score": 89,
       "files": [
         {
           "filename": "canary-1b-Q4_K_M.gguf",
@@ -2745,7 +3466,14 @@
         }
       ],
       "default_quant": "Q8_0",
-      "recommended": false
+      "recommended": false,
+      "speed_bars": 3,
+      "language_grades": {
+        "de": "B",
+        "en": "A-",
+        "es": "B+",
+        "fr": "B"
+      }
     },
     {
       "id": "handy-computer/canary-1b-flash-gguf",
@@ -2770,8 +3498,8 @@
         "lang_detect": false,
         "timestamps": "none"
       },
-      "speed_score": 55,
-      "accuracy_score": 75,
+      "speed_score": 85,
+      "accuracy_score": 89,
       "files": [
         {
           "filename": "canary-1b-flash-Q4_K_M.gguf",
@@ -2811,7 +3539,14 @@
         }
       ],
       "default_quant": "Q8_0",
-      "recommended": false
+      "recommended": false,
+      "speed_bars": 3,
+      "language_grades": {
+        "de": "B+",
+        "en": "A-",
+        "es": "B",
+        "fr": "B"
+      }
     },
     {
       "id": "handy-computer/gigaam-multilingual-v2-e2e-rnnt-gguf",
@@ -2853,8 +3588,8 @@
         "lang_detect": false,
         "timestamps": "token"
       },
-      "speed_score": 55,
-      "accuracy_score": 75,
+      "speed_score": 79,
+      "accuracy_score": 93,
       "files": [
         {
           "filename": "gigaam-multilingual-v2-e2e-rnnt-Q4_K_M.gguf",
@@ -2894,7 +3629,28 @@
         }
       ],
       "default_quant": "Q8_0",
-      "recommended": false
+      "recommended": false,
+      "speed_bars": 3,
+      "language_grades": {
+        "az": "B",
+        "be": "A-",
+        "de": "A-",
+        "en": "A-",
+        "es": "A",
+        "fr": "A-",
+        "hy": "A-",
+        "it": "A+",
+        "ka": "B",
+        "kk": "A-",
+        "ky": "B+",
+        "nl": "A-",
+        "pl": "A-",
+        "pt": "A-",
+        "ro": "A-",
+        "ru": "A-",
+        "tg": "B",
+        "uz": "D"
+      }
     },
     {
       "id": "handy-computer/gigaam-v3-ctc-gguf",
@@ -2916,8 +3672,8 @@
         "lang_detect": false,
         "timestamps": "token"
       },
-      "speed_score": 55,
-      "accuracy_score": 75,
+      "speed_score": 99,
+      "accuracy_score": 84,
       "files": [
         {
           "filename": "gigaam-v3-ctc-Q4_K_M.gguf",
@@ -2957,7 +3713,11 @@
         }
       ],
       "default_quant": "Q8_0",
-      "recommended": false
+      "recommended": false,
+      "speed_bars": 4,
+      "language_grades": {
+        "ru": "B"
+      }
     },
     {
       "id": "handy-computer/gigaam-v3-rnnt-gguf",
@@ -2979,8 +3739,8 @@
         "lang_detect": false,
         "timestamps": "token"
       },
-      "speed_score": 55,
-      "accuracy_score": 75,
+      "speed_score": 98,
+      "accuracy_score": 85,
       "files": [
         {
           "filename": "gigaam-v3-rnnt-Q4_K_M.gguf",
@@ -3020,7 +3780,11 @@
         }
       ],
       "default_quant": "Q8_0",
-      "recommended": false
+      "recommended": false,
+      "speed_bars": 4,
+      "language_grades": {
+        "ru": "B"
+      }
     },
     {
       "id": "handy-computer/granite-4.0-1b-speech-gguf",
@@ -3047,8 +3811,8 @@
         "lang_detect": false,
         "timestamps": "none"
       },
-      "speed_score": 55,
-      "accuracy_score": 75,
+      "speed_score": 57,
+      "accuracy_score": 87,
       "files": [
         {
           "filename": "granite-4.0-1b-speech-Q4_K_M.gguf",
@@ -3088,7 +3852,16 @@
         }
       ],
       "default_quant": "Q8_0",
-      "recommended": false
+      "recommended": false,
+      "speed_bars": 2,
+      "language_grades": {
+        "de": "B",
+        "en": "A-",
+        "es": "B+",
+        "fr": "B",
+        "ja": "B",
+        "pt": "B-"
+      }
     },
     {
       "id": "handy-computer/granite-speech-4.1-2b-nar-gguf",
@@ -3114,8 +3887,8 @@
         "lang_detect": false,
         "timestamps": "none"
       },
-      "speed_score": 55,
-      "accuracy_score": 75,
+      "speed_score": 52,
+      "accuracy_score": 90,
       "files": [
         {
           "filename": "granite-speech-4.1-2b-nar-Q4_K_M.gguf",
@@ -3155,7 +3928,15 @@
         }
       ],
       "default_quant": "Q8_0",
-      "recommended": false
+      "recommended": false,
+      "speed_bars": 2,
+      "language_grades": {
+        "de": "B+",
+        "en": "B+",
+        "es": "A-",
+        "fr": "B",
+        "pt": "B+"
+      }
     },
     {
       "id": "handy-computer/granite-speech-4.1-2b-plus-gguf",
@@ -3181,8 +3962,8 @@
         "lang_detect": false,
         "timestamps": "token"
       },
-      "speed_score": 55,
-      "accuracy_score": 75,
+      "speed_score": 56,
+      "accuracy_score": 86,
       "files": [
         {
           "filename": "granite-speech-4.1-2b-plus-Q4_K_M.gguf",
@@ -3222,7 +4003,15 @@
         }
       ],
       "default_quant": "Q8_0",
-      "recommended": false
+      "recommended": false,
+      "speed_bars": 2,
+      "language_grades": {
+        "de": "B",
+        "en": "A-",
+        "es": "B",
+        "fr": "B",
+        "pt": "B-"
+      }
     },
     {
       "id": "handy-computer/granite-speech-5.0-470m-turboctc-nc-gguf",
@@ -3244,8 +4033,8 @@
         "lang_detect": false,
         "timestamps": "none"
       },
-      "speed_score": 55,
-      "accuracy_score": 75,
+      "speed_score": 98,
+      "accuracy_score": 92,
       "files": [
         {
           "filename": "granite-speech-5.0-470m-turboctc-nc-Q4_K_M.gguf",
@@ -3285,7 +4074,11 @@
         }
       ],
       "default_quant": "Q8_0",
-      "recommended": false
+      "recommended": false,
+      "speed_bars": 4,
+      "language_grades": {
+        "en": "A-"
+      }
     },
     {
       "id": "handy-computer/moonshine-base-gguf",
@@ -3307,8 +4100,8 @@
         "lang_detect": false,
         "timestamps": "none"
       },
-      "speed_score": 55,
-      "accuracy_score": 75,
+      "speed_score": 99,
+      "accuracy_score": 76,
       "files": [
         {
           "filename": "moonshine-base-Q8_0.gguf",
@@ -3330,7 +4123,11 @@
         }
       ],
       "default_quant": "Q8_0",
-      "recommended": false
+      "recommended": false,
+      "speed_bars": 4,
+      "language_grades": {
+        "en": "B-"
+      }
     },
     {
       "id": "handy-computer/moonshine-base-ar-gguf",
@@ -3352,8 +4149,8 @@
         "lang_detect": false,
         "timestamps": "none"
       },
-      "speed_score": 55,
-      "accuracy_score": 75,
+      "speed_score": 89,
+      "accuracy_score": 52,
       "files": [
         {
           "filename": "moonshine-base-ar-Q8_0.gguf",
@@ -3375,7 +4172,11 @@
         }
       ],
       "default_quant": "Q8_0",
-      "recommended": false
+      "recommended": false,
+      "speed_bars": 4,
+      "language_grades": {
+        "ar": "D"
+      }
     },
     {
       "id": "handy-computer/moonshine-base-ja-gguf",
@@ -3397,8 +4198,8 @@
         "lang_detect": false,
         "timestamps": "none"
       },
-      "speed_score": 55,
-      "accuracy_score": 75,
+      "speed_score": 96,
+      "accuracy_score": 79,
       "files": [
         {
           "filename": "moonshine-base-ja-Q8_0.gguf",
@@ -3420,7 +4221,11 @@
         }
       ],
       "default_quant": "Q8_0",
-      "recommended": false
+      "recommended": false,
+      "speed_bars": 4,
+      "language_grades": {
+        "ja": "B-"
+      }
     },
     {
       "id": "handy-computer/moonshine-base-ko-gguf",
@@ -3442,8 +4247,8 @@
         "lang_detect": false,
         "timestamps": "none"
       },
-      "speed_score": 55,
-      "accuracy_score": 75,
+      "speed_score": 89,
+      "accuracy_score": 85,
       "files": [
         {
           "filename": "moonshine-base-ko-Q8_0.gguf",
@@ -3465,7 +4270,11 @@
         }
       ],
       "default_quant": "Q8_0",
-      "recommended": false
+      "recommended": false,
+      "speed_bars": 4,
+      "language_grades": {
+        "ko": "B"
+      }
     },
     {
       "id": "handy-computer/moonshine-base-uk-gguf",
@@ -3487,8 +4296,8 @@
         "lang_detect": false,
         "timestamps": "none"
       },
-      "speed_score": 55,
-      "accuracy_score": 75,
+      "speed_score": 99,
+      "accuracy_score": 72,
       "files": [
         {
           "filename": "moonshine-base-uk-Q8_0.gguf",
@@ -3510,7 +4319,11 @@
         }
       ],
       "default_quant": "Q8_0",
-      "recommended": false
+      "recommended": false,
+      "speed_bars": 4,
+      "language_grades": {
+        "uk": "C+"
+      }
     },
     {
       "id": "handy-computer/moonshine-base-vi-gguf",
@@ -3532,8 +4345,8 @@
         "lang_detect": false,
         "timestamps": "none"
       },
-      "speed_score": 55,
-      "accuracy_score": 75,
+      "speed_score": 96,
+      "accuracy_score": 81,
       "files": [
         {
           "filename": "moonshine-base-vi-Q8_0.gguf",
@@ -3555,7 +4368,11 @@
         }
       ],
       "default_quant": "Q8_0",
-      "recommended": false
+      "recommended": false,
+      "speed_bars": 4,
+      "language_grades": {
+        "vi": "B-"
+      }
     },
     {
       "id": "handy-computer/moonshine-base-zh-gguf",
@@ -3577,8 +4394,8 @@
         "lang_detect": false,
         "timestamps": "none"
       },
-      "speed_score": 55,
-      "accuracy_score": 75,
+      "speed_score": 99,
+      "accuracy_score": 65,
       "files": [
         {
           "filename": "moonshine-base-zh-Q8_0.gguf",
@@ -3600,7 +4417,11 @@
         }
       ],
       "default_quant": "Q8_0",
-      "recommended": false
+      "recommended": false,
+      "speed_bars": 4,
+      "language_grades": {
+        "zh": "C"
+      }
     },
     {
       "id": "handy-computer/moonshine-streaming-medium-gguf",
@@ -3622,8 +4443,8 @@
         "lang_detect": false,
         "timestamps": "none"
       },
-      "speed_score": 55,
-      "accuracy_score": 75,
+      "speed_score": 85,
+      "accuracy_score": 85,
       "files": [
         {
           "filename": "moonshine-streaming-medium-Q8_0.gguf",
@@ -3645,7 +4466,11 @@
         }
       ],
       "default_quant": "Q8_0",
-      "recommended": false
+      "recommended": false,
+      "speed_bars": 3,
+      "language_grades": {
+        "en": "B"
+      }
     },
     {
       "id": "handy-computer/moonshine-streaming-small-gguf",
@@ -3667,8 +4492,8 @@
         "lang_detect": false,
         "timestamps": "none"
       },
-      "speed_score": 55,
-      "accuracy_score": 75,
+      "speed_score": 94,
+      "accuracy_score": 84,
       "files": [
         {
           "filename": "moonshine-streaming-small-Q8_0.gguf",
@@ -3690,7 +4515,11 @@
         }
       ],
       "default_quant": "Q8_0",
-      "recommended": false
+      "recommended": false,
+      "speed_bars": 4,
+      "language_grades": {
+        "en": "B"
+      }
     },
     {
       "id": "handy-computer/moonshine-streaming-tiny-gguf",
@@ -3712,8 +4541,8 @@
         "lang_detect": false,
         "timestamps": "none"
       },
-      "speed_score": 55,
-      "accuracy_score": 75,
+      "speed_score": 99,
+      "accuracy_score": 65,
       "files": [
         {
           "filename": "moonshine-streaming-tiny-Q8_0.gguf",
@@ -3735,7 +4564,11 @@
         }
       ],
       "default_quant": "Q8_0",
-      "recommended": false
+      "recommended": false,
+      "speed_bars": 4,
+      "language_grades": {
+        "en": "C"
+      }
     },
     {
       "id": "handy-computer/moonshine-tiny-gguf",
@@ -3757,8 +4590,8 @@
         "lang_detect": false,
         "timestamps": "none"
       },
-      "speed_score": 55,
-      "accuracy_score": 75,
+      "speed_score": 99,
+      "accuracy_score": 73,
       "files": [
         {
           "filename": "moonshine-tiny-Q8_0.gguf",
@@ -3780,7 +4613,11 @@
         }
       ],
       "default_quant": "Q8_0",
-      "recommended": false
+      "recommended": false,
+      "speed_bars": 4,
+      "language_grades": {
+        "en": "C+"
+      }
     },
     {
       "id": "handy-computer/moonshine-tiny-ar-gguf",
@@ -3802,8 +4639,8 @@
         "lang_detect": false,
         "timestamps": "none"
       },
-      "speed_score": 55,
-      "accuracy_score": 75,
+      "speed_score": 99,
+      "accuracy_score": 48,
       "files": [
         {
           "filename": "moonshine-tiny-ar-Q8_0.gguf",
@@ -3825,7 +4662,11 @@
         }
       ],
       "default_quant": "Q8_0",
-      "recommended": false
+      "recommended": false,
+      "speed_bars": 4,
+      "language_grades": {
+        "ar": "D"
+      }
     },
     {
       "id": "handy-computer/moonshine-tiny-ja-gguf",
@@ -3847,8 +4688,8 @@
         "lang_detect": false,
         "timestamps": "none"
       },
-      "speed_score": 55,
-      "accuracy_score": 75,
+      "speed_score": 99,
+      "accuracy_score": 74,
       "files": [
         {
           "filename": "moonshine-tiny-ja-Q8_0.gguf",
@@ -3870,7 +4711,11 @@
         }
       ],
       "default_quant": "Q8_0",
-      "recommended": false
+      "recommended": false,
+      "speed_bars": 4,
+      "language_grades": {
+        "ja": "C+"
+      }
     },
     {
       "id": "handy-computer/moonshine-tiny-ko-gguf",
@@ -3892,8 +4737,8 @@
         "lang_detect": false,
         "timestamps": "none"
       },
-      "speed_score": 55,
-      "accuracy_score": 75,
+      "speed_score": 99,
+      "accuracy_score": 83,
       "files": [
         {
           "filename": "moonshine-tiny-ko-Q8_0.gguf",
@@ -3915,7 +4760,11 @@
         }
       ],
       "default_quant": "Q8_0",
-      "recommended": false
+      "recommended": false,
+      "speed_bars": 4,
+      "language_grades": {
+        "ko": "B"
+      }
     },
     {
       "id": "handy-computer/moonshine-tiny-uk-gguf",
@@ -3937,8 +4786,8 @@
         "lang_detect": false,
         "timestamps": "none"
       },
-      "speed_score": 55,
-      "accuracy_score": 75,
+      "speed_score": 99,
+      "accuracy_score": 63,
       "files": [
         {
           "filename": "moonshine-tiny-uk-Q8_0.gguf",
@@ -3960,7 +4809,11 @@
         }
       ],
       "default_quant": "Q8_0",
-      "recommended": false
+      "recommended": false,
+      "speed_bars": 4,
+      "language_grades": {
+        "uk": "C"
+      }
     },
     {
       "id": "handy-computer/moonshine-tiny-vi-gguf",
@@ -3982,8 +4835,8 @@
         "lang_detect": false,
         "timestamps": "none"
       },
-      "speed_score": 55,
-      "accuracy_score": 75,
+      "speed_score": 99,
+      "accuracy_score": 74,
       "files": [
         {
           "filename": "moonshine-tiny-vi-Q8_0.gguf",
@@ -4005,7 +4858,11 @@
         }
       ],
       "default_quant": "Q8_0",
-      "recommended": false
+      "recommended": false,
+      "speed_bars": 4,
+      "language_grades": {
+        "vi": "C+"
+      }
     },
     {
       "id": "handy-computer/moonshine-tiny-zh-gguf",
@@ -4027,8 +4884,8 @@
         "lang_detect": false,
         "timestamps": "none"
       },
-      "speed_score": 55,
-      "accuracy_score": 75,
+      "speed_score": 99,
+      "accuracy_score": 73,
       "files": [
         {
           "filename": "moonshine-tiny-zh-Q8_0.gguf",
@@ -4050,7 +4907,11 @@
         }
       ],
       "default_quant": "Q8_0",
-      "recommended": false
+      "recommended": false,
+      "speed_bars": 4,
+      "language_grades": {
+        "zh": "C+"
+      }
     },
     {
       "id": "handy-computer/moss-transcribe-diarize-gguf",
@@ -4073,8 +4934,8 @@
         "lang_detect": false,
         "timestamps": "token"
       },
-      "speed_score": 55,
-      "accuracy_score": 75,
+      "speed_score": 45,
+      "accuracy_score": 87,
       "files": [
         {
           "filename": "MOSS-Transcribe-Diarize-Q4_K_M.gguf",
@@ -4114,7 +4975,12 @@
         }
       ],
       "default_quant": "Q8_0",
-      "recommended": false
+      "recommended": false,
+      "speed_bars": 2,
+      "language_grades": {
+        "en": "B+",
+        "zh": "B"
+      }
     },
     {
       "id": "handy-computer/nemotron-labs-unified-asr-0.6b-gguf",
@@ -4160,8 +5026,8 @@
         "lang_detect": true,
         "timestamps": "token"
       },
-      "speed_score": 55,
-      "accuracy_score": 75,
+      "speed_score": 94,
+      "accuracy_score": 90,
       "files": [
         {
           "filename": "nemotron-labs-unified-asr-0.6b-Q4_K_M.gguf",
@@ -4201,7 +5067,35 @@
         }
       ],
       "default_quant": "Q8_0",
-      "recommended": false
+      "recommended": false,
+      "speed_bars": 4,
+      "language_grades": {
+        "bg": "B-",
+        "cs": "B-",
+        "da": "C",
+        "de": "B+",
+        "el": "D",
+        "en": "A-",
+        "es": "A",
+        "et": "C+",
+        "fi": "B-",
+        "fr": "B+",
+        "hr": "B-",
+        "hu": "C+",
+        "it": "A",
+        "lt": "C",
+        "lv": "C",
+        "mt": "C",
+        "nl": "B",
+        "pl": "B",
+        "pt": "A-",
+        "ro": "B-",
+        "ru": "B",
+        "sk": "B-",
+        "sl": "D",
+        "sv": "C+",
+        "uk": "B"
+      }
     },
     {
       "id": "handy-computer/nemotron-speech-streaming-en-0.6b-gguf",
@@ -4223,8 +5117,8 @@
         "lang_detect": false,
         "timestamps": "token"
       },
-      "speed_score": 55,
-      "accuracy_score": 75,
+      "speed_score": 96,
+      "accuracy_score": 88,
       "files": [
         {
           "filename": "nemotron-speech-streaming-en-0.6b-Q4_K_M.gguf",
@@ -4264,7 +5158,11 @@
         }
       ],
       "default_quant": "Q8_0",
-      "recommended": false
+      "recommended": false,
+      "speed_bars": 4,
+      "language_grades": {
+        "en": "B"
+      }
     },
     {
       "id": "handy-computer/orukeet-gguf",
@@ -4310,8 +5208,8 @@
         "lang_detect": true,
         "timestamps": "token"
       },
-      "speed_score": 55,
-      "accuracy_score": 75,
+      "speed_score": 96,
+      "accuracy_score": 91,
       "files": [
         {
           "filename": "orukeet-Q4_K_M.gguf",
@@ -4351,7 +5249,35 @@
         }
       ],
       "default_quant": "Q8_0",
-      "recommended": false
+      "recommended": false,
+      "speed_bars": 4,
+      "language_grades": {
+        "bg": "B-",
+        "cs": "B-",
+        "da": "C+",
+        "de": "B+",
+        "el": "F",
+        "en": "A-",
+        "es": "A",
+        "et": "C+",
+        "fi": "B-",
+        "fr": "B+",
+        "hr": "B-",
+        "hu": "C+",
+        "it": "A",
+        "lt": "C",
+        "lv": "C",
+        "mt": "C",
+        "nl": "B",
+        "pl": "B",
+        "pt": "A-",
+        "ro": "B-",
+        "ru": "B",
+        "sk": "B",
+        "sl": "D",
+        "sv": "C+",
+        "uk": "B"
+      }
     },
     {
       "id": "handy-computer/parakeet-ctc-0.6b-gguf",
@@ -4373,8 +5299,8 @@
         "lang_detect": false,
         "timestamps": "token"
       },
-      "speed_score": 55,
-      "accuracy_score": 75,
+      "speed_score": 98,
+      "accuracy_score": 90,
       "files": [
         {
           "filename": "parakeet-ctc-0.6b-Q4_K_M.gguf",
@@ -4414,7 +5340,11 @@
         }
       ],
       "default_quant": "Q8_0",
-      "recommended": false
+      "recommended": false,
+      "speed_bars": 4,
+      "language_grades": {
+        "en": "B+"
+      }
     },
     {
       "id": "handy-computer/parakeet-ctc-1.1b-gguf",
@@ -4436,8 +5366,8 @@
         "lang_detect": false,
         "timestamps": "token"
       },
-      "speed_score": 55,
-      "accuracy_score": 75,
+      "speed_score": 86,
+      "accuracy_score": 90,
       "files": [
         {
           "filename": "parakeet-ctc-1.1b-Q4_K_M.gguf",
@@ -4477,7 +5407,11 @@
         }
       ],
       "default_quant": "Q8_0",
-      "recommended": false
+      "recommended": false,
+      "speed_bars": 3,
+      "language_grades": {
+        "en": "B+"
+      }
     },
     {
       "id": "handy-computer/parakeet-primeline-gguf",
@@ -4523,8 +5457,8 @@
         "lang_detect": true,
         "timestamps": "token"
       },
-      "speed_score": 55,
-      "accuracy_score": 75,
+      "speed_score": 95,
+      "accuracy_score": 90,
       "files": [
         {
           "filename": "parakeet-primeline-Q4_K_M.gguf",
@@ -4564,7 +5498,35 @@
         }
       ],
       "default_quant": "Q8_0",
-      "recommended": false
+      "recommended": false,
+      "speed_bars": 4,
+      "language_grades": {
+        "bg": "C+",
+        "cs": "C+",
+        "da": "C",
+        "de": "B+",
+        "el": "F",
+        "en": "A-",
+        "es": "A-",
+        "et": "C",
+        "fi": "C+",
+        "fr": "B+",
+        "hr": "C+",
+        "hu": "C",
+        "it": "A",
+        "lt": "D",
+        "lv": "D",
+        "mt": "D",
+        "nl": "B",
+        "pl": "B",
+        "pt": "B+",
+        "ro": "C+",
+        "ru": "B",
+        "sk": "B-",
+        "sl": "F",
+        "sv": "C+",
+        "uk": "B"
+      }
     },
     {
       "id": "handy-computer/parakeet-rnnt-0.6b-gguf",
@@ -4586,8 +5548,8 @@
         "lang_detect": false,
         "timestamps": "token"
       },
-      "speed_score": 55,
-      "accuracy_score": 75,
+      "speed_score": 97,
+      "accuracy_score": 92,
       "files": [
         {
           "filename": "parakeet-rnnt-0.6b-Q4_K_M.gguf",
@@ -4627,7 +5589,11 @@
         }
       ],
       "default_quant": "Q8_0",
-      "recommended": false
+      "recommended": false,
+      "speed_bars": 4,
+      "language_grades": {
+        "en": "A-"
+      }
     },
     {
       "id": "handy-computer/parakeet-rnnt-1.1b-gguf",
@@ -4649,8 +5615,8 @@
         "lang_detect": false,
         "timestamps": "token"
       },
-      "speed_score": 55,
-      "accuracy_score": 75,
+      "speed_score": 85,
+      "accuracy_score": 92,
       "files": [
         {
           "filename": "parakeet-rnnt-1.1b-Q4_K_M.gguf",
@@ -4690,7 +5656,11 @@
         }
       ],
       "default_quant": "Q8_0",
-      "recommended": false
+      "recommended": false,
+      "speed_bars": 3,
+      "language_grades": {
+        "en": "A-"
+      }
     },
     {
       "id": "handy-computer/parakeet-tdt_ctc-1.1b-gguf",
@@ -4712,8 +5682,8 @@
         "lang_detect": false,
         "timestamps": "token"
       },
-      "speed_score": 55,
-      "accuracy_score": 75,
+      "speed_score": 86,
+      "accuracy_score": 92,
       "files": [
         {
           "filename": "parakeet-tdt_ctc-1.1b-Q4_K_M.gguf",
@@ -4753,7 +5723,11 @@
         }
       ],
       "default_quant": "Q8_0",
-      "recommended": false
+      "recommended": false,
+      "speed_bars": 3,
+      "language_grades": {
+        "en": "A-"
+      }
     },
     {
       "id": "handy-computer/parakeet-tdt-1.1b-gguf",
@@ -4775,8 +5749,8 @@
         "lang_detect": false,
         "timestamps": "token"
       },
-      "speed_score": 55,
-      "accuracy_score": 75,
+      "speed_score": 85,
+      "accuracy_score": 93,
       "files": [
         {
           "filename": "parakeet-tdt-1.1b-Q4_K_M.gguf",
@@ -4816,7 +5790,11 @@
         }
       ],
       "default_quant": "Q8_0",
-      "recommended": false
+      "recommended": false,
+      "speed_bars": 3,
+      "language_grades": {
+        "en": "A-"
+      }
     },
     {
       "id": "handy-computer/Voxtral-Small-24B-2507-gguf",
@@ -4846,7 +5824,7 @@
         "timestamps": "none"
       },
       "speed_score": 55,
-      "accuracy_score": 75,
+      "accuracy_score": 93,
       "files": [
         {
           "filename": "Voxtral-Small-24B-2507-Q4_K_M.gguf",
@@ -4886,7 +5864,17 @@
         }
       ],
       "default_quant": "Q8_0",
-      "recommended": false
+      "recommended": false,
+      "language_grades": {
+        "de": "A",
+        "en": "A",
+        "es": "A",
+        "fr": "A-",
+        "hi": "B",
+        "it": "A",
+        "nl": "B+",
+        "pt": "A"
+      }
     },
     {
       "id": "handy-computer/whisper-base-gguf",
@@ -5006,8 +5994,8 @@
         "lang_detect": true,
         "timestamps": "token"
       },
-      "speed_score": 55,
-      "accuracy_score": 75,
+      "speed_score": 99,
+      "accuracy_score": 68,
       "files": [
         {
           "filename": "whisper-base-Q4_K_M.gguf",
@@ -5047,7 +6035,92 @@
         }
       ],
       "default_quant": "Q8_0",
-      "recommended": false
+      "recommended": false,
+      "speed_bars": 4,
+      "language_grades": {
+        "af": "F",
+        "am": "F",
+        "ar": "F",
+        "as": "F",
+        "az": "F",
+        "be": "F",
+        "bg": "F",
+        "bn": "F",
+        "bs": "F",
+        "ca": "D",
+        "cs": "F",
+        "cy": "F",
+        "da": "F",
+        "de": "C",
+        "el": "F",
+        "en": "B-",
+        "es": "B-",
+        "et": "F",
+        "fa": "F",
+        "fi": "F",
+        "fil": "F",
+        "fr": "D",
+        "gl": "F",
+        "gu": "F",
+        "ha": "F",
+        "he": "F",
+        "hi": "F",
+        "hr": "F",
+        "hu": "F",
+        "hy": "F",
+        "id": "F",
+        "is": "F",
+        "it": "C",
+        "ja": "D",
+        "jv": "F",
+        "ka": "F",
+        "kk": "F",
+        "km": "F",
+        "kn": "F",
+        "ko": "B-",
+        "lb": "F",
+        "ln": "F",
+        "lo": "F",
+        "lt": "F",
+        "lv": "F",
+        "mi": "F",
+        "mk": "F",
+        "ml": "F",
+        "mn": "F",
+        "mr": "F",
+        "ms": "F",
+        "mt": "F",
+        "my": "F",
+        "nb": "F",
+        "ne": "F",
+        "nl": "F",
+        "oc": "F",
+        "pa": "F",
+        "pl": "F",
+        "ps": "F",
+        "pt": "C+",
+        "ro": "F",
+        "ru": "D",
+        "sd": "F",
+        "sk": "F",
+        "sl": "F",
+        "sn": "F",
+        "so": "F",
+        "sr": "F",
+        "sv": "F",
+        "sw": "F",
+        "ta": "F",
+        "te": "F",
+        "tg": "F",
+        "th": "F",
+        "tr": "F",
+        "uk": "F",
+        "ur": "F",
+        "uz": "F",
+        "vi": "F",
+        "yo": "F",
+        "zh": "F"
+      }
     },
     {
       "id": "handy-computer/whisper-base.en-gguf",
@@ -5069,8 +6142,8 @@
         "lang_detect": false,
         "timestamps": "token"
       },
-      "speed_score": 55,
-      "accuracy_score": 75,
+      "speed_score": 99,
+      "accuracy_score": 86,
       "files": [
         {
           "filename": "whisper-base.en-Q4_K_M.gguf",
@@ -5110,7 +6183,11 @@
         }
       ],
       "default_quant": "Q8_0",
-      "recommended": false
+      "recommended": false,
+      "speed_bars": 4,
+      "language_grades": {
+        "en": "B"
+      }
     },
     {
       "id": "handy-computer/whisper-large-gguf",
@@ -5230,8 +6307,8 @@
         "lang_detect": true,
         "timestamps": "token"
       },
-      "speed_score": 55,
-      "accuracy_score": 75,
+      "speed_score": 34,
+      "accuracy_score": 91,
       "files": [
         {
           "filename": "whisper-large-Q4_K_M.gguf",
@@ -5271,7 +6348,92 @@
         }
       ],
       "default_quant": "Q8_0",
-      "recommended": false
+      "recommended": false,
+      "speed_bars": 1,
+      "language_grades": {
+        "af": "F",
+        "am": "F",
+        "ar": "C",
+        "as": "F",
+        "az": "F",
+        "be": "F",
+        "bg": "C",
+        "bn": "F",
+        "bs": "D",
+        "ca": "B",
+        "cs": "C",
+        "cy": "F",
+        "da": "C",
+        "de": "A-",
+        "el": "C",
+        "en": "A-",
+        "es": "A",
+        "et": "D",
+        "fa": "F",
+        "fi": "B-",
+        "fil": "C+",
+        "fr": "B",
+        "gl": "C",
+        "gu": "F",
+        "ha": "F",
+        "he": "F",
+        "hi": "D",
+        "hr": "C",
+        "hu": "C",
+        "hy": "F",
+        "id": "B",
+        "is": "F",
+        "it": "A",
+        "ja": "B",
+        "jv": "F",
+        "ka": "F",
+        "kk": "F",
+        "km": "F",
+        "kn": "F",
+        "ko": "B+",
+        "lb": "F",
+        "ln": "F",
+        "lo": "F",
+        "lt": "F",
+        "lv": "F",
+        "mi": "F",
+        "mk": "D",
+        "ml": "F",
+        "mn": "F",
+        "mr": "F",
+        "ms": "B-",
+        "mt": "F",
+        "my": "F",
+        "nb": "B-",
+        "ne": "F",
+        "nl": "B",
+        "oc": "F",
+        "pa": "F",
+        "pl": "B",
+        "ps": "F",
+        "pt": "A-",
+        "ro": "C",
+        "ru": "B",
+        "sd": "F",
+        "sk": "C",
+        "sl": "D",
+        "sn": "F",
+        "so": "F",
+        "sr": "F",
+        "sv": "B-",
+        "sw": "F",
+        "ta": "C",
+        "te": "F",
+        "tg": "F",
+        "th": "C+",
+        "tr": "B",
+        "uk": "B-",
+        "ur": "D",
+        "uz": "F",
+        "vi": "B-",
+        "yo": "F",
+        "zh": "C"
+      }
     },
     {
       "id": "handy-computer/whisper-large-v2-gguf",
@@ -5391,8 +6553,8 @@
         "lang_detect": true,
         "timestamps": "token"
       },
-      "speed_score": 55,
-      "accuracy_score": 75,
+      "speed_score": 34,
+      "accuracy_score": 92,
       "files": [
         {
           "filename": "whisper-large-v2-Q4_K_M.gguf",
@@ -5432,7 +6594,92 @@
         }
       ],
       "default_quant": "Q8_0",
-      "recommended": false
+      "recommended": false,
+      "speed_bars": 1,
+      "language_grades": {
+        "af": "F",
+        "am": "F",
+        "ar": "C",
+        "as": "F",
+        "az": "D",
+        "be": "F",
+        "bg": "C+",
+        "bn": "F",
+        "bs": "C",
+        "ca": "B+",
+        "cs": "C+",
+        "cy": "F",
+        "da": "C+",
+        "de": "A-",
+        "el": "C+",
+        "en": "A-",
+        "es": "A",
+        "et": "D",
+        "fa": "F",
+        "fi": "B-",
+        "fil": "C+",
+        "fr": "B+",
+        "gl": "C+",
+        "gu": "F",
+        "ha": "F",
+        "he": "D",
+        "hi": "D",
+        "hr": "C+",
+        "hu": "C",
+        "hy": "F",
+        "id": "B",
+        "is": "F",
+        "it": "A",
+        "ja": "B+",
+        "jv": "F",
+        "ka": "F",
+        "kk": "F",
+        "km": "F",
+        "kn": "F",
+        "ko": "A-",
+        "lb": "F",
+        "ln": "F",
+        "lo": "F",
+        "lt": "F",
+        "lv": "D",
+        "mi": "F",
+        "mk": "C",
+        "ml": "F",
+        "mn": "F",
+        "mr": "F",
+        "ms": "B",
+        "mt": "F",
+        "my": "F",
+        "nb": "B-",
+        "ne": "F",
+        "nl": "B",
+        "oc": "F",
+        "pa": "F",
+        "pl": "B+",
+        "ps": "F",
+        "pt": "A-",
+        "ro": "C",
+        "ru": "B+",
+        "sd": "F",
+        "sk": "B-",
+        "sl": "D",
+        "sn": "F",
+        "so": "F",
+        "sr": "F",
+        "sv": "B",
+        "sw": "F",
+        "ta": "C",
+        "te": "F",
+        "tg": "F",
+        "th": "B-",
+        "tr": "B",
+        "uk": "B",
+        "ur": "D",
+        "uz": "F",
+        "vi": "B-",
+        "yo": "F",
+        "zh": "C+"
+      }
     },
     {
       "id": "handy-computer/whisper-medium.en-gguf",
@@ -5454,8 +6701,8 @@
         "lang_detect": false,
         "timestamps": "token"
       },
-      "speed_score": 55,
-      "accuracy_score": 75,
+      "speed_score": 52,
+      "accuracy_score": 91,
       "files": [
         {
           "filename": "whisper-medium.en-Q4_K_M.gguf",
@@ -5495,7 +6742,11 @@
         }
       ],
       "default_quant": "Q8_0",
-      "recommended": false
+      "recommended": false,
+      "speed_bars": 2,
+      "language_grades": {
+        "en": "A-"
+      }
     },
     {
       "id": "handy-computer/whisper-small.en-gguf",
@@ -5517,8 +6768,8 @@
         "lang_detect": false,
         "timestamps": "token"
       },
-      "speed_score": 55,
-      "accuracy_score": 75,
+      "speed_score": 78,
+      "accuracy_score": 89,
       "files": [
         {
           "filename": "whisper-small.en-Q4_K_M.gguf",
@@ -5558,7 +6809,11 @@
         }
       ],
       "default_quant": "Q8_0",
-      "recommended": false
+      "recommended": false,
+      "speed_bars": 3,
+      "language_grades": {
+        "en": "B+"
+      }
     },
     {
       "id": "handy-computer/whisper-tiny-gguf",
@@ -5678,8 +6933,8 @@
         "lang_detect": true,
         "timestamps": "token"
       },
-      "speed_score": 55,
-      "accuracy_score": 75,
+      "speed_score": 99,
+      "accuracy_score": 48,
       "files": [
         {
           "filename": "whisper-tiny-Q4_K_M.gguf",
@@ -5719,7 +6974,92 @@
         }
       ],
       "default_quant": "Q8_0",
-      "recommended": false
+      "recommended": false,
+      "speed_bars": 4,
+      "language_grades": {
+        "af": "F",
+        "am": "F",
+        "ar": "F",
+        "as": "F",
+        "az": "F",
+        "be": "F",
+        "bg": "F",
+        "bn": "F",
+        "bs": "F",
+        "ca": "F",
+        "cs": "F",
+        "cy": "F",
+        "da": "F",
+        "de": "F",
+        "el": "F",
+        "en": "C+",
+        "es": "C",
+        "et": "F",
+        "fa": "F",
+        "fi": "F",
+        "fil": "F",
+        "fr": "F",
+        "gl": "F",
+        "gu": "F",
+        "ha": "F",
+        "he": "F",
+        "hi": "F",
+        "hr": "F",
+        "hu": "F",
+        "hy": "F",
+        "id": "F",
+        "is": "F",
+        "it": "F",
+        "ja": "F",
+        "jv": "F",
+        "ka": "F",
+        "kk": "F",
+        "km": "F",
+        "kn": "F",
+        "ko": "C",
+        "lb": "F",
+        "ln": "F",
+        "lo": "F",
+        "lt": "F",
+        "lv": "F",
+        "mi": "F",
+        "mk": "F",
+        "ml": "F",
+        "mn": "F",
+        "mr": "F",
+        "ms": "F",
+        "mt": "F",
+        "my": "F",
+        "nb": "F",
+        "ne": "F",
+        "nl": "F",
+        "oc": "F",
+        "pa": "F",
+        "pl": "F",
+        "ps": "F",
+        "pt": "D",
+        "ro": "F",
+        "ru": "F",
+        "sd": "F",
+        "sk": "F",
+        "sl": "F",
+        "sn": "F",
+        "so": "F",
+        "sr": "F",
+        "sv": "F",
+        "sw": "F",
+        "ta": "F",
+        "te": "F",
+        "tg": "F",
+        "th": "F",
+        "tr": "F",
+        "uk": "F",
+        "ur": "F",
+        "uz": "F",
+        "vi": "F",
+        "yo": "F",
+        "zh": "F"
+      }
     },
     {
       "id": "handy-computer/whisper-tiny.en-gguf",
@@ -5741,8 +7081,8 @@
         "lang_detect": false,
         "timestamps": "token"
       },
-      "speed_score": 55,
-      "accuracy_score": 75,
+      "speed_score": 99,
+      "accuracy_score": 80,
       "files": [
         {
           "filename": "whisper-tiny.en-Q4_K_M.gguf",
@@ -5782,7 +7122,11 @@
         }
       ],
       "default_quant": "Q8_0",
-      "recommended": false
+      "recommended": false,
+      "speed_bars": 4,
+      "language_grades": {
+        "en": "B-"
+      }
     },
     {
       "id": "moonshine-tiny-streaming-en",
@@ -5804,7 +7148,11 @@
       },
       "speed_score": 0.95,
       "accuracy_score": 0.55,
-      "recommended": false
+      "recommended": false,
+      "speed_bars": 4,
+      "language_grades": {
+        "en": "B+"
+      }
     },
     {
       "id": "moonshine-small-streaming-en",
@@ -5826,7 +7174,11 @@
       },
       "speed_score": 0.9,
       "accuracy_score": 0.65,
-      "recommended": false
+      "recommended": false,
+      "speed_bars": 4,
+      "language_grades": {
+        "en": "B+"
+      }
     },
     {
       "id": "moonshine-medium-streaming-en",
@@ -5848,7 +7200,11 @@
       },
       "speed_score": 0.8,
       "accuracy_score": 0.75,
-      "recommended": false
+      "recommended": false,
+      "speed_bars": 3,
+      "language_grades": {
+        "en": "B+"
+      }
     },
     {
       "id": "sense-voice-int8",
@@ -5874,7 +7230,14 @@
       },
       "speed_score": 0.95,
       "accuracy_score": 0.65,
-      "recommended": false
+      "recommended": false,
+      "speed_bars": 4,
+      "language_grades": {
+        "en": "B+",
+        "zh": "A-",
+        "ja": "B+",
+        "ko": "B+"
+      }
     },
     {
       "id": "gigaam-v3",
@@ -5896,7 +7259,11 @@
       },
       "speed_score": 0.9,
       "accuracy_score": 0.85,
-      "recommended": true
+      "recommended": true,
+      "speed_bars": 4,
+      "language_grades": {
+        "ru": "A-"
+      }
     },
     {
       "id": "cohere-int8",
@@ -5931,7 +7298,14 @@
       },
       "speed_score": 0.6,
       "accuracy_score": 0.9,
-      "recommended": false
+      "recommended": false,
+      "speed_bars": 2,
+      "language_grades": {
+        "en": "A",
+        "de": "A",
+        "fr": "A-",
+        "es": "A"
+      }
     }
   ]
 }

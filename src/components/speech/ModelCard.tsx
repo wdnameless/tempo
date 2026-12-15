@@ -30,6 +30,7 @@ export interface ModelCardProps {
   model: ModelInfo;
   isActive: boolean;
   progress?: DownloadProgress;
+  selectedLanguages?: string[];
   onSelect: (modelId: string) => void;
   onDownload: (modelId: string, quant?: string) => void;
   onCancelDownload: (modelId: string) => void;
@@ -37,10 +38,30 @@ export interface ModelCardProps {
   disabled?: boolean;
 }
 
+function gradeBadgeStyle(grade: string): { bg: string; color: string; border: string } {
+  if (grade.startsWith('A')) {
+    return { bg: 'var(--text)', color: 'var(--bg)', border: 'transparent' };
+  }
+  if (grade.startsWith('B')) {
+    return { bg: 'var(--elevated)', color: 'var(--text)', border: 'var(--border)' };
+  }
+  return { bg: 'transparent', color: 'var(--text-muted)', border: 'var(--border)' };
+}
+
+function resolveSpeedBars(model: ModelInfo, speedScore: number): number {
+  const raw = model.speedBars ?? model.speed_bars;
+  if (typeof raw === 'number' && raw >= 1 && raw <= 4) return Math.round(raw);
+  if (speedScore >= 0.85) return 4;
+  if (speedScore >= 0.68) return 3;
+  if (speedScore >= 0.42) return 2;
+  return 1;
+}
+
 export const ModelCard: React.FC<ModelCardProps> = ({
   model,
   isActive,
   progress,
+  selectedLanguages = [],
   onSelect,
   onDownload,
   onCancelDownload,
@@ -72,6 +93,12 @@ export const ModelCard: React.FC<ModelCardProps> = ({
   const canDelete = isInstalled && model.deletable !== false;
   const speedScore = model.speedScore ?? model.speed_score ?? 0.5;
   const accuracyScore = model.accuracyScore ?? model.accuracy_score ?? 0.5;
+  const speedBars = resolveSpeedBars(model, speedScore);
+  const gradesMap = model.languageGrades ?? model.language_grades ?? {};
+  const gradeLangs = (selectedLanguages.length > 0 ? selectedLanguages : ['ru', 'en'])
+    .map((l) => l.toLowerCase().split('-')[0])
+    .filter((l, i, arr) => arr.indexOf(l) === i && Boolean(gradesMap[l]))
+    .slice(0, 4);
 
   const handleDownloadClick = () => {
     onDownload(model.id, selectedQuant || undefined);
@@ -217,13 +244,53 @@ export const ModelCard: React.FC<ModelCardProps> = ({
           )}
         </div>
 
-        {/* File Size */}
-        <div
-          className="flex items-center gap-1 text-xs font-mono shrink-0 font-medium"
-          style={{ color: 'var(--text-muted)' }}
-        >
-          <HardDrive className="w-3.5 h-3.5" />
-          {formatModelSizeMB(model.bytes)}
+        {/* Handy-style Per-Language Grades + Speed Signal Bars + File Size */}
+        <div className="flex items-center gap-2 shrink-0">
+          {gradeLangs.length > 0 && (
+            <div className="flex items-center gap-1" data-testid={`model-grades-${model.id}`}>
+              {gradeLangs.map((lang) => {
+                const g = gradesMap[lang];
+                const st = gradeBadgeStyle(g);
+                return (
+                  <span
+                    key={lang}
+                    title={`${lang.toUpperCase()}: ${g}`}
+                    className="inline-flex items-center gap-0.5 text-[10px] font-bold px-1.5 py-0.5 rounded border font-mono leading-none"
+                    style={{ backgroundColor: st.bg, color: st.color, borderColor: st.border }}
+                  >
+                    <span className="opacity-70 uppercase text-[9px]">{lang}</span>
+                    <span>{g}</span>
+                  </span>
+                );
+              })}
+            </div>
+          )}
+
+          {/* 4-bar speed signal indicator (Handy-style) */}
+          <div
+            className="flex items-end gap-[2px] h-3.5"
+            title={`${t.settingsSpeechModelSpeed}: ${Math.round(speedScore * 100)}%`}
+            aria-label={`${t.settingsSpeechModelSpeed} ${speedBars}/4`}
+          >
+            {[1, 2, 3, 4].map((bar) => (
+              <span
+                key={bar}
+                className="w-[3px] rounded-xs"
+                style={{
+                  height: `${bar * 25}%`,
+                  backgroundColor: bar <= speedBars ? 'var(--text)' : 'var(--border)',
+                }}
+              />
+            ))}
+          </div>
+
+          <div
+            className="flex items-center gap-1 text-xs font-mono font-medium"
+            style={{ color: 'var(--text-muted)' }}
+          >
+            <HardDrive className="w-3.5 h-3.5" />
+            {formatModelSizeMB(model.bytes)}
+          </div>
         </div>
       </div>
 
@@ -409,21 +476,22 @@ export const ModelCard: React.FC<ModelCardProps> = ({
               </button>
             )}
 
-            {!isActive && canDelete && (
+            {canDelete && (
               <button
                 type="button"
                 onClick={handleDeleteClick}
                 disabled={disabled}
                 data-testid={`model-delete-${model.id}`}
-                className={`p-1.5 rounded-[6px] transition-colors cursor-pointer ${
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-[6px] text-xs font-medium transition-colors cursor-pointer ${
                   confirmDelete
                     ? 'bg-red-500/20 text-red-400 border border-red-500/40'
-                    : 'text-[var(--text-muted)] hover:text-red-400 hover:bg-[var(--elevated)]'
+                    : 'text-[var(--text-muted)] hover:text-red-400 hover:bg-[var(--elevated)] border border-transparent'
                 }`}
                 title={confirmDelete ? t.settingsSpeechModelDeleteConfirm : t.settingsSpeechModelDelete}
                 aria-label={t.settingsSpeechModelDelete}
               >
-                <Trash2 className="w-4 h-4" />
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>{confirmDelete ? t.settingsSpeechModelDeleteConfirm : t.settingsSpeechModelDelete}</span>
               </button>
             )}
           </div>
