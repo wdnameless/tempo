@@ -22,6 +22,7 @@ import {
 import { ReferencePanel } from './ReferencePanel';
 import { DocsPanel } from './DocsPanel';
 import { CompareView } from './CompareView';
+import { ProviderBar } from './ProviderBar';
 import { I18nService } from '../../services/i18n';
 import { isTauri } from '../../services/platform';
 import { getPref, setPref } from '../../services/settings';
@@ -31,13 +32,17 @@ import {
   DEFAULT_TRANSLATE_SOURCE,
   DEFAULT_TRANSLATE_TARGET,
   extractTranslateErrorCode,
+  getTranslateProviderPref,
   getTranslateSourcePref,
   getTranslateTargetPref,
+  setTranslateProviderPref,
   setTranslateSourcePref,
   setTranslateTargetPref,
   TRANSLATE_ERRORS,
+  TRANSLATE_PROVIDERS,
   translateText,
   type TranslatePair,
+  type TranslateProviderId,
   type TranslateResponse,
 } from '../../services/translate';
 import {
@@ -69,6 +74,7 @@ export const DEFAULT_TRANSLATE_PINNED = ['en', 'ru', 'de', 'zh'];
 export const TranslatorPanel: React.FC = () => {
   const [sourceLang, setSourceLang] = useState(() => getTranslateSourcePref() || DEFAULT_TRANSLATE_SOURCE);
   const [targetLang, setTargetLang] = useState(() => getTranslateTargetPref() || DEFAULT_TRANSLATE_TARGET);
+  const [activeProvider, setActiveProvider] = useState<TranslateProviderId>(() => getTranslateProviderPref());
   const [pinnedLangs, setPinnedLangs] = useState<string[]>(() =>
     getPref<string[]>(PREF_TRANSLATE_PINNED, DEFAULT_TRANSLATE_PINNED),
   );
@@ -137,7 +143,7 @@ export const TranslatorPanel: React.FC = () => {
     });
   }, [refreshHistory]);
 
-  const executeBackTranslation = useCallback(async (text: string, effSource: string, effTarget: string, reqId: number) => {
+  const executeBackTranslation = useCallback(async (text: string, effSource: string, effTarget: string, reqId: number, provider?: TranslateProviderId) => {
     if (!text.trim() || !effSource || effSource.toLowerCase() === 'auto' || !effTarget) {
       setBackTranslatedText('');
       return;
@@ -149,6 +155,7 @@ export const TranslatorPanel: React.FC = () => {
           text: text.trim(),
           source: effSource,
           target: effTarget,
+          provider,
         });
         if (reqId === activeReqRef.current) {
           setBackTranslatedText(res?.translated_text || '');
@@ -208,7 +215,7 @@ export const TranslatorPanel: React.FC = () => {
           // Execute back translation if possible
           const backSource = effSource === 'auto' ? (detected && detected !== 'auto' ? detected : '') : effSource;
           if (backSource && backSource !== pair.target && transResult) {
-            void executeBackTranslation(transResult, backSource, pair.target, reqId);
+            void executeBackTranslation(transResult, backSource, pair.target, reqId, pair.provider);
           } else {
             setBackTranslatedText('');
           }
@@ -236,16 +243,29 @@ export const TranslatorPanel: React.FC = () => {
 
   // Debounced translation trigger (500ms)
   const triggerDebouncedTranslate = useCallback(
-    (text: string, sLang: string, tLang: string) => {
+    (text: string, sLang: string, tLang: string, providerOverride?: TranslateProviderId) => {
       if (debounceTimerRef.current !== null) {
         window.clearTimeout(debounceTimerRef.current);
       }
+      const effProvider = providerOverride ?? activeProvider;
       debounceTimerRef.current = window.setTimeout(() => {
-        void runTranslation(text, { source: sLang, target: tLang });
+        void runTranslation(text, { source: sLang, target: tLang, provider: effProvider });
       }, 500);
     },
-    [runTranslation],
+    [runTranslation, activeProvider],
   );
+
+  const handleSelectProvider = async (nextProvider: TranslateProviderId) => {
+    setActiveProvider(nextProvider);
+    await setTranslateProviderPref(nextProvider);
+    if (sourceText.trim()) {
+      void runTranslation(sourceText, {
+        source: sourceLang,
+        target: targetLang,
+        provider: nextProvider,
+      });
+    }
+  };
 
   const handleSourceChange = async (newSource: string) => {
     setSourceLang(newSource);
@@ -275,7 +295,7 @@ export const TranslatorPanel: React.FC = () => {
 
     const nextText = translatedText || sourceText;
     setSourceText(nextText);
-    void runTranslation(nextText, { source: nextSource, target: nextTarget });
+    void runTranslation(nextText, { source: nextSource, target: nextTarget, provider: activeProvider });
   };
 
   // Button: Remove line breaks (unwrap)
@@ -283,7 +303,7 @@ export const TranslatorPanel: React.FC = () => {
     if (!sourceText) return;
     const unwrapped = sourceText.replace(/\r?\n+/g, ' ').replace(/\s{2,}/g, ' ').trim();
     setSourceText(unwrapped);
-    void runTranslation(unwrapped, { source: sourceLang, target: targetLang });
+    void runTranslation(unwrapped, { source: sourceLang, target: targetLang, provider: activeProvider });
   };
 
   const handleCopy = async () => {
@@ -303,7 +323,7 @@ export const TranslatorPanel: React.FC = () => {
       const text = await navigator.clipboard.readText();
       if (text) {
         setSourceText(text);
-        void runTranslation(text, { source: sourceLang, target: targetLang });
+        void runTranslation(text, { source: sourceLang, target: targetLang, provider: activeProvider });
       }
     } catch {
       // Ignore clipboard permission error
@@ -582,11 +602,22 @@ export const TranslatorPanel: React.FC = () => {
         </div>
       </div>
 
+      {/* QTranslate-style 1-click Provider Selector Bar */}
+      <ProviderBar
+        activeProvider={activeProvider}
+        onSelectProvider={(p) => void handleSelectProvider(p)}
+      />
+
       {/* Main Translation Split View & Clean History Sidebar */}
       <div className="flex flex-1 min-h-0 divide-x divide-[var(--border)] overflow-hidden">
         <div className="flex-1 flex flex-col p-5 gap-3.5 overflow-y-auto bg-[var(--bg)]">
           {activeMode === 'docs' ? (
-            <DocsPanel sourceLang={sourceLang} targetLang={targetLang} className="flex-1" />
+            <DocsPanel
+              sourceLang={sourceLang}
+              targetLang={targetLang}
+              provider={activeProvider}
+              className="flex-1"
+            />
           ) : activeMode === 'compare' ? (
             <CompareView
               text={sourceText}
@@ -708,6 +739,9 @@ export const TranslatorPanel: React.FC = () => {
                   <div className="flex items-center justify-between text-xs text-[var(--text-muted)] font-medium mb-2">
                     <span className="flex items-center gap-1.5">
                       <span>{t.tempo_translate_panel_target_label || 'Перевод'}</span>
+                      <span className="px-1.5 py-0.5 rounded bg-[var(--elevated)] text-[10px] font-medium text-[var(--text-muted)]">
+                        {TRANSLATE_PROVIDERS.find((p) => p.id === activeProvider)?.shortLabel ?? activeProvider}
+                      </span>
                       {loading && (
                         <span className="text-[10px] text-[var(--accent)] animate-pulse">
                           {t.tempo_translate_panel_translating || 'Перевод...'}

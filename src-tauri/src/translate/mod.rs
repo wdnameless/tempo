@@ -6,6 +6,8 @@ pub mod docs;
 pub use docs::{translate_document, DocError, JobHandle};
 pub mod aitext;
 pub use aitext::{rewrite, summarize, RewriteStyle, SummarizeLength, TranslateAiResponse};
+pub mod providers;
+pub use providers::{translate_with_provider, ProviderOptions, TranslateProvider};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

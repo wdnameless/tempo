@@ -710,20 +710,61 @@ fn resolve_translate_endpoint(app: &tauri::AppHandle) -> translate::Endpoint {
     }
 }
 
+fn resolve_translate_provider_options(
+    app: &tauri::AppHandle,
+    provider_arg: Option<String>,
+) -> translate::ProviderOptions {
+    let provider_str = provider_arg.or_else(|| {
+        crate::storage::with_db(app, |conn| {
+            crate::storage::repo::pref_get(conn, "tempo_translate_provider")
+        })
+        .ok()
+        .flatten()
+        .map(|s| s.trim_matches('"').to_string())
+        .filter(|s| !s.is_empty())
+    });
+    let provider = translate::TranslateProvider::parse(provider_str.as_deref());
+    let key_id = match provider {
+        translate::TranslateProvider::DeepL => Some("provider-deepl"),
+        translate::TranslateProvider::Yandex => Some("provider-yandex"),
+        translate::TranslateProvider::Libre => Some("provider-libre"),
+        _ => None,
+    };
+    let api_key = key_id.and_then(credentials::translate_key_get);
+    let custom_url = if provider == translate::TranslateProvider::Libre {
+        crate::storage::with_db(app, |conn| {
+            crate::storage::repo::pref_get(conn, "tempo_translate_libre_url")
+        })
+        .ok()
+        .flatten()
+        .map(|s| s.trim_matches('"').trim().to_string())
+        .filter(|s| !s.is_empty())
+    } else {
+        None
+    };
+    translate::ProviderOptions {
+        provider,
+        api_key,
+        custom_url,
+    }
+}
+
 #[tauri::command]
 async fn translate_text(
     app: tauri::AppHandle,
     text: String,
     source: String,
     target: String,
+    provider: Option<String>,
 ) -> Result<translate::TranslateResponse, String> {
     let endpoint = resolve_translate_endpoint(&app);
+    let opts = resolve_translate_provider_options(&app, provider);
     let req = translate::TranslateRequest {
         text,
         source,
         target,
     };
-    translate::translate_text(req, &endpoint)
+    translate::translate_with_provider(req, &endpoint, &opts)
         .await
         .map_err(|e| e.to_string())
 }
@@ -734,17 +775,19 @@ async fn translate_back(
     text: String,
     source: String,
     target: String,
+    provider: Option<String>,
 ) -> Result<translate::TranslateResponse, String> {
     if source.trim().eq_ignore_ascii_case("auto") {
         return Err("model: cannot reverse translation when source is auto".to_string());
     }
     let endpoint = resolve_translate_endpoint(&app);
+    let opts = resolve_translate_provider_options(&app, provider);
     let req = translate::TranslateRequest {
         text,
         source: target,
         target: source,
     };
-    translate::translate_text(req, &endpoint)
+    translate::translate_with_provider(req, &endpoint, &opts)
         .await
         .map_err(|e| e.to_string())
 }
@@ -921,6 +964,7 @@ async fn translate_document(
     path: String,
     source: String,
     target: String,
+    provider: Option<String>,
 ) -> Result<TranslateDocResponse, String> {
     use tauri::Emitter;
 
@@ -936,6 +980,7 @@ async fn translate_document(
     }
 
     let endpoint = resolve_translate_endpoint(&app);
+    let provider_opts = resolve_translate_provider_options(&app, provider);
     let app_clone = app.clone();
     let job_id_clone = job_id.clone();
     let cancel_flag_clone = cancel_flag.clone();
@@ -958,7 +1003,15 @@ async fn translate_document(
             },
         );
 
-        let res = translate::docs::translate_document(&path, &source, &target, job, &endpoint).await;
+        let res = translate::docs::translate_document_with_provider(
+            &path,
+            &source,
+            &target,
+            job,
+            &endpoint,
+            &provider_opts,
+        )
+        .await;
 
         {
             let mut jobs = DOC_JOBS.lock().unwrap_or_else(|e| e.into_inner());
@@ -1017,12 +1070,67 @@ async fn pick_document_file(app: tauri::AppHandle) -> Result<Option<String>, Str
     let (tx, rx) = tokio::sync::oneshot::channel();
     app.dialog()
         .file()
-        .add_filter("Documents", &["txt", "md", "srt", "vtt", "docx", "pdf"])
+        .add_filter("Documents", &["txt", "md", "srt", "vtt", "docx"])
         .pick_file(move |file_path| {
             let path_str = file_path.map(|p| p.to_string());
             let _ = tx.send(path_str);
         });
     rx.await.map_err(|e| format!("dialog cancelled or failed: {e}"))
+}
+
+#[tauri::command]
+fn quit_app(app: tauri::AppHandle) {
+    app.exit(0);
+}
+
+#[tauri::command]
+fn open_local_path(app: tauri::AppHandle, path: String) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    let p = std::path::Path::new(&path);
+    if !p.exists() {
+        return Err(format!("file not found: {path}"));
+    }
+    app.opener()
+        .open_path(path, None::<&str>)
+        .map_err(|e| format!("failed to open file: {e}"))
+}
+
+#[tauri::command]
+fn reveal_local_path(app: tauri::AppHandle, path: String) -> Result<(), String> {
+    use tauri_plugin_opener::OpenerExt;
+    let p = std::path::Path::new(&path);
+    if !p.exists() {
+        return Err(format!("file not found: {path}"));
+    }
+    app.opener()
+        .reveal_item_in_dir(p)
+        .map_err(|e| format!("failed to reveal file: {e}"))
+}
+
+#[tauri::command]
+fn read_document_preview(path: String, max_chars: Option<usize>) -> Result<String, String> {
+    let p = std::path::Path::new(&path);
+    if !p.exists() {
+        return Err(format!("file not found: {path}"));
+    }
+    let ext = p
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if !matches!(ext.as_str(), "txt" | "md" | "srt" | "vtt") {
+        return Ok(String::new());
+    }
+    let content = std::fs::read_to_string(p)
+        .map_err(|e| format!("failed to read preview: {e}"))?;
+    let limit = max_chars.unwrap_or(12000).min(100_000);
+    if content.chars().count() <= limit {
+        Ok(content)
+    } else {
+        let mut truncated: String = content.chars().take(limit).collect();
+        truncated.push_str("\n…");
+        Ok(truncated)
+    }
 }
 
 /// Global-hotkey kill-switch (R03). Absent pref means enabled.
@@ -1492,6 +1600,10 @@ pub fn run() {
             translate_document,
             translate_doc_cancel,
             pick_document_file,
+            quit_app,
+            open_local_path,
+            reveal_local_path,
+            read_document_preview,
             screenshot::screenshot_list_sources,
             screenshot::screenshot_capture,
             screenshot::screenshot_copy_png,

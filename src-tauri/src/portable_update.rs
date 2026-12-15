@@ -166,6 +166,8 @@ pub async fn download(url: &str) -> Result<Vec<u8>, String> {
 
     let response = client
         .get(url)
+        .header(reqwest::header::CACHE_CONTROL, "no-cache")
+        .header(reqwest::header::PRAGMA, "no-cache")
         .send()
         .await
         .map_err(|e| format!("cannot reach the update server: {e}"))?;
@@ -202,6 +204,8 @@ pub async fn download_with_progress(url: &str, app: &tauri::AppHandle) -> Result
 
     let response = client
         .get(url)
+        .header(reqwest::header::CACHE_CONTROL, "no-cache")
+        .header(reqwest::header::PRAGMA, "no-cache")
         .send()
         .await
         .map_err(|e| format!("cannot reach the update server: {e}"))?;
@@ -342,7 +346,12 @@ impl Manifest {
 
 /// Fetches and parses the release manifest.
 pub async fn fetch_manifest() -> Result<Manifest, String> {
-    let bytes = download(MANIFEST_URL).await?;
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let url = format!("{MANIFEST_URL}?t={ts}");
+    let bytes = download(&url).await?;
     serde_json::from_slice(&bytes).map_err(|e| format!("the release manifest is malformed: {e}"))
 }
 

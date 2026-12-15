@@ -6,7 +6,9 @@ use std::io::{Cursor, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use crate::translate::{Endpoint, TranslateError, TranslateRequest, translate_text};
+use crate::translate::{
+    translate_with_provider, Endpoint, ProviderOptions, TranslateError, TranslateRequest,
+};
 
 pub const CUE_SEP: &str = "\n<<<TEMPO_CUE_SEP>>>\n";
 pub const RUN_SEP: &str = "\n<<<TEMPO_RUN_SEP>>>\n";
@@ -188,6 +190,7 @@ async fn translate_indexed_texts(
     source: &str,
     target: &str,
     endpoint: &Endpoint,
+    provider_opts: &ProviderOptions,
     job: &JobHandle,
     sep: &str,
 ) -> Result<Vec<String>, DocError> {
@@ -201,7 +204,16 @@ async fn translate_indexed_texts(
             return Err(DocError::Cancelled);
         }
         let batch_texts: Vec<String> = batch.iter().map(|&i| texts[i].clone()).collect();
-        let translated = translate_batch_items(&batch_texts, sep, source, target, endpoint, job).await?;
+        let translated = translate_batch_items(
+            &batch_texts,
+            sep,
+            source,
+            target,
+            endpoint,
+            provider_opts,
+            job,
+        )
+        .await?;
         for (idx, trans) in batch.into_iter().zip(translated) {
             results[idx] = trans;
         }
@@ -537,6 +549,7 @@ async fn translate_single_chunk(
     source: &str,
     target: &str,
     endpoint: &Endpoint,
+    provider_opts: &ProviderOptions,
 ) -> Result<String, DocError> {
     if text.trim().is_empty() {
         return Ok(text.to_string());
@@ -546,7 +559,7 @@ async fn translate_single_chunk(
         source: source.to_string(),
         target: target.to_string(),
     };
-    let res = translate_text(req, endpoint)
+    let res = translate_with_provider(req, endpoint, provider_opts)
         .await
         .map_err(map_translate_error)?;
     Ok(res.translated_text)
@@ -558,6 +571,7 @@ async fn translate_batch_items(
     source: &str,
     target: &str,
     endpoint: &Endpoint,
+    provider_opts: &ProviderOptions,
     job: &JobHandle,
 ) -> Result<Vec<String>, DocError> {
     if items.is_empty() {
@@ -567,7 +581,7 @@ async fn translate_batch_items(
         if job.is_cancelled() {
             return Err(DocError::Cancelled);
         }
-        let t = translate_single_chunk(&items[0], source, target, endpoint).await?;
+        let t = translate_single_chunk(&items[0], source, target, endpoint, provider_opts).await?;
         return Ok(vec![t]);
     }
 
@@ -575,7 +589,7 @@ async fn translate_batch_items(
     if job.is_cancelled() {
         return Err(DocError::Cancelled);
     }
-    let res = translate_single_chunk(&combined, source, target, endpoint).await?;
+    let res = translate_single_chunk(&combined, source, target, endpoint, provider_opts).await?;
     let parts: Vec<&str> = res.split(sep.trim()).collect();
     if parts.len() == items.len() {
         Ok(parts.into_iter().map(|s| s.trim().to_string()).collect())
@@ -586,7 +600,9 @@ async fn translate_batch_items(
             if job.is_cancelled() {
                 return Err(DocError::Cancelled);
             }
-            fallback.push(translate_single_chunk(it, source, target, endpoint).await?);
+            fallback.push(
+                translate_single_chunk(it, source, target, endpoint, provider_opts).await?,
+            );
         }
         Ok(fallback)
     }
@@ -600,6 +616,18 @@ pub async fn translate_document(
     target: &str,
     job: JobHandle,
     endpoint: &Endpoint,
+) -> Result<String, DocError> {
+    translate_document_with_provider(path, source, target, job, endpoint, &ProviderOptions::default())
+        .await
+}
+
+pub async fn translate_document_with_provider(
+    path: &str,
+    source: &str,
+    target: &str,
+    job: JobHandle,
+    endpoint: &Endpoint,
+    provider_opts: &ProviderOptions,
 ) -> Result<String, DocError> {
     let p = Path::new(path);
     if !p.exists() {
@@ -634,7 +662,8 @@ pub async fn translate_document(
                 if job.is_cancelled() {
                     return Err(DocError::Cancelled);
                 }
-                let trans = translate_single_chunk(ch, source, target, endpoint).await?;
+                let trans =
+                    translate_single_chunk(ch, source, target, endpoint, provider_opts).await?;
                 translated_chunks.push(trans);
                 job.report_progress(i + 1, total);
             }
@@ -655,7 +684,16 @@ pub async fn translate_document(
             }
 
             let texts: Vec<String> = cues.iter().map(|c| c.text.clone()).collect();
-            let translated = translate_indexed_texts(&texts, source, target, endpoint, &job, CUE_SEP).await?;
+            let translated = translate_indexed_texts(
+                &texts,
+                source,
+                target,
+                endpoint,
+                provider_opts,
+                &job,
+                CUE_SEP,
+            )
+            .await?;
             for (cue, trans) in cues.iter_mut().zip(translated) {
                 cue.text = trans;
             }
@@ -676,7 +714,16 @@ pub async fn translate_document(
             }
 
             let texts: Vec<String> = cues.iter().map(|c| c.text.clone()).collect();
-            let translated = translate_indexed_texts(&texts, source, target, endpoint, &job, CUE_SEP).await?;
+            let translated = translate_indexed_texts(
+                &texts,
+                source,
+                target,
+                endpoint,
+                provider_opts,
+                &job,
+                CUE_SEP,
+            )
+            .await?;
             for (cue, trans) in cues.iter_mut().zip(translated) {
                 cue.text = trans;
             }
@@ -708,7 +755,16 @@ pub async fn translate_document(
                     }
 
                     let texts: Vec<String> = non_empty_indices.iter().map(|&i| runs[i].clone()).collect();
-                    let translated = translate_indexed_texts(&texts, source, target, endpoint, &job, RUN_SEP).await?;
+                    let translated = translate_indexed_texts(
+                        &texts,
+                        source,
+                        target,
+                        endpoint,
+                        provider_opts,
+                        &job,
+                        RUN_SEP,
+                    )
+                    .await?;
                     let mut translated_runs = runs;
                     for (&idx, trans) in non_empty_indices.iter().zip(translated) {
                         translated_runs[idx] = trans;
@@ -917,7 +973,16 @@ mod tests {
             model: "dummy".to_string(),
             api_key: "dummy".to_string(),
         };
-        let res = translate_indexed_texts(&texts, "en", "ru", &endpoint, &job, "\n").await;
+        let res = translate_indexed_texts(
+            &texts,
+            "en",
+            "ru",
+            &endpoint,
+            &ProviderOptions::default(),
+            &job,
+            "\n",
+        )
+        .await;
         assert!(matches!(res, Err(DocError::Cancelled)));
     }
 }

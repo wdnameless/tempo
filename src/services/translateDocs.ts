@@ -1,8 +1,20 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
-import { openPath } from '@tauri-apps/plugin-opener';
 import { isTauri } from './platform';
-import type { TranslatePair } from './translate';
+import type { TranslatePair, TranslateProviderId } from './translate';
+
+export const SUPPORTED_DOC_EXTENSIONS = ['txt', 'md', 'srt', 'vtt', 'docx'] as const;
+
+export function getFileExtension(path: string): string {
+  const name = path.split(/[\\/]/).pop() ?? '';
+  const dot = name.lastIndexOf('.');
+  return dot >= 0 ? name.slice(dot + 1).toLowerCase() : '';
+}
+
+export function isSupportedDocFile(path: string): boolean {
+  const ext = getFileExtension(path);
+  return (SUPPORTED_DOC_EXTENSIONS as readonly string[]).includes(ext);
+}
 
 export interface DocProgressEvent {
   job_id: string;
@@ -105,15 +117,23 @@ export function docProgressReducer(state: DocJobState, action: DocAction): DocJo
  * Initiates document translation in the Rust backend.
  * Rejects outside Tauri environment.
  */
-export async function translateDocument(filePath: string, pair: TranslatePair): Promise<{ job_id: string }> {
+export async function translateDocument(
+  filePath: string,
+  pair: TranslatePair,
+  provider?: TranslateProviderId,
+): Promise<{ job_id: string }> {
   if (!isTauri()) {
     throw new Error('offline: tauri required for document translation');
   }
-  return await invoke<{ job_id: string }>('translate_document', {
+  const payload: Record<string, string> = {
     path: filePath,
     source: pair.source,
     target: pair.target,
-  });
+  };
+  if (provider) {
+    payload.provider = provider;
+  }
+  return await invoke<{ job_id: string }>('translate_document', payload);
 }
 
 /**
@@ -139,12 +159,35 @@ export async function pickDocumentFile(): Promise<string | null> {
 
 /**
  * Opens the resulting translated document in the default OS application.
+ * Uses the backend command to avoid WebView opener ACL path restrictions.
  */
 export async function openDocumentResult(path: string): Promise<void> {
   if (!isTauri()) {
     throw new Error('offline: tauri required to open document');
   }
-  await openPath(path);
+  await invoke('open_local_path', { path });
+}
+
+/**
+ * Reveals the resulting translated document in the OS file explorer.
+ */
+export async function revealDocumentResult(path: string): Promise<void> {
+  if (!isTauri()) {
+    throw new Error('offline: tauri required to reveal document');
+  }
+  await invoke('reveal_local_path', { path });
+}
+
+/**
+ * Reads a bounded text preview of a translated plain-text document (TXT, MD, SRT, VTT).
+ */
+export async function readDocumentPreview(path: string, maxChars = 12000): Promise<string> {
+  if (!isTauri()) return '';
+  try {
+    return await invoke<string>('read_document_preview', { path, maxChars });
+  } catch {
+    return '';
+  }
 }
 
 /**

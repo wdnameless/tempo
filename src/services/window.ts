@@ -45,6 +45,21 @@ export class WindowService {
     }
   }
 
+  /** Truly terminates the application process instead of hiding to system tray. */
+  static async quit(): Promise<void> {
+    if (this.isTauri()) {
+      try {
+        await invoke('quit_app');
+        return;
+      } catch (e) {
+        console.warn('App quit error:', e);
+      }
+    }
+    if (typeof window !== 'undefined') {
+      window.close();
+    }
+  }
+
   static async restoreSavedSize(): Promise<void> {
     if (!this.isTauri()) return;
     try {

@@ -725,7 +725,7 @@ function MainShell() {
               </button>
               <button
                 onClick={async () => {
-                  await windowService.close();
+                  await windowService.quit();
                 }}
                 title={sidebarCollapsed ? t.sidebarExit : undefined}
                 aria-label={t.sidebarExit}

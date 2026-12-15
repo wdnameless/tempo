@@ -111,5 +111,20 @@ describe('translate service', () => {
       await setTranslateTargetPref('de');
       expect(getTranslateTargetPref()).toBe('de');
     });
+
+    it('passes explicit QTranslate provider to backend invoke', async () => {
+      invokeMock.mockResolvedValueOnce({
+        translated_text: 'Привет',
+        detected_language: 'en',
+      });
+
+      await translateText('Hello', { source: 'en', target: 'ru', provider: 'bing' });
+      expect(invokeMock).toHaveBeenCalledWith('translate_text', {
+        text: 'Hello',
+        source: 'en',
+        target: 'ru',
+        provider: 'bing',
+      });
+    });
   });
 });
