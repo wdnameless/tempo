@@ -565,6 +565,7 @@ describe('SettingsView Component', () => {
       'section-general',
       'section-ai',
       'section-voice',
+      'section-notes',
       'section-integrations',
       'section-shortcuts',
       'section-notifications',

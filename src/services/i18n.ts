@@ -1514,6 +1514,17 @@ export interface Translations {
   settingsVoiceSpeechGatedHint: string;
   settingsVoiceGlobalEsc: string;
   settingsVoiceGlobalEscHint: string;
+  settingsVoiceAutoOpenHud: string;
+  settingsVoiceAutoOpenHudHint: string;
+  settingsNotesTab: string;
+  settingsNotesTitle: string;
+  settingsNotesSubtitle: string;
+  settingsNotesPathLabel: string;
+  settingsNotesPathPlaceholder: string;
+  settingsNotesBrowse: string;
+  settingsNotesSave: string;
+  settingsNotesOpenFolder: string;
+  settingsNotesSaved: string;
   settingsVoiceCustomInstructions: string;
   settingsVoiceCustomInstructionsHint: string;
   settingsHindsightTitle: string;
@@ -3171,6 +3182,17 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     settingsVoiceSpeechGatedHint: 'Пропускает кадры экрана в тишине — экономит 80–90% стоимости видеопотока',
     settingsVoiceGlobalEsc: 'Глобальная аварийная кнопка Esc',
     settingsVoiceGlobalEscHint: 'Регистрируется только во время GUI-действий для мгновенной остановки',
+    settingsVoiceAutoOpenHud: 'Автоматически открывать плавающий HUD-виджет',
+    settingsVoiceAutoOpenHudHint: 'Показывает виджет визуализации агента поверх окон при запуске Live-режима (можно закрыть крестиком или через ПКМ)',
+    settingsNotesTab: 'Заметки',
+    settingsNotesTitle: 'Хранилище заметок',
+    settingsNotesSubtitle: 'Укажите папку на диске, в которой Tempo хранит и индексирует Markdown-заметки',
+    settingsNotesPathLabel: 'Путь к папке хранилища заметок',
+    settingsNotesPathPlaceholder: 'Например: D:\\Notes\\Tempo',
+    settingsNotesBrowse: 'Выбрать папку…',
+    settingsNotesSave: 'Сохранить путь',
+    settingsNotesOpenFolder: 'Открыть папку',
+    settingsNotesSaved: 'Путь сохранён ({count} заметок проиндексировано)',
     settingsVoiceCustomInstructions: 'Персональные инструкции оператора',
     settingsVoiceCustomInstructionsHint: 'Добавляются к системному промпту Live-агента и модели исполнителя',
     settingsHindsightTitle: 'Долговременная память Hindsight',
@@ -4819,6 +4841,17 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     settingsVoiceSpeechGatedHint: 'Skips periodic frames during silence — cuts video token spend by 80–90%',
     settingsVoiceGlobalEsc: 'Global emergency Escape kill-switch',
     settingsVoiceGlobalEscHint: 'Registered only while GUI actions run so Esc stops automation anywhere',
+    settingsVoiceAutoOpenHud: 'Auto-open floating Live HUD widget',
+    settingsVoiceAutoOpenHudHint: 'Shows the always-on-top agent visualization widget automatically when Live starts (close via ✕ or right-click menu)',
+    settingsNotesTab: 'Notes',
+    settingsNotesTitle: 'Notes Storage',
+    settingsNotesSubtitle: 'Configure the local folder where Tempo stores and indexes your Markdown notes',
+    settingsNotesPathLabel: 'Notes storage folder path',
+    settingsNotesPathPlaceholder: 'e.g. D:\\Notes\\Tempo',
+    settingsNotesBrowse: 'Choose folder…',
+    settingsNotesSave: 'Save path',
+    settingsNotesOpenFolder: 'Open folder',
+    settingsNotesSaved: 'Path saved ({count} notes indexed)',
     settingsVoiceCustomInstructions: 'Custom operator instructions',
     settingsVoiceCustomInstructionsHint: 'Appended to both the Live Agent and Vision Executor prompts',
     settingsHindsightTitle: 'Hindsight Persistent Memory',

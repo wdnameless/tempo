@@ -260,7 +260,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
         }
         void WindowService.startDragging();
       }}
-      className="w-full flex items-center justify-between px-4 py-2.5 select-none cursor-default transition-colors bg-black/60 backdrop-blur-md border-b border-white/5 shrink-0"
+      className="relative z-50 w-full flex items-center justify-between px-4 py-2.5 select-none cursor-default transition-colors bg-black/60 backdrop-blur-md border-b border-white/5 shrink-0"
     >
       <div className="flex items-center space-x-1.5">
         {!isCompact && (

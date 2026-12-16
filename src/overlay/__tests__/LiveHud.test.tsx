@@ -115,4 +115,16 @@ describe('LiveHud', () => {
       expect(invokeMock).toHaveBeenCalledWith('live_toggle_hud', { open: false });
     });
   });
+
+  it('closes widget via right-click context menu', async () => {
+    render(<LiveHud />);
+    const root = screen.getByTestId('live-hud-root');
+    fireEvent.contextMenu(root, { clientX: 80, clientY: 80 });
+    expect(screen.getByTestId('live-hud-context-menu')).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId('live-hud-ctx-close'));
+    await waitFor(() => {
+      expect(invokeMock).toHaveBeenCalledWith('live_toggle_hud', { open: false });
+    });
+  });
 });

@@ -715,21 +715,24 @@ pub(crate) async fn handle_incoming_tool_calls(
                     let started = Instant::now();
                     let mon = *mon_ref.read().unwrap();
                     let res = tokio::task::spawn_blocking(move || {
-                        let mut snap = uia::inspect_foreground_uia(mon, Some(120))?;
+                        let mut snap = uia::inspect_foreground_uia(mon, Some(250))?;
                         if let Some(q) = query {
                             let q_lower = q.to_lowercase();
                             snap.controls.retain(|c| {
                                 c.name.to_lowercase().contains(&q_lower)
+                                    || c.labeled_by.to_lowercase().contains(&q_lower)
+                                    || c.help_text.to_lowercase().contains(&q_lower)
                                     || c.control_type.to_lowercase().contains(&q_lower)
                                     || c.automation_id.to_lowercase().contains(&q_lower)
                             });
                             snap.count = snap.controls.len();
                         }
-                        Ok::<_, String>(snap)
+                        let table = uia::format_element_table(&snap, 120);
+                        Ok::<_, String>((snap, table))
                     })
                     .await;
                     match res {
-                        Ok(Ok(snap)) => {
+                        Ok(Ok((snap, table))) => {
                             if let Some(mgr) = app_h.try_state::<super::manager::LiveManager>() {
                                 mgr.telemetry.inc_uia_hit();
                                 mgr.telemetry.emit(&app_h, false);
@@ -748,7 +751,7 @@ pub(crate) async fn handle_incoming_tool_calls(
                                 &app_h,
                                 &c_id,
                                 &c_name,
-                                serde_json::json!({ "ok": true, "uia": snap }),
+                                serde_json::json!({ "ok": true, "table": table, "uia": snap }),
                             )
                             .await;
                         }
@@ -985,7 +988,7 @@ pub(crate) async fn handle_incoming_tool_calls(
                 let highlight = args
                     .get("highlight")
                     .and_then(|v| v.as_bool())
-                    .unwrap_or(true);
+                    .unwrap_or(false);
                 let settings_snap = settings.read().unwrap().clone();
                 let vision_allowed = *vision_mode.read().unwrap() == VisionMode::Continuous
                     || settings_snap.executor_mode == ExecutorMode::External
@@ -1071,6 +1074,10 @@ pub(crate) async fn handle_incoming_tool_calls(
                                 "ok": true,
                                 "source": "uia",
                                 "controlType": pt.control_type,
+                                "name": pt.name,
+                                "labeledBy": pt.labeled_by,
+                                "helpText": pt.help_text,
+                                "isEditable": pt.is_editable,
                                 "x": pt.x,
                                 "y": pt.y,
                                 "w": pt.w,
@@ -1229,6 +1236,293 @@ pub(crate) async fn handle_incoming_tool_calls(
                         }),
                     )
                     .await;
+                })
+                .await;
+                continue;
+            }
+
+            // `os_fill_field` & `os_click_element`: Freefall-grade accessibility-first form &
+            // control interaction. Uses deep cached Windows UIA (`SetFocus` + `<label>` pairing +
+            // `HelpText` placeholder matching) with automatic WinRT OCR / Vision Executor fallback,
+            // followed by atomic click + focus wait + optional clear + text typing.
+            if name == "os_fill_field" || name == "os_click_element" {
+                let target_label = match args.get("target").and_then(|v| v.as_str()).map(str::trim) {
+                    Some(t) if !t.is_empty() => t.to_string(),
+                    _ => {
+                        respond_tool(
+                            outbound_tx,
+                            app,
+                            &call_id,
+                            &name,
+                            serde_json::json!({ "ok": false, "error": "missing_target" }),
+                        )
+                        .await;
+                        continue;
+                    }
+                };
+                let is_fill = name == "os_fill_field";
+                let fill_text = if is_fill {
+                    match args.get("text").and_then(|v| v.as_str()) {
+                        Some(txt) => txt.to_string(),
+                        None => {
+                            respond_tool(
+                                outbound_tx,
+                                app,
+                                &call_id,
+                                &name,
+                                serde_json::json!({ "ok": false, "error": "missing_text" }),
+                            )
+                            .await;
+                            continue;
+                        }
+                    }
+                } else {
+                    String::new()
+                };
+                let clear_first = args.get("clear").and_then(|v| v.as_bool()).unwrap_or(true);
+                let press_enter = args.get("press_enter").and_then(|v| v.as_bool()).unwrap_or(false);
+                let btn = match args.get("button").and_then(|v| v.as_str()).unwrap_or("left") {
+                    "right" => os::Button::Right,
+                    "middle" => os::Button::Middle,
+                    _ => os::Button::Left,
+                };
+                let count = args.get("count").and_then(|v| v.as_u64()).unwrap_or(1).clamp(1, 3) as u8;
+
+                if !os_armed.load(Ordering::SeqCst) {
+                    awaiting_arm.store(true, Ordering::SeqCst);
+                    let _ = app.emit(
+                        "live://state",
+                        LiveStatus {
+                            state: LiveState::Listening,
+                            model: session_cfg.model.clone(),
+                            vision: *vision_mode.read().unwrap(),
+                            os_armed: false,
+                            since_ms: None,
+                            error: None,
+                            awaiting_arm: true,
+                        },
+                    );
+                    respond_tool(
+                        outbound_tx,
+                        app,
+                        &call_id,
+                        &name,
+                        serde_json::json!({ "ok": false, "error": "os_not_armed" }),
+                    )
+                    .await;
+                    continue;
+                }
+                if pending_os_blocks_tool(
+                    &name,
+                    !pending_os.lock().await.is_empty()
+                        || app.state::<super::manager::LiveManager>().task_ledger.has_pending(),
+                ) {
+                    respond_tool(
+                        outbound_tx,
+                        app,
+                        &call_id,
+                        &name,
+                        serde_json::json!({ "ok": false, "error": "confirm_pending" }),
+                    )
+                    .await;
+                    continue;
+                }
+
+                let settings_snap = settings.read().unwrap().clone();
+                let out_tx = outbound_tx.clone();
+                let app_h = app.clone();
+                let c_id = call_id.clone();
+                let c_name = name.clone();
+                let mon_ref = Arc::clone(last_monitor);
+                let target_mon = *vision_target.read().unwrap();
+                let epoch_arc = Arc::clone(gui_epoch);
+                spawn_tool_worker(workers, &call_id, &group_id, cancel, async move {
+                    let started = Instant::now();
+                    let frame = match tokio::task::spawn_blocking(move || capture_frame_fresh(target_mon)).await {
+                        Ok(Ok(f)) => f,
+                        _ => {
+                            respond_tool(
+                                &out_tx,
+                                &app_h,
+                                &c_id,
+                                &c_name,
+                                serde_json::json!({ "ok": false, "error": "capture_failed" }),
+                            )
+                            .await;
+                            return;
+                        }
+                    };
+                    *mon_ref.write().unwrap() = Some(frame.monitor);
+
+                    // 1. Deep cached Windows UIA + direct `SetFocus()` (Freefall architecture)
+                    let mut located: Option<(i32, i32, &'static str, bool)> = None;
+                    if let Some(node) = uia::focus_control_via_uia(
+                        Some(frame.monitor),
+                        target_label.clone(),
+                        is_fill,
+                    )
+                    .await
+                    {
+                        if let Some(mgr) = app_h.try_state::<super::manager::LiveManager>() {
+                            mgr.telemetry.inc_uia_hit();
+                            mgr.telemetry.emit(&app_h, false);
+                        }
+                        if is_fill && node.is_password {
+                            respond_tool(
+                                &out_tx,
+                                &app_h,
+                                &c_id,
+                                &c_name,
+                                serde_json::json!({
+                                    "ok": false,
+                                    "error": "password_field_protected",
+                                    "hint": "Refusing automated entry into password field."
+                                }),
+                            )
+                            .await;
+                            return;
+                        }
+                        located = Some((node.x, node.y, "uia", true));
+                    }
+
+                    // 2. Local WinRT OCR fallback (offline, $0)
+                    if located.is_none() && settings_snap.ocr_grounding {
+                        if let Some(pt) =
+                            grounding::locate_label_on_frame(frame.jpeg.clone(), target_label.clone()).await
+                        {
+                            if let Some(mgr) = app_h.try_state::<super::manager::LiveManager>() {
+                                mgr.telemetry.inc_ocr_hit();
+                                mgr.telemetry.emit(&app_h, false);
+                            }
+                            // For OCR-matched form labels (e.g. "Address line 1" printed above a box),
+                            // click slightly below the label center if height looks like a compact label.
+                            let click_y = if is_fill && pt.h <= 26 {
+                                (pt.y + pt.h + 14).min(995)
+                            } else {
+                                pt.y
+                            };
+                            located = Some((pt.x, click_y, "winrt_ocr", false));
+                        }
+                    }
+
+                    // 3. Configured External Vision Executor fallback
+                    if located.is_none() && settings_snap.executor_mode == ExecutorMode::External {
+                        if let Ok(Some(pt)) = executor::locate_element_with_executor(
+                            &settings_snap,
+                            &target_label,
+                            &frame.jpeg,
+                        )
+                        .await
+                        {
+                            if let Some(mgr) = app_h.try_state::<super::manager::LiveManager>() {
+                                mgr.telemetry.inc_executor_call();
+                                mgr.telemetry.emit(&app_h, false);
+                            }
+                            located = Some((pt.x, pt.y, "executor_model", false));
+                        }
+                    }
+
+                    let Some((tx, ty, source, uia_focused)) = located else {
+                        respond_tool(
+                            &out_tx,
+                            &app_h,
+                            &c_id,
+                            &c_name,
+                            serde_json::json!({
+                                "ok": false,
+                                "error": "element_not_found",
+                                "target": target_label,
+                                "hint": "Call os_ui_tree to inspect exact control labels in the active window."
+                            }),
+                        )
+                        .await;
+                        return;
+                    };
+
+                    let mut steps = Vec::new();
+                    if is_fill {
+                        steps.push(os::GuiStep::Click {
+                            x: tx,
+                            y: ty,
+                            button: os::Button::Left,
+                            count: 1,
+                        });
+                        steps.push(os::GuiStep::Wait { ms: 70 });
+                        if clear_first {
+                            steps.push(os::GuiStep::Press {
+                                keys: vec!["CTRL".into(), "A".into()],
+                            });
+                            steps.push(os::GuiStep::Press {
+                                keys: vec!["BACKSPACE".into()],
+                            });
+                        }
+                        if !fill_text.is_empty() {
+                            steps.push(os::GuiStep::Type {
+                                text: fill_text.clone(),
+                            });
+                        }
+                        if press_enter {
+                            steps.push(os::GuiStep::Press {
+                                keys: vec!["ENTER".into()],
+                            });
+                        }
+                    } else {
+                        steps.push(os::GuiStep::Click {
+                            x: tx,
+                            y: ty,
+                            button: btn,
+                            count,
+                        });
+                    }
+
+                    let batch_action = OsAction::GuiBatch { steps };
+                    let _esc = EscapeHookGuard::arm(
+                        &app_h,
+                        settings_snap.global_escape_stop,
+                        Arc::clone(&epoch_arc),
+                    );
+                    let opts = build_execute_options(&settings_snap, target_mon, &epoch_arc);
+                    let mon = frame.monitor;
+                    let app_bg = app_h.clone();
+                    let exec_res = match tokio::task::spawn_blocking(move || {
+                        os::execute_with_options(batch_action, &app_bg, Some(&mon), &opts)
+                    })
+                    .await
+                    {
+                        Ok(Ok(v)) => v,
+                        Ok(Err(e)) => serde_json::json!({ "ok": false, "error": e.message }),
+                        Err(_) => serde_json::json!({ "ok": false, "error": "exec_task_panicked" }),
+                    };
+                    let ok = exec_res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+                    emit_action_log(
+                        &app_h,
+                        if is_fill { "gui" } else { source },
+                        if is_fill { "Ввод в поле" } else { "Клик по элементу" },
+                        &format!("'{target_label}' @ ({tx},{ty}) via {source}"),
+                        source,
+                        started.elapsed().as_millis() as u64,
+                        ok,
+                    );
+                    let post_img = if ok && settings_snap.post_action_screenshot {
+                        tokio::time::sleep(Duration::from_millis(110)).await;
+                        tokio::task::spawn_blocking(move || capture_frame_fresh(target_mon))
+                            .await
+                            .ok()
+                            .and_then(|r| r.ok())
+                            .map(|f| base64::engine::general_purpose::STANDARD.encode(&f.jpeg))
+                    } else {
+                        None
+                    };
+                    let payload = serde_json::json!({
+                        "ok": ok,
+                        "target": target_label,
+                        "source": source,
+                        "uiaFocused": uia_focused,
+                        "x": tx,
+                        "y": ty,
+                        "execution": exec_res
+                    });
+                    respond_tool_rich(&out_tx, &app_h, &c_id, &c_name, payload, post_img, false).await;
                 })
                 .await;
                 continue;

@@ -18,6 +18,60 @@ const HUD_MAX_HEIGHT: u32 = 640;
 const HUD_TOP_MARGIN: i32 = 36;
 const HUD_RIGHT_MARGIN: i32 = 24;
 
+/// Shows the detached floating widget passively (without stealing keyboard focus
+/// from the active window) when Live starts automatically.
+pub fn show_hud_passive(app: &AppHandle) -> Result<bool, String> {
+    if let Some(win) = app.get_webview_window(HUD_WINDOW_LABEL) {
+        let _ = win.unminimize();
+        let _ = win.show();
+        let _ = app.emit("live://hud-visibility", serde_json::json!({ "visible": true }));
+        return Ok(true);
+    }
+    let (x, y) = primary_top_right(app, HUD_WIDTH);
+    let win = build_hud_window(app, false)?;
+    let _ = win.set_position(tauri::PhysicalPosition::new(x, y));
+    let _ = win.show();
+    let _ = app.emit("live://hud-visibility", serde_json::json!({ "visible": true }));
+    Ok(true)
+}
+
+fn build_hud_window(app: &AppHandle, focused: bool) -> Result<tauri::WebviewWindow, String> {
+    // Route through `index.html?window=live-hud` — secondary HTML entrypoints
+    // (`src/overlay/*.html`) fail to initialize WebView2 on Windows, whereas
+    // `index.html?window=<name>` shares the verified single-document boot path.
+    let win = tauri::WebviewWindowBuilder::new(
+        app,
+        HUD_WINDOW_LABEL,
+        tauri::WebviewUrl::App("index.html?window=live-hud".into()),
+    )
+    .title("Tempo Live Agent")
+    .decorations(false)
+    .transparent(true)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .focused(focused)
+    .resizable(true)
+    .min_inner_size(f64::from(HUD_MIN_WIDTH), f64::from(HUD_MIN_HEIGHT))
+    .shadow(false)
+    .inner_size(f64::from(HUD_WIDTH), f64::from(HUD_DEFAULT_HEIGHT))
+    .build()
+    .map_err(|e| format!("hud_window_build_failed: {e}"))?;
+
+    let app_handle = app.clone();
+    let win_clone = win.clone();
+    win.on_window_event(move |event| {
+        if let WindowEvent::CloseRequested { api, .. } = event {
+            api.prevent_close();
+            let _ = win_clone.hide();
+            let _ = app_handle.emit(
+                "live://hud-visibility",
+                serde_json::json!({ "visible": false }),
+            );
+        }
+    });
+    Ok(win)
+}
+
 /// Toggles or explicitly shows/hides the detached floating agent widget.
 /// Returns `true` when the widget is visible after the call.
 pub fn toggle_hud(
@@ -47,39 +101,7 @@ pub fn toggle_hud(
         }
         focus_tracker.capture_if_external();
         let (x, y) = primary_top_right(app, HUD_WIDTH);
-        // Route through `index.html?window=live-hud` — secondary HTML entrypoints
-        // (`src/overlay/*.html`) fail to initialize WebView2 on Windows, whereas
-        // `index.html?window=<name>` shares the verified single-document boot path.
-        let win = tauri::WebviewWindowBuilder::new(
-            app,
-            HUD_WINDOW_LABEL,
-            tauri::WebviewUrl::App("index.html?window=live-hud".into()),
-        )
-        .title("Tempo Live Agent")
-        .decorations(false)
-        .transparent(true)
-        .always_on_top(true)
-        .skip_taskbar(true)
-        .resizable(true)
-        .min_inner_size(f64::from(HUD_MIN_WIDTH), f64::from(HUD_MIN_HEIGHT))
-        .shadow(false)
-        .inner_size(f64::from(HUD_WIDTH), f64::from(HUD_DEFAULT_HEIGHT))
-        .build()
-        .map_err(|e| format!("hud_window_build_failed: {e}"))?;
-
-        let app_handle = app.clone();
-        let win_clone = win.clone();
-        win.on_window_event(move |event| {
-            if let WindowEvent::CloseRequested { api, .. } = event {
-                api.prevent_close();
-                let _ = win_clone.hide();
-                let _ = app_handle.emit(
-                    "live://hud-visibility",
-                    serde_json::json!({ "visible": false }),
-                );
-            }
-        });
-
+        let win = build_hud_window(app, true)?;
         let _ = win.set_position(tauri::PhysicalPosition::new(x, y));
         let _ = win.show();
         let _ = win.set_focus();

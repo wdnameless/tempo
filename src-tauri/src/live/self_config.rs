@@ -258,6 +258,7 @@ pub fn apply_config_patch(settings: &mut LiveSettings, patch: &Value) -> Result<
         ("fastLocalCommands", "fast_local_commands", &mut settings.fast_local_commands),
         ("speechGatedVision", "speech_gated_vision", &mut settings.speech_gated_vision),
         ("globalEscapeStop", "global_escape_stop", &mut settings.global_escape_stop),
+        ("autoOpenHud", "auto_open_hud", &mut settings.auto_open_hud),
         ("hindsightEnabled", "hindsight_enabled", &mut settings.hindsight_enabled),
         ("hindsightAutoRecall", "hindsight_auto_recall", &mut settings.hindsight_auto_recall),
         ("hindsightAutoRetain", "hindsight_auto_retain", &mut settings.hindsight_auto_retain),

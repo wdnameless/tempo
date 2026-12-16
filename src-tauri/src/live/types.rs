@@ -303,6 +303,9 @@ pub struct LiveSettings {
     /// Dynamically bind global `Escape` key during active GUI execution for instant emergency stop.
     #[serde(default = "default_true")]
     pub global_escape_stop: bool,
+    /// Automatically open the detached floating Live HUD widget when Live starts.
+    #[serde(default = "default_true")]
+    pub auto_open_hud: bool,
     /// Persistent custom instructions appended to the Live operator system prompt.
     #[serde(default)]
     pub custom_instructions: String,
@@ -408,6 +411,7 @@ impl Default for LiveSettings {
             coder_model: String::new(),
             speech_gated_vision: false,
             global_escape_stop: true,
+            auto_open_hud: true,
             custom_instructions: String::new(),
             hindsight_enabled: false,
             hindsight_base_url: default_hindsight_base_url(),
@@ -475,9 +479,13 @@ pub fn route_tool_call(name: &str) -> (Tier, CancelScope) {
         return (Tier::Internal, CancelScope::Abandon);
     }
     match name {
-        "os_click" | "os_move_mouse" | "os_press_keys" | "os_gui_batch" | "os_delegate_gui" => {
-            (Tier::GuiFallback, CancelScope::Abandon)
-        }
+        "os_click"
+        | "os_click_element"
+        | "os_fill_field"
+        | "os_move_mouse"
+        | "os_press_keys"
+        | "os_gui_batch"
+        | "os_delegate_gui" => (Tier::GuiFallback, CancelScope::Abandon),
         _ => (Tier::Internal, CancelScope::Abandon),
     }
 }

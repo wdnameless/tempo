@@ -20,6 +20,7 @@ import {
   Bell,
   Plus,
   Zap,
+  FileText,
 } from 'lucide-react';
 import { Toggle } from './ui/Toggle';
 import { Slider } from './ui/Slider';
@@ -100,6 +101,8 @@ import {
 } from '../services/liveSessions';
 import { LiveVoice } from '../services/liveVoice';
 import { LiveModelPicker } from './LiveModelPicker';
+import { vaultRoot, setVaultRoot, pickVaultFolder, openVaultInExplorer } from '../services/vault';
+import { reindexVault } from '../services/notes';
 export interface SettingsViewProps {
   theme?: ThemeColors;
   accentKey?: AccentId;
@@ -117,7 +120,7 @@ export interface SettingsViewProps {
   [key: string]: unknown;
 }
 
-export type SettingsSection = 'general' | 'ai' | 'voice' | 'integrations' | 'shortcuts' | 'notifications' | 'about';
+export type SettingsSection = 'general' | 'ai' | 'voice' | 'notes' | 'integrations' | 'shortcuts' | 'notifications' | 'about';
 
 
 /**
@@ -128,6 +131,7 @@ const SECTION_DEFS: Array<{ id: SettingsSection; labelKey: keyof Translations; i
   { id: 'general', labelKey: 'settingsGeneral', icon: <Sliders className="w-4 h-4" /> },
   { id: 'ai', labelKey: 'settingsAiTab', icon: <Sparkles className="w-4 h-4" /> },
   { id: 'voice', labelKey: 'settingsVoiceTab', icon: <Mic className="w-4 h-4" /> },
+  { id: 'notes', labelKey: 'settingsNotesTab', icon: <FileText className="w-4 h-4" /> },
   { id: 'integrations', labelKey: 'settingsIntegrationsTab', icon: <Blocks className="w-4 h-4" /> },
   { id: 'shortcuts', labelKey: 'settingsShortcutsTab', icon: <Keyboard className="w-4 h-4" /> },
   { id: 'notifications', labelKey: 'settingsNotificationsTab', icon: <Bell className="w-4 h-4" /> },
@@ -242,6 +246,66 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
   // Asset usage & pruning
   const [mediaStats, setMediaStats] = useState<AssetUsage | null>(null);
   const [isPruning, setIsPruning] = useState<boolean>(false);
+
+  // Notes storage (vault) path settings
+  const [notesVaultPath, setNotesVaultPath] = useState<string>('');
+  const [notesVaultSaving, setNotesVaultSaving] = useState<boolean>(false);
+  const [notesVaultFeedback, setNotesVaultFeedback] = useState<string | null>(null);
+  const [notesVaultError, setNotesVaultError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (activeSection !== 'notes') return;
+    let alive = true;
+    void vaultRoot()
+      .then((p) => {
+        if (alive) setNotesVaultPath(p || '');
+      })
+      .catch((err) => {
+        if (alive) setNotesVaultError(err instanceof Error ? err.message : String(err));
+      });
+    return () => {
+      alive = false;
+    };
+  }, [activeSection]);
+
+  const handleBrowseNotesFolder = async () => {
+    setNotesVaultError(null);
+    setNotesVaultFeedback(null);
+    try {
+      const picked = await pickVaultFolder();
+      if (picked) {
+        setNotesVaultPath(picked);
+      }
+    } catch (err) {
+      setNotesVaultError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleSaveNotesVaultPath = async () => {
+    const trimmed = notesVaultPath.trim();
+    if (!trimmed || notesVaultSaving) return;
+    setNotesVaultSaving(true);
+    setNotesVaultError(null);
+    setNotesVaultFeedback(null);
+    try {
+      const saved = await setVaultRoot(trimmed);
+      setNotesVaultPath(saved);
+      let indexedCount = 0;
+      try {
+        const res = await reindexVault();
+        indexedCount = res.notes;
+      } catch {
+        // Reindex failure shouldn't hide the saved folder path
+      }
+      window.dispatchEvent(new CustomEvent('tempo:vault-changed', { detail: { path: saved } }));
+      setNotesVaultFeedback(t.settingsNotesSaved.replace('{count}', String(indexedCount)));
+      notifySaved();
+    } catch (err) {
+      setNotesVaultError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setNotesVaultSaving(false);
+    }
+  };
 
 
   // Rollover enabled state
@@ -1972,6 +2036,7 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
                     ['fastLocalCommands', t.settingsVoiceFastLocal, t.settingsVoiceFastLocalHint, 'voice-fast-local-toggle'],
                     ['speechGatedVision', t.settingsVoiceSpeechGated, t.settingsVoiceSpeechGatedHint, 'voice-speech-gated-toggle'],
                     ['globalEscapeStop', t.settingsVoiceGlobalEsc, t.settingsVoiceGlobalEscHint, 'voice-global-esc-toggle'],
+                    ['autoOpenHud', t.settingsVoiceAutoOpenHud, t.settingsVoiceAutoOpenHudHint, 'voice-auto-open-hud-toggle'],
                   ] as const
                 ).map(([field, label, hint, testId]) => (
                   <label key={field} className="flex items-start justify-between gap-3 cursor-pointer">
@@ -2498,6 +2563,111 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
                   </p>
                 )}
               </div>
+            </div>
+          </section>
+        )}
+
+        {/* ========================================================================= */}
+        {/* NOTES STORAGE SECTION                                                     */}
+        {/* ========================================================================= */}
+        {activeSection === 'notes' && (
+          <section
+            id="section-notes"
+            data-testid="settings-section-notes"
+            role="tabpanel"
+            aria-label={t.settingsNotesTab}
+            className="space-y-6"
+          >
+            <div
+              className="p-5 rounded-xl border space-y-4"
+              style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <h2 className="text-base font-semibold flex items-center gap-2">
+                    <FileText className="w-4 h-4 text-[var(--accent)]" />
+                    <span>{t.settingsNotesTitle}</span>
+                  </h2>
+                  <p className="text-xs mt-1" style={{ color: 'var(--text-muted)' }}>
+                    {t.settingsNotesSubtitle}
+                  </p>
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <label
+                  htmlFor="settings-notes-path-input"
+                  className="block text-xs font-medium"
+                  style={{ color: 'var(--text-muted)' }}
+                >
+                  {t.settingsNotesPathLabel}
+                </label>
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <input
+                    id="settings-notes-path-input"
+                    data-testid="settings-notes-path-input"
+                    type="text"
+                    value={notesVaultPath}
+                    onChange={(e) => {
+                      setNotesVaultPath(e.target.value);
+                      setNotesVaultFeedback(null);
+                      setNotesVaultError(null);
+                    }}
+                    placeholder={t.settingsNotesPathPlaceholder}
+                    className="flex-1 min-w-0 px-3 py-2 rounded-lg border text-xs font-mono"
+                    style={{
+                      backgroundColor: 'var(--elevated)',
+                      borderColor: 'var(--border)',
+                      color: 'var(--text)',
+                    }}
+                  />
+                  <button
+                    type="button"
+                    data-testid="settings-notes-browse-btn"
+                    onClick={() => void handleBrowseNotesFolder()}
+                    className="inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-medium hover:bg-[var(--elevated)] transition-colors cursor-pointer shrink-0"
+                    style={{ borderColor: 'var(--border)', color: 'var(--text)' }}
+                  >
+                    <Folder className="w-3.5 h-3.5" />
+                    <span>{t.settingsNotesBrowse}</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  data-testid="settings-notes-save-btn"
+                  disabled={notesVaultSaving || !notesVaultPath.trim()}
+                  onClick={() => void handleSaveNotesVaultPath()}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold transition-opacity hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                  style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-fg, #000)' }}
+                >
+                  {notesVaultSaving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
+                  <span>{t.settingsNotesSave}</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="settings-notes-open-btn"
+                  onClick={() => void openVaultInExplorer().catch((err) => setNotesVaultError(err instanceof Error ? err.message : String(err)))}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-medium hover:bg-[var(--elevated)] transition-colors cursor-pointer"
+                  style={{ borderColor: 'var(--border)', color: 'var(--text-muted)' }}
+                >
+                  <FolderOpen className="w-3.5 h-3.5" />
+                  <span>{t.settingsNotesOpenFolder}</span>
+                </button>
+              </div>
+
+              {notesVaultFeedback && (
+                <p data-testid="settings-notes-feedback" className="text-xs text-emerald-400">
+                  {notesVaultFeedback}
+                </p>
+              )}
+              {notesVaultError && (
+                <p data-testid="settings-notes-error" role="alert" className="text-xs text-[var(--danger)]">
+                  {notesVaultError}
+                </p>
+              )}
             </div>
           </section>
         )}

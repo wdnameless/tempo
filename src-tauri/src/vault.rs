@@ -14,20 +14,42 @@ pub struct VaultEntry {
     pub children: Vec<VaultEntry>,
 }
 
+const MAX_VAULT_DEPTH: usize = 16;
+const MAX_VAULT_ENTRIES: usize = 5000;
+
+/// Unwraps a preference string that may have been stored either as a raw path
+/// (by `vault_set_root`) or JSON-quoted string (by frontend `setPref`).
+pub fn parse_vault_root_pref(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let unquoted = serde_json::from_str::<String>(trimmed)
+        .unwrap_or_else(|_| trimmed.trim_matches('"').to_string());
+    let cleaned = unquoted.trim().to_string();
+    if cleaned.is_empty() {
+        None
+    } else {
+        Some(cleaned)
+    }
+}
+
 /// Resolves the current vault root directory.
 /// Defaults to `<data_dir>/vault`, overridable by preference `tempo_vault_root`.
 pub fn resolve_vault_root(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     if let Ok(Some(custom)) = crate::storage::with_db(app, |conn| {
         crate::storage::repo::pref_get(conn, "tempo_vault_root")
     }) {
-        let trimmed = custom.trim();
-        if !trimmed.is_empty() {
-            let p = PathBuf::from(trimmed);
-            if !p.exists() {
-                std::fs::create_dir_all(&p)
-                    .map_err(|e| format!("Failed to create custom vault root '{}': {e}", p.display()))?;
+        if let Some(cleaned) = parse_vault_root_pref(&custom) {
+            let p = PathBuf::from(&cleaned);
+            if p.exists() && p.is_dir() {
+                return Ok(p);
             }
-            return Ok(p);
+            if !p.exists() && std::fs::create_dir_all(&p).is_ok() {
+                return Ok(p);
+            }
+            // Fall back to default vault if custom path is unreachable (e.g. unplugged drive)
+            // instead of locking the entire Notes module permanently.
         }
     }
 
@@ -150,9 +172,18 @@ pub fn atomic_write(target: &Path, content: &str) -> Result<(), String> {
         return Err(format!("Failed to write temporary file '{}': {e}", temp_path.display()));
     }
 
-    if let Err(e) = std::fs::rename(&temp_path, target) {
+    if let Err(rename_err) = std::fs::rename(&temp_path, target) {
+        // On Windows, `std::fs::rename` over an existing file (or one briefly
+        // scanned by Defender/indexer) can fail with AlreadyExists/AccessDenied.
+        // Fall back to writing directly and removing the temp file.
+        if let Err(write_err) = std::fs::write(target, content) {
+            let _ = std::fs::remove_file(&temp_path);
+            return Err(format!(
+                "Failed to write file '{}' (rename: {rename_err}; direct: {write_err})",
+                target.display()
+            ));
+        }
         let _ = std::fs::remove_file(&temp_path);
-        return Err(format!("Failed to rename temp file to '{}': {e}", target.display()));
     }
 
     Ok(())
@@ -160,28 +191,56 @@ pub fn atomic_write(target: &Path, content: &str) -> Result<(), String> {
 
 /// Recursively lists only folders and .md files in the vault.
 pub fn list_vault_entries(root: &Path, current_dir: &Path) -> Result<Vec<VaultEntry>, String> {
+    let mut total = 0usize;
+    list_vault_entries_bounded(root, current_dir, 0, &mut total)
+}
+
+fn list_vault_entries_bounded(
+    root: &Path,
+    current_dir: &Path,
+    depth: usize,
+    total: &mut usize,
+) -> Result<Vec<VaultEntry>, String> {
+    if depth > MAX_VAULT_DEPTH || *total >= MAX_VAULT_ENTRIES {
+        return Ok(Vec::new());
+    }
     let mut entries = Vec::new();
-    let read_dir = std::fs::read_dir(current_dir)
-        .map_err(|e| format!("Failed to read directory '{}': {e}", current_dir.display()))?;
+    let read_dir = match std::fs::read_dir(current_dir) {
+        Ok(rd) => rd,
+        Err(e) if depth == 0 => {
+            return Err(format!("Failed to read directory '{}': {e}", current_dir.display()));
+        }
+        Err(_) => return Ok(Vec::new()),
+    };
 
     for entry_res in read_dir {
-        let entry = entry_res.map_err(|e| e.to_string())?;
-        let file_type = entry.file_type().map_err(|e| e.to_string())?;
+        if *total >= MAX_VAULT_ENTRIES {
+            break;
+        }
+        let Ok(entry) = entry_res else {
+            continue;
+        };
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if file_type.is_symlink() {
+            continue;
+        }
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().to_string();
 
-        if name.starts_with('.') {
+        if name.starts_with('.') || name.eq_ignore_ascii_case("node_modules") || name == "target" {
             continue;
         }
 
-        let rel_path = path
-            .strip_prefix(root)
-            .map_err(|e| e.to_string())?
-            .to_string_lossy()
-            .replace('\\', "/");
+        let Ok(stripped) = path.strip_prefix(root) else {
+            continue;
+        };
+        let rel_path = stripped.to_string_lossy().replace('\\', "/");
 
         if file_type.is_dir() {
-            let children = list_vault_entries(root, &path)?;
+            *total += 1;
+            let children = list_vault_entries_bounded(root, &path, depth + 1, total)?;
             entries.push(VaultEntry {
                 path: rel_path,
                 name,
@@ -189,6 +248,7 @@ pub fn list_vault_entries(root: &Path, current_dir: &Path) -> Result<Vec<VaultEn
                 children,
             });
         } else if file_type.is_file() && name.to_lowercase().ends_with(".md") {
+            *total += 1;
             entries.push(VaultEntry {
                 path: rel_path,
                 name,
@@ -272,33 +332,47 @@ pub async fn vault_pick_folder(app: tauri::AppHandle) -> Result<Option<String>, 
 }
 
 #[tauri::command]
-pub fn vault_list(app: tauri::AppHandle) -> Result<Vec<VaultEntry>, String> {
+pub async fn vault_list(app: tauri::AppHandle) -> Result<Vec<VaultEntry>, String> {
     let root = resolve_vault_root(&app)?;
-    list_vault_entries(&root, &root)
+    tokio::task::spawn_blocking(move || list_vault_entries(&root, &root))
+        .await
+        .map_err(|e| format!("vault_list panicked: {e}"))?
 }
 
 #[tauri::command]
-pub fn vault_read(app: tauri::AppHandle, path: String) -> Result<String, String> {
+pub async fn vault_read(app: tauri::AppHandle, path: String) -> Result<String, String> {
     let root = resolve_vault_root(&app)?;
-    let target = resolve_safe_path(&root, &path)?;
-    std::fs::read_to_string(&target).map_err(|e| format!("Failed to read note '{path}': {e}"))
+    tokio::task::spawn_blocking(move || {
+        let target = resolve_safe_path(&root, &path)?;
+        std::fs::read_to_string(&target).map_err(|e| format!("Failed to read note '{path}': {e}"))
+    })
+    .await
+    .map_err(|e| format!("vault_read panicked: {e}"))?
 }
 
 #[tauri::command]
-pub fn vault_write(app: tauri::AppHandle, path: String, content: String) -> Result<(), String> {
+pub async fn vault_write(app: tauri::AppHandle, path: String, content: String) -> Result<(), String> {
     let root = resolve_vault_root(&app)?;
-    let target = resolve_safe_path(&root, &path)?;
-    atomic_write(&target, &content)
+    tokio::task::spawn_blocking(move || {
+        let target = resolve_safe_path(&root, &path)?;
+        atomic_write(&target, &content)
+    })
+    .await
+    .map_err(|e| format!("vault_write panicked: {e}"))?
 }
 
 #[tauri::command]
-pub fn vault_create(app: tauri::AppHandle, path: String, content: Option<String>) -> Result<(), String> {
+pub async fn vault_create(app: tauri::AppHandle, path: String, content: Option<String>) -> Result<(), String> {
     let root = resolve_vault_root(&app)?;
-    let target = resolve_safe_path(&root, &path)?;
-    if target.exists() {
-        return Err(format!("File already exists: {path}"));
-    }
-    atomic_write(&target, content.as_deref().unwrap_or(""))
+    tokio::task::spawn_blocking(move || {
+        let target = resolve_safe_path(&root, &path)?;
+        if target.exists() {
+            return Err(format!("File already exists: {path}"));
+        }
+        atomic_write(&target, content.as_deref().unwrap_or(""))
+    })
+    .await
+    .map_err(|e| format!("vault_create panicked: {e}"))?
 }
 
 #[tauri::command]
@@ -578,5 +652,19 @@ mod tests {
 
         let content_after = std::fs::read_to_string(&target).unwrap();
         assert_eq!(content_after, "# 2026-09-22\n\n## Plan\n- Task A");
+    }
+
+    #[test]
+    fn test_parse_vault_root_pref_strips_json_quotes() {
+        assert_eq!(
+            parse_vault_root_pref(r#""D:\\MyNotes\\Vault""#),
+            Some(r"D:\MyNotes\Vault".to_string())
+        );
+        assert_eq!(
+            parse_vault_root_pref(r"C:\Users\Test\Notes"),
+            Some(r"C:\Users\Test\Notes".to_string())
+        );
+        assert_eq!(parse_vault_root_pref("   "), None);
+        assert_eq!(parse_vault_root_pref(r#""""#), None);
     }
 }

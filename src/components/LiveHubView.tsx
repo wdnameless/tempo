@@ -22,6 +22,7 @@ import {
   type LiveSessionRecord,
 } from '../services/liveSessions';
 import { I18nService } from '../services/i18n';
+import { WindowService } from '../services/window';
 import { LiveVoicePanel } from './LiveVoicePanel';
 
 export interface LiveHubViewProps {
@@ -183,7 +184,21 @@ export const LiveHubView: React.FC<LiveHubViewProps> = ({ onOpenSettings, childr
       data-testid="live-hub-view"
       className="flex h-full min-h-0 flex-col bg-[var(--bg)] overflow-hidden"
     >
-      <header className="h-12 px-4 border-b border-[var(--border)]/60 flex items-center gap-3 shrink-0 bg-[var(--bg)]">
+      <header
+        onMouseDown={(e) => {
+          if (e.button !== 0) return;
+          const target = e.target as HTMLElement | null;
+          if (target?.closest('button, a, input, select, textarea, [role="tab"], [role="button"], [data-no-drag]')) {
+            return;
+          }
+          if (e.detail === 2) {
+            void WindowService.toggleMaximize();
+            return;
+          }
+          void WindowService.startDragging();
+        }}
+        className="relative z-20 h-12 px-4 border-b border-[var(--border)]/60 flex items-center gap-3 shrink-0 bg-[var(--bg)]"
+      >
         <div role="tablist" aria-label="AI" className="flex shrink-0 gap-0.5 p-0.5 rounded-lg border border-[var(--border)] bg-[var(--surface)]">
           {[false, true].map((live) => {
             const Icon = live ? AudioWaveform : MessageSquare;

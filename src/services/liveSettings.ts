@@ -119,6 +119,8 @@ export interface LiveSettings {
   speechGatedVision: boolean;
   /** Register temporary global Escape kill-switch while GUI batches execute. */
   globalEscapeStop: boolean;
+  /** Automatically open the detached floating Live HUD widget when Live starts. */
+  autoOpenHud: boolean;
   /** User-authored custom system instructions appended to Live Agent prompt. */
   customInstructions: string;
   /** Enable Hindsight persistent memory integration. */
@@ -163,6 +165,7 @@ export const DEFAULT_LIVE_SETTINGS: LiveSettings = {
   coderModel: '',
   speechGatedVision: true,
   globalEscapeStop: true,
+  autoOpenHud: true,
   customInstructions: '',
   hindsightEnabled: false,
   hindsightBaseUrl: 'http://127.0.0.1:8888',
@@ -201,6 +204,7 @@ const FIELD_TO_PREF: Record<keyof LiveSettings, string> = {
   coderModel: 'tempo_live_coder_model',
   speechGatedVision: 'tempo_live_speech_gated_vision',
   globalEscapeStop: 'tempo_live_global_escape_stop',
+  autoOpenHud: 'tempo_live_auto_open_hud',
   customInstructions: 'tempo_live_custom_instructions',
   hindsightEnabled: 'tempo_live_hindsight_enabled',
   hindsightBaseUrl: 'tempo_live_hindsight_base_url',
@@ -444,6 +448,10 @@ export function loadLiveSettings(): LiveSettings {
       getPref(FIELD_TO_PREF.globalEscapeStop, DEFAULT_LIVE_SETTINGS.globalEscapeStop),
       DEFAULT_LIVE_SETTINGS.globalEscapeStop,
     ),
+    autoOpenHud: parseBoolean(
+      getPref(FIELD_TO_PREF.autoOpenHud, DEFAULT_LIVE_SETTINGS.autoOpenHud),
+      DEFAULT_LIVE_SETTINGS.autoOpenHud,
+    ),
     customInstructions: parseOptionalString(
       getPref(FIELD_TO_PREF.customInstructions, DEFAULT_LIVE_SETTINGS.customInstructions),
       DEFAULT_LIVE_SETTINGS.customInstructions,
@@ -569,6 +577,10 @@ export async function saveLiveSettings(patch: Partial<LiveSettings>): Promise<Li
       patch.globalEscapeStop !== undefined
         ? parseBoolean(patch.globalEscapeStop, current.globalEscapeStop)
         : current.globalEscapeStop,
+    autoOpenHud:
+      patch.autoOpenHud !== undefined
+        ? parseBoolean(patch.autoOpenHud, current.autoOpenHud)
+        : current.autoOpenHud,
     customInstructions:
       patch.customInstructions !== undefined
         ? parseOptionalString(patch.customInstructions, current.customInstructions)
@@ -624,6 +636,7 @@ export async function saveLiveSettings(patch: Partial<LiveSettings>): Promise<Li
   if (patch.coderModel !== undefined) backendPatch.coderModel = merged.coderModel;
   if (patch.speechGatedVision !== undefined) backendPatch.speechGatedVision = merged.speechGatedVision;
   if (patch.globalEscapeStop !== undefined) backendPatch.globalEscapeStop = merged.globalEscapeStop;
+  if (patch.autoOpenHud !== undefined) backendPatch.autoOpenHud = merged.autoOpenHud;
   if (patch.customInstructions !== undefined) backendPatch.customInstructions = merged.customInstructions;
   if (patch.hindsightEnabled !== undefined) backendPatch.hindsightEnabled = merged.hindsightEnabled;
   if (patch.hindsightBaseUrl !== undefined) backendPatch.hindsightBaseUrl = merged.hindsightBaseUrl;
@@ -668,6 +681,7 @@ export async function saveLiveSettings(patch: Partial<LiveSettings>): Promise<Li
           coderModel: parseOptionalString(back.coderModel, merged.coderModel),
           speechGatedVision: parseBoolean(back.speechGatedVision, merged.speechGatedVision),
           globalEscapeStop: parseBoolean(back.globalEscapeStop, merged.globalEscapeStop),
+          autoOpenHud: parseBoolean(back.autoOpenHud, merged.autoOpenHud),
           customInstructions: parseOptionalString(back.customInstructions, merged.customInstructions),
           hindsightEnabled: parseBoolean(back.hindsightEnabled, merged.hindsightEnabled),
           hindsightBaseUrl: parseString(back.hindsightBaseUrl, merged.hindsightBaseUrl),
@@ -713,6 +727,7 @@ export async function saveLiveSettings(patch: Partial<LiveSettings>): Promise<Li
       setPref(FIELD_TO_PREF.coderModel, result.coderModel),
       setPref(FIELD_TO_PREF.speechGatedVision, result.speechGatedVision),
       setPref(FIELD_TO_PREF.globalEscapeStop, result.globalEscapeStop),
+      setPref(FIELD_TO_PREF.autoOpenHud, result.autoOpenHud),
       setPref(FIELD_TO_PREF.customInstructions, result.customInstructions),
       setPref(FIELD_TO_PREF.hindsightEnabled, result.hindsightEnabled),
       setPref(FIELD_TO_PREF.hindsightBaseUrl, result.hindsightBaseUrl),
@@ -783,6 +798,7 @@ export async function applyBackendLiveSettingsSnapshot(back: Record<string, unkn
       current.speechGatedVision,
     ),
     globalEscapeStop: parseBoolean(back.globalEscapeStop ?? back.global_escape_stop, current.globalEscapeStop),
+    autoOpenHud: parseBoolean(back.autoOpenHud ?? back.auto_open_hud, current.autoOpenHud),
     customInstructions: parseOptionalString(
       back.customInstructions ?? back.custom_instructions,
       current.customInstructions,
@@ -826,6 +842,7 @@ export async function applyBackendLiveSettingsSnapshot(back: Record<string, unkn
     setPref(FIELD_TO_PREF.coderModel, next.coderModel),
     setPref(FIELD_TO_PREF.speechGatedVision, next.speechGatedVision),
     setPref(FIELD_TO_PREF.globalEscapeStop, next.globalEscapeStop),
+    setPref(FIELD_TO_PREF.autoOpenHud, next.autoOpenHud),
     setPref(FIELD_TO_PREF.customInstructions, next.customInstructions),
     setPref(FIELD_TO_PREF.hindsightEnabled, next.hindsightEnabled),
     setPref(FIELD_TO_PREF.hindsightBaseUrl, next.hindsightBaseUrl),

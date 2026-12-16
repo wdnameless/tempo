@@ -11,7 +11,8 @@
     "translate-popup",
     "translate-ocr",
     "interview-pill",
-    "live-hud"
+    "live-hud",
+    "live-annotate"
   ],
   "permissions": [
     "core:default",

@@ -1,7 +1,12 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { Plus, Trash2, FileText, Loader2 } from 'lucide-react';
+import { Plus, Trash2, FileText, Loader2, AlertTriangle } from 'lucide-react';
 import { Excalidraw } from '@excalidraw/excalidraw';
 import '@excalidraw/excalidraw/index.css';
+
+// Prevent Excalidraw from fetching fonts/assets over external CDNs blocked by Tauri's strict CSP.
+if (typeof window !== 'undefined' && !(window as { EXCALIDRAW_ASSET_PATH?: string }).EXCALIDRAW_ASSET_PATH) {
+  (window as { EXCALIDRAW_ASSET_PATH?: string }).EXCALIDRAW_ASSET_PATH = './';
+}
 import { convertFileSrc } from '@tauri-apps/api/core';
 import {
   listDrawings,
@@ -32,6 +37,8 @@ export function DrawingsView(): React.JSX.Element {
   const [activeDrawingId, setActiveDrawingId] = useState<string | null>(null);
   const [sceneData, setSceneData] = useState<LoadedSceneState | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
+  const [creating, setCreating] = useState<boolean>(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const saveTimerRef = useRef<number | undefined>(undefined);
   const pendingSaveRef = useRef<{ drawingId: string; payload: string; vaultPath?: string } | null>(null);
@@ -60,9 +67,14 @@ export function DrawingsView(): React.JSX.Element {
         if (items.length > 0) {
           setActiveDrawingId(items[0].id);
         }
-        setLoading(false);
+        setErrorMsg(null);
       })
-      .catch(() => {
+      .catch((err) => {
+        if (isMounted) {
+          setErrorMsg(err instanceof Error ? err.message : String(err));
+        }
+      })
+      .finally(() => {
         if (isMounted) setLoading(false);
       });
 
@@ -111,37 +123,13 @@ export function DrawingsView(): React.JSX.Element {
 
     let isMounted = true;
     void loadScene(activeDrawingId).catch(() => {});
-    void getDrawingRaw(activeDrawingId).then(async (meta) => {
-      if (!isMounted) return;
-      activeVaultPathRef.current = null;
-      if (meta) {
-        try {
-          const parsed = JSON.parse(meta.scene_json);
-          if (parsed && Array.isArray(parsed.elements)) {
-            setSceneData({
-              id: activeDrawingId,
-              elements: parsed.elements,
-              appState: { theme: 'dark', ...parsed.appState },
-            });
-            return;
-          }
-        } catch {
-          // Fallback for legacy format or unparseable JSON
-        }
-      } else {
-        // Check if there is an excalidraw file in vault
-        try {
-          const entries = await listVault();
-          const target = entries.find(
-            (e) =>
-              !e.isDir &&
-              (e.path.endsWith(`/${activeDrawingId}.excalidraw.json`) ||
-                e.path === `assets/${activeDrawingId}.excalidraw.json`),
-          );
-          if (target) {
-            activeVaultPathRef.current = target.path;
-            const content = await readNoteFile(target.path);
-            const parsed = JSON.parse(content);
+    void getDrawingRaw(activeDrawingId)
+      .then(async (meta) => {
+        if (!isMounted) return;
+        activeVaultPathRef.current = null;
+        if (meta) {
+          try {
+            const parsed = JSON.parse(meta.scene_json);
             if (parsed && Array.isArray(parsed.elements)) {
               setSceneData({
                 id: activeDrawingId,
@@ -150,13 +138,46 @@ export function DrawingsView(): React.JSX.Element {
               });
               return;
             }
+          } catch {
+            // Fallback for legacy format or unparseable JSON
           }
-        } catch {
-          // Vault lookup fallback
+        } else {
+          // Check if there is an excalidraw file in vault
+          try {
+            const entries = await listVault();
+            const target = entries.find(
+              (e) =>
+                !e.isDir &&
+                (e.path.endsWith(`/${activeDrawingId}.excalidraw.json`) ||
+                  e.path === `assets/${activeDrawingId}.excalidraw.json`),
+            );
+            if (target) {
+              activeVaultPathRef.current = target.path;
+              const content = await readNoteFile(target.path);
+              const parsed = JSON.parse(content);
+              if (parsed && Array.isArray(parsed.elements)) {
+                setSceneData({
+                  id: activeDrawingId,
+                  elements: parsed.elements,
+                  appState: { theme: 'dark', ...parsed.appState },
+                });
+                return;
+              }
+            }
+          } catch {
+            // Vault lookup fallback
+          }
         }
-      }
-      setSceneData({ id: activeDrawingId, elements: [], appState: { theme: 'dark' } });
-    });
+        if (isMounted) {
+          setSceneData({ id: activeDrawingId, elements: [], appState: { theme: 'dark' } });
+        }
+      })
+      .catch((err) => {
+        if (isMounted) {
+          setErrorMsg(err instanceof Error ? err.message : String(err));
+          setSceneData({ id: activeDrawingId, elements: [], appState: { theme: 'dark' } });
+        }
+      });
 
     return () => {
       isMounted = false;
@@ -199,13 +220,19 @@ export function DrawingsView(): React.JSX.Element {
 
   // Create new drawing
   const handleCreateNew = async () => {
+    if (creating) return;
+    setCreating(true);
+    setErrorMsg(null);
     try {
       const nextNum = drawings.length + 1;
       const created = await createDrawing({ title: `${t.navDrawings} ${nextNum}` });
       setDrawings((prev) => [created, ...prev]);
       setActiveDrawingId(created.id);
-    } catch {
-      // Ignore
+      setSceneData({ id: created.id, elements: [], appState: { theme: 'dark' } });
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setCreating(false);
     }
   };
 
@@ -295,14 +322,32 @@ export function DrawingsView(): React.JSX.Element {
       </aside>
 
       {/* Main Excalidraw editor area */}
-      <main className="flex-1 h-full w-full relative overflow-hidden bg-[#121212]">
+      <main className="flex-1 h-full min-h-[420px] w-full relative overflow-hidden bg-[#121212] flex flex-col">
+        {errorMsg && (
+          <div
+            data-testid="drawings-error-banner"
+            className="mx-4 mt-3 flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-red-500/15 border border-red-500/35 text-xs text-red-200 shrink-0"
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <AlertTriangle className="w-4 h-4 text-red-400 shrink-0" />
+              <span className="truncate">{errorMsg}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setErrorMsg(null)}
+              className="px-2 py-0.5 rounded bg-white/10 hover:bg-white/20 text-xs cursor-pointer"
+            >
+              ✕
+            </button>
+          </div>
+        )}
         {loading ? (
-          <div className="flex items-center justify-center h-full text-white/50 gap-2">
+          <div className="flex items-center justify-center flex-1 h-full text-white/50 gap-2">
             <Loader2 className="w-5 h-5 animate-spin" />
             <span className="text-xs">{t.commonLoading}</span>
           </div>
         ) : sceneData ? (
-          <div className="w-full h-full relative" style={{ height: '100%', width: '100%' }}>
+          <div className="flex-1 w-full h-full min-h-[400px] relative" style={{ height: '100%', width: '100%' }}>
             <Excalidraw
               key={sceneData.id}
               theme="dark"
@@ -314,7 +359,7 @@ export function DrawingsView(): React.JSX.Element {
             />
           </div>
         ) : (
-          <div className="flex flex-col items-center justify-center h-full p-6">
+          <div className="flex flex-col items-center justify-center flex-1 h-full p-6">
             <EmptyState
               icon={<FileText className="w-8 h-8" />}
               title={t.navDrawings}
@@ -322,8 +367,9 @@ export function DrawingsView(): React.JSX.Element {
               action={
                 <button
                   type="button"
-                  onClick={handleCreateNew}
-                  className="px-4 py-2 rounded-xl bg-white text-black text-xs font-semibold hover:bg-white/90 transition-colors cursor-pointer"
+                  disabled={creating}
+                  onClick={() => void handleCreateNew()}
+                  className="px-4 py-2 rounded-xl bg-white text-black text-xs font-semibold hover:bg-white/90 disabled:opacity-60 transition-colors cursor-pointer"
                 >
                   {t.drawingsNew}
                 </button>

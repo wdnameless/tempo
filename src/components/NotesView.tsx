@@ -112,6 +112,7 @@ export function NotesView(): React.ReactElement {
   const [notes, setNotes] = useState<NoteItem[]>([]);
   const [selectedNoteId, setSelectedNoteId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [creating, setCreating] = useState(false);
   const [mobileShowList, setMobileShowList] = useState(false);
   const [desktopListCollapsed, setDesktopListCollapsed] = useState(false);
 
@@ -280,7 +281,12 @@ export function NotesView(): React.ReactElement {
     async (item: NoteItem) => {
       const seq = ++loadSeqRef.current;
       clearSaveTimer();
-      const content = await readItemContent(item);
+      let content: string;
+      try {
+        content = await readItemContent(item);
+      } catch {
+        content = item.body || '';
+      }
       if (seq !== loadSeqRef.current) return;
       applyLoaded(item, content);
     },
@@ -336,9 +342,19 @@ export function NotesView(): React.ReactElement {
   // draft is only replaced when it is clean (never clobber unsaved typing).
   useEffect(() => {
     let active = true;
-    void (async () => {
+    const loadInitial = async () => {
       try {
-        await migrateNotesToFiles();
+        // Bound migration with a 5s safety ceiling so a large/slow vault never wedges Notes loading.
+        let timerId: number | undefined;
+        await Promise.race([
+          migrateNotesToFiles().catch((err) => {
+            console.error('Migration failed:', err);
+          }),
+          new Promise<void>((resolve) => {
+            timerId = window.setTimeout(resolve, 5000);
+          }),
+        ]);
+        if (timerId !== undefined) window.clearTimeout(timerId);
       } catch (err) {
         console.error('Migration failed:', err);
       }
@@ -347,11 +363,32 @@ export function NotesView(): React.ReactElement {
         const items = await listNotes();
         if (!active) return;
         setNotes(items);
-        if (items[0]) await loadNote(items[0]);
+        if (items[0]) {
+          await loadNote(items[0]);
+        } else {
+          draftRef.current = { id: null, title: '', body: '' };
+          savedRef.current = { title: '', body: '' };
+          setSelectedNoteId(null);
+          setLoadedNoteId(null);
+        }
+      } catch (err) {
+        console.error('Failed to load notes:', err);
+        if (active) {
+          setSaveError(err instanceof Error ? err.message : String(err));
+          setStatus('error');
+        }
       } finally {
         if (active) setLoading(false);
       }
-    })();
+    };
+    void loadInitial();
+
+    const handleVaultChanged = () => {
+      if (!active) return;
+      setLoading(true);
+      void loadInitial();
+    };
+    window.addEventListener('tempo:vault-changed', handleVaultChanged);
 
     const unsub = onDataChanged((table, ids) => {
       if (table !== 'notes') return;
@@ -424,6 +461,7 @@ export function NotesView(): React.ReactElement {
     });
     return () => {
       active = false;
+      window.removeEventListener('tempo:vault-changed', handleVaultChanged);
       unsub();
     };
   }, [loadNote, openNote]);
@@ -476,8 +514,15 @@ export function NotesView(): React.ReactElement {
   };
 
   const handleCreateNote = async () => {
-    if (!(await flush())) return;
+    if (creating) return;
+    setCreating(true);
     try {
+      const hasDirtyDraft =
+        draftRef.current.id !== null &&
+        (draftRef.current.title !== savedRef.current.title ||
+          draftRef.current.body !== savedRef.current.body);
+      if (hasDirtyDraft && !(await flush())) return;
+      setSaveError(null);
       // Raw empty document: no synthesized heading/body content.
       const created = await createNote({ title: '', body: '' });
       const items = await listNotes();
@@ -488,6 +533,8 @@ export function NotesView(): React.ReactElement {
     } catch (err) {
       setSaveError(err instanceof Error ? err.message : String(err));
       setStatus('error');
+    } finally {
+      setCreating(false);
     }
   };
 
@@ -597,10 +644,12 @@ export function NotesView(): React.ReactElement {
   const newNoteButton = (
     <button
       type="button"
+      data-testid="notes-new-btn"
+      disabled={creating}
       onClick={() => void handleCreateNote()}
-      className="flex items-center gap-1.5 px-3 py-1.5 rounded-[8px] font-medium text-xs shadow-xs transition-opacity hover:opacity-90 bg-[var(--accent)] text-[var(--bg)] cursor-pointer"
+      className="relative z-10 flex items-center gap-1.5 px-3 py-1.5 rounded-[8px] font-medium text-xs shadow-xs transition-opacity hover:opacity-90 disabled:opacity-60 bg-[var(--accent)] text-[var(--bg)] cursor-pointer"
     >
-      <Plus size={14} />
+      {creating ? <Loader2 size={14} className="animate-spin" /> : <Plus size={14} />}
       <span>{t.notesNew}</span>
     </button>
   );
@@ -981,7 +1030,7 @@ export function NotesView(): React.ReactElement {
             <div className="flex h-full flex-1 flex-col items-center justify-center p-8">
               <EmptyState
                 icon={<FileText className="w-10 h-10 text-[var(--text-faint)]" />}
-                title={t.notesEmpty}
+                title={loading ? t.commonLoading : t.notesEmpty}
               />
             </div>
           )}

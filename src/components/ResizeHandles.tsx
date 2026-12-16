@@ -77,7 +77,7 @@ export const ResizeHandles: React.FC = () => {
       {/* Right border (starts below TitleBar so window controls & top scrollbars stay unobstructed) */}
       <div
         onPointerDown={handleResizeDrag('right')}
-        className="absolute top-10 bottom-3 right-0 w-1.5 cursor-ew-resize hover:bg-[var(--surface)] active:bg-[var(--elevated)] z-40 transition-colors"
+        className="absolute top-12 bottom-3 right-0 w-1.5 cursor-ew-resize hover:bg-[var(--surface)] active:bg-[var(--elevated)] z-40 transition-colors"
         title="Потяните для изменения ширины"
       />
       {/* Bottom border */}

@@ -4,12 +4,16 @@
 //! Inspired by Opensky's `overlay.html` / `label.js`: lets the Live agent point
 //! at UI controls ("Show me the mute button") safely without touching OS input.
 
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
 
 use super::vision::MonitorRect;
 
 pub const ANNOTATE_WINDOW_LABEL: &str = "live-annotate";
+static ANNOTATE_EPOCH: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -121,7 +125,7 @@ pub fn show_annotation(
         let created = tauri::WebviewWindowBuilder::new(
             app,
             ANNOTATE_WINDOW_LABEL,
-            tauri::WebviewUrl::App("src/overlay/annotate.html".into()),
+            tauri::WebviewUrl::App("index.html?window=live-annotate".into()),
         )
         .title("Tempo Annotate")
         .decorations(false)
@@ -158,11 +162,27 @@ pub fn show_annotation(
     }
 
     let _ = app.emit("live://annotate", &payload);
+
+    // Rust-side TTL auto-hide guarantee: never let an invisible fullscreen
+    // annotation overlay linger over Tempo or other desktop windows.
+    let epoch = ANNOTATE_EPOCH.fetch_add(1, Ordering::SeqCst) + 1;
+    let ttl_ms = payload.ttl_ms.clamp(600, 10_000);
+    let app_clone = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(ttl_ms)).await;
+        if ANNOTATE_EPOCH.load(Ordering::SeqCst) == epoch {
+            if let Some(w) = app_clone.get_webview_window(ANNOTATE_WINDOW_LABEL) {
+                let _ = w.hide();
+            }
+        }
+    });
+
     Ok(())
 }
 
 /// Clears all active screen annotations and hides the click-through overlay.
 pub fn clear_annotations(app: &AppHandle) {
+    ANNOTATE_EPOCH.fetch_add(1, Ordering::SeqCst);
     let _ = app.emit("live://annotate-clear", serde_json::json!({}));
     if let Some(win) = app.get_webview_window(ANNOTATE_WINDOW_LABEL) {
         let _ = win.hide();

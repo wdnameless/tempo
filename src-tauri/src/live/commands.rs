@@ -727,12 +727,39 @@ fn os_gui_pro_tool_declarations() -> Vec<serde_json::Value> {
         },
         {
             "name": "os_find_element",
-            "description": "Быстро найти точные координаты элемента интерфейса по названию/тексту (сначала локальный WinRT OCR оффлайн за $0, затем модель исполнителя при необходимости). Опционально сразу подсвечивает элемент меткой поверх экрана.",
+            "description": "Быстро найти точные координаты элемента интерфейса по названию/метке/placeholder (каскад: глубокий Windows UI Automation с привязкой label→input → WinRT OCR → модель исполнителя).",
             "parameters": {
                 "type": "OBJECT",
                 "properties": {
-                    "target": { "type": "STRING", "description": "Название элемента, кнопки или текста на экране" },
-                    "highlight": { "type": "BOOLEAN", "description": "Подсветить найденный элемент на экране (по умолчанию true)" }
+                    "target": { "type": "STRING", "description": "Название элемента, поля формы (например, 'Address line 1') или кнопки на экране" },
+                    "highlight": { "type": "BOOLEAN", "description": "Подсветить найденный элемент на экране (по умолчанию false)" }
+                },
+                "required": ["target"]
+            }
+        },
+        {
+            "name": "os_fill_field",
+            "description": "Точно найти поле ввода формы (например, 'Address line 1', 'Email', 'Поиск') через Windows UI Automation (с учётом <label>, placeholder и геометрической привязки подписи к полю), установить системный фокус SetFocus + кликнуть по центру поля и ввести текст. Всегда предпочитай этот инструмент для заполнения форм вместо кликов по угаданным пикселям.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "target": { "type": "STRING", "description": "Подпись (label), placeholder или название поля ввода" },
+                    "text": { "type": "STRING", "description": "Текст для ввода в поле" },
+                    "clear": { "type": "BOOLEAN", "description": "Очистить текущее содержимое (Ctrl+A → Backspace) перед вводом (по умолчанию true)" },
+                    "press_enter": { "type": "BOOLEAN", "description": "Нажать Enter после ввода (по умолчанию false)" }
+                },
+                "required": ["target", "text"]
+            }
+        },
+        {
+            "name": "os_click_element",
+            "description": "Найти интерактивный элемент интерфейса (кнопку, ссылку, вкладку, чекбокс, поле) по названию/подписи через глубокий UIA → WinRT OCR → Vision Executor и точно кликнуть по его центру за один шаг.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "target": { "type": "STRING", "description": "Название или текст элемента на экране" },
+                    "button": { "type": "STRING", "enum": ["left", "right", "middle"] },
+                    "count": { "type": "INTEGER", "description": "1 = обычный клик, 2 = двойной клик" }
                 },
                 "required": ["target"]
             }
@@ -1870,6 +1897,9 @@ pub fn live_settings_set(
     }
     if let Some(b) = read_bool("globalEscapeStop", "global_escape_stop") {
         current.global_escape_stop = b;
+    }
+    if let Some(b) = read_bool("autoOpenHud", "auto_open_hud") {
+        current.auto_open_hud = b;
     }
     if let Some(b) = read_bool("hindsightEnabled", "hindsight_enabled") {
         current.hindsight_enabled = b;

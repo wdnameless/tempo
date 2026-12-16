@@ -692,6 +692,7 @@ pub(crate) fn open_screenshot_overlay(app: &tauri::AppHandle) -> Result<(), Stri
 struct TrayLabels {
     show: &'static str,
     hide: &'static str,
+    live_hud: &'static str,
     screenshot: &'static str,
     copy_last: &'static str,
     hotkeys: &'static str,
@@ -704,6 +705,7 @@ fn tray_labels(lang: &str) -> TrayLabels {
         TrayLabels {
             show: "Show Tempo",
             hide: "Hide to tray",
+            live_hud: "Live widget: show/hide",
             screenshot: "Take screenshot",
             copy_last: "Copy last transcript",
             hotkeys: "Global hotkeys: on/off",
@@ -714,6 +716,7 @@ fn tray_labels(lang: &str) -> TrayLabels {
         TrayLabels {
             show: "Показать Tempo",
             hide: "Скрыть в трей",
+            live_hud: "Live-виджет: показать/скрыть",
             screenshot: "Снимок экрана",
             copy_last: "Скопировать последний текст",
             hotkeys: "Горячие клавиши: вкл/выкл",
@@ -739,11 +742,12 @@ fn build_tray_menu(app: &tauri::AppHandle, lang: &str) -> tauri::Result<Menu<tau
     let l = tray_labels(lang);
     let show_i = MenuItem::with_id(app, "show", l.show, true, None::<&str>)?;
     let hide_i = MenuItem::with_id(app, "hide", l.hide, true, None::<&str>)?;
+    let hud_i = MenuItem::with_id(app, "live_hud", l.live_hud, true, None::<&str>)?;
     let shot_i = MenuItem::with_id(app, "screenshot", l.screenshot, true, None::<&str>)?;
     let copy_i = MenuItem::with_id(app, "copy_last", l.copy_last, true, None::<&str>)?;
     let hotkeys_i = MenuItem::with_id(app, "hotkeys", l.hotkeys, true, None::<&str>)?;
     let quit_i = MenuItem::with_id(app, "quit", l.quit, true, None::<&str>)?;
-    Menu::with_items(app, &[&show_i, &hide_i, &shot_i, &copy_i, &hotkeys_i, &quit_i])
+    Menu::with_items(app, &[&show_i, &hide_i, &hud_i, &shot_i, &copy_i, &hotkeys_i, &quit_i])
 }
 
 #[tauri::command]
@@ -1846,6 +1850,11 @@ pub fn run() {
                     "hide" => {
                         if let Some(window) = app.get_webview_window("main") {
                             let _ = window.hide();
+                        }
+                    }
+                    "live_hud" => {
+                        if let Some(mgr) = app.try_state::<live::LiveManager>() {
+                            let _ = live::hud::toggle_hud(app, None, &mgr.focus_tracker);
                         }
                     }
                     "screenshot" => {

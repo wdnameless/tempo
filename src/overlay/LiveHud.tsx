@@ -294,6 +294,7 @@ export const LiveHud: React.FC = () => {
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [collapsed, setCollapsed] = useState(false);
   const [pinned, setPinned] = useState(true);
+  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number } | null>(null);
   const [telemetry, setTelemetry] = useState<HudTelemetry | null>(null);
   const [micLevel, setMicLevel] = useState(0);
   const [agentLevel, setAgentLevel] = useState(0);
@@ -306,6 +307,18 @@ export const LiveHud: React.FC = () => {
   const sessionStartRef = useRef<number | null>(null);
 
   const isActive = status.state !== 'idle' && status.state !== 'error';
+
+  // Dismiss context menu on outside click or Escape
+  useEffect(() => {
+    if (!ctxMenu) return;
+    const close = () => setCtxMenu(null);
+    window.addEventListener('mousedown', close);
+    window.addEventListener('blur', close);
+    return () => {
+      window.removeEventListener('mousedown', close);
+      window.removeEventListener('blur', close);
+    };
+  }, [ctxMenu]);
 
   // Keep feed scrolled to the latest live entry unless the user scrolled up
   useEffect(() => {
@@ -625,11 +638,25 @@ export const LiveHud: React.FC = () => {
   };
 
   const handleEscape = async () => {
+    if (ctxMenu) {
+      setCtxMenu(null);
+      return;
+    }
     if (status.state === 'thinking' || status.state === 'speaking' || sending) {
       await invoke('live_trigger_takeover').catch(() => {});
       return;
     }
     await invoke('live_toggle_hud', { open: false }).catch(() => {});
+  };
+
+  const handleContextMenu = (e: React.MouseEvent) => {
+    e.preventDefault();
+    const maxX = Math.max(8, window.innerWidth - 190);
+    const maxY = Math.max(8, window.innerHeight - 175);
+    setCtxMenu({
+      x: Math.min(e.clientX, maxX),
+      y: Math.min(e.clientY, maxY),
+    });
   };
 
   const handleDragMouseDown = (e: React.MouseEvent) => {
@@ -697,6 +724,7 @@ export const LiveHud: React.FC = () => {
   return (
     <div
       data-testid="live-hud-root"
+      onContextMenu={handleContextMenu}
       style={{
         width: '100vw',
         height: '100vh',
@@ -1212,6 +1240,155 @@ export const LiveHud: React.FC = () => {
             </button>
           </div>
         </div>
+
+        {/* Right-click Context Menu for quick close / autonomous controls */}
+        {ctxMenu && (
+          <div
+            data-no-drag
+            data-testid="live-hud-context-menu"
+            role="menu"
+            onMouseDown={(e) => e.stopPropagation()}
+            style={{
+              position: 'fixed',
+              left: ctxMenu.x,
+              top: ctxMenu.y,
+              zIndex: 100,
+              minWidth: 176,
+              padding: 4,
+              borderRadius: 10,
+              background: 'rgba(20, 21, 25, 0.98)',
+              border: '1px solid rgba(255, 255, 255, 0.14)',
+              boxShadow: '0 12px 32px rgba(0, 0, 0, 0.72)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 2,
+              fontSize: 12,
+            }}
+          >
+            <button
+              type="button"
+              role="menuitem"
+              data-testid="live-hud-ctx-pin"
+              onClick={() => {
+                setCtxMenu(null);
+                void handleTogglePin();
+              }}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 8,
+                padding: '6px 8px',
+                borderRadius: 6,
+                border: 'none',
+                background: 'transparent',
+                color: '#e4e4e7',
+                cursor: 'pointer',
+                textAlign: 'left',
+              }}
+            >
+              {pinned ? <PinOff size={12} /> : <Pin size={12} />}
+              <span>{pinned ? 'Открепить поверх окон' : 'Закрепить поверх окон'}</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              data-testid="live-hud-ctx-collapse"
+              onClick={() => {
+                setCtxMenu(null);
+                handleToggleCollapse();
+              }}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 8,
+                padding: '6px 8px',
+                borderRadius: 6,
+                border: 'none',
+                background: 'transparent',
+                color: '#e4e4e7',
+                cursor: 'pointer',
+                textAlign: 'left',
+              }}
+            >
+              {collapsed ? <Maximize2 size={12} /> : <Minimize2 size={12} />}
+              <span>{collapsed ? 'Развернуть лог' : 'Свернуть лог'}</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              data-testid="live-hud-ctx-clear"
+              onClick={() => {
+                setCtxMenu(null);
+                setFeed([]);
+              }}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 8,
+                padding: '6px 8px',
+                borderRadius: 6,
+                border: 'none',
+                background: 'transparent',
+                color: '#e4e4e7',
+                cursor: 'pointer',
+                textAlign: 'left',
+              }}
+            >
+              <Trash2 size={12} />
+              <span>Очистить лог</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              data-testid="live-hud-ctx-open-main"
+              onClick={() => {
+                setCtxMenu(null);
+                void handleFocusMainLive();
+              }}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 8,
+                padding: '6px 8px',
+                borderRadius: 6,
+                border: 'none',
+                background: 'transparent',
+                color: '#e4e4e7',
+                cursor: 'pointer',
+                textAlign: 'left',
+              }}
+            >
+              <ArrowUpRight size={12} />
+              <span>Открыть Tempo Live</span>
+            </button>
+            <div style={{ height: 1, background: 'rgba(255,255,255,0.08)', margin: '2px 4px' }} />
+            <button
+              type="button"
+              role="menuitem"
+              data-testid="live-hud-ctx-close"
+              onClick={() => {
+                setCtxMenu(null);
+                void invoke('live_toggle_hud', { open: false }).catch(() => {});
+              }}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 8,
+                padding: '6px 8px',
+                borderRadius: 6,
+                border: 'none',
+                background: 'transparent',
+                color: '#fca5a5',
+                cursor: 'pointer',
+                textAlign: 'left',
+                fontWeight: 500,
+              }}
+            >
+              <X size={12} />
+              <span>Закрыть виджет</span>
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );
