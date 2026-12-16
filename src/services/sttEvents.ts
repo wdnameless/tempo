@@ -59,10 +59,18 @@ function setupTauriListeners(): void {
     });
   };
 
-  bind<DownloadProgress>('stt://model-progress', (p) => ({
-    type: 'model-progress',
-    progress: p,
-  }));
+  bind<DownloadProgress>('stt://model-progress', (p) => {
+    const modelId = p?.modelId ?? p?.model_id ?? '';
+    return {
+      type: 'model-progress',
+      progress: {
+        ...p,
+        modelId,
+        model_id: p?.model_id ?? modelId,
+        phase: p?.phase || 'downloading',
+      },
+    };
+  });
 
   bind<{ modelId?: string; model_id?: string }>('stt://model-complete', (p) => ({
     type: 'model-complete',

@@ -8,6 +8,7 @@ import {
   Sparkles,
   Check,
   X,
+  AlertTriangle,
 } from 'lucide-react';
 import {
   listModels,
@@ -56,6 +57,22 @@ function modelSupportsLanguage(m: ModelInfo, code: string): boolean {
   });
 }
 
+function normalizeProgressMap(progressList: DownloadProgress[]): Record<string, DownloadProgress> {
+  const map: Record<string, DownloadProgress> = {};
+  for (const p of progressList) {
+    const id = p.modelId || p.model_id;
+    if (id) {
+      map[id] = {
+        ...p,
+        modelId: id,
+        model_id: p.model_id || id,
+        phase: p.phase || 'downloading',
+      };
+    }
+  }
+  return map;
+}
+
 export const ModelLibrary: React.FC<ModelLibraryProps> = ({
   activeModelId,
   onSelectModel,
@@ -75,7 +92,9 @@ export const ModelLibrary: React.FC<ModelLibraryProps> = ({
   const [langSearch, setLangSearch] = useState('');
   const [isRescanning, setIsRescanning] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [downloadError, setDownloadError] = useState<string | null>(null);
   const langPopoverRef = useRef<HTMLDivElement>(null);
+  const pendingStartsRef = useRef<Set<string>>(new Set());
 
   const fetchModels = useCallback(async () => {
     try {
@@ -84,12 +103,16 @@ export const ModelLibrary: React.FC<ModelLibraryProps> = ({
         downloadProgress().catch(() => [] as DownloadProgress[]),
       ]);
       setModels(list);
-      const map: Record<string, DownloadProgress> = {};
-      for (const p of progressList) {
-        const id = p.modelId || p.model_id;
-        if (id) map[id] = p;
-      }
-      setDownloads(map);
+      const map = normalizeProgressMap(progressList);
+      setDownloads((prev) => {
+        const merged = { ...map };
+        for (const id of pendingStartsRef.current) {
+          if (!merged[id] && prev[id]) {
+            merged[id] = prev[id];
+          }
+        }
+        return merged;
+      });
     } catch (err) {
       console.error('Failed to load speech models:', err);
     } finally {
@@ -106,12 +129,7 @@ export const ModelLibrary: React.FC<ModelLibraryProps> = ({
       .then(([list, progressList]) => {
         if (!active) return;
         setModels(list);
-        const map: Record<string, DownloadProgress> = {};
-        for (const p of progressList) {
-          const id = p.modelId || p.model_id;
-          if (id) map[id] = p;
-        }
-        setDownloads(map);
+        setDownloads(normalizeProgressMap(progressList));
         setLoading(false);
       })
       .catch((err) => {
@@ -142,7 +160,15 @@ export const ModelLibrary: React.FC<ModelLibraryProps> = ({
       if (e.type === 'model-progress') {
         const id = e.progress.modelId || e.progress.model_id;
         if (id) {
-          setDownloads((prev) => ({ ...prev, [id]: e.progress }));
+          setDownloads((prev) => ({
+            ...prev,
+            [id]: {
+              ...e.progress,
+              modelId: id,
+              model_id: e.progress.model_id || id,
+              phase: e.progress.phase || 'downloading',
+            },
+          }));
         }
       } else if (e.type === 'model-complete') {
         setDownloads((prev) => {
@@ -150,20 +176,68 @@ export const ModelLibrary: React.FC<ModelLibraryProps> = ({
           delete next[e.modelId];
           return next;
         });
+        setDownloadError(null);
         void fetchModels();
+        if (e.modelId && e.modelId !== 'silero-vad' && !activeModelId) {
+          void setEngine('local', e.modelId)
+            .then(() => onSelectModel(e.modelId))
+            .catch(() => {});
+        }
       } else if (e.type === 'model-failed') {
         setDownloads((prev) => {
           const next = { ...prev };
           delete next[e.modelId];
           return next;
         });
+        setDownloadError(
+          e.error
+            ? `${e.modelId ? `${e.modelId}: ` : ''}${e.error}`
+            : (isRu ? 'Не удалось скачать модель' : 'Failed to download model'),
+        );
+        void fetchModels();
       } else if (e.type === 'models-updated') {
         void fetchModels();
       }
     });
 
     return unsubscribe;
-  }, [fetchModels]);
+  }, [fetchModels, activeModelId, onSelectModel, isRu]);
+
+  // Fallback progress polling while at least one download is active,
+  // ensuring progress bars and post-download refresh never stall if an IPC event is missed.
+  const activeDownloadCount = Object.keys(downloads).length;
+  useEffect(() => {
+    if (activeDownloadCount === 0) return;
+
+    const timer = window.setInterval(() => {
+      void downloadProgress()
+        .then((progressList) => {
+          const activeById = normalizeProgressMap(progressList);
+
+          let vanishedNonPending = false;
+          setDownloads((prev) => {
+            const next: Record<string, DownloadProgress> = { ...activeById };
+            for (const [id, val] of Object.entries(prev)) {
+              if (!next[id]) {
+                if (pendingStartsRef.current.has(id)) {
+                  next[id] = val;
+                } else {
+                  vanishedNonPending = true;
+                }
+              }
+            }
+            return next;
+          });
+
+          if (vanishedNonPending) {
+            void listModels().then((list) => setModels(list)).catch(() => {});
+          }
+        })
+        .catch(() => {});
+    }, 600);
+
+    return () => window.clearInterval(timer);
+  }, [activeDownloadCount]);
 
   // Build full language list: all 99 Whisper ISO-639-1 languages + any extra model codes
   const allLanguageOptions = useMemo(() => {
@@ -210,26 +284,38 @@ export const ModelLibrary: React.FC<ModelLibraryProps> = ({
   };
 
   const handleDownload = async (modelId: string, quant?: string) => {
+    const targetModel = models.find((m) => m.id === modelId);
+    const totalBytes = targetModel?.bytes && targetModel.bytes > 0 ? targetModel.bytes : 100;
+    const partialBytes = targetModel?.partialBytes ?? targetModel?.partial_bytes ?? 0;
+    const initialPct = totalBytes > 0 ? Math.min(100, Math.round((partialBytes / totalBytes) * 100)) : 0;
+
+    setDownloadError(null);
+    pendingStartsRef.current.add(modelId);
+    setDownloads((prev) => ({
+      ...prev,
+      [modelId]: {
+        model_id: modelId,
+        modelId,
+        received: partialBytes,
+        total: totalBytes,
+        percentage: initialPct,
+        phase: 'downloading',
+      },
+    }));
+
     try {
-      setDownloads((prev) => ({
-        ...prev,
-        [modelId]: {
-          model_id: modelId,
-          modelId,
-          received: 0,
-          total: 100,
-          percentage: 0,
-          phase: 'downloading',
-        },
-      }));
       await downloadModel(modelId, quant);
     } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
       console.error('Failed to start download:', err);
+      setDownloadError(`${modelId}: ${msg}`);
       setDownloads((prev) => {
         const next = { ...prev };
         delete next[modelId];
         return next;
       });
+    } finally {
+      pendingStartsRef.current.delete(modelId);
     }
   };
 
@@ -328,12 +414,39 @@ export const ModelLibrary: React.FC<ModelLibraryProps> = ({
   const availableModels = useMemo(() => filteredModels.filter((m) => !m.installed), [filteredModels]);
 
   const activeDownloadsList = useMemo(
-    () => Object.values(downloads).filter((d) => d.phase === 'downloading' || d.phase === 'verifying'),
+    () =>
+      Object.values(downloads).filter(
+        (d) =>
+          !d.phase ||
+          d.phase === 'downloading' ||
+          d.phase === 'verifying' ||
+          d.phase === 'extracting',
+      ),
     [downloads],
   );
 
   return (
     <div className="space-y-4">
+      {/* Download Error Banner */}
+      {downloadError && (
+        <div
+          data-testid="model-download-error"
+          role="alert"
+          className="p-3 rounded-[10px] border border-red-500/30 bg-red-500/10 text-red-400 text-xs flex items-start gap-2"
+        >
+          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+          <div className="flex-1 min-w-0 break-words">{downloadError}</div>
+          <button
+            type="button"
+            onClick={() => setDownloadError(null)}
+            className="p-0.5 rounded hover:bg-red-500/20 shrink-0 cursor-pointer"
+            aria-label={isRu ? 'Закрыть ошибку' : 'Dismiss error'}
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
       {/* Active Downloads Bar */}
       {activeDownloadsList.length > 0 && (
         <div className="space-y-2">

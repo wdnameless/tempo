@@ -73,10 +73,15 @@ export const ModelCard: React.FC<ModelCardProps> = ({
   const [selectedQuant, setSelectedQuant] = useState<string>(model.quant || quants[0] || '');
   const [confirmDelete, setConfirmDelete] = useState(false);
 
+  const hasActiveProgress = Boolean(
+    progress &&
+      (progress.phase === 'downloading' ||
+        (!progress.phase && (progress.percentage ?? 0) < 100))
+  );
   const isDownloading = Boolean(
     model.isDownloading ||
     model.is_downloading ||
-    (progress && progress.phase === 'downloading')
+    hasActiveProgress
   );
   const isVerifying = Boolean(progress && progress.phase === 'verifying');
   const isExtracting = Boolean(progress && progress.phase === 'extracting');

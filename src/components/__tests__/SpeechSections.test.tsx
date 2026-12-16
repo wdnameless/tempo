@@ -1,7 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import { DEFAULT_SPEECH_CONFIG, type SpeechConfig } from '../../services/speechSettings';
 import * as stt from '../../services/stt';
+import * as sttEvents from '../../services/sttEvents';
 import { DeliverySettings } from '../speech/DeliverySettings';
 import { LanguageSettings } from '../speech/LanguageSettings';
 import { CustomWordsSettings } from '../speech/CustomWordsSettings';
@@ -926,6 +927,8 @@ describe('STT Loaded Models and Model Library Layout', () => {
 
   beforeEach(() => {
     vi.mocked(stt.listModels).mockResolvedValue(customCatalog);
+    vi.mocked(stt.downloadProgress).mockResolvedValue([]);
+    vi.mocked(stt.downloadModel).mockResolvedValue(undefined);
     I18nService.setLang('ru');
   });
 
@@ -1125,5 +1128,81 @@ describe('STT Loaded Models and Model Library Layout', () => {
     const bar = screen.getByTestId('model-download-progress-whisper-large-uninstalled');
     expect(bar.firstElementChild?.getAttribute('style')).toContain('width: 50%');
     expect(card.textContent).toContain('734 MB / 1469 MB');
+  });
+
+  it('keeps download bar visible on model-progress events even when phase is omitted', async () => {
+    let handler: sttEvents.SttEventHandler | null = null;
+    vi.mocked(sttEvents.onSttEvent).mockImplementation((cb) => {
+      handler = cb;
+      return () => {
+        handler = null;
+      };
+    });
+
+    render(<ModelLibrary activeModelId={null} onSelectModel={vi.fn()} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('model-card-whisper-large-uninstalled')).toBeDefined();
+    });
+
+    const card = screen.getByTestId('model-card-whisper-large-uninstalled');
+    const downloadBtn = card.querySelector('button');
+    expect(downloadBtn).not.toBeNull();
+    fireEvent.click(downloadBtn!);
+
+    await waitFor(() => {
+      expect(stt.downloadModel).toHaveBeenCalledWith('whisper-large-uninstalled', undefined);
+      expect(screen.getByTestId('download-bar-whisper-large-uninstalled')).toBeDefined();
+    });
+
+    act(() => {
+      handler?.({
+        type: 'model-progress',
+        progress: {
+          model_id: 'whisper-large-uninstalled',
+          modelId: 'whisper-large-uninstalled',
+          received: 385_000_000,
+          total: 1_540_000_000,
+          percentage: 25,
+        },
+      });
+    });
+
+    expect(screen.getByTestId('download-bar-whisper-large-uninstalled')).toBeDefined();
+    expect(screen.getByTestId('model-download-progress-whisper-large-uninstalled')).toBeDefined();
+    expect(screen.getByTestId('model-card-whisper-large-uninstalled').textContent).toContain('25%');
+  });
+
+  it('shows dismissible error banner when model-failed event fires', async () => {
+    let handler: sttEvents.SttEventHandler | null = null;
+    vi.mocked(sttEvents.onSttEvent).mockImplementation((cb) => {
+      handler = cb;
+      return () => {
+        handler = null;
+      };
+    });
+
+    render(<ModelLibrary activeModelId={null} onSelectModel={vi.fn()} />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('model-card-whisper-large-uninstalled')).toBeDefined();
+    });
+
+    act(() => {
+      handler?.({
+        type: 'model-failed',
+        modelId: 'whisper-large-uninstalled',
+        error: 'network_error: Server returned HTTP 403',
+      });
+    });
+
+    const banner = await screen.findByTestId('model-download-error');
+    expect(banner.textContent).toContain('whisper-large-uninstalled');
+    expect(banner.textContent).toContain('HTTP 403');
+
+    const closeBtn = banner.querySelector('button');
+    expect(closeBtn).not.toBeNull();
+    fireEvent.click(closeBtn!);
+    expect(screen.queryByTestId('model-download-error')).toBeNull();
   });
 });

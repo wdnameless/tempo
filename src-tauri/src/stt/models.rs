@@ -104,8 +104,34 @@ pub struct ActiveDownload {
 
 pub struct ModelManager {
     models_dir: PathBuf,
-    app_handle: Arc<Mutex<Option<AppHandle>>>,
+    app_handle: Arc<std::sync::RwLock<Option<AppHandle>>>,
     active_downloads: Arc<Mutex<HashMap<String, Arc<ActiveDownload>>>>,
+}
+
+fn progress_event_payload(prog: &DownloadProgress) -> serde_json::Value {
+    serde_json::json!({
+        "modelId": prog.model_id,
+        "model_id": prog.model_id,
+        "received": prog.received,
+        "total": prog.total,
+        "percentage": prog.percentage,
+        "speedBps": prog.speed_bps,
+        "etaSecs": prog.eta_secs,
+        "phase": prog.phase,
+        "error": prog.error,
+    })
+}
+
+fn emit_with_handle<S: Serialize + Clone>(
+    handle: &std::sync::RwLock<Option<AppHandle>>,
+    event: &str,
+    payload: S,
+) {
+    if let Ok(guard) = handle.read() {
+        if let Some(app) = guard.as_ref() {
+            let _ = app.emit(event, payload);
+        }
+    }
 }
 
 impl ModelManager {
@@ -116,13 +142,13 @@ impl ModelManager {
     pub fn with_app(models_dir: PathBuf, app: Option<AppHandle>) -> Self {
         Self {
             models_dir,
-            app_handle: Arc::new(Mutex::new(app)),
+            app_handle: Arc::new(std::sync::RwLock::new(app)),
             active_downloads: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
     pub fn set_app_handle(&self, app: AppHandle) {
-        if let Ok(mut lock) = self.app_handle.try_lock() {
+        if let Ok(mut lock) = self.app_handle.write() {
             *lock = Some(app);
         }
     }
@@ -132,11 +158,7 @@ impl ModelManager {
     }
 
     fn emit_event<S: Serialize + Clone>(&self, event: &str, payload: S) {
-        if let Ok(guard) = self.app_handle.try_lock() {
-            if let Some(app) = guard.as_ref() {
-                let _ = app.emit(event, payload);
-            }
-        }
+        emit_with_handle(&self.app_handle, event, payload);
     }
 
     /// Unified list of catalog models, installed files, and custom local models.
@@ -207,10 +229,20 @@ impl ModelManager {
             } else if partial_path.is_file() {
                 partial_path.metadata().map(|m| m.len()).unwrap_or(0)
             } else {
-                0
+                cat.files
+                    .iter()
+                    .filter_map(|f| {
+                        let p = self.models_dir.join(format!("{}.part", f.filename));
+                        p.metadata().ok().map(|m| m.len())
+                    })
+                    .max()
+                    .unwrap_or(0)
             };
 
-            let effective_downloading = is_downloading || (partial_bytes > 0 && !installed);
+            // Only report `is_downloading` when an active task exists in memory.
+            // Reporting orphaned `.part` files as `is_downloading` permanently locked
+            // interrupted cards behind a stuck Cancel button.
+            let effective_downloading = is_downloading;
             let is_streaming = cat.streaming
                 || cat.id.to_lowercase().contains("streaming")
                 || cat.name.to_lowercase().contains("streaming");
@@ -517,14 +549,26 @@ impl ModelManager {
         model_id: &str,
         quant: Option<String>,
     ) -> Result<(), String> {
-        let (filename, size_bytes, sha256_val, urls, is_archive, engine_name) = if model_id.eq_ignore_ascii_case(SILERO_VAD_MODEL_ID) {
+        let explicit_quant = quant.is_some();
+        let (
+            canonical_id,
+            filename,
+            size_bytes,
+            sha256_val,
+            urls,
+            is_archive,
+            engine_name,
+            archive_dir_name,
+        ) = if model_id.eq_ignore_ascii_case(SILERO_VAD_MODEL_ID) {
             (
+                SILERO_VAD_MODEL_ID.to_string(),
                 SILERO_VAD_FILENAME.to_string(),
                 SILERO_VAD_SIZE_BYTES,
                 Some(SILERO_VAD_SHA256.to_string()),
                 SILERO_VAD_URLS.iter().map(|s| s.to_string()).collect(),
                 false,
                 "onnx".to_string(),
+                None,
             )
         } else {
             let cat = catalog::find(model_id)
@@ -540,16 +584,45 @@ impl ModelManager {
                     .ok_or_else(|| format!("no_model: No quant files available for model '{model_id}'"))?
             };
             (
+                cat.id.clone(),
                 quant_file.filename.clone(),
                 quant_file.size_bytes,
                 quant_file.sha256.clone(),
                 catalog::download_urls(cat, quant_file),
                 cat.archive.is_some(),
                 cat.engine.clone(),
+                cat.archive.as_ref().map(|_| cat.filename.clone()),
             )
         };
 
-        if self.installed_path(model_id).is_some() {
+        fs::create_dir_all(&self.models_dir).map_err(|e| {
+            format!(
+                "fs_error: Failed to create models directory '{}': {e}",
+                self.models_dir.display()
+            )
+        })?;
+
+        let target_installed = if let Some(ref dir_name) = archive_dir_name {
+            let dir = self.models_dir.join(dir_name);
+            dir.is_dir() && dir.join(".complete").is_file()
+        } else {
+            self.models_dir.join(&filename).is_file()
+                || (!explicit_quant && self.installed_path(&canonical_id).is_some())
+        };
+        if target_installed {
+            self.emit_event(
+                "stt://model-complete",
+                serde_json::json!({ "modelId": canonical_id }),
+            );
+            self.emit_event("stt://models-updated", serde_json::json!({}));
+            return Ok(());
+        }
+
+        // Deduplicate: if this model is already downloading, re-emit current progress instead of
+        // spawning a second concurrent writer on the same `.part` file.
+        if let Some(existing) = self.active_downloads.lock().await.get(&canonical_id).cloned() {
+            let prog = existing.progress.lock().await.clone();
+            self.emit_event("stt://model-progress", progress_event_payload(&prog));
             return Ok(());
         }
 
@@ -563,44 +636,67 @@ impl ModelManager {
             );
             self.emit_event(
                 "stt://model-failed",
-                serde_json::json!({ "modelId": model_id, "error": err }),
+                serde_json::json!({ "modelId": canonical_id, "error": err }),
             );
             return Err(err);
         }
 
+        let partial_path = self.models_dir.join(format!("{}.part", filename));
+        let initial_received = if partial_path.is_file() {
+            partial_path
+                .metadata()
+                .map(|m| m.len())
+                .unwrap_or(0)
+                .min(size_bytes)
+        } else {
+            0
+        };
+        let initial_pct = if size_bytes > 0 {
+            ((initial_received as f64 / size_bytes as f64) * 100.0).clamp(0.0, 100.0)
+        } else {
+            0.0
+        };
+
         let cancel = Arc::new(AtomicBool::new(false));
-        let progress = Arc::new(Mutex::new(DownloadProgress {
-            model_id: model_id.to_string(),
-            received: 0,
+        let initial_progress = DownloadProgress {
+            model_id: canonical_id.clone(),
+            received: initial_received,
             total: size_bytes,
-            percentage: 0.0,
+            percentage: initial_pct,
             speed_bps: 0.0,
             eta_secs: None,
             phase: "downloading".to_string(),
             error: None,
-        }));
+        };
+        let progress = Arc::new(Mutex::new(initial_progress.clone()));
 
         let active_dl = Arc::new(ActiveDownload {
-            model_id: model_id.to_string(),
+            model_id: canonical_id.clone(),
             cancel: Arc::clone(&cancel),
             progress: Arc::clone(&progress),
         });
 
         {
             let mut active = self.active_downloads.lock().await;
-            active.insert(model_id.to_string(), Arc::clone(&active_dl));
+            active.insert(canonical_id.clone(), Arc::clone(&active_dl));
         }
 
-        let partial_path = self.models_dir.join(format!("{}.part", filename));
+        self.emit_event(
+            "stt://model-progress",
+            progress_event_payload(&initial_progress),
+        );
+        self.emit_event("stt://models-updated", serde_json::json!({}));
+
         let expected_size = size_bytes;
         let expected_sha256 = sha256_val;
-        let model_id_owned = model_id.to_string();
+        let model_id_owned = canonical_id;
+        let models_dir_owned = self.models_dir.clone();
 
         let app_handle_arc = Arc::clone(&self.app_handle);
         let active_downloads_arc = Arc::clone(&self.active_downloads);
 
         tokio::spawn(async move {
-            let last_emit = std::sync::Mutex::new(Instant::now());
+            let last_emit = std::sync::Mutex::new(Instant::now() - PROGRESS_EMIT_THROTTLE);
             let start_time = Instant::now();
 
             let progress_cb = Arc::clone(&progress);
@@ -610,7 +706,12 @@ impl ModelManager {
             let on_progress = move |received: u64, total: u64| {
                 let now = Instant::now();
                 let elapsed = start_time.elapsed().as_secs_f64();
-                let speed = if elapsed > 0.0 { (received as f64) / elapsed } else { 0.0 };
+                let delta_bytes = received.saturating_sub(initial_received);
+                let speed = if elapsed > 0.0 {
+                    (delta_bytes as f64) / elapsed
+                } else {
+                    0.0
+                };
                 let eta = if speed > 0.0 && total > received {
                     Some(((total - received) as f64 / speed) as u64)
                 } else {
@@ -622,145 +723,213 @@ impl ModelManager {
                     0.0
                 };
 
+                let snapshot = DownloadProgress {
+                    model_id: model_id_cb.clone(),
+                    received,
+                    total,
+                    percentage: pct,
+                    speed_bps: speed,
+                    eta_secs: eta,
+                    phase: "downloading".to_string(),
+                    error: None,
+                };
+
                 if let Ok(mut p) = progress_cb.try_lock() {
-                    p.received = received;
-                    p.total = total;
-                    p.percentage = pct;
-                    p.speed_bps = speed;
-                    p.eta_secs = eta;
-                    p.phase = "downloading".to_string();
+                    *p = snapshot.clone();
                 }
 
                 if let Ok(mut last) = last_emit.try_lock() {
-                    if last.elapsed() >= PROGRESS_EMIT_THROTTLE {
+                    let is_complete = total > 0 && received >= total;
+                    if is_complete || last.elapsed() >= PROGRESS_EMIT_THROTTLE {
                         *last = now;
-                        if let Ok(guard) = app_cb.try_lock() {
-                            if let Some(app) = guard.as_ref() {
-                                let _ = app.emit("stt://model-progress", serde_json::json!({
-                                    "modelId": model_id_cb,
-                                    "received": received,
-                                    "total": total,
-                                    "percentage": pct,
-                                    "speedBps": speed,
-                                    "etaSecs": eta,
-                                }));
-                            }
-                        }
+                        emit_with_handle(
+                            &app_cb,
+                            "stt://model-progress",
+                            progress_event_payload(&snapshot),
+                        );
                     }
                 }
             };
 
-            let outcome = download_resumable(
+            let progress_phase_cb = Arc::clone(&progress);
+            let app_phase_cb = Arc::clone(&app_handle_arc);
+            let model_id_phase_cb = model_id_owned.clone();
+            let emit_phase = move |phase: &str| {
+                let mut snapshot = DownloadProgress {
+                    model_id: model_id_phase_cb.clone(),
+                    received: expected_size,
+                    total: expected_size,
+                    percentage: 100.0,
+                    speed_bps: 0.0,
+                    eta_secs: None,
+                    phase: phase.to_string(),
+                    error: None,
+                };
+                if let Ok(mut p) = progress_phase_cb.try_lock() {
+                    p.phase = phase.to_string();
+                    p.percentage = 100.0;
+                    p.received = p.total;
+                    snapshot = p.clone();
+                }
+                emit_with_handle(
+                    &app_phase_cb,
+                    "stt://model-progress",
+                    progress_event_payload(&snapshot),
+                );
+            };
+
+            let outcome = download_resumable_with_phase(
                 &urls,
                 &partial_path,
                 Some(expected_size),
                 expected_sha256.as_deref(),
                 &cancel,
                 &on_progress,
-            ).await;
-
-            {
-                let mut active = active_downloads_arc.lock().await;
-                active.remove(&model_id_owned);
-            }
+                &emit_phase,
+            )
+            .await;
 
             match outcome {
                 Ok(DownloadOutcome::Completed) => {
                     let final_path = if is_archive {
-                        let target_dir = partial_path.with_extension("");
-                        if let Err(e) = extract_archive_safe(&partial_path, &target_dir) {
-                            let err_msg = format!("extract_error: Failed to extract archive: {e}");
-                            eprintln!("[stt/models] {err_msg}");
-                            let _ = fs::remove_file(&partial_path);
-                            if let Ok(guard) = app_handle_arc.try_lock() {
-                                if let Some(app) = guard.as_ref() {
-                                    let _ = app.emit("stt://model-failed", serde_json::json!({
-                                        "modelId": model_id_owned,
-                                        "error": err_msg,
-                                    }));
-                                }
+                        emit_phase("extracting");
+                        let target_dir = archive_dir_name
+                            .as_ref()
+                            .map(|name| models_dir_owned.join(name))
+                            .unwrap_or_else(|| partial_path.with_extension(""));
+
+                        let partial_clone = partial_path.clone();
+                        let target_clone = target_dir.clone();
+                        let engine_clone = engine_name.clone();
+                        let extract_res = tokio::task::spawn_blocking(move || -> Result<(), String> {
+                            extract_archive_safe(&partial_clone, &target_clone)
+                                .map_err(|e| format!("extract_error: Failed to extract archive: {e}"))?;
+                            if let Err(e) = verify_model_files(&target_clone, &engine_clone) {
+                                let _ = fs::remove_dir_all(&target_clone);
+                                return Err(format!("verify_error: Model verification failed: {e}"));
                             }
-                            return;
-                        }
-                        if let Err(e) = verify_model_files(&target_dir, &engine_name) {
-                            let err_msg = format!("verify_error: Model verification failed: {e}");
-                            eprintln!("[stt/models] {err_msg}");
-                            let _ = fs::remove_dir_all(&target_dir);
-                            let _ = fs::remove_file(&partial_path);
-                            if let Ok(guard) = app_handle_arc.try_lock() {
-                                if let Some(app) = guard.as_ref() {
-                                    let _ = app.emit("stt://model-failed", serde_json::json!({
-                                        "modelId": model_id_owned,
-                                        "error": err_msg,
-                                    }));
-                                }
-                            }
-                            return;
-                        }
-                        if let Err(e) = fs::write(target_dir.join(".complete"), "ok") {
-                            let err_msg = format!("fs_error: Failed to write marker: {e}");
-                            eprintln!("[stt/models] {err_msg}");
-                            if let Ok(guard) = app_handle_arc.try_lock() {
-                                if let Some(app) = guard.as_ref() {
-                                    let _ = app.emit("stt://model-failed", serde_json::json!({
-                                        "modelId": model_id_owned,
-                                        "error": err_msg,
-                                    }));
-                                }
-                            }
-                            return;
-                        }
+                            fs::write(target_clone.join(".complete"), "ok")
+                                .map_err(|e| format!("fs_error: Failed to write marker: {e}"))?;
+                            Ok(())
+                        })
+                        .await;
+
                         let _ = fs::remove_file(&partial_path);
+
+                        let err_opt = match extract_res {
+                            Ok(Ok(())) => None,
+                            Ok(Err(e)) => Some(e),
+                            Err(e) => Some(format!("extract_error: Archive task failed: {e}")),
+                        };
+
+                        if let Some(err_msg) = err_opt {
+                            eprintln!("[stt/models] {err_msg}");
+                            {
+                                let mut active = active_downloads_arc.lock().await;
+                                active.remove(&model_id_owned);
+                            }
+                            if let Ok(mut p) = progress.try_lock() {
+                                p.phase = "error".to_string();
+                                p.error = Some(err_msg.clone());
+                            }
+                            emit_with_handle(
+                                &app_handle_arc,
+                                "stt://model-failed",
+                                serde_json::json!({
+                                    "modelId": model_id_owned,
+                                    "error": err_msg,
+                                }),
+                            );
+                            emit_with_handle(
+                                &app_handle_arc,
+                                "stt://models-updated",
+                                serde_json::json!({}),
+                            );
+                            return;
+                        }
                         target_dir
                     } else {
                         let final_file = partial_path.with_extension("");
+                        if final_file.exists() {
+                            let _ = fs::remove_file(&final_file);
+                        }
                         if let Err(e) = fs::rename(&partial_path, &final_file) {
                             let err_msg = format!("fs_error: Failed to rename partial file: {e}");
                             eprintln!("[stt/models] {err_msg}");
-                            if let Ok(guard) = app_handle_arc.try_lock() {
-                                if let Some(app) = guard.as_ref() {
-                                    let _ = app.emit("stt://model-failed", serde_json::json!({
-                                        "modelId": model_id_owned,
-                                        "error": err_msg,
-                                    }));
-                                }
+                            {
+                                let mut active = active_downloads_arc.lock().await;
+                                active.remove(&model_id_owned);
                             }
+                            if let Ok(mut p) = progress.try_lock() {
+                                p.phase = "error".to_string();
+                                p.error = Some(err_msg.clone());
+                            }
+                            emit_with_handle(
+                                &app_handle_arc,
+                                "stt://model-failed",
+                                serde_json::json!({
+                                    "modelId": model_id_owned,
+                                    "error": err_msg,
+                                }),
+                            );
+                            emit_with_handle(
+                                &app_handle_arc,
+                                "stt://models-updated",
+                                serde_json::json!({}),
+                            );
                             return;
                         }
                         final_file
                     };
+
+                    {
+                        let mut active = active_downloads_arc.lock().await;
+                        active.remove(&model_id_owned);
+                    }
                     if let Ok(mut p) = progress.try_lock() {
                         p.percentage = 100.0;
+                        p.received = p.total;
                         p.phase = "done".to_string();
                     }
-                    if let Ok(guard) = app_handle_arc.try_lock() {
-                        if let Some(app) = guard.as_ref() {
-                            let _ = app.emit("stt://model-complete", serde_json::json!({
-                                "modelId": model_id_owned,
-                                "path": final_path.to_string_lossy(),
-                            }));
-                            let _ = app.emit("stt://models-updated", serde_json::json!({}));
-                        }
-                    }
+                    emit_with_handle(
+                        &app_handle_arc,
+                        "stt://model-complete",
+                        serde_json::json!({
+                            "modelId": model_id_owned,
+                            "path": final_path.to_string_lossy(),
+                        }),
+                    );
+                    emit_with_handle(&app_handle_arc, "stt://models-updated", serde_json::json!({}));
                 }
                 Ok(DownloadOutcome::Cancelled) => {
+                    {
+                        let mut active = active_downloads_arc.lock().await;
+                        active.remove(&model_id_owned);
+                    }
                     if let Ok(mut p) = progress.try_lock() {
                         p.phase = "cancelled".to_string();
                     }
+                    let _ = fs::remove_file(&partial_path);
+                    emit_with_handle(&app_handle_arc, "stt://models-updated", serde_json::json!({}));
                 }
                 Err(e) => {
+                    {
+                        let mut active = active_downloads_arc.lock().await;
+                        active.remove(&model_id_owned);
+                    }
                     if let Ok(mut p) = progress.try_lock() {
                         p.phase = "error".to_string();
                         p.error = Some(e.clone());
                     }
-                    if let Ok(guard) = app_handle_arc.try_lock() {
-                        if let Some(app) = guard.as_ref() {
-                            let _ = app.emit("stt://model-failed", serde_json::json!({
-                                "modelId": model_id_owned,
-                                "error": e,
-                            }));
-                        }
-                    }
+                    emit_with_handle(
+                        &app_handle_arc,
+                        "stt://model-failed",
+                        serde_json::json!({
+                            "modelId": model_id_owned,
+                            "error": e,
+                        }),
+                    );
+                    emit_with_handle(&app_handle_arc, "stt://models-updated", serde_json::json!({}));
                 }
             }
         });
@@ -768,18 +937,46 @@ impl ModelManager {
         Ok(())
     }
 
-    /// Cancels an active download for the given model ID.
+    /// Cancels an active download (or cleans up leftover `.part` files) for the given model ID.
     pub async fn cancel_download(&self, model_id: &str) -> Result<(), String> {
-        let active = self.active_downloads.lock().await;
-        if let Some(dl) = active.get(model_id) {
-            dl.cancel.store(true, Ordering::SeqCst);
-            if let Ok(mut lock) = dl.progress.try_lock() {
-                lock.phase = "cancelled".to_string();
-            }
-            Ok(())
+        let canonical_id = if model_id.eq_ignore_ascii_case(SILERO_VAD_MODEL_ID) {
+            SILERO_VAD_MODEL_ID.to_string()
         } else {
-            Ok(())
+            catalog::find(model_id)
+                .map(|c| c.id.clone())
+                .unwrap_or_else(|| model_id.to_string())
+        };
+
+        let mut was_active = false;
+        {
+            let active = self.active_downloads.lock().await;
+            if let Some(dl) = active.get(&canonical_id).or_else(|| active.get(model_id)) {
+                was_active = true;
+                dl.cancel.store(true, Ordering::SeqCst);
+                if let Ok(mut lock) = dl.progress.try_lock() {
+                    lock.phase = "cancelled".to_string();
+                }
+            }
         }
+
+        if !was_active {
+            if canonical_id.eq_ignore_ascii_case(SILERO_VAD_MODEL_ID) {
+                let p = self.models_dir.join(format!("{SILERO_VAD_FILENAME}.part"));
+                if p.is_file() {
+                    let _ = fs::remove_file(p);
+                }
+            } else if let Some(cat) = catalog::find(&canonical_id) {
+                for f in &cat.files {
+                    let p = self.models_dir.join(format!("{}.part", f.filename));
+                    if p.is_file() {
+                        let _ = fs::remove_file(p);
+                    }
+                }
+            }
+            self.emit_event("stt://models-updated", serde_json::json!({}));
+        }
+
+        Ok(())
     }
 
     /// Deletes all installed files and partial downloads for a model.
@@ -1037,6 +1234,7 @@ pub fn check_disk_space(path: &Path) -> Result<u64, String> {
 }
 
 /// Executes a resumable download across a list of URLs (primary HF then fallback mirrors).
+#[allow(dead_code)]
 pub(crate) async fn download_resumable(
     urls: &[String],
     partial: &Path,
@@ -1045,11 +1243,34 @@ pub(crate) async fn download_resumable(
     cancel: &AtomicBool,
     on_progress: &(dyn Fn(u64, u64) + Send + Sync),
 ) -> Result<DownloadOutcome, String> {
+    download_resumable_with_phase(
+        urls,
+        partial,
+        expected_size,
+        expected_sha256,
+        cancel,
+        on_progress,
+        &|_| {},
+    )
+    .await
+}
+
+/// Executes a resumable download across a list of URLs while reporting lifecycle phases.
+pub(crate) async fn download_resumable_with_phase(
+    urls: &[String],
+    partial: &Path,
+    expected_size: Option<u64>,
+    expected_sha256: Option<&str>,
+    cancel: &AtomicBool,
+    on_progress: &(dyn Fn(u64, u64) + Send + Sync),
+    on_phase: &(dyn Fn(&str) + Send + Sync),
+) -> Result<DownloadOutcome, String> {
     if urls.is_empty() {
         return Err("network_error: No download URLs provided".to_string());
     }
 
     let client = reqwest::Client::builder()
+        .user_agent("Tempo-Desktop/0.39 (+https://github.com/wdnameless/tempo)")
         .connect_timeout(HTTP_CONNECT_TIMEOUT)
         .build()
         .map_err(|e| format!("network_error: Failed to initialize HTTP client: {e}"))?;
@@ -1069,6 +1290,7 @@ pub(crate) async fn download_resumable(
             expected_sha256,
             cancel,
             on_progress,
+            on_phase,
         )
         .await
         {
@@ -1083,6 +1305,7 @@ pub(crate) async fn download_resumable(
     Err(last_error)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn download_one_url(
     client: &reqwest::Client,
     url: &str,
@@ -1091,6 +1314,7 @@ async fn download_one_url(
     expected_sha256: Option<&str>,
     cancel: &AtomicBool,
     on_progress: &(dyn Fn(u64, u64) + Send + Sync),
+    on_phase: &(dyn Fn(&str) + Send + Sync),
 ) -> Result<DownloadOutcome, String> {
     let mut resume_from = if partial_path.is_file() {
         partial_path.metadata().map(|m| m.len()).unwrap_or(0)
@@ -1101,6 +1325,7 @@ async fn download_one_url(
     // If partial file is already full size, verify hash immediately
     if let (Some(expected), Some(sha)) = (expected_size, expected_sha256) {
         if resume_from == expected {
+            on_phase("verifying");
             if verify_sha256(partial_path, sha).is_ok() {
                 on_progress(expected, expected);
                 return Ok(DownloadOutcome::Completed);
@@ -1241,6 +1466,7 @@ async fn download_one_url(
     }
 
     if let Some(sha) = expected_sha256 {
+        on_phase("verifying");
         let verify_path = partial_path.to_path_buf();
         let expected_owned = sha.to_string();
         let verification = tokio::task::spawn_blocking(move || verify_sha256(&verify_path, &expected_owned))
@@ -1757,6 +1983,109 @@ mod tests {
 
         assert_eq!(outcome, DownloadOutcome::Completed);
         assert_eq!(fs::read(&partial).unwrap(), good_body);
+        server.await.unwrap();
+    }
+
+    #[test]
+    fn progress_event_payload_always_includes_downloading_phase() {
+        let prog = DownloadProgress {
+            model_id: "parakeet-ultra".to_string(),
+            received: 512,
+            total: 1024,
+            percentage: 50.0,
+            speed_bps: 256.0,
+            eta_secs: Some(2),
+            phase: "downloading".to_string(),
+            error: None,
+        };
+        let payload = progress_event_payload(&prog);
+        assert_eq!(payload["modelId"], "parakeet-ultra");
+        assert_eq!(payload["model_id"], "parakeet-ultra");
+        assert_eq!(payload["phase"], "downloading");
+        assert_eq!(payload["percentage"], 50.0);
+    }
+
+    #[tokio::test]
+    async fn orphaned_part_file_does_not_lock_model_into_fake_downloading_state() {
+        let dir = tempdir().unwrap();
+        let models_dir = dir.path().to_path_buf();
+        fs::create_dir_all(&models_dir).unwrap();
+
+        let part_file = models_dir.join("whisper-tiny-Q8_0.gguf.part");
+        fs::write(&part_file, b"partial-bytes-left-from-interrupted-run").unwrap();
+
+        let mgr = ModelManager::new(models_dir.clone());
+        let list = mgr.list().await;
+        let tiny = list
+            .iter()
+            .find(|m| m.id == "whisper-tiny")
+            .expect("whisper-tiny must exist in catalog");
+
+        assert!(
+            !tiny.is_downloading,
+            "orphaned .part file must not report is_downloading=true without an active task"
+        );
+        assert!(tiny.partial_bytes > 0);
+
+        mgr.cancel_download("whisper-tiny")
+            .await
+            .expect("cancel_download should succeed");
+        assert!(
+            !part_file.exists(),
+            "cancel_download should clean up orphaned .part file"
+        );
+    }
+
+    #[tokio::test]
+    async fn download_resumable_reports_verifying_phase_before_completion() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let body = b"model payload with verifying phase";
+        let mut hasher = Sha256::new();
+        hasher.update(body);
+        let expected_sha = format!("{:x}", hasher.finalize());
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut req_buf = [0u8; 1024];
+            let _ = socket.read(&mut req_buf).await.unwrap();
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            socket.write_all(resp.as_bytes()).await.unwrap();
+            socket.write_all(body).await.unwrap();
+            let _ = socket.shutdown().await;
+        });
+
+        let dir = tempdir().unwrap();
+        let partial = dir.path().join("model.gguf.part");
+        let urls = vec![format!("http://{addr}/model.gguf")];
+        let cancel = AtomicBool::new(false);
+        let phases = std::sync::Mutex::new(Vec::<String>::new());
+
+        let outcome = download_resumable_with_phase(
+            &urls,
+            &partial,
+            Some(body.len() as u64),
+            Some(&expected_sha),
+            &cancel,
+            &|_, _| {},
+            &|phase| {
+                if let Ok(mut list) = phases.lock() {
+                    list.push(phase.to_string());
+                }
+            },
+        )
+        .await
+        .expect("download should succeed");
+
+        assert_eq!(outcome, DownloadOutcome::Completed);
+        assert_eq!(phases.lock().unwrap().as_slice(), &["verifying"]);
         server.await.unwrap();
     }
 }

@@ -1691,10 +1691,12 @@ pub async fn stt_catalog(state: State<'_, SttState>) -> Result<Vec<ModelInfo>, S
 
 #[tauri::command]
 pub async fn stt_download(
+    app: AppHandle,
     state: State<'_, SttState>,
     model_id: String,
     quant: Option<String>,
 ) -> Result<(), String> {
+    state.models.set_app_handle(app);
     state.models.start_download(&model_id, quant).await
 }
 
