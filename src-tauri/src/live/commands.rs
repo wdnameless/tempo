@@ -1682,9 +1682,12 @@ pub fn live_tasks_list(
 
 #[tauri::command]
 pub fn live_tasks_clear_finished(
+    app: AppHandle,
     manager: State<'_, LiveManager>,
 ) -> Vec<super::task_ledger::AgentTaskRecord> {
-    manager.task_ledger.clear_finished()
+    let remaining = manager.task_ledger.clear_all();
+    super::task_ledger::emit_tasks_cleared(&app);
+    remaining
 }
 
 #[tauri::command]

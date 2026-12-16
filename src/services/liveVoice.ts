@@ -211,6 +211,8 @@ function bindListener<T>(eventName: string, cb: (payload: T) => void): () => voi
   };
 }
 
+const LIVE_START_TIMEOUT_MS = 25_000;
+
 export class LiveVoice {
   static async start(resumeContext?: string): Promise<LiveStatus> {
     // SAFETY: In browser dev mode without Tauri IPC, return default idle status
@@ -223,9 +225,28 @@ export class LiveVoice {
     const sessionCtx = resumeContext !== undefined ? resumeContext : buildPreviousSessionContext();
     const rulesBlock = buildUserRulesPromptBlock();
     const ctx = [rulesBlock, sessionCtx].filter(Boolean).join('\n\n') || undefined;
-    const s = await invoke<LiveStatus>('live_start', ctx ? { resumeContext: ctx } : {});
-    cachedStatus = s;
-    return s;
+    let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
+    try {
+      const startPromise = invoke<LiveStatus>('live_start', ctx ? { resumeContext: ctx } : {});
+      const timeoutPromise = new Promise<never>((_, reject) => {
+        timeoutHandle = setTimeout(() => {
+          void invoke('live_stop').catch(() => {});
+          reject(new Error('Live connection timed out'));
+        }, LIVE_START_TIMEOUT_MS);
+      });
+      const s = await Promise.race([startPromise, timeoutPromise]);
+      cachedStatus = s;
+      return s;
+    } catch (err) {
+      cachedStatus = {
+        ...(cachedStatus ?? DEV_IDLE_STATUS),
+        state: 'error',
+        error: { code: 'network', message: err instanceof Error ? err.message : String(err) },
+      };
+      throw err;
+    } finally {
+      if (timeoutHandle !== null) clearTimeout(timeoutHandle);
+    }
   }
 
   static async stop(): Promise<LiveStatus> {
@@ -545,5 +566,11 @@ export class LiveVoice {
 
   static subscribeActionLog(cb: (ev: LiveActionLogEvent) => void): () => void {
     return bindListener<LiveActionLogEvent>('live://action-log', cb);
+  }
+
+  static subscribeHudVisibility(cb: (visible: boolean) => void): () => void {
+    return bindListener<{ visible?: boolean }>('live://hud-visibility', (ev) => {
+      cb(ev?.visible === true);
+    });
   }
 }

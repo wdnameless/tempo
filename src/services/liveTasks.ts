@@ -124,6 +124,11 @@ function applyRecord(rec: AgentTaskRecord): void {
 }
 
 function onEvent(raw: unknown): void {
+  if (raw && typeof raw === 'object' && (raw as Record<string, unknown>).__cleared === true) {
+    buffered = [];
+    setState({ tasks: [] });
+    return;
+  }
   const rec = normalize(raw);
   if (!rec) return;
   if (!initialLoaded) {
@@ -284,10 +289,19 @@ export async function rollbackLiveTask(id: string): Promise<void> {
   await applyInvokeResult(await invoke<unknown>('live_task_rollback', { taskId: id }));
 }
 
-/** Clears terminal tasks in the backend; resolves with the remaining records applied. */
+/** Clears all tracked tasks in the backend and empties the UI list. */
 export async function clearFinishedLiveTasks(): Promise<void> {
   startLiveTasks();
-  await applyInvokeResult(await invoke<unknown>('live_tasks_clear_finished'));
+  if (!isTauri()) {
+    setState({ tasks: [] });
+    return;
+  }
+  const result = await invoke<unknown>('live_tasks_clear_finished');
+  if (Array.isArray(result)) {
+    await applyInvokeResult(result);
+  } else {
+    setState({ tasks: [] });
+  }
 }
 
 // --- hook --------------------------------------------------------------------

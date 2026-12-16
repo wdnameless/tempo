@@ -7,7 +7,7 @@ import {
   PanelLeft,
   Trash2,
   Brain,
-  Sparkles,
+  PictureInPicture2,
 } from 'lucide-react';
 import { LiveVoice, type LiveStatus } from '../services/liveVoice';
 import { loadLiveSettings, saveLiveSettings, subscribeLiveSettings } from '../services/liveSettings';
@@ -66,6 +66,7 @@ export const LiveHubView: React.FC<LiveHubViewProps> = ({ onOpenSettings, childr
   });
   // Minimalist Claude Desktop layout: keep sessions drawer collapsed until requested
   const [showSessionsRail, setShowSessionsRail] = useState<boolean>(false);
+  const [hudOpen, setHudOpen] = useState<boolean>(false);
 
   useEffect(() => {
     return subscribeLiveSettings((next) => {
@@ -84,6 +85,13 @@ export const LiveHubView: React.FC<LiveHubViewProps> = ({ onOpenSettings, childr
     return LiveVoice.subscribe((next) => {
       setStatus((prev) => ({ ...prev, ...next }));
       if (next?.state && next.state !== 'idle' && next.state !== 'error') setStartError(null);
+    });
+  }, []);
+
+  useEffect(() => {
+    if (typeof LiveVoice.subscribeHudVisibility !== 'function') return undefined;
+    return LiveVoice.subscribeHudVisibility((visible) => {
+      setHudOpen(visible);
     });
   }, []);
 
@@ -255,17 +263,24 @@ export const LiveHubView: React.FC<LiveHubViewProps> = ({ onOpenSettings, childr
             <button
               type="button"
               data-testid="live-hud-toggle-btn"
+              aria-pressed={hudOpen}
               onClick={() => {
                 if (typeof LiveVoice.toggleHud === 'function') {
-                  void LiveVoice.toggleHud().catch(() => {});
+                  void LiveVoice.toggleHud()
+                    .then((open) => setHudOpen(Boolean(open)))
+                    .catch(() => {});
                 }
               }}
-              aria-label={t.liveHudToggle}
-              title={t.liveHudToggle}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium border border-[var(--border)]/70 bg-[var(--surface)] text-[var(--text-muted)] hover:text-[var(--text)] hover:border-[var(--accent)]/60 transition-colors cursor-pointer"
+              aria-label={hudOpen ? t.liveHudToggleActive : t.liveHudToggle}
+              title={hudOpen ? t.liveHudToggleActive : t.liveHudToggle}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
+                hudOpen
+                  ? 'border-[var(--accent)]/60 bg-[var(--accent)]/12 text-[var(--text)]'
+                  : 'border-[var(--border)]/70 bg-[var(--surface)] text-[var(--text-muted)] hover:text-[var(--text)] hover:border-[var(--accent)]/60'
+              }`}
             >
-              <Sparkles size={13} className="text-[var(--accent)]" />
-              <span className="hidden sm:inline">{t.liveHudToggle}</span>
+              <PictureInPicture2 size={13} className="text-[var(--accent)]" />
+              <span className="hidden sm:inline">{hudOpen ? t.liveHudToggleActive : t.liveHudToggle}</span>
             </button>
           )}
           <button

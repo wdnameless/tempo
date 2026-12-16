@@ -266,10 +266,19 @@ describe('LiveTasksDrawer', () => {
     expect(hookMock.clearFinishedLiveTasks).toHaveBeenCalledTimes(1);
   });
 
-  it('hides clear-finished when nothing is finished', () => {
+  it('shows clear button even for active tasks and completely hides drawer when cleared', async () => {
     hookMock.state.tasks = [makeTask({ id: 'run', status: 'running' })];
-    render(<LiveTasksDrawer />);
-    expect(screen.queryByTestId('live-tasks-clear-finished')).toBeNull();
+    const { rerender } = render(<LiveTasksDrawer />);
+    const clearBtn = screen.getByTestId('live-tasks-clear-finished');
+    expect(clearBtn).toBeTruthy();
+
+    fireEvent.click(clearBtn);
+    await act(async () => {});
+    expect(hookMock.clearFinishedLiveTasks).toHaveBeenCalledTimes(1);
+
+    hookMock.state.tasks = [];
+    rerender(<LiveTasksDrawer />);
+    expect(screen.queryByTestId('live-tasks-drawer')).toBeNull();
   });
 
   it('dismisses only the matching confirm card when a task leaves pending approval', () => {

@@ -5,6 +5,7 @@ import App from "./App";
 import { MiniOverlay, useOverlayDismiss } from "./components/MiniOverlay";
 import { CaptureOverlay } from "./components/screenshot/CaptureOverlay";
 import { RecordingOverlay } from "./overlay/RecordingOverlay";
+import { LiveHud } from "./overlay/LiveHud";
 import { PillRoot } from "./components/interview/pill/PillRoot";
 import { dbReady } from "./services/db";
 import { isTauri } from "./services/platform";
@@ -26,6 +27,10 @@ function Root() {
   const isRecordingOverlay = window.location.search.includes('window=stt-overlay');
   if (isRecordingOverlay) {
     return <RecordingOverlay />;
+  }
+  const isLiveHud = window.location.search.includes('window=live-hud');
+  if (isLiveHud) {
+    return <LiveHud />;
   }
   const isInterviewPill = window.location.search.includes('window=interview-pill');
   if (isInterviewPill) {

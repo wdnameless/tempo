@@ -563,7 +563,24 @@ impl LiveManager {
         if self.starting.swap(true, Ordering::SeqCst) {
             return Err("already_starting".into());
         }
+        let my_generation = self.generation.load(Ordering::SeqCst);
         let res = self.start_inner(resume_context).await;
+        // Failsafe: never leave the state machine stranded in `Connecting` if
+        // `start_inner` returned an error without transitioning state (and wasn't
+        // superseded by `stop()`).
+        if res.is_err()
+            && self.generation.load(Ordering::SeqCst) == my_generation
+            && *self.state.read().unwrap() == LiveState::Connecting
+        {
+            self.capture.clear_audio_watchers();
+            if let Some(h) = self.capture_handle.lock().unwrap().take() {
+                let _ = h.stop();
+            }
+            self.set_error(LiveError {
+                code: LiveErrorCode::Network,
+                message: "Voice connection failed during setup".into(),
+            });
+        }
         self.starting.store(false, Ordering::SeqCst);
         res
     }
@@ -792,11 +809,31 @@ impl LiveManager {
             return Err("cancelled_by_stop".into());
         }
 
-        // Setup playback
-        let playback = match Playback::new() {
-            Ok(p) => p,
-            Err(err) => {
+        // Setup playback on a blocking thread with a hard timeout so a stalled
+        // WASAPI / Bluetooth audio driver never freezes `Connecting...`.
+        let playback = match tokio::time::timeout(
+            Duration::from_secs(6),
+            tokio::task::spawn_blocking(Playback::new),
+        )
+        .await
+        {
+            Ok(Ok(Ok(p))) => p,
+            Ok(Ok(Err(err))) => {
                 self.set_error(err);
+                return Err("audio_playback_failed".into());
+            }
+            Ok(Err(e)) => {
+                self.set_error(LiveError {
+                    code: LiveErrorCode::Unknown,
+                    message: format!("Audio playback init panicked: {e}"),
+                });
+                return Err("audio_playback_failed".into());
+            }
+            Err(_) => {
+                self.set_error(LiveError {
+                    code: LiveErrorCode::Unknown,
+                    message: "Timed out initializing audio playback device (6s)".into(),
+                });
                 return Err("audio_playback_failed".into());
             }
         };
@@ -808,19 +845,45 @@ impl LiveManager {
         self.capture.set_audio_watchers(vec![watcher]);
         self.capture.begin_session();
 
-        // Start streaming-only capture (no STT VAD initialization, no unbounded raw PCM buffer)
+        // Start streaming-only capture off the async executor with a bounded timeout
+        // so Windows audio device stalls never deadlock `Connecting...`.
         let cap_opts = crate::stt::capture::CaptureOptions {
             streaming_only: true,
             ..crate::stt::capture::CaptureOptions::default()
         };
-        match crate::stt::capture::start_audio_capture(cap_opts, (*self.capture).clone()) {
-            Ok(h) => {
+        let capture_clone = (*self.capture).clone();
+        match tokio::time::timeout(
+            Duration::from_secs(6),
+            tokio::task::spawn_blocking(move || {
+                crate::stt::capture::start_audio_capture(cap_opts, capture_clone)
+            }),
+        )
+        .await
+        {
+            Ok(Ok(Ok(h))) => {
                 *self.capture_handle.lock().unwrap() = Some(h);
             }
-            Err(e) => {
+            Ok(Ok(Err(e))) => {
+                self.capture.clear_audio_watchers();
                 self.set_error(LiveError {
                     code: LiveErrorCode::NoMic,
                     message: format!("Failed to start capture: {e}"),
+                });
+                return Err("capture_failed".into());
+            }
+            Ok(Err(e)) => {
+                self.capture.clear_audio_watchers();
+                self.set_error(LiveError {
+                    code: LiveErrorCode::NoMic,
+                    message: format!("Audio capture init panicked: {e}"),
+                });
+                return Err("capture_failed".into());
+            }
+            Err(_) => {
+                self.capture.clear_audio_watchers();
+                self.set_error(LiveError {
+                    code: LiveErrorCode::NoMic,
+                    message: "Timed out opening microphone device (6s)".into(),
                 });
                 return Err("capture_failed".into());
             }

@@ -60,13 +60,6 @@ const STATUS_LABELS: Record<string, string> = {
   rolled_back: 'Изменения отменены',
 };
 
-const TERMINAL_STATUSES: Record<string, true> = {
-  completed: true,
-  failed: true,
-  cancelled: true,
-  rolled_back: true,
-};
-
 function formatLogTime(atMs: number): string {
   try {
     return new Date(atMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
@@ -198,7 +191,6 @@ export const LiveTasksDrawer: React.FC<LiveTasksDrawerProps> = (props) => {
 
   const titleById = new Map(tasks.map((t) => [t.id, t.title]));
   const nameOf = (id: string) => titleById.get(id) ?? id;
-  const hasFinished = tasks.some((t) => TERMINAL_STATUSES[t.status]);
   let completedCount = 0;
   let subagentCount = 0;
   for (const task of tasks) {
@@ -251,23 +243,21 @@ export const LiveTasksDrawer: React.FC<LiveTasksDrawerProps> = (props) => {
             )}
           </button>
 
-          {hasFinished && (
-            <button
-              type="button"
-              data-testid="live-tasks-clear-finished"
-              disabled={busy !== null}
-              title="Очистить завершённые"
-              aria-label="Очистить завершённые"
-              onClick={(e) => {
-                e.stopPropagation();
-                void runAction('clear', clearFinishedLiveTasks);
-              }}
-              className="flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[11px] text-[var(--text-muted)] hover:text-[var(--text)] transition-colors cursor-pointer disabled:opacity-50 shrink-0"
-            >
-              <Trash2 className="w-3 h-3" />
-              Очистить
-            </button>
-          )}
+          <button
+            type="button"
+            data-testid="live-tasks-clear-finished"
+            disabled={busy !== null}
+            title="Очистить список задач"
+            aria-label="Очистить список задач"
+            onClick={(e) => {
+              e.stopPropagation();
+              void runAction('clear', clearFinishedLiveTasks);
+            }}
+            className="flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[11px] text-[var(--text-muted)] hover:text-[var(--text)] transition-colors cursor-pointer disabled:opacity-50 shrink-0"
+          >
+            <Trash2 className="w-3 h-3" />
+            Очистить
+          </button>
         </div>
       )}
 

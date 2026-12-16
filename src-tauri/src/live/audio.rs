@@ -37,6 +37,12 @@ impl AudioOutboundQueue {
         }
     }
 
+    pub fn clear(&self) {
+        if let Ok(mut q) = self.queue.lock() {
+            q.clear();
+        }
+    }
+
     pub async fn pop(&self) -> String {
         loop {
             {
@@ -132,10 +138,10 @@ impl Playback {
         });
 
         let handle = init_rx
-            .recv()
+            .recv_timeout(std::time::Duration::from_secs(5))
             .map_err(|e| LiveError {
                 code: LiveErrorCode::Unknown,
-                message: format!("Failed to initialize audio output thread: {e}"),
+                message: format!("Timed out or failed initializing audio output thread: {e}"),
             })?
             .map_err(|e| LiveError {
                 code: LiveErrorCode::Unknown,

@@ -402,12 +402,20 @@ async fn connect_internal(
         percent_encoding::utf8_percent_encode(api_key, percent_encoding::NON_ALPHANUMERIC)
     );
 
+    // Bound TCP/TLS/WebSocket handshake so dead Wi-Fi / VPN drops never wedge
+    // the session in `Connecting...` for the OS socket timeout (60-120s+).
     // The handshake error can embed the request URI, and the URI carries `?key=`.
     // Scrub it: `redact_secret` is a no-op on text without a `key=` segment.
-    let (mut ws_stream, _) = connect_async(&url).await.map_err(|e| LiveError {
-        code: LiveErrorCode::Network,
-        message: format!("WebSocket handshake failed: {}", redact_secret(&e.to_string())),
-    })?;
+    let (mut ws_stream, _) = tokio::time::timeout(Duration::from_secs(12), connect_async(&url))
+        .await
+        .map_err(|_| LiveError {
+            code: LiveErrorCode::Network,
+            message: "Timed out connecting to Gemini Live WebSocket (12s)".into(),
+        })?
+        .map_err(|e| LiveError {
+            code: LiveErrorCode::Network,
+            message: format!("WebSocket handshake failed: {}", redact_secret(&e.to_string())),
+        })?;
 
     let setup_payload = build_setup_payload(cfg, tools, resumption_handle);
     let setup_msg = serde_json::to_string(&setup_payload).map_err(|e| LiveError {
@@ -415,13 +423,19 @@ async fn connect_internal(
         message: format!("Failed to serialize setup frame: {e}"),
     })?;
 
-    ws_stream
-        .send(tokio_tungstenite::tungstenite::Message::Text(setup_msg.into()))
-        .await
-        .map_err(|e| LiveError {
-            code: LiveErrorCode::Network,
-            message: format!("Failed to send setup frame: {e}"),
-        })?;
+    tokio::time::timeout(
+        Duration::from_secs(6),
+        ws_stream.send(tokio_tungstenite::tungstenite::Message::Text(setup_msg.into())),
+    )
+    .await
+    .map_err(|_| LiveError {
+        code: LiveErrorCode::Network,
+        message: "Timed out sending setup frame (6s)".into(),
+    })?
+    .map_err(|e| LiveError {
+        code: LiveErrorCode::Network,
+        message: format!("Failed to send setup frame: {e}"),
+    })?;
 
     // Wait for setupComplete with 10 s timeout
     let setup_timeout = Duration::from_secs(10);

@@ -454,6 +454,7 @@ impl TaskLedger {
     }
 
     /// Clears only terminal tasks (Completed / Failed / Cancelled / RolledBack).
+    #[allow(dead_code)]
     pub fn clear_finished(&self) -> Vec<AgentTaskRecord> {
         let mut guard = self.inner.lock().unwrap();
         let mut keep = HashSet::new();
@@ -472,6 +473,15 @@ impl TaskLedger {
             .rev()
             .filter_map(|id| guard.tasks.get(id).cloned())
             .collect()
+    }
+
+    /// Removes every tracked task from the ledger regardless of status so
+    /// clicking "Очистить" completely empties and hides the Tasks panel.
+    pub fn clear_all(&self) -> Vec<AgentTaskRecord> {
+        let mut guard = self.inner.lock().unwrap();
+        guard.tasks.clear();
+        guard.order.clear();
+        Vec::new()
     }
 
     /// Computes topological DAG depth per task (0 = root, max(dep depth)+1 = dependent).
@@ -520,6 +530,11 @@ pub fn emit_tasks_updated(app: &AppHandle, recs: &[AgentTaskRecord]) {
     for rec in recs {
         emit_task_updated(app, rec);
     }
+}
+
+pub fn emit_tasks_cleared(app: &AppHandle) {
+    let _ = app.emit("live://task-updated", serde_json::json!({ "__cleared": true }));
+    let _ = app.emit("live://tasks-cleared", serde_json::json!([]));
 }
 
 #[cfg(test)]
@@ -604,5 +619,22 @@ mod tests {
         let rolled = ledger.mark_rolled_back("edit-1", "restored file").unwrap();
         assert_eq!(rolled.status, AgentTaskStatus::RolledBack);
         assert!(!rolled.rollback_available);
+    }
+
+    #[test]
+    fn clear_all_empties_every_task_regardless_of_status() {
+        let ledger = TaskLedger::new();
+        ledger.register(mk("running-1", vec![], false)).unwrap();
+        let mut pending = mk("pending-1", vec![], true);
+        pending.initial_status = AgentTaskStatus::PendingApproval;
+        ledger.register(pending).unwrap();
+        ledger.register(mk("blocked-1", vec!["running-1"], false)).unwrap();
+        ledger.register(mk("done-1", vec![], false)).unwrap();
+        ledger.set_status("done-1", AgentTaskStatus::Completed, "info", Some("ok"));
+
+        assert_eq!(ledger.list().len(), 4);
+        let remaining = ledger.clear_all();
+        assert!(remaining.is_empty());
+        assert!(ledger.list().is_empty());
     }
 }

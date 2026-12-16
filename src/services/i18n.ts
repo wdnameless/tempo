@@ -1527,6 +1527,7 @@ export interface Translations {
   settingsHindsightAutoRecall: string;
   settingsHindsightAutoRetain: string;
   liveHudToggle: string;
+  liveHudToggleActive: string;
   liveMemoryTitle: string;
   liveMemoryPlaceholder: string;
   liveMemoryRecall: string;
@@ -3182,7 +3183,8 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     settingsHindsightTest: 'Проверить связь',
     settingsHindsightAutoRecall: 'Автоматически подтягивать память при старте',
     settingsHindsightAutoRetain: 'Разрешить авто-сохранение итогов в память',
-    liveHudToggle: 'Live HUD',
+    liveHudToggle: 'Открепить виджет',
+    liveHudToggleActive: 'Виджет открыт',
     liveMemoryTitle: 'Память Hindsight',
     liveMemoryPlaceholder: 'Найти в памяти или спросить reflect…',
     liveMemoryRecall: 'Найти',
@@ -4829,7 +4831,8 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     settingsHindsightTest: 'Test connection',
     settingsHindsightAutoRecall: 'Auto-recall relevant memory on start',
     settingsHindsightAutoRetain: 'Allow auto-retain of session outcomes',
-    liveHudToggle: 'Live HUD',
+    liveHudToggle: 'Detach widget',
+    liveHudToggleActive: 'Widget open',
     liveMemoryTitle: 'Hindsight Memory',
     liveMemoryPlaceholder: 'Recall memories or ask reflect…',
     liveMemoryRecall: 'Recall',

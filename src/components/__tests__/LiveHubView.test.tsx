@@ -69,6 +69,8 @@ vi.mock('../../services/liveVoice', () => ({
     subscribeTranscript: vi.fn(() => () => {}),
     subscribeCursor: vi.fn(() => () => {}),
     subscribeJobs: vi.fn(() => () => {}),
+    subscribeHudVisibility: vi.fn(() => () => {}),
+    toggleHud: vi.fn(async () => true),
     cancelJob: vi.fn(async () => {}),
   },
 }));
@@ -96,7 +98,7 @@ describe('LiveHubView', () => {
     })) as unknown as typeof HTMLCanvasElement.prototype.getContext;
   });
 
-  it('renders hub without duplicate status pill, opens Live settings on gear click, and labels HUD without Skydive', () => {
+  it('renders hub without duplicate status pill, opens Live settings on gear click, and provides pop-out widget toggle', async () => {
     const onOpenSettings = vi.fn();
     render(<LiveHubView onOpenSettings={onOpenSettings}>Chat</LiveHubView>);
     fireEvent.click(screen.getByTestId('assistant-tab-live'));
@@ -104,9 +106,15 @@ describe('LiveHubView', () => {
     expect(screen.getByTestId('live-hub-view')).toBeDefined();
     expect(screen.getByTestId('live-hub-toggle-btn').textContent).toContain(t.liveHubStart);
     expect(screen.queryByTestId('live-hub-status-pill')).toBeNull();
-    expect(screen.getByTestId('live-hud-toggle-btn').textContent).toContain('Live HUD');
-    expect(screen.getByTestId('live-hud-toggle-btn').textContent).not.toMatch(/skydive/i);
+    const detachBtn = screen.getByTestId('live-hud-toggle-btn');
+    expect(detachBtn.textContent).toContain(t.liveHudToggle);
+    expect(detachBtn.textContent).not.toMatch(/skydive/i);
     expect(screen.queryByTestId('live-hub-guides')).toBeNull();
+
+    fireEvent.click(detachBtn);
+    await waitFor(() => expect(LiveVoice.toggleHud).toHaveBeenCalledOnce());
+    await waitFor(() => expect(detachBtn.getAttribute('aria-pressed')).toBe('true'));
+
     fireEvent.click(screen.getByTestId('live-header-settings-btn'));
     expect(onOpenSettings).toHaveBeenCalledWith('voice');
   });

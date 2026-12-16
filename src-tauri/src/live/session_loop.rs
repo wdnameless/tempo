@@ -33,6 +33,42 @@ pub(crate) fn should_seal_turn(seal_generation: u64, sealed_generation: u64, mod
     seal_generation != sealed_generation && !model_turn_text.trim().is_empty()
 }
 
+/// Exponential backoff schedule for automatic voice reconnects (ms).
+pub(crate) const RECONNECT_BACKOFFS_MS: &[u64] = &[500, 1000, 2000, 4000, 8000];
+
+/// Returns `true` when an error class is transient and worth auto-reconnecting.
+/// Permanent configuration/quota errors surface immediately instead of spinning.
+pub(crate) fn should_auto_reconnect(code: &LiveErrorCode) -> bool {
+    matches!(
+        code,
+        LiveErrorCode::Network
+            | LiveErrorCode::Protocol
+            | LiveErrorCode::Unknown
+            | LiveErrorCode::Busy
+    )
+}
+
+/// Sleeps for `total` while waking every 50 ms to observe `stop()` generation bumps.
+/// Returns `true` when the full delay elapsed and the session is still live.
+async fn cancellable_backoff(
+    total: Duration,
+    generation: &Arc<AtomicU64>,
+    my_generation: u64,
+) -> bool {
+    let deadline = std::time::Instant::now() + total;
+    loop {
+        if generation.load(Ordering::SeqCst) != my_generation {
+            return false;
+        }
+        let now = std::time::Instant::now();
+        if now >= deadline {
+            return true;
+        }
+        let step = (deadline - now).min(Duration::from_millis(50));
+        tokio::time::sleep(step).await;
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn spawn_session_loop(
     app: AppHandle,
@@ -72,15 +108,22 @@ pub(crate) fn spawn_session_loop(
     tauri::async_runtime::spawn(async move {
         let (mut ws_sink, mut ws_src) = ws_stream.split();
 
-        // 1. Audio pump: read from mic AudioOutboundQueue and forward to websocket
+        // 1. Audio pump: read from mic AudioOutboundQueue and forward to websocket.
+        // Uses `try_send` so temporary backpressure or reconnect pauses drop stale
+        // audio frames instead of deadlocking the pump.
         let audio_pump_tx = outbound_tx.clone();
+        let audio_queue_pump = Arc::clone(&audio_queue);
         let audio_pump = tauri::async_runtime::spawn(async move {
             loop {
                 tokio::select! {
                     biased;
-                    chunk = audio_queue.pop() => {
-                        if audio_pump_tx.send(OutboundMsg::Audio(chunk)).await.is_err() {
-                            break;
+                    chunk = audio_queue_pump.pop() => {
+                        match audio_pump_tx.try_send(OutboundMsg::Audio(chunk)) {
+                            Ok(()) => {}
+                            Err(mpsc::error::TrySendError::Full(_)) => {
+                                // Drop stale audio chunk under backpressure
+                            }
+                            Err(mpsc::error::TrySendError::Closed(_)) => break,
                         }
                     }
                     // `pop()` parks forever on an empty queue: without this
@@ -621,7 +664,13 @@ pub(crate) fn spawn_session_loop(
             *model_turn_seq = 0;
         }
 
+        let mut ping_interval = tokio::time::interval(Duration::from_secs(15));
+        ping_interval.tick().await; // consume immediate first tick
+        let mut last_rx_at = std::time::Instant::now();
+
         'read: loop {
+            let mut disconnect_reason: Option<(LiveErrorCode, String)> = None;
+
             let msg_res = tokio::select! {
                 biased;
                 outbound = out_rx.recv() => {
@@ -629,23 +678,71 @@ pub(crate) fn spawn_session_loop(
                         Some(msg) => {
                             if let Some(payload) = OutboundMsg::to_json(&msg) {
                                 let text = payload.to_string();
-                                if ws_sink
-                                    .send(tokio_tungstenite::tungstenite::Message::Text(text.into()))
-                                    .await
-                                    .is_err()
-                                {
-                                    break 'read;
+                                let send_res = tokio::time::timeout(
+                                    Duration::from_secs(8),
+                                    ws_sink.send(tokio_tungstenite::tungstenite::Message::Text(text.into())),
+                                )
+                                .await;
+                                match send_res {
+                                    Ok(Ok(())) => continue 'read,
+                                    Ok(Err(_)) => {
+                                        disconnect_reason = Some((
+                                            LiveErrorCode::Network,
+                                            "Audio/command stream send failed".into(),
+                                        ));
+                                        None
+                                    }
+                                    Err(_) => {
+                                        disconnect_reason = Some((
+                                            LiveErrorCode::Network,
+                                            "Audio/command stream send timed out (8s)".into(),
+                                        ));
+                                        None
+                                    }
                                 }
+                            } else {
+                                continue 'read;
                             }
-                            continue 'read;
                         }
                         None => break 'read,
                     }
                 }
                 inbound = ws_src.next() => match inbound {
-                    Some(r) => r,
-                    None => break 'read,
+                    Some(r) => {
+                        last_rx_at = std::time::Instant::now();
+                        Some(r)
+                    }
+                    None => {
+                        disconnect_reason = Some((
+                            LiveErrorCode::Network,
+                            "WebSocket stream ended unexpectedly".into(),
+                        ));
+                        None
+                    }
                 },
+                _ = ping_interval.tick() => {
+                    if last_rx_at.elapsed() > Duration::from_secs(45) {
+                        disconnect_reason = Some((
+                            LiveErrorCode::Network,
+                            "Voice connection stalled (no server heartbeat for 45s)".into(),
+                        ));
+                        None
+                    } else {
+                        let ping_res = tokio::time::timeout(
+                            Duration::from_secs(5),
+                            ws_sink.send(tokio_tungstenite::tungstenite::Message::Ping(Vec::new().into())),
+                        )
+                        .await;
+                        if matches!(ping_res, Ok(Ok(()))) {
+                            continue 'read;
+                        }
+                        disconnect_reason = Some((
+                            LiveErrorCode::Network,
+                            "WebSocket keepalive ping failed".into(),
+                        ));
+                        None
+                    }
+                }
                 () = seal_due(&seal_at), if seal_at.is_some() => {
                     seal_at = None;
                     seal_model_turn(
@@ -670,7 +767,8 @@ pub(crate) fn spawn_session_loop(
                 }
             };
 
-            match msg_res {
+            if let Some(msg_res) = msg_res {
+                match msg_res {
                 // Binary carries the same JSON as Text on this endpoint (verified
                 // against the live API); ignoring it would drop every server event.
                 Ok(msg) if matches!(
@@ -905,6 +1003,14 @@ pub(crate) fn spawn_session_loop(
                         }
                     }
                 }
+                Ok(tokio_tungstenite::tungstenite::Message::Ping(payload)) => {
+                    let _ = tokio::time::timeout(
+                        Duration::from_secs(4),
+                        ws_sink.send(tokio_tungstenite::tungstenite::Message::Pong(payload)),
+                    )
+                    .await;
+                }
+                Ok(tokio_tungstenite::tungstenite::Message::Pong(_)) => {}
                 Ok(tokio_tungstenite::tungstenite::Message::Close(cf)) => {
                     let (code, reason) = cf
                         .as_ref()
@@ -914,83 +1020,175 @@ pub(crate) fn spawn_session_loop(
                     // Close reasons are server text; scrub any `key=` segment
                     // before it reaches a log (same rule as error messages).
                     eprintln!("Live WebSocket closed ({code}): {}", session::redact_secret(reason));
-
-                    // Reconnect: the new socket must REPLACE the old halves. The
-                    // previous version discarded the returned stream and looped
-                    // back onto the closed `ws_src`, so the session hung instead of
-                    // resuming, and `os_armed` survived into a new connection.
-                    if let Some(ref handle) = last_resumption_handle {
-                        *state.write().unwrap() = LiveState::Reconnecting;
-                        let _ = app.emit(
-                            "live://state",
-                            LiveStatus {
-                                state: LiveState::Reconnecting,
-                                model: session_cfg.model.clone(),
-                                vision: *vision_mode.read().unwrap(),
-                                os_armed: os_armed.load(Ordering::SeqCst),
-                                awaiting_arm: awaiting_arm.load(Ordering::SeqCst),
-                                since_ms: None,
-                                error: None,
-                            },
-                        );
-                        let backoffs = [
-                            Duration::from_millis(500),
-                            Duration::from_millis(1000),
-                            Duration::from_millis(2000),
-                        ];
-                        let mut resumed = None;
-                        for delay in backoffs {
-                            tokio::time::sleep(delay).await;
-                            // Reconnect setup carries the CURRENT merged
-                            // declarations (extras + discovered MCP), never
-                            // an empty tool list.
-                            let tools = crate::live::commands::merge_tool_declarations(
-                                &extra_tools.read().unwrap(),
-                                &mcp_tools.read().unwrap(),
-                            );
-                            if let Ok((stream, _)) =
-                                session::reconnect(&api_key, handle, &session_cfg, tools).await
-                            {
-                                resumed = Some(stream);
-                                break;
-                            }
-                        }
-                        if let Some(stream) = resumed {
-                            let (new_sink, new_src) = stream.split();
-                            ws_sink = new_sink;
-                            ws_src = new_src;
-                            // Restore session grants according to the user's
-                            // persisted access level: Full keeps voice PC
-                            // control + vision active across reconnects;
-                            // Ask/Apps require re-authorising after reconnect.
-                            let full_access =
-                                settings.read().unwrap().access_level == AccessLevel::Full;
-                            os_armed.store(full_access, Ordering::SeqCst);
-                            *vision_mode.write().unwrap() = if full_access {
-                                VisionMode::Continuous
-                            } else {
-                                VisionMode::Off
-                            };
-                            *last_monitor.write().unwrap() = None;
-                            *state.write().unwrap() = LiveState::Listening;
-                            continue 'read;
-                        }
-                    }
-
-                    *last_error.write().unwrap() = Some(LiveError {
-                        code: err_code,
-                        message: err_msg,
-                    });
-                    *state.write().unwrap() = LiveState::Error;
-                    break;
+                    disconnect_reason = Some((err_code, err_msg));
                 }
                 Err(_) => {
                     // The tungstenite error can carry the handshake URI, and the
                     // URI contains `?key=`. Log a class, never the original.
                     eprintln!("Live WebSocket error (details withheld: URI contains the key)");
-                    break;
+                    disconnect_reason = Some((
+                        LiveErrorCode::Network,
+                        "Live WebSocket transport error".into(),
+                    ));
                 }
                 _ => {}
+                }
+            }
+
+            if let Some((err_code, err_msg)) = disconnect_reason {
+                if generation.load(Ordering::SeqCst) != my_generation {
+                    break 'read;
+                }
+
+                if should_auto_reconnect(&err_code) {
+                    // Flush stale audio/playback before attempting reconnection
+                    audio_queue.clear();
+                    if let Some(sess) = inner.lock().await.as_ref() {
+                        sess.playback.flush();
+                    }
+                    while let Ok(queued) = out_rx.try_recv() {
+                        // Drop stale real-time audio/video chunks accumulated during drop
+                        if !matches!(queued, OutboundMsg::Audio(_) | OutboundMsg::Video(_)) {
+                            let _ = outbound_tx.try_send(queued);
+                            break;
+                        }
+                    }
+
+                    *state.write().unwrap() = LiveState::Reconnecting;
+                    let _ = app.emit(
+                        "live://state",
+                        LiveStatus {
+                            state: LiveState::Reconnecting,
+                            model: session_cfg.model.clone(),
+                            vision: *vision_mode.read().unwrap(),
+                            os_armed: os_armed.load(Ordering::SeqCst),
+                            awaiting_arm: awaiting_arm.load(Ordering::SeqCst),
+                            since_ms: None,
+                            error: None,
+                        },
+                    );
+
+                    let mut resumed: Option<session::WsStream> = None;
+                    let mut fatal_err: Option<LiveError> = None;
+
+                    for &delay_ms in RECONNECT_BACKOFFS_MS {
+                        if !cancellable_backoff(
+                            Duration::from_millis(delay_ms),
+                            &generation,
+                            my_generation,
+                        )
+                        .await
+                        {
+                            break;
+                        }
+
+                        let tools = crate::live::commands::merge_tool_declarations(
+                            &extra_tools.read().unwrap(),
+                            &mcp_tools.read().unwrap(),
+                        );
+
+                        // Prefer session resumption when a handle exists; fall back to a
+                        // fresh connect if the handle was rejected/expired so the user
+                        // stays connected seamlessly.
+                        let attempt = if let Some(ref handle) = last_resumption_handle {
+                            match session::reconnect(&api_key, handle, &session_cfg, tools.clone()).await {
+                                Ok((stream, _)) => Ok(stream),
+                                Err(e) if !should_auto_reconnect(&e.code) => Err(e),
+                                Err(_) => {
+                                    last_resumption_handle = None;
+                                    session::connect(&api_key, &session_cfg, tools)
+                                        .await
+                                        .map(|(s, _)| s)
+                                }
+                            }
+                        } else {
+                            session::connect(&api_key, &session_cfg, tools)
+                                .await
+                                .map(|(s, _)| s)
+                        };
+
+                        match attempt {
+                            Ok(stream) => {
+                                resumed = Some(stream);
+                                break;
+                            }
+                            Err(e) if !should_auto_reconnect(&e.code) => {
+                                fatal_err = Some(e);
+                                break;
+                            }
+                            Err(e) => {
+                                eprintln!(
+                                    "Live auto-reconnect attempt failed (retrying): {}",
+                                    session::redact_secret(&e.message)
+                                );
+                            }
+                        }
+                    }
+
+                    if generation.load(Ordering::SeqCst) != my_generation {
+                        break 'read;
+                    }
+
+                    if let Some(stream) = resumed {
+                        let (new_sink, new_src) = stream.split();
+                        ws_sink = new_sink;
+                        ws_src = new_src;
+                        last_rx_at = std::time::Instant::now();
+                        audio_queue.clear();
+
+                        // Restore session grants according to persisted settings
+                        let (full_access, same_executor) = {
+                            let s = settings.read().unwrap();
+                            (
+                                s.access_level == AccessLevel::Full,
+                                s.executor_mode == crate::live::types::ExecutorMode::Same,
+                            )
+                        };
+                        let next_vision = if full_access && same_executor {
+                            VisionMode::Continuous
+                        } else {
+                            VisionMode::Off
+                        };
+                        os_armed.store(full_access, Ordering::SeqCst);
+                        *vision_mode.write().unwrap() = next_vision;
+                        *last_monitor.write().unwrap() = None;
+                        *last_error.write().unwrap() = None;
+                        *state.write().unwrap() = LiveState::Listening;
+                        // Emit restored Listening state so both main UI and floating HUD
+                        // leave `Reconnecting...` immediately.
+                        let _ = app.emit(
+                            "live://state",
+                            LiveStatus {
+                                state: LiveState::Listening,
+                                model: session_cfg.model.clone(),
+                                vision: next_vision,
+                                os_armed: full_access,
+                                awaiting_arm: awaiting_arm.load(Ordering::SeqCst),
+                                since_ms: None,
+                                error: None,
+                            },
+                        );
+                        continue 'read;
+                    }
+
+                    if let Some(err) = fatal_err {
+                        *last_error.write().unwrap() = Some(err);
+                    } else {
+                        *last_error.write().unwrap() = Some(LiveError {
+                            code: err_code,
+                            message: err_msg,
+                        });
+                    }
+                    *state.write().unwrap() = LiveState::Error;
+                    break 'read;
+                }
+
+                *last_error.write().unwrap() = Some(LiveError {
+                    code: err_code,
+                    message: err_msg,
+                });
+                *state.write().unwrap() = LiveState::Error;
+                break 'read;
             }
         }
 
@@ -1056,5 +1254,32 @@ mod tests {
         assert!(should_seal_turn(4, 3, "hello"));
         // New generation but empty buffer → nothing to emit.
         assert!(!should_seal_turn(4, 3, "   "));
+    }
+
+    #[test]
+    fn test_should_auto_reconnect_policy() {
+        assert!(should_auto_reconnect(&LiveErrorCode::Network));
+        assert!(should_auto_reconnect(&LiveErrorCode::Protocol));
+        assert!(should_auto_reconnect(&LiveErrorCode::Unknown));
+        assert!(should_auto_reconnect(&LiveErrorCode::Busy));
+
+        assert!(!should_auto_reconnect(&LiveErrorCode::Auth));
+        assert!(!should_auto_reconnect(&LiveErrorCode::NoKey));
+        assert!(!should_auto_reconnect(&LiveErrorCode::NoMic));
+        assert!(!should_auto_reconnect(&LiveErrorCode::Quota));
+    }
+
+    #[tokio::test]
+    async fn test_cancellable_backoff_stops_early_on_generation_bump() {
+        let gen = Arc::new(AtomicU64::new(1));
+        let gen_bg = Arc::clone(&gen);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            gen_bg.fetch_add(1, Ordering::SeqCst);
+        });
+        let started = std::time::Instant::now();
+        let completed = cancellable_backoff(Duration::from_secs(5), &gen, 1).await;
+        assert!(!completed);
+        assert!(started.elapsed() < Duration::from_secs(1));
     }
 }
