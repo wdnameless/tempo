@@ -24,13 +24,26 @@ jobs:
     # The scheduler derives local time from the Windows timezone API, so the
     # backend is exercised on the platform it actually ships to.
     runs-on: windows-latest
+    env:
+      TRANSCRIBE_CMAKE_ARGS: "-DGGML_NATIVE=OFF -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DGGML_AVX512=OFF -DGGML_AVX512_VBMI=OFF -DGGML_AVX512_VNNI=OFF -DGGML_AVX512_BF16=OFF"
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.98.0
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+      - name: Prepare target directories for ort-sys dylib copy
+        shell: pwsh
+        run: |
+          foreach ($d in @(
+            "src-tauri/target/debug/examples",
+            "src-tauri/target/debug/deps",
+            "src-tauri/target/debug/build/examples",
+            "src-tauri/target/debug/build/deps"
+          )) {
+            New-Item -ItemType Directory -Force -Path $d | Out-Null
+          }
       - run: cargo test --manifest-path src-tauri/Cargo.toml
       - run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
