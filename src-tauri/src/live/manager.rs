@@ -616,10 +616,24 @@ impl LiveManager {
         self.telemetry.reset();
         self.speech_active_until_ms.store(0, Ordering::SeqCst);
 
-        // 2. Check microphone device availability
-        let has_mic = crate::stt::capture::input_devices()
-            .map(|d| !d.is_empty())
-            .unwrap_or(false);
+        // 2. Check microphone device availability off the async executor with a bounded timeout
+        let has_mic = tokio::time::timeout(
+            Duration::from_secs(3),
+            tokio::task::spawn_blocking(|| {
+                use cpal::traits::HostTrait;
+                let host = cpal::default_host();
+                if host.default_input_device().is_some() {
+                    return true;
+                }
+                crate::stt::capture::input_devices()
+                    .map(|d| !d.is_empty())
+                    .unwrap_or(false)
+            }),
+        )
+        .await
+        .ok()
+        .and_then(|r| r.ok())
+        .unwrap_or(false);
         if !has_mic {
             self.set_error(LiveError {
                 code: LiveErrorCode::NoMic,
@@ -655,23 +669,7 @@ impl LiveManager {
             self.capture.set_audio_watchers(vec![watcher]);
             self.capture.begin_session();
 
-            let cap_opts = crate::stt::capture::CaptureOptions {
-                streaming_only: true,
-                ..crate::stt::capture::CaptureOptions::default()
-            };
-            match crate::stt::capture::start_audio_capture(cap_opts, (*self.capture).clone()) {
-                Ok(h) => {
-                    *self.capture_handle.lock().unwrap() = Some(h);
-                }
-                Err(e) => {
-                    self.capture.clear_audio_watchers();
-                    self.set_error(LiveError {
-                        code: LiveErrorCode::NoMic,
-                        message: format!("Failed to start capture: {e}"),
-                    });
-                    return Err("capture_failed".into());
-                }
-            }
+            self.start_bounded_capture().await?;
 
             if self.generation.load(Ordering::SeqCst) != my_generation {
                 self.capture.clear_audio_watchers();
@@ -685,9 +683,7 @@ impl LiveManager {
             *self.session_task.lock().await = Some(task);
             self.set_state(LiveState::Listening);
             self.telemetry.emit(&self.app, false);
-            if cfg_snap.auto_open_hud {
-                let _ = super::hud::show_hud_passive(&self.app);
-            }
+            self.spawn_hud_if_auto(cfg_snap.auto_open_hud);
             return Ok(self.status());
         }
 
@@ -848,49 +844,7 @@ impl LiveManager {
         self.capture.set_audio_watchers(vec![watcher]);
         self.capture.begin_session();
 
-        // Start streaming-only capture off the async executor with a bounded timeout
-        // so Windows audio device stalls never deadlock `Connecting...`.
-        let cap_opts = crate::stt::capture::CaptureOptions {
-            streaming_only: true,
-            ..crate::stt::capture::CaptureOptions::default()
-        };
-        let capture_clone = (*self.capture).clone();
-        match tokio::time::timeout(
-            Duration::from_secs(6),
-            tokio::task::spawn_blocking(move || {
-                crate::stt::capture::start_audio_capture(cap_opts, capture_clone)
-            }),
-        )
-        .await
-        {
-            Ok(Ok(Ok(h))) => {
-                *self.capture_handle.lock().unwrap() = Some(h);
-            }
-            Ok(Ok(Err(e))) => {
-                self.capture.clear_audio_watchers();
-                self.set_error(LiveError {
-                    code: LiveErrorCode::NoMic,
-                    message: format!("Failed to start capture: {e}"),
-                });
-                return Err("capture_failed".into());
-            }
-            Ok(Err(e)) => {
-                self.capture.clear_audio_watchers();
-                self.set_error(LiveError {
-                    code: LiveErrorCode::NoMic,
-                    message: format!("Audio capture init panicked: {e}"),
-                });
-                return Err("capture_failed".into());
-            }
-            Err(_) => {
-                self.capture.clear_audio_watchers();
-                self.set_error(LiveError {
-                    code: LiveErrorCode::NoMic,
-                    message: "Timed out opening microphone device (6s)".into(),
-                });
-                return Err("capture_failed".into());
-            }
-        }
+        self.start_bounded_capture().await?;
 
         if self.generation.load(Ordering::SeqCst) != my_generation {
             // Stopped during setup: tear down what this start acquired
@@ -953,11 +907,64 @@ impl LiveManager {
 
         *self.session_task.lock().await = Some(session_task);
         self.telemetry.emit(&self.app, false);
-        if cfg_snap.auto_open_hud {
-            let _ = super::hud::show_hud_passive(&self.app);
-        }
+        self.spawn_hud_if_auto(cfg_snap.auto_open_hud);
 
         Ok(self.status())
+    }
+
+    async fn start_bounded_capture(&self) -> Result<(), String> {
+        let cap_opts = crate::stt::capture::CaptureOptions {
+            streaming_only: true,
+            ..crate::stt::capture::CaptureOptions::default()
+        };
+        let capture_clone = (*self.capture).clone();
+        match tokio::time::timeout(
+            Duration::from_secs(6),
+            tokio::task::spawn_blocking(move || {
+                crate::stt::capture::start_audio_capture(cap_opts, capture_clone)
+            }),
+        )
+        .await
+        {
+            Ok(Ok(Ok(h))) => {
+                *self.capture_handle.lock().unwrap() = Some(h);
+                Ok(())
+            }
+            Ok(Ok(Err(e))) => {
+                self.capture.clear_audio_watchers();
+                self.set_error(LiveError {
+                    code: LiveErrorCode::NoMic,
+                    message: format!("Failed to start capture: {e}"),
+                });
+                Err("capture_failed".into())
+            }
+            Ok(Err(e)) => {
+                self.capture.clear_audio_watchers();
+                self.set_error(LiveError {
+                    code: LiveErrorCode::NoMic,
+                    message: format!("Audio capture init panicked: {e}"),
+                });
+                Err("capture_failed".into())
+            }
+            Err(_) => {
+                self.capture.clear_audio_watchers();
+                self.set_error(LiveError {
+                    code: LiveErrorCode::NoMic,
+                    message: "Timed out opening microphone device (6s)".into(),
+                });
+                Err("capture_failed".into())
+            }
+        }
+    }
+
+    fn spawn_hud_if_auto(&self, auto_open_hud: bool) {
+        if !auto_open_hud {
+            return;
+        }
+        let app_hud = self.app.clone();
+        tauri::async_runtime::spawn(async move {
+            let _ = super::hud::show_hud_passive(&app_hud);
+        });
     }
 
     pub async fn stop(&self) -> Result<LiveStatus, String> {

@@ -530,9 +530,11 @@ export const LiveHud: React.FC = () => {
   const [micLevel, setMicLevel] = useState(0);
   const [agentLevel, setAgentLevel] = useState(0);
   const [micMuted, setMicMuted] = useState(false);
+  const [hudVisible, setHudVisible] = useState(true);
 
   const toolHoldTimerRef = useRef<number | null>(null);
   const activeToolMetaRef = useRef<{ id: string; startedAt: number } | null>(null);
+  const lastRequestedHeightRef = useRef<number | null>(null);
 
   const isActive = status.state !== 'idle' && status.state !== 'error';
 
@@ -650,6 +652,11 @@ export const LiveHud: React.FC = () => {
       }
     }).then((u) => (mounted ? unsubs.push(u) : u()));
 
+    void listen<{ visible?: boolean }>('live://hud-visibility', (ev) => {
+      if (!mounted || typeof ev.payload?.visible !== 'boolean') return;
+      setHudVisible(ev.payload.visible);
+    }).then((u) => (mounted ? unsubs.push(u) : u()));
+
     return () => {
       mounted = false;
       clearToolTimer();
@@ -657,9 +664,9 @@ export const LiveHud: React.FC = () => {
     };
   }, []);
 
-  // Poll mic & agent audio levels while active for smooth monochrome wave pulsing
+  // Poll mic & agent audio levels while active and HUD is visible
   useEffect(() => {
-    if (!isActive) return;
+    if (!isActive || !hudVisible) return;
     let alive = true;
     const id = window.setInterval(() => {
       void invoke<number>('live_mic_level')
@@ -677,7 +684,7 @@ export const LiveHud: React.FC = () => {
       alive = false;
       window.clearInterval(id);
     };
-  }, [isActive]);
+  }, [isActive, hudVisible]);
 
   const handleTogglePin = async () => {
     const next = !pinned;
@@ -766,6 +773,15 @@ export const LiveHud: React.FC = () => {
   const latestTranscript = transcripts.length > 0 ? transcripts[transcripts.length - 1] : null;
   const captionText =
     latestTranscript?.text || (status.state === 'error' && status.error?.message ? status.error.message : '');
+
+  // Keep the native transparent window tightly fitted to visible content so it
+  // does not intercept clicks over Tempo's header when compact.
+  useEffect(() => {
+    const targetHeight = ctxMenu ? 240 : captionText ? 196 : 104;
+    if (lastRequestedHeightRef.current === targetHeight) return;
+    lastRequestedHeightRef.current = targetHeight;
+    void invoke('live_hud_resize', { height: targetHeight }).catch(() => {});
+  }, [ctxMenu, captionText]);
 
   const orbLevel = isActive
     ? status.state === 'speaking'
@@ -974,7 +990,7 @@ export const LiveHud: React.FC = () => {
         onMouseDown={handleDragMouseDown}
         style={{
           width: '100%',
-          height: '100%',
+          height: 'auto',
           display: 'flex',
           flexDirection: 'column',
           alignItems: 'center',

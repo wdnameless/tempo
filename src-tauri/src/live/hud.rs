@@ -8,44 +8,60 @@ use super::context::FocusTracker;
 
 pub const HUD_WINDOW_LABEL: &str = "live-hud";
 const HUD_COMPACT_WIDTH: u32 = 360;
-const HUD_COMPACT_HEIGHT: u32 = 220;
+const HUD_COMPACT_HEIGHT: u32 = 104;
 const HUD_MIN_WIDTH: u32 = 280;
 const HUD_MAX_WIDTH: u32 = 640;
-const HUD_MIN_HEIGHT: u32 = 104;
+const HUD_MIN_HEIGHT: u32 = 96;
 const HUD_MAX_HEIGHT: u32 = 640;
 const HUD_TOP_MARGIN: i32 = 22;
+
+/// Pre-builds the hidden `live-hud` WebView2 window at startup so revealing
+/// it when Live starts never cold-boots a WebView2 controller synchronously.
+pub fn prepare_hud_window(app: &AppHandle) -> Result<bool, String> {
+    if app.get_webview_window(HUD_WINDOW_LABEL).is_some() {
+        return Ok(true);
+    }
+    build_hud_window(app, false)?;
+    Ok(true)
+}
 
 /// Shows the detached floating widget passively (without stealing keyboard focus
 /// from the active window) when Live starts automatically.
 pub fn show_hud_passive(app: &AppHandle) -> Result<bool, String> {
-    if let Some(win) = app.get_webview_window(HUD_WINDOW_LABEL) {
-        let _ = win.unminimize();
-        let _ = win.show();
-        let _ = app.emit("live://hud-visibility", serde_json::json!({ "visible": true }));
-        return Ok(true);
+    let win = if let Some(win) = app.get_webview_window(HUD_WINDOW_LABEL) {
+        win
+    } else {
+        build_hud_window(app, false)?
+    };
+    if !crate::is_overlay_visible_native(&win) {
+        let (x, y) = primary_top_center(app, HUD_COMPACT_WIDTH);
+        let _ = win.set_position(tauri::PhysicalPosition::new(x, y));
     }
-    let (x, y) = primary_top_center(app, HUD_COMPACT_WIDTH);
-    let win = build_hud_window(app, false)?;
-    let _ = win.set_position(tauri::PhysicalPosition::new(x, y));
-    let _ = win.show();
+    let _ = win.unminimize();
+    let _ = crate::show_overlay_no_activate(&win);
     let _ = app.emit("live://hud-visibility", serde_json::json!({ "visible": true }));
     Ok(true)
 }
 
 fn build_hud_window(app: &AppHandle, focused: bool) -> Result<tauri::WebviewWindow, String> {
+    if let Some(existing) = app.get_webview_window(HUD_WINDOW_LABEL) {
+        return Ok(existing);
+    }
+    let (x, y) = primary_top_center(app, HUD_COMPACT_WIDTH);
     // Route through `index.html?window=live-hud` — secondary HTML entrypoints
     // (`src/overlay/*.html`) fail to initialize WebView2 on Windows, whereas
     // `index.html?window=<name>` shares the verified single-document boot path.
-    let win = tauri::WebviewWindowBuilder::new(
+    let win = crate::apply_cdp_args(tauri::WebviewWindowBuilder::new(
         app,
         HUD_WINDOW_LABEL,
         tauri::WebviewUrl::App("index.html?window=live-hud".into()),
-    )
+    ))
     .title("Tempo Live Companion")
     .decorations(false)
     .transparent(true)
     .always_on_top(true)
     .skip_taskbar(true)
+    .visible(false)
     .focused(focused)
     .resizable(true)
     .min_inner_size(f64::from(HUD_MIN_WIDTH), f64::from(HUD_MIN_HEIGHT))
@@ -54,12 +70,15 @@ fn build_hud_window(app: &AppHandle, focused: bool) -> Result<tauri::WebviewWind
     .build()
     .map_err(|e| format!("hud_window_build_failed: {e}"))?;
 
+    let _ = win.set_position(tauri::PhysicalPosition::new(x, y));
+
     let app_handle = app.clone();
     let win_clone = win.clone();
     win.on_window_event(move |event| {
         if let WindowEvent::CloseRequested { api, .. } = event {
             api.prevent_close();
             let _ = win_clone.hide();
+            crate::hide_overlay_no_activate(&win_clone);
             let _ = app_handle.emit(
                 "live://hud-visibility",
                 serde_json::json!({ "visible": false }),
@@ -77,17 +96,22 @@ pub fn toggle_hud(
     focus_tracker: &FocusTracker,
 ) -> Result<bool, String> {
     if let Some(win) = app.get_webview_window(HUD_WINDOW_LABEL) {
-        let currently_visible = win.is_visible().unwrap_or(false);
+        let currently_visible = crate::is_overlay_visible_native(&win);
         let target_open = open.unwrap_or(!currently_visible);
         if target_open {
             focus_tracker.capture_if_external();
+            if !currently_visible {
+                let (x, y) = primary_top_center(app, HUD_COMPACT_WIDTH);
+                let _ = win.set_position(tauri::PhysicalPosition::new(x, y));
+            }
             let _ = win.unminimize();
             let _ = win.show();
-            let _ = win.set_focus();
+            let _ = crate::show_overlay_no_activate(&win);
             let _ = app.emit("live://hud-visibility", serde_json::json!({ "visible": true }));
             Ok(true)
         } else {
             let _ = win.hide();
+            crate::hide_overlay_no_activate(&win);
             let _ = focus_tracker.restore_previous();
             let _ = app.emit("live://hud-visibility", serde_json::json!({ "visible": false }));
             Ok(false)
@@ -97,11 +121,10 @@ pub fn toggle_hud(
             return Ok(false);
         }
         focus_tracker.capture_if_external();
-        let (x, y) = primary_top_center(app, HUD_COMPACT_WIDTH);
-        let win = build_hud_window(app, true)?;
-        let _ = win.set_position(tauri::PhysicalPosition::new(x, y));
+        let win = build_hud_window(app, false)?;
+        let _ = win.unminimize();
         let _ = win.show();
-        let _ = win.set_focus();
+        let _ = crate::show_overlay_no_activate(&win);
         let _ = app.emit("live://hud-visibility", serde_json::json!({ "visible": true }));
         Ok(true)
     }
@@ -145,6 +168,7 @@ pub fn resize_hud(app: &AppHandle, width: Option<u32>, height: u32) -> Result<()
 pub fn hide_hud(app: &AppHandle) {
     if let Some(win) = app.get_webview_window(HUD_WINDOW_LABEL) {
         let _ = win.hide();
+        crate::hide_overlay_no_activate(&win);
         let _ = app.emit("live://hud-visibility", serde_json::json!({ "visible": false }));
     }
 }
@@ -169,6 +193,8 @@ mod tests {
     #[test]
     fn clamp_hud_height_enforces_bounds() {
         assert_eq!(clamp_hud_height(10), HUD_MIN_HEIGHT);
+        assert_eq!(HUD_MIN_HEIGHT, 96);
+        assert_eq!(HUD_COMPACT_HEIGHT, 104);
         assert_eq!(clamp_hud_height(220), 220);
         assert_eq!(clamp_hud_height(9999), HUD_MAX_HEIGHT);
         assert_eq!(clamp_hud_width(100), HUD_MIN_WIDTH);

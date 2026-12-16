@@ -1751,6 +1751,7 @@ pub fn run() {
             live::live_hindsight_reflect,
             live::live_telemetry_get,
             live::live_get_ambient_context,
+            live::live_prepare_hud,
             live::live_toggle_hud,
             live::live_hud_resize,
             extensions::ext_overview,
@@ -1860,9 +1861,12 @@ pub fn run() {
                         }
                     }
                     "live_hud" => {
-                        if let Some(mgr) = app.try_state::<live::LiveManager>() {
-                            let _ = live::hud::toggle_hud(app, None, &mgr.focus_tracker);
-                        }
+                        let app_handle = app.clone();
+                        tauri::async_runtime::spawn(async move {
+                            if let Some(mgr) = app_handle.try_state::<live::LiveManager>() {
+                                let _ = live::hud::toggle_hud(&app_handle, None, &mgr.focus_tracker);
+                            }
+                        });
                     }
                     "screenshot" => {
                         let _ = open_screenshot_overlay(app);

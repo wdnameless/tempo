@@ -183,4 +183,32 @@ describe('LiveHud', () => {
       expect(invokeMock).toHaveBeenCalledWith('live_toggle_hud', { open: false });
     });
   });
+
+  it('auto-resizes native HUD window height between compact (104), caption (196), and context menu (240)', async () => {
+    render(<LiveHud />);
+    await waitFor(() => {
+      expect(invokeMock).toHaveBeenCalledWith('live_hud_resize', { height: 104 });
+    });
+    expect(listeners.has('live://transcript')).toBe(true);
+
+    act(() => {
+      listeners.get('live://transcript')?.({
+        payload: { id: 'cap-1:final', role: 'model', text: 'Короткий ответ', final: true, at: 3000 },
+      });
+    });
+    await waitFor(() => {
+      expect(invokeMock).toHaveBeenCalledWith('live_hud_resize', { height: 196 });
+    });
+
+    const root = screen.getByTestId('live-hud-root');
+    fireEvent.contextMenu(root, { clientX: 80, clientY: 60 });
+    await waitFor(() => {
+      expect(invokeMock).toHaveBeenCalledWith('live_hud_resize', { height: 240 });
+    });
+
+    fireEvent.click(screen.getByTestId('live-hud-ctx-clear'));
+    await waitFor(() => {
+      expect(invokeMock).toHaveBeenLastCalledWith('live_hud_resize', { height: 104 });
+    });
+  });
 });

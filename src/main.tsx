@@ -80,24 +80,35 @@ export function DbFatalError({ error, onRetry = () => window.location.reload() }
   );
 }
 
+function isLightweightOverlayWindow(): boolean {
+  const search = window.location.search;
+  return (
+    search.includes('window=live-hud') ||
+    search.includes('window=stt-overlay') ||
+    search.includes('window=live-annotate')
+  );
+}
+
 export function Main() {
-  // Outside Tauri there is no IPC, so there is no database to wait for: the
-  // browser is a UI preview, and blocking on a command that cannot answer would
-  // leave a blank window forever.
-  const [ready, setReady] = useState(() => !isTauri());
+  const lightweightOverlay = isLightweightOverlayWindow();
+  // Outside Tauri there is no IPC, so there is no database to wait for.
+  // Lightweight overlay windows (`live-hud`, `stt-overlay`, `live-annotate`) also
+  // mount immediately without running main-app DB migration or prewarm calls.
+  const [ready, setReady] = useState(() => !isTauri() || lightweightOverlay);
   const [failed, setFailed] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   useEffect(() => {
+    if (lightweightOverlay) return;
     // The palette's registry is filled before the first render either way: it
     // holds commands and result kinds, none of which need the database.
     installSearchRegistry();
 
     if (!isTauri()) return;
-    // Prebuild the hidden STT overlay window while the user settles in: building
-    // it lazily on the first hotkey press races first paint and flashes the bare
-    // titled window (white "Tempo STT" strip) before React paints the pill.
+    // Prebuild the hidden STT overlay and Live HUD windows while the user settles in:
+    // building WebView2 windows lazily during hotkey/Live start deadlocks or stalls the UI thread.
     void invoke('stt_prepare_overlay').catch(() => {});
+    void invoke('live_prepare_hud').catch(() => {});
     dbReady()
       .then(() => setReady(true))
       .catch((err) => {
@@ -105,7 +116,7 @@ export function Main() {
         setErrorMessage(err instanceof Error ? err.message : String(err));
         setFailed(true);
       });
-  }, []);
+  }, [lightweightOverlay]);
 
   if (failed) {
     return (

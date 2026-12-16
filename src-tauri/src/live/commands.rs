@@ -1633,8 +1633,10 @@ pub fn live_set_mic_muted(muted: bool, manager: State<'_, LiveManager>) -> bool 
 /// Lists all attached monitors so the Live panel can let the user pick which
 /// display to share (instead of only toggling cursor-following).
 #[tauri::command]
-pub fn live_list_monitors() -> Result<Vec<super::vision::MonitorInfo>, String> {
-    super::vision::list_monitors()
+pub async fn live_list_monitors() -> Result<Vec<super::vision::MonitorInfo>, String> {
+    tokio::task::spawn_blocking(super::vision::list_monitors)
+        .await
+        .map_err(|_| "list_monitors_panicked".to_string())?
 }
 
 /// Switches the vision target monitor mid-call. `None` (or omitted id)
@@ -1761,7 +1763,7 @@ pub fn live_settings_get(manager: State<'_, LiveManager>) -> LiveSettings {
 }
 
 #[tauri::command]
-pub fn live_settings_set(
+pub async fn live_settings_set(
     patch: serde_json::Value,
     manager: State<'_, LiveManager>,
 ) -> Result<LiveSettings, String> {
@@ -2060,9 +2062,15 @@ pub async fn live_get_ambient_context() -> Result<context::AmbientContext, Strin
         .map_err(|_| "ambient_context_panicked".to_string())
 }
 
+/// Pre-builds the hidden floating Skydive Live HUD window on startup.
+#[tauri::command]
+pub async fn live_prepare_hud(app: AppHandle) -> Result<bool, String> {
+    hud::prepare_hud_window(&app)
+}
+
 /// Toggles or explicitly shows/hides the floating Skydive Live command HUD.
 #[tauri::command]
-pub fn live_toggle_hud(
+pub async fn live_toggle_hud(
     open: Option<bool>,
     app: AppHandle,
     manager: State<'_, LiveManager>,
@@ -2072,7 +2080,11 @@ pub fn live_toggle_hud(
 
 /// Resizes the floating Live companion widget smoothly between compact pill and expanded drawer.
 #[tauri::command]
-pub fn live_hud_resize(height: u32, width: Option<u32>, app: AppHandle) -> Result<(), String> {
+pub async fn live_hud_resize(
+    height: u32,
+    width: Option<u32>,
+    app: AppHandle,
+) -> Result<(), String> {
     hud::resize_hud(&app, width, height)
 }
 
@@ -2100,7 +2112,7 @@ pub async fn live_list_executor_models(
 
 /// Clears any visible click-through screen annotations immediately.
 #[tauri::command]
-pub fn live_clear_annotations(app: AppHandle) {
+pub async fn live_clear_annotations(app: AppHandle) {
     annotate::clear_annotations(&app);
 }
 

@@ -38,7 +38,7 @@ pub use commands::{
     live_clear_annotations, live_confirm, live_get_ambient_context, live_has_executor_key,
     live_has_hindsight_key, live_hindsight_recall, live_hindsight_reflect, live_hindsight_retain,
     live_hindsight_test, live_hud_resize, live_inject_context, live_list_executor_models,
-    live_list_monitors, live_mic_level, live_send_text, live_set_executor_key,
+    live_list_monitors, live_mic_level, live_prepare_hud, live_send_text, live_set_executor_key,
     live_set_hindsight_key, live_set_key, live_set_mic_muted, live_set_vision,
     live_set_vision_target, live_set_volume, live_settings_get, live_settings_set, live_start,
     live_status, live_stop, live_task_approve, live_task_cancel, live_task_create,
