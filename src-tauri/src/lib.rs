@@ -677,12 +677,85 @@ fn build_fullscreen_overlay(
         .map_err(|e| format!("Failed to create {label} overlay: {e}"))
 }
 pub(crate) fn open_screenshot_overlay(app: &tauri::AppHandle) -> Result<(), String> {
+    use tauri::Emitter;
     open_fullscreen_overlay(
         app,
         "screenshot-overlay",
         "index.html?window=screenshot",
         "Tempo — Screenshot",
-    )
+    )?;
+    let _ = app.emit("tempo://screenshot/reset", ());
+    Ok(())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct TrayLabels {
+    show: &'static str,
+    hide: &'static str,
+    screenshot: &'static str,
+    copy_last: &'static str,
+    hotkeys: &'static str,
+    quit: &'static str,
+    tooltip: &'static str,
+}
+
+fn tray_labels(lang: &str) -> TrayLabels {
+    if lang.trim().eq_ignore_ascii_case("en") {
+        TrayLabels {
+            show: "Show Tempo",
+            hide: "Hide to tray",
+            screenshot: "Take screenshot",
+            copy_last: "Copy last transcript",
+            hotkeys: "Global hotkeys: on/off",
+            quit: "Quit",
+            tooltip: "Tempo — Smart Workspace",
+        }
+    } else {
+        TrayLabels {
+            show: "Показать Tempo",
+            hide: "Скрыть в трей",
+            screenshot: "Снимок экрана",
+            copy_last: "Скопировать последний текст",
+            hotkeys: "Горячие клавиши: вкл/выкл",
+            quit: "Выход",
+            tooltip: "Tempo — Умный таймер",
+        }
+    }
+}
+
+fn saved_app_lang(app: &tauri::AppHandle) -> String {
+    crate::storage::with_db(app, |conn| {
+        let lang = crate::storage::repo::pref_get(conn, "tempo_lang")?
+            .or_else(|| crate::storage::repo::pref_get(conn, "alarmer_lang").ok().flatten())
+            .unwrap_or_else(|| "ru".to_string());
+        Ok(lang)
+    })
+    .unwrap_or_else(|_| "ru".to_string())
+    .trim_matches('"')
+    .to_ascii_lowercase()
+}
+
+fn build_tray_menu(app: &tauri::AppHandle, lang: &str) -> tauri::Result<Menu<tauri::Wry>> {
+    let l = tray_labels(lang);
+    let show_i = MenuItem::with_id(app, "show", l.show, true, None::<&str>)?;
+    let hide_i = MenuItem::with_id(app, "hide", l.hide, true, None::<&str>)?;
+    let shot_i = MenuItem::with_id(app, "screenshot", l.screenshot, true, None::<&str>)?;
+    let copy_i = MenuItem::with_id(app, "copy_last", l.copy_last, true, None::<&str>)?;
+    let hotkeys_i = MenuItem::with_id(app, "hotkeys", l.hotkeys, true, None::<&str>)?;
+    let quit_i = MenuItem::with_id(app, "quit", l.quit, true, None::<&str>)?;
+    Menu::with_items(app, &[&show_i, &hide_i, &shot_i, &copy_i, &hotkeys_i, &quit_i])
+}
+
+#[tauri::command]
+fn set_tray_language(app: tauri::AppHandle, lang: String) -> Result<(), String> {
+    let menu = build_tray_menu(&app, &lang).map_err(|e| format!("failed to build tray menu: {e}"))?;
+    let tooltip = tray_labels(&lang).tooltip;
+    if let Some(tray) = app.tray_by_id(hourglass::TRAY_ID) {
+        tray.set_menu(Some(menu))
+            .map_err(|e| format!("failed to update tray menu: {e}"))?;
+        let _ = tray.set_tooltip(Some(tooltip));
+    }
+    Ok(())
 }
 
 fn resolve_translate_endpoint(app: &tauri::AppHandle) -> translate::Endpoint {
@@ -1616,11 +1689,13 @@ pub fn run() {
             pick_document_file,
             quit_app,
             focus_main_window,
+            set_tray_language,
             open_local_path,
             reveal_local_path,
             read_document_preview,
             screenshot::screenshot_list_sources,
             screenshot::screenshot_capture,
+            screenshot::screenshot_open_overlay,
             screenshot::screenshot_copy_png,
             screenshot::screenshot_save_png,
             live::live_start,
@@ -1739,21 +1814,16 @@ pub fn run() {
             }
 
 
-            // Build Tray Menu
-            let show_i = MenuItem::with_id(app, "show", "Показать Tempo", true, None::<&str>)?;
-            let hide_i = MenuItem::with_id(app, "hide", "Скрыть в трей", true, None::<&str>)?;
-            let shot_i = MenuItem::with_id(app, "screenshot", "Снимок экрана", true, None::<&str>)?;
-            let copy_i = MenuItem::with_id(app, "copy_last", "Скопировать последний текст", true, None::<&str>)?;
-            let quit_i = MenuItem::with_id(app, "quit", "Выход", true, None::<&str>)?;
-            let hotkeys_i = MenuItem::with_id(app, "hotkeys", "Горячие клавиши: вкл/выкл", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&show_i, &hide_i, &shot_i, &copy_i, &hotkeys_i, &quit_i])?;
+            // Build Tray Menu in the user's saved language (RU / EN)
+            let initial_lang = saved_app_lang(app.handle());
+            let menu = build_tray_menu(app.handle(), &initial_lang)?;
 
             let default_icon = app.default_window_icon().cloned();
 
             // Setup Tray Icon
             let mut builder = TrayIconBuilder::with_id(hourglass::TRAY_ID)
                 .menu(&menu)
-                .tooltip("Tempo — Умный таймер");
+                .tooltip(tray_labels(&initial_lang).tooltip);
             let hourglass_bytes = include_bytes!("../icons/icon.ico");
             if let Ok(icon) = tauri::image::Image::from_bytes(hourglass_bytes) {
                 builder = builder.icon(icon.clone());
@@ -2121,5 +2191,28 @@ mod cdp_gate_tests {
             tauri::WebviewUrl::App("index.html".into()),
         );
         let _builder = apply_cdp_args(builder);
+    }
+
+    #[test]
+    fn test_tray_labels_bilingual_ru_and_en() {
+        let en = tray_labels("en");
+        assert_eq!(en.show, "Show Tempo");
+        assert_eq!(en.hide, "Hide to tray");
+        assert_eq!(en.screenshot, "Take screenshot");
+        assert_eq!(en.copy_last, "Copy last transcript");
+        assert_eq!(en.hotkeys, "Global hotkeys: on/off");
+        assert_eq!(en.quit, "Quit");
+
+        let ru = tray_labels("ru");
+        assert_eq!(ru.show, "Показать Tempo");
+        assert_eq!(ru.hide, "Скрыть в трей");
+        assert_eq!(ru.screenshot, "Снимок экрана");
+        assert_eq!(ru.copy_last, "Скопировать последний текст");
+        assert_eq!(ru.hotkeys, "Горячие клавиши: вкл/выкл");
+        assert_eq!(ru.quit, "Выход");
+
+        // Unknown / empty language defaults cleanly to RU
+        assert_eq!(tray_labels("EN"), en);
+        assert_eq!(tray_labels(""), ru);
     }
 }

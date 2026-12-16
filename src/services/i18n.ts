@@ -4971,6 +4971,11 @@ export class I18nService {
     StoreService.setPreference('tempo_lang', lang);
     StoreService.setPreference('alarmer_lang', lang);
     this.listeners.forEach((listener) => listener());
+    if (typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window) {
+      void import('@tauri-apps/api/core')
+        .then(({ invoke }) => invoke('set_tray_language', { lang }))
+        .catch(() => {});
+    }
   }
 
   private static listeners = new Set<() => void>();

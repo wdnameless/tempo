@@ -137,11 +137,13 @@ pub fn crop_image_rect(img: &image::RgbaImage, region: &Rect) -> Result<image::R
     Ok(cropped)
 }
 
-/// Encode RgbaImage to PNG bytes.
+/// Encode RgbaImage to PNG bytes using fast lossless compression so large
+/// desktop captures return in tens of milliseconds instead of stalling UI.
 pub fn image_to_png_bytes(img: &image::RgbaImage) -> Result<Vec<u8>, CaptureError> {
+    use image::codecs::png::{CompressionType, FilterType, PngEncoder};
     use image::ImageEncoder;
-    let mut bytes = Vec::new();
-    let encoder = image::codecs::png::PngEncoder::new(&mut bytes);
+    let mut bytes = Vec::with_capacity((img.width() as usize * img.height() as usize) / 4);
+    let encoder = PngEncoder::new_with_quality(&mut bytes, CompressionType::Fast, FilterType::Sub);
     encoder
         .write_image(
             img.as_raw(),

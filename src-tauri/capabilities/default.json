@@ -52,7 +52,9 @@
     "process:allow-restart",
     "core:window:allow-is-visible",
     "core:window:allow-outer-size",
+    "core:window:allow-outer-position",
     "core:window:allow-inner-size",
+    "core:window:allow-scale-factor",
     "core:window:allow-set-position"
   ]
 }

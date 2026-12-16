@@ -240,9 +240,13 @@ function MainShell() {
     setActiveTab('settings');
   };
 
-  // Allow the floating Live HUD to focus Tempo directly on the requested tab.
+  // Allow the floating Live HUD to focus Tempo directly on the requested tab,
+  // and keep the native system tray menu language synced with the UI language.
   useEffect(() => {
     if (typeof window === 'undefined' || !('__TAURI_INTERNALS__' in window)) return;
+    void import('@tauri-apps/api/core')
+      .then(({ invoke }) => invoke('set_tray_language', { lang: I18nService.getLang() }))
+      .catch(() => {});
     let unlisten: (() => void) | undefined;
     let cancelled = false;
     void import('@tauri-apps/api/event')

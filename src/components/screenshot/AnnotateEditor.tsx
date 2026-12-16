@@ -23,6 +23,7 @@ import {
   type ToolId,
 } from '../../services/canvas';
 import { copyPng, savePng, toBlobPart } from '../../services/screenshots';
+import { I18nService } from '../../services/i18n';
 
 export interface AnnotateEditorProps {
   png: Uint8Array;
@@ -47,6 +48,7 @@ export const AnnotateEditor: React.FC<AnnotateEditorProps> = ({
   onDone,
   onCancel,
 }) => {
+  const isRu = I18nService.getLang() === 'ru';
   const [scene, setScene] = useState<Scene>({ version: 1, strokes: [] });
   const [history, setHistory] = useState<Scene[]>([]);
   const [redoStack, setRedoStack] = useState<Scene[]>([]);
@@ -138,17 +140,17 @@ export const AnnotateEditor: React.FC<AnnotateEditorProps> = ({
     try {
       const flattened = await flattenScene(png, scene);
       await copyPng(flattened);
-      showToast('Скопировано в буфер обмена');
+      showToast(isRu ? 'Скопировано в буфер обмена' : 'Copied to clipboard');
       setTimeout(() => {
         onDone?.();
       }, 700);
     } catch (err) {
       console.error('Failed to copy screenshot:', err);
-      showToast('Ошибка копирования');
+      showToast(isRu ? 'Ошибка копирования' : 'Failed to copy');
     } finally {
       setIsExporting(false);
     }
-  }, [isExporting, png, scene, onDone]);
+  }, [isExporting, isRu, png, scene, onDone]);
 
   const handleSave = useCallback(async () => {
     if (isExporting) return;
@@ -157,18 +159,18 @@ export const AnnotateEditor: React.FC<AnnotateEditorProps> = ({
       const flattened = await flattenScene(png, scene);
       const savedPath = await savePng(flattened);
       if (savedPath) {
-        showToast('Сохранено в файл');
+        showToast(isRu ? 'Сохранено в файл' : 'Saved to file');
         setTimeout(() => {
           onDone?.();
         }, 700);
       }
     } catch (err) {
       console.error('Failed to save screenshot:', err);
-      showToast('Ошибка сохранения');
+      showToast(isRu ? 'Ошибка сохранения' : 'Failed to save');
     } finally {
       setIsExporting(false);
     }
-  }, [isExporting, png, scene, onDone]);
+  }, [isExporting, isRu, png, scene, onDone]);
 
   // Global editor hotkeys
   useEffect(() => {
@@ -484,8 +486,8 @@ export const AnnotateEditor: React.FC<AnnotateEditorProps> = ({
           <button
             type="button"
             onClick={() => setActiveTool('pen')}
-            title="Карандаш"
-            aria-label="Карандаш"
+            title={isRu ? 'Карандаш' : 'Pen'}
+            aria-label={isRu ? 'Карандаш' : 'Pen'}
             className={`p-2 rounded-lg transition-colors ${
               activeTool === 'pen' ? 'bg-amber-500/20 text-amber-400' : 'text-neutral-400 hover:text-white hover:bg-white/5'
             }`}
@@ -495,8 +497,8 @@ export const AnnotateEditor: React.FC<AnnotateEditorProps> = ({
           <button
             type="button"
             onClick={() => setActiveTool('marker')}
-            title="Маркер-выделение"
-            aria-label="Маркер-выделение"
+            title={isRu ? 'Маркер-выделение' : 'Highlighter'}
+            aria-label={isRu ? 'Маркер-выделение' : 'Highlighter'}
             className={`p-2 rounded-lg transition-colors ${
               activeTool === 'marker' ? 'bg-amber-500/20 text-amber-400' : 'text-neutral-400 hover:text-white hover:bg-white/5'
             }`}
@@ -506,8 +508,8 @@ export const AnnotateEditor: React.FC<AnnotateEditorProps> = ({
           <button
             type="button"
             onClick={() => setActiveTool('line')}
-            title="Линия"
-            aria-label="Линия"
+            title={isRu ? 'Линия' : 'Line'}
+            aria-label={isRu ? 'Линия' : 'Line'}
             className={`p-2 rounded-lg transition-colors ${
               activeTool === 'line' ? 'bg-amber-500/20 text-amber-400' : 'text-neutral-400 hover:text-white hover:bg-white/5'
             }`}
@@ -517,8 +519,8 @@ export const AnnotateEditor: React.FC<AnnotateEditorProps> = ({
           <button
             type="button"
             onClick={() => setActiveTool('arrow')}
-            title="Стрелка"
-            aria-label="Стрелка"
+            title={isRu ? 'Стрелка' : 'Arrow'}
+            aria-label={isRu ? 'Стрелка' : 'Arrow'}
             className={`p-2 rounded-lg transition-colors ${
               activeTool === 'arrow' ? 'bg-amber-500/20 text-amber-400' : 'text-neutral-400 hover:text-white hover:bg-white/5'
             }`}
@@ -528,8 +530,8 @@ export const AnnotateEditor: React.FC<AnnotateEditorProps> = ({
           <button
             type="button"
             onClick={() => setActiveTool('rect')}
-            title="Прямоугольник"
-            aria-label="Прямоугольник"
+            title={isRu ? 'Прямоугольник' : 'Rectangle'}
+            aria-label={isRu ? 'Прямоугольник' : 'Rectangle'}
             className={`p-2 rounded-lg transition-colors ${
               activeTool === 'rect' ? 'bg-amber-500/20 text-amber-400' : 'text-neutral-400 hover:text-white hover:bg-white/5'
             }`}
@@ -539,8 +541,8 @@ export const AnnotateEditor: React.FC<AnnotateEditorProps> = ({
           <button
             type="button"
             onClick={() => setActiveTool('ellipse')}
-            title="Эллипс"
-            aria-label="Эллипс"
+            title={isRu ? 'Эллипс' : 'Ellipse'}
+            aria-label={isRu ? 'Эллипс' : 'Ellipse'}
             className={`p-2 rounded-lg transition-colors ${
               activeTool === 'ellipse' ? 'bg-amber-500/20 text-amber-400' : 'text-neutral-400 hover:text-white hover:bg-white/5'
             }`}
@@ -550,8 +552,8 @@ export const AnnotateEditor: React.FC<AnnotateEditorProps> = ({
           <button
             type="button"
             onClick={() => setActiveTool('text')}
-            title="Текст"
-            aria-label="Текст"
+            title={isRu ? 'Текст' : 'Text'}
+            aria-label={isRu ? 'Текст' : 'Text'}
             className={`p-2 rounded-lg transition-colors ${
               activeTool === 'text' ? 'bg-amber-500/20 text-amber-400' : 'text-neutral-400 hover:text-white hover:bg-white/5'
             }`}
@@ -561,8 +563,8 @@ export const AnnotateEditor: React.FC<AnnotateEditorProps> = ({
           <button
             type="button"
             onClick={() => setActiveTool('pixelate')}
-            title="Пикселизация / Цензура"
-            aria-label="Пикселизация"
+            title={isRu ? 'Пикселизация / Цензура' : 'Pixelate / Blur'}
+            aria-label={isRu ? 'Пикселизация' : 'Pixelate'}
             className={`p-2 rounded-lg transition-colors ${
               activeTool === 'pixelate' ? 'bg-amber-500/20 text-amber-400' : 'text-neutral-400 hover:text-white hover:bg-white/5'
             }`}
@@ -572,8 +574,8 @@ export const AnnotateEditor: React.FC<AnnotateEditorProps> = ({
           <button
             type="button"
             onClick={() => setActiveTool('crop')}
-            title="Обрезка"
-            aria-label="Обрезка"
+            title={isRu ? 'Обрезка' : 'Crop'}
+            aria-label={isRu ? 'Обрезка' : 'Crop'}
             className={`p-2 rounded-lg transition-colors ${
               activeTool === 'crop' ? 'bg-amber-500/20 text-amber-400' : 'text-neutral-400 hover:text-white hover:bg-white/5'
             }`}
@@ -623,8 +625,8 @@ export const AnnotateEditor: React.FC<AnnotateEditorProps> = ({
             type="button"
             onClick={handleUndo}
             disabled={history.length === 0}
-            title="Отменить (Ctrl+Z)"
-            aria-label="Отменить"
+            title={isRu ? 'Отменить (Ctrl+Z)' : 'Undo (Ctrl+Z)'}
+            aria-label={isRu ? 'Отменить' : 'Undo'}
             className="p-2 rounded-lg text-neutral-400 hover:text-white hover:bg-white/5 disabled:opacity-30 disabled:pointer-events-none transition-colors"
           >
             <Undo2 size={16} />
@@ -633,8 +635,8 @@ export const AnnotateEditor: React.FC<AnnotateEditorProps> = ({
             type="button"
             onClick={handleRedo}
             disabled={redoStack.length === 0}
-            title="Повторить (Ctrl+Y)"
-            aria-label="Повторить"
+            title={isRu ? 'Повторить (Ctrl+Y)' : 'Redo (Ctrl+Y)'}
+            aria-label={isRu ? 'Повторить' : 'Redo'}
             className="p-2 rounded-lg text-neutral-400 hover:text-white hover:bg-white/5 disabled:opacity-30 disabled:pointer-events-none transition-colors"
           >
             <Redo2 size={16} />
@@ -649,7 +651,7 @@ export const AnnotateEditor: React.FC<AnnotateEditorProps> = ({
             className="flex items-center space-x-1.5 px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 active:scale-95 text-white text-xs font-medium transition-all"
           >
             <Copy size={14} />
-            <span>Копировать</span>
+            <span>{isRu ? 'Копировать' : 'Copy'}</span>
           </button>
 
           <button
@@ -659,14 +661,14 @@ export const AnnotateEditor: React.FC<AnnotateEditorProps> = ({
             className="flex items-center space-x-1.5 px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 active:scale-95 text-black text-xs font-semibold transition-all"
           >
             <Download size={14} />
-            <span>Сохранить</span>
+            <span>{isRu ? 'Сохранить' : 'Save'}</span>
           </button>
 
           <button
             type="button"
             onClick={onCancel}
-            title="Закрыть (Esc)"
-            aria-label="Закрыть"
+            title={isRu ? 'Закрыть (Esc)' : 'Close (Esc)'}
+            aria-label={isRu ? 'Закрыть' : 'Close'}
             className="p-2 rounded-lg text-neutral-400 hover:text-white hover:bg-white/10 transition-colors"
           >
             <X size={16} />
@@ -722,7 +724,7 @@ export const AnnotateEditor: React.FC<AnnotateEditorProps> = ({
                     type="text"
                     value={textInputValue}
                     onChange={(e) => setTextInputValue(e.target.value)}
-                    placeholder="Введите текст..."
+                    placeholder={isRu ? 'Введите текст...' : 'Type text...'}
                     style={{ color: activeColor }}
                     className="px-2 py-1 bg-transparent text-sm font-semibold outline-none min-w-40"
                     onKeyDown={(e) => {

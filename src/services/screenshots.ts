@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { emit } from '@tauri-apps/api/event';
 import { isTauri } from './platform';
+import { I18nService } from './i18n';
 
 export type SourceKind = 'region' | 'monitor' | 'window' | 'fullscreen';
 
@@ -32,6 +33,14 @@ export function onOpenCapture(listener: CaptureOpenListener): () => void {
  * (wired from global hotkey, in-app button, tray menu, command palette).
  */
 export async function openCapture(): Promise<void> {
+  if (isTauri()) {
+    try {
+      const opened = await invoke<boolean>('screenshot_open_overlay');
+      if (opened === true) return;
+    } catch (err) {
+      console.warn('screenshot_open_overlay failed, falling back to in-window overlay:', err);
+    }
+  }
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent('tempo:open-screenshot'));
   }
@@ -53,32 +62,32 @@ export async function openCapture(): Promise<void> {
 
 /**
  * Returns available capture sources (monitors, windows, fullscreen).
- * Fallbacks to mock sources when running outside Tauri.
+ * Fallbacks to localized mock sources when running outside Tauri.
  */
 export async function listSources(): Promise<CaptureSource[]> {
+  const isRu = I18nService.getLang() === 'ru';
+  const fallback: CaptureSource[] = [
+    { id: 0, kind: 'fullscreen', name: isRu ? 'Полный экран (Все мониторы)' : 'Fullscreen (All monitors)' },
+    { id: 1, kind: 'monitor', name: isRu ? 'Основной монитор' : 'Primary monitor' },
+    { id: 2, kind: 'window', name: isRu ? 'Окно приложения Tempo' : 'Tempo window' },
+  ];
   if (!isTauri()) {
-    return [
-      { id: 0, kind: 'fullscreen', name: 'Полный экран (Все мониторы)' },
-      { id: 1, kind: 'monitor', name: 'Основной монитор' },
-      { id: 2, kind: 'window', name: 'Окно приложения Tempo' },
-    ];
+    return fallback;
   }
   try {
     const res = await invoke<CaptureSource[]>('screenshot_list_sources');
     if (Array.isArray(res) && res.length > 0) return res;
-    return [
-      { id: 0, kind: 'fullscreen', name: 'Полный экран (Все мониторы)' },
-      { id: 1, kind: 'monitor', name: 'Основной монитор' },
-      { id: 2, kind: 'window', name: 'Окно приложения Tempo' },
-    ];
+    return fallback;
   } catch (err) {
     console.error('screenshot_list_sources failed:', err);
-    return [{ id: 0, kind: 'fullscreen', name: 'Экран' }];
+    return [{ id: 0, kind: 'fullscreen', name: isRu ? 'Экран' : 'Screen' }];
   }
 }
 
 /**
  * Captures image from specified source (or region) and returns PNG bytes.
+ * Supports binary ArrayBuffer (tauri::ipc::Response), Uint8Array, and number[].
+ * Enforces a hard timeout so the UI can never hang indefinitely.
  */
 export async function captureSource(id: number, region?: shotRect): Promise<Uint8Array> {
   if (!isTauri()) {
@@ -91,21 +100,32 @@ export async function captureSource(id: number, region?: shotRect): Promise<Uint
   };
   if (region) {
     payload.region = {
-      x: Math.round(region.x),
-      y: Math.round(region.y),
-      w: Math.round(region.w),
-      h: Math.round(region.h),
+      x: Math.max(0, Math.round(region.x)),
+      y: Math.max(0, Math.round(region.y)),
+      w: Math.max(1, Math.round(region.w)),
+      h: Math.max(1, Math.round(region.h)),
     };
   }
 
-  try {
-    const res = await invoke<number[] | Uint8Array>('screenshot_capture', payload);
-    if (res instanceof Uint8Array && res.length > 0) return res;
-    if (Array.isArray(res) && res.length > 0) return new Uint8Array(res);
-  } catch {
-    // fallback below
+  const invokePromise = invoke<ArrayBuffer | Uint8Array | number[]>('screenshot_capture', payload);
+  const timeoutPromise = new Promise<never>((_, reject) => {
+    window.setTimeout(() => reject(new Error('Screen capture timed out')), 15000);
+  });
+
+  const res = await Promise.race([invokePromise, timeoutPromise]);
+  if (res instanceof ArrayBuffer && res.byteLength > 0) {
+    return new Uint8Array(res);
   }
-  return createFallbackPng(region?.w ?? 800, region?.h ?? 600);
+  if (res instanceof Uint8Array && res.length > 0) {
+    return res;
+  }
+  if (Array.isArray(res) && res.length > 0) {
+    return new Uint8Array(res);
+  }
+  if (res === undefined || res === null) {
+    return createFallbackPng(region?.w ?? 800, region?.h ?? 600);
+  }
+  throw new Error('Empty screenshot buffer returned');
 }
 
 /**

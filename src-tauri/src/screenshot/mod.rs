@@ -6,16 +6,34 @@ pub use capture::{capture_source, list_sources, CaptureError, CaptureSource, Rec
 /// Lists all available capture sources (Fullscreen, Monitors, Windows).
 #[tauri::command]
 pub async fn screenshot_list_sources() -> Result<Vec<CaptureSource>, String> {
-    capture::list_sources().map_err(|e| e.to_string())
+    tokio::task::spawn_blocking(capture::list_sources)
+        .await
+        .map_err(|e| format!("screenshot list task failed: {e}"))?
+        .map_err(|e| e.to_string())
 }
 
 /// Captures from a specific source ID, optionally cropping to a region.
+/// Runs on a blocking pool thread and returns raw binary PNG bytes via
+/// `tauri::ipc::Response` (avoiding multi-megabyte JSON array serialization).
 #[tauri::command]
 pub async fn screenshot_capture(
     source_id: u32,
     region: Option<Rect>,
-) -> Result<Vec<u8>, String> {
-    capture::capture_by_id(source_id, region).map_err(|e| e.to_string())
+) -> Result<tauri::ipc::Response, String> {
+    let bytes = tokio::task::spawn_blocking(move || capture::capture_by_id(source_id, region))
+        .await
+        .map_err(|e| format!("screenshot capture task failed: {e}"))?
+        .map_err(|e| e.to_string())?;
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
+/// Opens the dedicated fullscreen transparent screenshot overlay window.
+#[tauri::command]
+pub fn screenshot_open_overlay(app: tauri::AppHandle) -> Result<bool, String> {
+    use tauri::Emitter;
+    crate::open_screenshot_overlay(&app)?;
+    let _ = app.emit("tempo://screenshot/reset", ());
+    Ok(true)
 }
 
 /// Copies PNG-encoded image bytes to the OS clipboard.

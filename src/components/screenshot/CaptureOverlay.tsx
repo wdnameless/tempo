@@ -6,6 +6,7 @@ import {
   Loader2,
   AlertCircle,
 } from 'lucide-react';
+import { I18nService } from '../../services/i18n';
 import { isTauri } from '../../services/platform';
 import {
   captureSource,
@@ -20,7 +21,37 @@ export interface CaptureOverlayProps {
   onClose?: () => void;
 }
 
+function isDedicatedOverlayWindow(): boolean {
+  if (!isTauri()) return false;
+  try {
+    return getCurrentWindow().label === 'screenshot-overlay';
+  } catch {
+    return false;
+  }
+}
+
 export const CaptureOverlay: React.FC<CaptureOverlayProps> = ({ onClose }) => {
+  const [, setLangTick] = useState(0);
+  useEffect(() => I18nService.subscribe(() => setLangTick((n) => n + 1)), []);
+
+  // Sync language preference from backend SQLite in case CaptureOverlay runs in
+  // the dedicated `screenshot-overlay` window where App.tsx has not hydrated StoreService.
+  const syncLangFromBackend = useCallback(() => {
+    if (!isTauri()) return;
+    void import('@tauri-apps/api/core')
+      .then(({ invoke }) => invoke<string | null>('db_pref_get', { key: 'tempo_lang' }))
+      .then((raw) => {
+        if (!raw) return;
+        const clean = raw.replace(/^"|"$/g, '').trim().toLowerCase();
+        if ((clean === 'en' || clean === 'ru') && clean !== I18nService.getLang()) {
+          I18nService.setLang(clean);
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  const isRu = I18nService.getLang() === 'ru';
+
   const [startPos, setStartPos] = useState<{ x: number; y: number } | null>(null);
   const [currentPos, setCurrentPos] = useState<{ x: number; y: number } | null>(null);
   const [isDragging, setIsDragging] = useState(false);
@@ -36,26 +67,64 @@ export const CaptureOverlay: React.FC<CaptureOverlayProps> = ({ onClose }) => {
 
   const overlayRef = useRef<HTMLDivElement>(null);
 
-  // Load available sources on mount
-  useEffect(() => {
-    let active = true;
-    void listSources().then((res) => {
-      if (active) setSources(res);
-    });
-    return () => {
-      active = false;
-    };
+  const refreshSources = useCallback(() => {
+    void listSources().then((res) => setSources(res));
   }, []);
 
+  // Load available sources and sync language on mount
+  useEffect(() => {
+    refreshSources();
+    syncLangFromBackend();
+  }, [refreshSources, syncLangFromBackend]);
+
+  // Reset stale capture state whenever the persistent screenshot-overlay window is reopened
+  useEffect(() => {
+    if (!isTauri()) return;
+    let unlisten: (() => void) | undefined;
+    let cancelled = false;
+    void import('@tauri-apps/api/event')
+      .then(({ listen }) =>
+        listen('tempo://screenshot/reset', () => {
+          if (cancelled) return;
+          setCapturedPng(null);
+          setStartPos(null);
+          setCurrentPos(null);
+          setIsDragging(false);
+          setShowPicker(false);
+          setLoading(false);
+          setError(null);
+          setLangTick((n) => n + 1);
+          syncLangFromBackend();
+          refreshSources();
+        }),
+      )
+      .then((u) => {
+        if (cancelled) u();
+        else unlisten = u;
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  }, [refreshSources, syncLangFromBackend]);
+
   const handleClose = useCallback(async () => {
-    if (isTauri()) {
+    setCapturedPng(null);
+    setStartPos(null);
+    setCurrentPos(null);
+    setIsDragging(false);
+    setLoading(false);
+    setError(null);
+    // Only hide the native window when running inside the dedicated fullscreen overlay;
+    // never hide Tempo's main window on Escape/Cancel.
+    if (isDedicatedOverlayWindow()) {
       try {
         await getCurrentWindow().hide();
       } catch {
         // fallback
       }
     }
-    setCapturedPng(null);
     onClose?.();
   }, [onClose]);
 
@@ -76,7 +145,7 @@ export const CaptureOverlay: React.FC<CaptureOverlayProps> = ({ onClose }) => {
   }, [showPicker, capturedPng, handleClose]);
 
   const handleMouseDown = (e: React.MouseEvent) => {
-    if (capturedPng || showPicker) return;
+    if (capturedPng || showPicker || loading) return;
     if (e.button !== 0) return; // Left click only
 
     setStartPos({ x: e.clientX, y: e.clientY });
@@ -112,13 +181,13 @@ export const CaptureOverlay: React.FC<CaptureOverlayProps> = ({ onClose }) => {
 
     let winX = 0;
     let winY = 0;
-    let scale = 1;
+    let scale = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
 
     if (isTauri()) {
       try {
         const win = getCurrentWindow();
+        scale = await win.scaleFactor().catch(() => scale);
         const pos = await win.outerPosition();
-        scale = await win.scaleFactor().catch(() => 1);
         const logicalPos =
           typeof pos.toLogical === 'function'
             ? pos.toLogical(scale)
@@ -126,27 +195,31 @@ export const CaptureOverlay: React.FC<CaptureOverlayProps> = ({ onClose }) => {
         winX = logicalPos.x;
         winY = logicalPos.y;
       } catch {
-        // outside tauri
+        // outside tauri or unavailable
       }
     }
 
     const adjustedRect: shotRect = {
-      x: Math.round((x + winX) * scale),
-      y: Math.round((y + winY) * scale),
-      w: Math.round(w * scale),
-      h: Math.round(h * scale),
+      x: Math.max(0, Math.round((x + winX) * scale)),
+      y: Math.max(0, Math.round((y + winY) * scale)),
+      w: Math.max(1, Math.round(w * scale)),
+      h: Math.max(1, Math.round(h * scale)),
     };
+
+    const dedicated = isDedicatedOverlayWindow();
 
     try {
       if (isTauri()) {
+        // Let React remove the yellow selection box before hiding the window
+        await new Promise((r) => window.requestAnimationFrame(() => r(undefined)));
         try {
           await getCurrentWindow().hide();
-          await new Promise((r) => setTimeout(r, 80));
+          await new Promise((r) => window.setTimeout(r, 120));
         } catch {
           // ignored outside Tauri
         }
       }
-      // Source 0 corresponds to region / primary screen capture
+      // Source 0 corresponds to region / full virtual screen capture
       const png = await captureSource(0, adjustedRect);
       setCapturedPng(png);
     } catch (err) {
@@ -154,12 +227,20 @@ export const CaptureOverlay: React.FC<CaptureOverlayProps> = ({ onClose }) => {
       if (/permission|access|denied|tcc/i.test(msg)) {
         setHasPermissionError(true);
       }
-      setError(msg || 'Не удалось захватить выделенную область');
+      setError(
+        msg ||
+          (isRu
+            ? 'Не удалось захватить выделенную область'
+            : 'Failed to capture the selected region'),
+      );
     } finally {
       if (isTauri()) {
         try {
           await getCurrentWindow().show();
           await getCurrentWindow().setFocus();
+          if (dedicated) {
+            await getCurrentWindow().setAlwaysOnTop(true).catch(() => {});
+          }
         } catch {
           // ignored outside Tauri
         }
@@ -175,9 +256,10 @@ export const CaptureOverlay: React.FC<CaptureOverlayProps> = ({ onClose }) => {
 
     try {
       if (isTauri()) {
+        await new Promise((r) => window.requestAnimationFrame(() => r(undefined)));
         try {
           await getCurrentWindow().hide();
-          await new Promise((r) => setTimeout(r, 80));
+          await new Promise((r) => window.setTimeout(r, 120));
         } catch {
           // ignored outside Tauri
         }
@@ -189,7 +271,9 @@ export const CaptureOverlay: React.FC<CaptureOverlayProps> = ({ onClose }) => {
       if (/permission|access|denied|tcc/i.test(msg)) {
         setHasPermissionError(true);
       }
-      setError(msg || 'Ошибка захвата источника');
+      setError(
+        msg || (isRu ? 'Ошибка захвата источника' : 'Failed to capture selected source'),
+      );
     } finally {
       if (isTauri()) {
         try {
@@ -239,24 +323,26 @@ export const CaptureOverlay: React.FC<CaptureOverlayProps> = ({ onClose }) => {
         onMouseDown={(e) => e.stopPropagation()}
       >
         <span className="text-xs text-neutral-300 font-medium">
-          Выделите область мышью или выберите источник
+          {isRu
+            ? 'Выделите область мышью или выберите источник'
+            : 'Drag to select a region or pick a source'}
         </span>
 
         <button
           type="button"
           onClick={() => setShowPicker(!showPicker)}
-          className="flex items-center space-x-1.5 px-2.5 py-1 rounded-full bg-white/10 hover:bg-white/20 active:scale-95 text-xs text-white transition-all font-medium"
+          className="flex items-center space-x-1.5 px-2.5 py-1 rounded-full bg-white/10 hover:bg-white/20 active:scale-95 text-xs text-white transition-all font-medium cursor-pointer"
         >
           <Layers size={13} />
-          <span>Источники</span>
+          <span>{isRu ? 'Источники' : 'Sources'}</span>
         </button>
 
         <button
           type="button"
           onClick={() => void handleClose()}
-          title="Отмена (Esc)"
-          aria-label="Отмена"
-          className="p-1 rounded-full text-neutral-400 hover:text-white hover:bg-white/10 transition-colors"
+          title={isRu ? 'Отмена (Esc)' : 'Cancel (Esc)'}
+          aria-label={isRu ? 'Отмена' : 'Cancel'}
+          className="p-1 rounded-full text-neutral-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
         >
           <X size={14} />
         </button>
@@ -281,7 +367,9 @@ export const CaptureOverlay: React.FC<CaptureOverlayProps> = ({ onClose }) => {
       {loading && (
         <div className="absolute inset-0 flex flex-col items-center justify-center bg-black/40 backdrop-blur-xs z-50">
           <Loader2 size={36} className="text-amber-400 animate-spin mb-3" />
-          <span className="text-sm font-semibold text-white">Захват экрана...</span>
+          <span className="text-sm font-semibold text-white">
+            {isRu ? 'Захват экрана...' : 'Capturing screen...'}
+          </span>
         </div>
       )}
 
@@ -296,27 +384,28 @@ export const CaptureOverlay: React.FC<CaptureOverlayProps> = ({ onClose }) => {
           <button
             type="button"
             onClick={() => setError(null)}
-            className="p-1 rounded hover:bg-white/10 text-neutral-400 hover:text-white"
+            className="p-1 rounded hover:bg-white/10 text-neutral-400 hover:text-white cursor-pointer"
           >
             <X size={14} />
           </button>
         </div>
       )}
 
-      {/* Dragged Selection Box */}
-      {selectionRect && (
+      {/* Rubber-band selection box */}
+      {selectionRect && selectionRect.w > 2 && selectionRect.h > 2 && (
         <div
           style={{
+            position: 'fixed',
             left: selectionRect.x,
             top: selectionRect.y,
             width: selectionRect.w,
             height: selectionRect.h,
+            boxShadow: '0 0 0 9999px rgba(0, 0, 0, 0.45)',
           }}
-          className="absolute border-2 border-amber-400 bg-amber-400/5 shadow-[0_0_0_9999px_rgba(0,0,0,0.5)] pointer-events-none"
+          className="border-2 border-amber-400 bg-transparent pointer-events-none"
         >
-          {/* Dimension badge */}
-          <div className="absolute -top-6 left-0 px-2 py-0.5 bg-neutral-900 border border-amber-400/50 rounded text-[10px] font-mono font-bold text-amber-300">
-            {selectionRect.w} × {selectionRect.h}
+          <div className="absolute -top-7 left-0 px-2 py-0.5 rounded bg-amber-400 text-black text-[11px] font-mono font-bold shadow-md whitespace-nowrap">
+            {Math.round(selectionRect.w)} × {Math.round(selectionRect.h)}
           </div>
         </div>
       )}
