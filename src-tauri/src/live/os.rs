@@ -909,56 +909,65 @@ pub fn execute_with_access(
 }
 
 /// RAII self-occlusion guard (inspired by Opensky's `Visibility.park`):
-/// if Tempo's unfocused `main` window covers the target physical screen point,
-/// hides it briefly so the click/scroll lands in the underlying app, then
-/// restores it with `SW_SHOWNOACTIVATE` on drop (never stealing focus).
+/// if Tempo's overlay windows (`live-hud`, `live-annotate`) or unfocused `main`
+/// window cover the target physical screen point, hides them briefly so the
+/// click/scroll lands in the underlying app, then restores with `SW_SHOWNOACTIVATE`.
 struct WindowParkGuard {
-    parked_hwnd: Option<Hwnd>,
+    parked_hwnds: Vec<Hwnd>,
 }
 
 impl WindowParkGuard {
     fn maybe_park(app: &tauri::AppHandle, enabled: bool, phys_x: i32, phys_y: i32) -> Self {
         if !enabled {
-            return Self { parked_hwnd: None };
-        }
-        let Some(win) = app.get_webview_window("main") else {
-            return Self { parked_hwnd: None };
-        };
-        if win.is_focused().unwrap_or(false) || !win.is_visible().unwrap_or(false) {
-            return Self { parked_hwnd: None };
-        }
-        let Ok(hwnd_wrap) = win.hwnd() else {
-            return Self { parked_hwnd: None };
-        };
-        let hwnd = hwnd_wrap.0 as Hwnd;
-        unsafe {
-            let mut r = windows_sys::Win32::Foundation::RECT {
-                left: 0,
-                top: 0,
-                right: 0,
-                bottom: 0,
+            return Self {
+                parked_hwnds: Vec::new(),
             };
-            if windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect(hwnd, &mut r) == 0 {
-                return Self { parked_hwnd: None };
-            }
-            if phys_x < r.left || phys_y < r.top || phys_x >= r.right || phys_y >= r.bottom {
-                return Self { parked_hwnd: None };
-            }
-            windows_sys::Win32::UI::WindowsAndMessaging::ShowWindow(
-                hwnd,
-                windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE,
-            );
         }
-        std::thread::sleep(std::time::Duration::from_millis(35));
-        Self {
-            parked_hwnd: Some(hwnd),
+        let mut parked_hwnds = Vec::new();
+        for label in ["live-hud", "live-annotate", "main"] {
+            let Some(win) = app.get_webview_window(label) else {
+                continue;
+            };
+            if !win.is_visible().unwrap_or(false) {
+                continue;
+            }
+            if label == "main" && win.is_focused().unwrap_or(false) {
+                continue;
+            }
+            let Ok(hwnd_wrap) = win.hwnd() else {
+                continue;
+            };
+            let hwnd = hwnd_wrap.0 as Hwnd;
+            unsafe {
+                let mut r = windows_sys::Win32::Foundation::RECT {
+                    left: 0,
+                    top: 0,
+                    right: 0,
+                    bottom: 0,
+                };
+                if windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect(hwnd, &mut r) == 0 {
+                    continue;
+                }
+                if phys_x < r.left || phys_y < r.top || phys_x >= r.right || phys_y >= r.bottom {
+                    continue;
+                }
+                windows_sys::Win32::UI::WindowsAndMessaging::ShowWindow(
+                    hwnd,
+                    windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE,
+                );
+            }
+            parked_hwnds.push(hwnd);
         }
+        if !parked_hwnds.is_empty() {
+            std::thread::sleep(std::time::Duration::from_millis(35));
+        }
+        Self { parked_hwnds }
     }
 }
 
 impl Drop for WindowParkGuard {
     fn drop(&mut self) {
-        if let Some(hwnd) = self.parked_hwnd.take() {
+        for hwnd in self.parked_hwnds.drain(..) {
             unsafe {
                 windows_sys::Win32::UI::WindowsAndMessaging::ShowWindow(
                     hwnd,
@@ -1033,7 +1042,7 @@ fn type_text_chunked(
     }
 
     let chars: Vec<char> = text.chars().collect();
-    const CHUNK_LEN: usize = 48;
+    const CHUNK_LEN: usize = 12;
     for (idx, chunk) in chars.chunks(CHUNK_LEN).enumerate() {
         // Check cursor drift / Esc / epoch cancellation (skip key state check after our own typing)
         if let Err(reason) = guard.check(idx == 0) {
@@ -1054,7 +1063,7 @@ fn type_text_chunked(
             serde_json::json!({ "ok": false, "error": format!("SendInput failed: {e}") })
         })?;
         if idx + 1 < chars.len().div_ceil(CHUNK_LEN) {
-            std::thread::sleep(std::time::Duration::from_millis(12));
+            std::thread::sleep(std::time::Duration::from_millis(15));
         }
     }
     Ok(())

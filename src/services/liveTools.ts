@@ -107,10 +107,10 @@ export interface LiveToolHostOptions {
  * Handles a single tool call from the live session and returns response via live_tool_result.
  */
 export async function handleLiveToolCall(call: LiveToolCall, opts: LiveToolHostOptions): Promise<void> {
-  // os_* actions are executed by the Rust backend directly.
-  // The host must NOT execute anything for os_* actions and must NOT send
-  // live_tool_result here, as Rust handles execution and responds to the model itself.
-  if (call.name.startsWith('os_')) {
+  // Backend-handled actions (`os_*`, `web_*`, `mcp_*`, `fs_*`, `git_*`, etc.) are
+  // executed by Rust directly; `live://tool` carries `backendHandled: true` solely
+  // so HUD / overlays can display real-time tool activity icons.
+  if (call.name.startsWith('os_') || call.backendHandled === true) {
     return;
   }
 

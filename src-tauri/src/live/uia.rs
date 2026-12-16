@@ -43,6 +43,9 @@ pub struct UiaControlNode {
     pub y: i32,
     pub w: i32,
     pub h: i32,
+    /// True when Windows UIA reports this element currently holds keyboard focus.
+    #[serde(default)]
+    pub has_keyboard_focus: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -214,10 +217,14 @@ fn matches_all_tokens(haystack: &str, needle_tokens: &[&str]) -> bool {
         .all(|nt| hay_tokens.iter().any(|ht| ht == nt || ht.starts_with(nt)))
 }
 
-fn pick_best_candidate(
-    candidates: Vec<&UiaControlNode>,
+fn node_area(c: &UiaControlNode) -> i64 {
+    i64::from(c.w.max(1)) * i64::from(c.h.max(1))
+}
+
+fn pick_best_candidate<'a>(
+    candidates: Vec<&'a UiaControlNode>,
     prefer_editable: bool,
-) -> Option<&UiaControlNode> {
+) -> Option<&'a UiaControlNode> {
     if candidates.is_empty() {
         return None;
     }
@@ -225,19 +232,85 @@ fn pick_best_candidate(
         return Some(candidates[0]);
     }
     // Prefer enabled controls over disabled ones
-    let enabled: Vec<&UiaControlNode> = candidates.iter().copied().filter(|c| c.is_enabled).collect();
-    let pool = if !enabled.is_empty() { enabled } else { candidates };
+    let enabled: Vec<&'a UiaControlNode> = candidates.iter().copied().filter(|c| c.is_enabled).collect();
+    let mut pool = if !enabled.is_empty() { enabled } else { candidates };
     if pool.len() == 1 {
         return Some(pool[0]);
     }
-    // When targeting an input field (e.g. "Address line 1"), always prefer the
-    // actual editable Edit/ComboBox over any other matching control.
     if prefer_editable {
-        let editables: Vec<&UiaControlNode> = pool.iter().copied().filter(|c| c.is_editable).collect();
-        if editables.len() == 1 {
-            return Some(editables[0]);
+        let editables: Vec<&'a UiaControlNode> =
+            pool.iter().copied().filter(|c| c.is_editable).collect();
+        if !editables.is_empty() {
+            pool = editables;
         }
     }
+    pool.sort_by_key(|c| {
+        let not_edit_rank = i32::from(prefer_editable && c.control_type != "Edit");
+        (not_edit_rank, node_area(c))
+    });
+    if pool.len() == 1 {
+        return Some(pool[0]);
+    }
+    if prefer_editable && pool[0].is_editable {
+        return Some(pool[0]);
+    }
+    let first_rank = (i32::from(!pool[0].is_enabled), node_area(pool[0]));
+    let second_rank = (i32::from(!pool[1].is_enabled), node_area(pool[1]));
+    if first_rank < second_rank {
+        Some(pool[0])
+    } else {
+        None
+    }
+}
+
+fn run_match_passes<'a>(
+    pool: &[&'a UiaControlNode],
+    needle: &str,
+    needle_tokens: &[&str],
+    prefer_editable: bool,
+) -> Option<&'a UiaControlNode> {
+    // Pass 1: exact normalized match against name / labeled_by / help_text / automation_id
+    let exact: Vec<&'a UiaControlNode> = pool
+        .iter()
+        .copied()
+        .filter(|c| candidate_labels(c).iter().any(|lbl| !lbl.is_empty() && lbl == needle))
+        .collect();
+    if let Some(hit) = pick_best_candidate(exact, prefer_editable) {
+        return Some(hit);
+    }
+
+    // Pass 2: multi-word token match (handles "Address line 1 *" or "Address line 1 (required)")
+    if needle_tokens.len() >= 2 {
+        let token_hits: Vec<&'a UiaControlNode> = pool
+            .iter()
+            .copied()
+            .filter(|c| {
+                candidate_labels(c)
+                    .iter()
+                    .any(|lbl| matches_all_tokens(lbl, needle_tokens))
+            })
+            .collect();
+        if let Some(hit) = pick_best_candidate(token_hits, prefer_editable) {
+            return Some(hit);
+        }
+    }
+
+    // Pass 3: unambiguous substring match (>= 3 chars)
+    if needle.chars().count() >= 3 {
+        let partial: Vec<&'a UiaControlNode> = pool
+            .iter()
+            .copied()
+            .filter(|c| {
+                candidate_labels(c)
+                    .iter()
+                    .any(|lbl| !lbl.is_empty() && lbl.contains(needle))
+            })
+            .collect();
+        if let Some(hit) = pick_best_candidate(partial, prefer_editable) {
+            return Some(hit);
+        }
+    }
+
     None
 }
 
@@ -253,48 +326,19 @@ pub fn match_uia_target_with_mode<'a>(
     if needle.chars().count() < 2 {
         return None;
     }
-
-    // Pass 1: exact normalized match against name / labeled_by / help_text / automation_id
-    let exact: Vec<&UiaControlNode> = controls
-        .iter()
-        .filter(|c| candidate_labels(c).iter().any(|lbl| !lbl.is_empty() && lbl == &needle))
-        .collect();
-    if let Some(hit) = pick_best_candidate(exact, prefer_editable) {
-        return Some(hit);
-    }
-
-    // Pass 2: multi-word token match (handles "Address line 1 *" or "Address line 1 (required)")
     let needle_tokens: Vec<&str> = needle.split_whitespace().collect();
-    if needle_tokens.len() >= 2 {
-        let token_hits: Vec<&UiaControlNode> = controls
-            .iter()
-            .filter(|c| {
-                candidate_labels(c)
-                    .iter()
-                    .any(|lbl| matches_all_tokens(lbl, &needle_tokens))
-            })
-            .collect();
-        if let Some(hit) = pick_best_candidate(token_hits, prefer_editable) {
-            return Some(hit);
+
+    if prefer_editable {
+        let editables: Vec<&'a UiaControlNode> = controls.iter().filter(|c| c.is_editable).collect();
+        if !editables.is_empty() {
+            if let Some(hit) = run_match_passes(&editables, &needle, &needle_tokens, true) {
+                return Some(hit);
+            }
         }
     }
 
-    // Pass 3: unambiguous substring match (>= 3 chars)
-    if needle.chars().count() >= 3 {
-        let partial: Vec<&UiaControlNode> = controls
-            .iter()
-            .filter(|c| {
-                candidate_labels(c)
-                    .iter()
-                    .any(|lbl| !lbl.is_empty() && lbl.contains(&needle))
-            })
-            .collect();
-        if let Some(hit) = pick_best_candidate(partial, prefer_editable) {
-            return Some(hit);
-        }
-    }
-
-    None
+    let all: Vec<&'a UiaControlNode> = controls.iter().collect();
+    run_match_passes(&all, &needle, &needle_tokens, prefer_editable)
 }
 
 /// Default matcher (backwards-compatible signature).
@@ -379,6 +423,63 @@ fn monitor_for_hwnd_or_primary(mon_override: Option<MonitorRect>) -> MonitorRect
     }
 }
 
+/// Returns the active foreground HWND, skipping Tempo's own windows so UIA
+/// never accidentally inspects the floating HUD instead of the user's app.
+#[cfg(windows)]
+fn resolve_target_foreground_hwnd() -> windows_sys::Win32::Foundation::HWND {
+    use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM, RECT};
+    use windows_sys::Win32::UI::WindowsAndMessaging as wam;
+
+    let own_pid = std::process::id();
+    let fg = unsafe { wam::GetForegroundWindow() };
+    if !fg.is_null() {
+        let mut fg_pid: u32 = 0;
+        unsafe { wam::GetWindowThreadProcessId(fg, &mut fg_pid) };
+        if fg_pid != 0 && fg_pid != own_pid {
+            return fg;
+        }
+    }
+
+    struct Search {
+        own_pid: u32,
+        found: HWND,
+    }
+    unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        unsafe {
+            let search = &mut *(lparam as *mut Search);
+            let mut pid: u32 = 0;
+            wam::GetWindowThreadProcessId(hwnd, &mut pid);
+            if pid == 0 || pid == search.own_pid {
+                return 1;
+            }
+            if wam::IsWindowVisible(hwnd) == 0 || wam::IsIconic(hwnd) != 0 {
+                return 1;
+            }
+            let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+            if wam::GetWindowRect(hwnd, &mut r) == 0 || (r.right - r.left) < 40 || (r.bottom - r.top) < 40 {
+                return 1;
+            }
+            if wam::GetWindowTextLengthW(hwnd) <= 0 {
+                return 1;
+            }
+            search.found = hwnd;
+            0
+        }
+    }
+    let mut search = Search {
+        own_pid,
+        found: std::ptr::null_mut(),
+    };
+    unsafe {
+        wam::EnumWindows(Some(enum_proc), &mut search as *mut Search as isize);
+    }
+    if !search.found.is_null() {
+        search.found
+    } else {
+        fg
+    }
+}
+
 #[cfg(windows)]
 fn collect_uia_snapshot_with_handles(
     mon_override: Option<MonitorRect>,
@@ -393,13 +494,13 @@ fn collect_uia_snapshot_with_handles(
     use windows::Win32::UI::Accessibility::{
         CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationValuePattern,
         TreeScope_Subtree, UIA_AutomationIdPropertyId, UIA_BoundingRectanglePropertyId,
-        UIA_ControlTypePropertyId, UIA_HelpTextPropertyId, UIA_IsEnabledPropertyId,
-        UIA_IsOffscreenPropertyId, UIA_IsPasswordPropertyId, UIA_LabeledByPropertyId,
-        UIA_NamePropertyId, UIA_ValuePatternId,
+        UIA_ControlTypePropertyId, UIA_HasKeyboardFocusPropertyId, UIA_HelpTextPropertyId,
+        UIA_IsEnabledPropertyId, UIA_IsOffscreenPropertyId, UIA_IsPasswordPropertyId,
+        UIA_LabeledByPropertyId, UIA_NamePropertyId, UIA_ValuePatternId,
     };
 
     let started = Instant::now();
-    let fg_raw = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
+    let fg_raw = resolve_target_foreground_hwnd();
     if fg_raw.is_null() {
         return Err("no_foreground_window".into());
     }
@@ -428,6 +529,7 @@ fn collect_uia_snapshot_with_handles(
                 UIA_AutomationIdPropertyId,
                 UIA_HelpTextPropertyId,
                 UIA_IsEnabledPropertyId,
+                UIA_HasKeyboardFocusPropertyId,
                 UIA_IsPasswordPropertyId,
                 UIA_IsOffscreenPropertyId,
                 UIA_LabeledByPropertyId,
@@ -559,6 +661,11 @@ fn collect_uia_snapshot_with_handles(
                                     } else {
                                         elem.CurrentIsEnabled().map(|b| b.as_bool()).unwrap_or(true)
                                     };
+                                    let has_keyboard_focus = if use_cached {
+                                        elem.CachedHasKeyboardFocus().map(|b| b.as_bool()).unwrap_or(false)
+                                    } else {
+                                        elem.CurrentHasKeyboardFocus().map(|b| b.as_bool()).unwrap_or(false)
+                                    };
                                     let editable = is_editable_control_type(ct);
                                     let auto_trimmed = auto_id.trim();
                                     let help_trimmed = help_text.trim();
@@ -599,6 +706,7 @@ fn collect_uia_snapshot_with_handles(
                                             y: pt.y,
                                             w: pt.w,
                                             h: pt.h,
+                                            has_keyboard_focus,
                                         });
                                         live_handles.push(elem.clone());
                                     }
@@ -648,12 +756,31 @@ fn collect_uia_snapshot_with_handles(
             // live COM element handles are still valid on this thread!
             let focused_node = if let Some((target, prefer_editable)) = target_for_focus {
                 match_uia_target_with_mode(&controls, target, prefer_editable).map(|matched| {
+                    let mut out = matched.clone();
                     if let Some(idx) = controls.iter().position(|c| std::ptr::eq(c, matched)) {
                         if let Some(live) = live_handles.get(idx) {
                             let _ = live.SetFocus();
+                            std::thread::sleep(Duration::from_millis(25));
+                            if let Ok(focus_res) = live.CurrentHasKeyboardFocus() {
+                                out.has_keyboard_focus = focus_res.as_bool();
+                            }
+                            if let Ok(fresh_rect) = live.CurrentBoundingRectangle() {
+                                if let Some(fresh_pt) = rect_to_monitor_grid(
+                                    fresh_rect.left,
+                                    fresh_rect.top,
+                                    fresh_rect.right,
+                                    fresh_rect.bottom,
+                                    &mon,
+                                ) {
+                                    out.x = fresh_pt.x;
+                                    out.y = fresh_pt.y;
+                                    out.w = fresh_pt.w;
+                                    out.h = fresh_pt.h;
+                                }
+                            }
                         }
                     }
-                    matched.clone()
+                    out
                 })
             } else {
                 None
@@ -766,6 +893,7 @@ mod tests {
             y,
             w: 180,
             h: 32,
+            has_keyboard_focus: false,
         }
     }
 
@@ -818,6 +946,7 @@ mod tests {
                 y: 350,
                 w: 260,
                 h: 34,
+                has_keyboard_focus: false,
             },
             UiaControlNode {
                 name: String::new(),
@@ -833,6 +962,7 @@ mod tests {
                 y: 440,
                 w: 200,
                 h: 32,
+                has_keyboard_focus: false,
             },
         ];
         let labels = vec![
@@ -874,6 +1004,29 @@ mod tests {
         let hit = match_uia_target_with_mode(&controls, "Address line 1", true).unwrap();
         assert_eq!(hit.control_type, "Edit");
         assert_eq!(hit.y, 380);
+
+        // Pass 1 Hyperlink match must NEVER shadow a Pass 2 Edit field when prefer_editable = true
+        let mut token_edit = mk_node("", "Edit", "addr1_token", 500, 420);
+        token_edit.labeled_by = "Address line 1 (required)".into();
+        let exact_link = mk_node("Address line 1", "Hyperlink", "", 500, 100);
+        let controls2 = [exact_link, token_edit];
+        let hit2 = match_uia_target_with_mode(&controls2, "Address line 1", true).unwrap();
+        assert_eq!(hit2.control_type, "Edit");
+        assert_eq!(hit2.y, 420);
+    }
+
+    #[test]
+    fn match_uia_target_prefers_edit_over_combobox_and_tightest_box() {
+        let mut outer_wrapper = mk_node("Search", "ComboBox", "outer", 500, 200);
+        outer_wrapper.w = 420;
+        outer_wrapper.h = 60;
+        let mut inner_edit = mk_node("Search", "Edit", "inner", 500, 205);
+        inner_edit.w = 240;
+        inner_edit.h = 30;
+        let controls = [outer_wrapper, inner_edit];
+        let hit = match_uia_target_with_mode(&controls, "Search", true).unwrap();
+        assert_eq!(hit.control_type, "Edit");
+        assert_eq!(hit.automation_id, "inner");
     }
 
     #[test]

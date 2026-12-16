@@ -408,4 +408,19 @@ describe('liveTools service', () => {
     });
     unregisterLiveToolHandler('boom_tool');
   });
+
+  it('ignores backendHandled live://tool notifications without replying', async () => {
+    const confirm = vi.fn();
+    await handleLiveToolCall(
+      { id: 'be_1', name: 'web_search', args: { query: 'test' }, backendHandled: true },
+      { confirm },
+    );
+    await handleLiveToolCall(
+      { id: 'be_2', name: 'mcp__obsidian__search', args: { query: 'note' }, backendHandled: true },
+      { confirm },
+    );
+    expect(confirm).not.toHaveBeenCalled();
+    const results = invokeCalls.filter((c) => c.cmd === 'live_tool_result');
+    expect(results).toHaveLength(0);
+  });
 });

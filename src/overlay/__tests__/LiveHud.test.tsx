@@ -1,6 +1,6 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
-import { LiveHud } from '../LiveHud';
+import { LiveHud, TOOL_ICON_HOLD_MS } from '../LiveHud';
 
 const invokeMock = vi.fn();
 const listeners = new Map<string, (ev: { payload: unknown }) => void>();
@@ -23,116 +23,155 @@ describe('LiveHud', () => {
     invokeMock.mockReset();
     listeners.clear();
     invokeMock.mockImplementation(async (cmd: string) => {
-      if (cmd === 'live_telemetry_get') {
-        return {
-          framesSent: 2,
-          framesSkippedDedup: 5,
-          framesSkippedSpeechGate: 10,
-          fastCommandsHit: 3,
-          uiaHits: 2,
-          ocrHits: 1,
-          executorCalls: 1,
-          memoryRecalls: 1,
-          memoryRetains: 0,
-          estimatedSessionUsd: 0.002,
-          estimatedSavedUsd: 0.019,
-        };
-      }
-      if (cmd === 'live_tasks_list') {
-        return [];
+      if (cmd === 'live_start') {
+        return { state: 'listening' };
       }
       return { state: 'idle' };
     });
   });
 
-  it('renders minimalist floating companion pill by default with dynamic icons for listening, thinking, and tools, and expands to full chat', async () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('renders monochrome Skydive widget without chat drawer or expand arrows, and never stops Live on mic click', async () => {
     render(<LiveHud />);
     expect(screen.getByTestId('live-hud-compact')).toBeTruthy();
+    expect(screen.getByTestId('live-hud-pill')).toBeTruthy();
+    expect(screen.queryByTestId('live-hud-feed')).toBeNull();
+    expect(screen.queryByTestId('live-hud-collapse-btn')).toBeNull();
+    expect(screen.queryByTestId('live-hud-open-main-btn')).toBeNull();
+
     await waitFor(() => expect(listeners.has('live://state')).toBe(true));
 
-    // Listening / recording state icon
+    // When idle, clicking the mic orb starts Live
+    fireEvent.click(screen.getByTestId('live-hud-orb'));
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith('live_start'));
+
+    invokeMock.mockClear();
     act(() => {
       listeners.get('live://state')?.({ payload: { state: 'listening' } });
     });
     expect(screen.getByTestId('live-hud-orb').getAttribute('data-state-icon')).toBe('recording');
 
-    // Thinking state icon
-    act(() => {
-      listeners.get('live://state')?.({ payload: { state: 'thinking' } });
-    });
-    expect(screen.getByTestId('live-hud-orb').getAttribute('data-state-icon')).toBe('thinking');
+    // When active, clicking the mic orb must NEVER stop Live
+    fireEvent.click(screen.getByTestId('live-hud-orb'));
+    expect(invokeMock).not.toHaveBeenCalledWith('live_stop');
 
-    // Tool call active -> dynamic tool icon (MCP)
+    // Dedicated monochrome stop button stops Live
+    fireEvent.click(screen.getByTestId('live-hud-stop-btn'));
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith('live_stop'));
+  });
+
+  it('shows and holds dynamic icons for alarm, mcp, gui, and web tools', async () => {
+    render(<LiveHud />);
+    await waitFor(() => expect(listeners.has('live://tool')).toBe(true));
+
+    act(() => {
+      listeners.get('live://state')?.({ payload: { state: 'listening' } });
+    });
+
+    vi.useFakeTimers();
+
+    // Instant alarm command via tempo_command must set `tool:alarm` and hold it after tool-done
     act(() => {
       listeners.get('live://tool')?.({
-        payload: { id: 'call-obs', name: 'mcp__obsidian__search', args: { query: 'roadmap' } },
+        payload: { id: 'call-alarm', name: 'tempo_command', args: { command: 'поставь будильник на 08:00' } },
+      });
+    });
+    expect(screen.getByTestId('live-hud-orb').getAttribute('data-state-icon')).toBe('tool:alarm');
+    expect(screen.getByTestId('live-hud-status-btn').textContent).toContain('Будильник');
+
+    act(() => {
+      listeners.get('live://tool-done')?.({ payload: { id: 'call-alarm', ok: true } });
+    });
+    // Still visible while within hold window
+    expect(screen.getByTestId('live-hud-orb').getAttribute('data-state-icon')).toBe('tool:alarm');
+
+    // Released after TOOL_ICON_HOLD_MS
+    act(() => {
+      vi.advanceTimersByTime(TOOL_ICON_HOLD_MS + 25);
+    });
+    expect(screen.getByTestId('live-hud-orb').getAttribute('data-state-icon')).toBe('recording');
+
+    // MCP tool icon
+    act(() => {
+      listeners.get('live://tool')?.({
+        payload: { id: 'call-mcp', name: 'mcp__obsidian__search', args: { query: 'roadmap' }, backendHandled: true },
       });
     });
     expect(screen.getByTestId('live-hud-orb').getAttribute('data-state-icon')).toBe('tool:mcp');
-    expect(screen.getByTestId('live-hud-status-btn').textContent).toContain('MCP: roadmap');
 
-    // Tool finishes -> returns to thinking/listening icon
+    // GUI cursor tool icon
     act(() => {
-      listeners.get('live://tool-done')?.({ payload: { id: 'call-obs', ok: true } });
+      listeners.get('live://tool')?.({
+        payload: { id: 'call-gui', name: 'os_fill_field', args: { target: 'Email', text: 'a@b.com' }, backendHandled: true },
+      });
     });
-    expect(screen.getByTestId('live-hud-orb').getAttribute('data-state-icon')).toBe('thinking');
+    expect(screen.getByTestId('live-hud-orb').getAttribute('data-state-icon')).toBe('tool:gui');
 
-    // One-click expand to fullscreen Tempo chat for context & screenshots
-    fireEvent.click(screen.getByTestId('live-hud-open-main-btn'));
-    await waitFor(() => {
-      expect(invokeMock).toHaveBeenCalledWith('focus_main_window', { tab: 'live', maximize: true });
+    // Web search tool icon
+    act(() => {
+      listeners.get('live://tool')?.({
+        payload: { id: 'call-web', name: 'web_search', args: { query: 'rust' }, backendHandled: true },
+      });
     });
+    expect(screen.getByTestId('live-hud-orb').getAttribute('data-state-icon')).toBe('tool:web');
   });
 
-  it('deduplicates streaming transcript chunks in expanded drawer and sends text commands', async () => {
+  it('deduplicates streaming transcript chunks into single bordered caption below pill', async () => {
     render(<LiveHud />);
     await waitFor(() => expect(listeners.has('live://transcript')).toBe(true));
 
-    // Expand from minimalist companion pill into activity log drawer
-    fireEvent.click(screen.getByTestId('live-hud-collapse-btn'));
-    const feed = screen.getByTestId('live-hud-feed');
+    expect(screen.queryByTestId('live-hud-caption')).toBeNull();
 
-    // Emit 4 incremental chunks of ONE model turn (exact bug reported in screenshot!)
     act(() => {
       listeners.get('live://transcript')?.({
-        payload: { id: 'turn-abc:0', role: 'model', text: 'Понял, проверил инструменты: сервер', final: false, at: 1000 },
+        payload: { id: 'turn-abc:0', role: 'model', text: 'Я здесь — говорите', final: false, at: 1000 },
       });
       listeners.get('live://transcript')?.({
-        payload: { id: 'turn-abc:1', role: 'model', text: 'Понял, проверил инструменты: сервер Obsidian сейчас', final: false, at: 1100 },
+        payload: { id: 'turn-abc:1', role: 'model', text: 'Я здесь — говорите как обычно', final: false, at: 1100 },
       });
       listeners.get('live://transcript')?.({
-        payload: { id: 'turn-abc:2', role: 'model', text: 'Понял, проверил инструменты: сервер Obsidian сейчас отвечает.', final: false, at: 1200 },
-      });
-      listeners.get('live://transcript')?.({
-        payload: { id: 'turn-abc:final', role: 'model', text: 'Понял, проверил инструменты: сервер Obsidian сейчас отвечает.', final: true, at: 1300 },
+        payload: {
+          id: 'turn-abc:final',
+          role: 'model',
+          text: 'Я здесь — говорите как обычно',
+          final: true,
+          at: 1200,
+        },
       });
     });
 
-    // Must be merged into EXACTLY ONE row, never 4 duplicate rows!
-    const entries = screen.getAllByTestId(/^live-hud-entry-turn:/);
-    expect(entries).toHaveLength(1);
-    expect(entries[0].textContent).toContain('сервер Obsidian сейчас отвечает.');
-
-    // Send a text command from expanded bar
-    const input = screen.getByRole('textbox');
-    fireEvent.change(input, { target: { value: 'прокрути вниз' } });
-    fireEvent.keyDown(input, { key: 'Enter' });
-
-    await waitFor(() => {
-      expect(invokeMock).toHaveBeenCalledWith('live_send_text', { text: 'прокрути вниз' });
-    });
-
-    // Clear log works
-    fireEvent.click(screen.getByTestId('live-hud-clear-log-btn'));
-    expect(feed.textContent).not.toContain('Obsidian');
+    const captions = screen.getAllByTestId('live-hud-caption');
+    expect(captions).toHaveLength(1);
+    expect(captions[0].textContent).toBe('Я здесь — говорите как обычно');
   });
 
-  it('closes widget via right-click context menu and Escape when idle', async () => {
+  it('supports right-click context menu (fullscreen chat, clear subtitles, close) and Escape close', async () => {
     render(<LiveHud />);
     const root = screen.getByTestId('live-hud-root');
+    await waitFor(() => expect(listeners.has('live://transcript')).toBe(true));
+
+    act(() => {
+      listeners.get('live://transcript')?.({
+        payload: { id: 't1:final', role: 'model', text: 'Ответ модели', final: true, at: 2000 },
+      });
+    });
+    expect(screen.getByTestId('live-hud-caption')).toBeTruthy();
 
     fireEvent.contextMenu(root, { clientX: 80, clientY: 60 });
     expect(screen.getByTestId('live-hud-context-menu')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('live-hud-ctx-open-main'));
+    await waitFor(() => {
+      expect(invokeMock).toHaveBeenCalledWith('focus_main_window', { tab: 'live', maximize: true });
+    });
+
+    fireEvent.contextMenu(root, { clientX: 80, clientY: 60 });
+    fireEvent.click(screen.getByTestId('live-hud-ctx-clear'));
+    expect(screen.queryByTestId('live-hud-caption')).toBeNull();
+
+    fireEvent.contextMenu(root, { clientX: 80, clientY: 60 });
     fireEvent.click(screen.getByTestId('live-hud-ctx-close'));
     await waitFor(() => {
       expect(invokeMock).toHaveBeenCalledWith('live_toggle_hud', { open: false });

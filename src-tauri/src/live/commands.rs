@@ -739,7 +739,7 @@ fn os_gui_pro_tool_declarations() -> Vec<serde_json::Value> {
         },
         {
             "name": "os_fill_field",
-            "description": "Точно найти поле ввода формы (например, 'Address line 1', 'Email', 'Поиск') через Windows UI Automation (с учётом <label>, placeholder и геометрической привязки подписи к полю), установить системный фокус SetFocus + кликнуть по центру поля и ввести текст. Всегда предпочитай этот инструмент для заполнения форм вместо кликов по угаданным пикселям.",
+            "description": "Надёжный способ ввести текст в ЛЮБОЕ поле формы или строку поиска (например, 'Address line 1', 'Email', 'Поиск'): находит элемент через Windows UI Automation (с учётом <label>, placeholder и геометрической привязки), ставит фокус через SetFocus (при необходимости кликает в левую часть поля без промаха по кнопкам очистки/подсказкам), очищает старый текст (если clear=true) и вводит новый. Всегда предпочитай os_fill_field вместо os_click + os_type_text.",
             "parameters": {
                 "type": "OBJECT",
                 "properties": {
@@ -932,11 +932,14 @@ fn os_and_dev_tool_declarations() -> Vec<serde_json::Value> {
         },
         {
             "name": "os_type_text",
-            "description": "Напечатать текст в активное окно. Требует, чтобы пользователь разрешил управление ПК в этой сессии.",
+            "description": "Напечатать текст в активное окно (или в конкретное поле, если передан target). Для заполнения известных полей форм и поиска лучше передавать target либо использовать os_fill_field — тогда текст гарантированно попадёт в нужное поле, а не в случайный курсор.",
             "parameters": {
                 "type": "OBJECT",
                 "properties": {
-                    "text": { "type": "STRING" }
+                    "text": { "type": "STRING", "description": "Текст для ввода" },
+                    "target": { "type": "STRING", "description": "Необязательная подпись/placeholder поля для автоматического фокуса перед вводом" },
+                    "clear": { "type": "BOOLEAN", "description": "Очистить поле перед вводом (используется вместе с target, по умолчанию false)" },
+                    "press_enter": { "type": "BOOLEAN", "description": "Нажать Enter после ввода (используется вместе с target, по умолчанию false)" }
                 },
                 "required": ["text"]
             }
@@ -957,7 +960,7 @@ fn os_and_dev_tool_declarations() -> Vec<serde_json::Value> {
         },
         {
             "name": "os_click",
-            "description": "Клик (или двойной клик с count=2) в точке кадра, который ты видел. Координаты — целые числа сетки 0..1000 от левого верхнего угла кадра.",
+            "description": "Клик (или двойной клик с count=2) по координатам сетки 0..1000 от левого верхнего угла кадра. Для кнопок с подписью предпочитай os_click_element, а для ввода текста — os_fill_field вместо клика по координатам.",
             "parameters": {
                 "type": "OBJECT",
                 "properties": {

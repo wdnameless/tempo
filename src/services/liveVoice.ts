@@ -57,6 +57,8 @@ export interface LiveToolCall {
   id: string;
   name: string;
   args: Record<string, unknown>;
+  /** True for backend-handled tools (`os_*`, `task_runner`, `web_*`, `mcp_*`, etc.) so the webview tool host ignores them. */
+  backendHandled?: boolean;
 }
 
 /** Backend `live://job` payload: Hermes/MCP/Paseo background work progress. */

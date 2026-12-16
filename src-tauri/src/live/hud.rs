@@ -7,8 +7,8 @@ use tauri::{AppHandle, Emitter, Manager, WindowEvent};
 use super::context::FocusTracker;
 
 pub const HUD_WINDOW_LABEL: &str = "live-hud";
-const HUD_COMPACT_WIDTH: u32 = 340;
-const HUD_COMPACT_HEIGHT: u32 = 132;
+const HUD_COMPACT_WIDTH: u32 = 360;
+const HUD_COMPACT_HEIGHT: u32 = 220;
 const HUD_MIN_WIDTH: u32 = 280;
 const HUD_MAX_WIDTH: u32 = 640;
 const HUD_MIN_HEIGHT: u32 = 104;

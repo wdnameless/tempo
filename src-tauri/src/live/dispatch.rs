@@ -367,6 +367,46 @@ pub(crate) async fn spawn_tool_worker<F>(
     );
 }
 
+#[cfg(windows)]
+fn is_own_process_foreground() -> bool {
+    unsafe {
+        let hwnd = windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow();
+        if hwnd.is_null() {
+            return false;
+        }
+        let mut pid: u32 = 0;
+        windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(hwnd, &mut pid);
+        pid != 0 && pid == std::process::id()
+    }
+}
+
+#[cfg(not(windows))]
+fn is_own_process_foreground() -> bool {
+    false
+}
+
+/// If Tempo's own window or HUD accidentally holds focus when the agent runs an
+/// OS targeting or typing tool, restores focus to the previous external window.
+async fn ensure_external_foreground(app: &AppHandle) {
+    if is_own_process_foreground() {
+        if let Some(mgr) = app.try_state::<super::manager::LiveManager>() {
+            if mgr.focus_tracker.restore_previous() {
+                tokio::time::sleep(Duration::from_millis(35)).await;
+            }
+        }
+    }
+}
+
+struct LocatedTarget {
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    source: &'static str,
+    uia_focused: bool,
+    has_keyboard_focus: bool,
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn handle_incoming_tool_calls(
     app: &AppHandle,
@@ -390,6 +430,20 @@ pub(crate) async fn handle_incoming_tool_calls(
     // so parallel calls share a unit (Slice C re-triggers the group once).
     let group_id = uuid::Uuid::new_v4().to_string();
     for call in function_calls {
+        let is_webview_tool = call.name == "tempo_command"
+            || call.name == "tempo_context"
+            || extra_tools.read().unwrap().contains_key(&call.name);
+        if !is_webview_tool {
+            let _ = app.emit(
+                "live://tool",
+                serde_json::json!({
+                    "id": call.id,
+                    "name": call.name,
+                    "args": call.args,
+                    "backendHandled": true,
+                }),
+            );
+        }
         if super::task_runner::kind(&call.name).is_some() {
             let manager = app.state::<super::manager::LiveManager>();
             if let Err(e) = super::task_runner::schedule(&manager, &group_id, &call, Some(outbound_tx)).await {
@@ -713,6 +767,7 @@ pub(crate) async fn handle_incoming_tool_calls(
                 let mon_ref = Arc::clone(last_monitor);
                 spawn_tool_worker(workers, &call_id, &group_id, cancel, async move {
                     let started = Instant::now();
+                    ensure_external_foreground(&app_h).await;
                     let mon = *mon_ref.read().unwrap();
                     let res = tokio::task::spawn_blocking(move || {
                         let mut snap = uia::inspect_foreground_uia(mon, Some(250))?;
@@ -1012,6 +1067,7 @@ pub(crate) async fn handle_incoming_tool_calls(
                 let mon_ref = Arc::clone(last_monitor);
                 let target_mon = *vision_target.read().unwrap();
                 spawn_tool_worker(workers, &call_id, &group_id, cancel, async move {
+                    ensure_external_foreground(&app_h).await;
                     let frame = match tokio::task::spawn_blocking(move || {
                         capture_frame_fresh(target_mon)
                     })
@@ -1243,9 +1299,16 @@ pub(crate) async fn handle_incoming_tool_calls(
 
             // `os_fill_field` & `os_click_element`: Freefall-grade accessibility-first form &
             // control interaction. Uses deep cached Windows UIA (`SetFocus` + `<label>` pairing +
-            // `HelpText` placeholder matching) with automatic WinRT OCR / Vision Executor fallback,
-            // followed by atomic click + focus wait + optional clear + text typing.
-            if name == "os_fill_field" || name == "os_click_element" {
+            // `os_fill_field` / `os_click_element` (and `os_type_text` when given a `target`):
+            // 3-tier hybrid grounding cascade (deep cached Windows UIA `SetFocus` with post-scroll
+            // rect + `HasKeyboardFocus` check → WinRT OCR → Vision Executor) followed by conditional
+            // safe-entry click (skipped when native keyboard focus is confirmed) + chunked typing.
+            let has_type_target = name == "os_type_text"
+                && args
+                    .get("target")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|s| !s.trim().is_empty());
+            if name == "os_fill_field" || name == "os_click_element" || has_type_target {
                 let target_label = match args.get("target").and_then(|v| v.as_str()).map(str::trim) {
                     Some(t) if !t.is_empty() => t.to_string(),
                     _ => {
@@ -1260,7 +1323,8 @@ pub(crate) async fn handle_incoming_tool_calls(
                         continue;
                     }
                 };
-                let is_fill = name == "os_fill_field";
+                let is_fill = name == "os_fill_field" || has_type_target;
+                let default_clear = name == "os_fill_field";
                 let fill_text = if is_fill {
                     match args.get("text").and_then(|v| v.as_str()) {
                         Some(txt) => txt.to_string(),
@@ -1279,7 +1343,10 @@ pub(crate) async fn handle_incoming_tool_calls(
                 } else {
                     String::new()
                 };
-                let clear_first = args.get("clear").and_then(|v| v.as_bool()).unwrap_or(true);
+                let clear_first = args
+                    .get("clear")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(default_clear);
                 let press_enter = args.get("press_enter").and_then(|v| v.as_bool()).unwrap_or(false);
                 let btn = match args.get("button").and_then(|v| v.as_str()).unwrap_or("left") {
                     "right" => os::Button::Right,
@@ -1338,6 +1405,7 @@ pub(crate) async fn handle_incoming_tool_calls(
                 let epoch_arc = Arc::clone(gui_epoch);
                 spawn_tool_worker(workers, &call_id, &group_id, cancel, async move {
                     let started = Instant::now();
+                    ensure_external_foreground(&app_h).await;
                     let frame = match tokio::task::spawn_blocking(move || capture_frame_fresh(target_mon)).await {
                         Ok(Ok(f)) => f,
                         _ => {
@@ -1355,7 +1423,7 @@ pub(crate) async fn handle_incoming_tool_calls(
                     *mon_ref.write().unwrap() = Some(frame.monitor);
 
                     // 1. Deep cached Windows UIA + direct `SetFocus()` (Freefall architecture)
-                    let mut located: Option<(i32, i32, &'static str, bool)> = None;
+                    let mut located: Option<LocatedTarget> = None;
                     if let Some(node) = uia::focus_control_via_uia(
                         Some(frame.monitor),
                         target_label.clone(),
@@ -1382,7 +1450,15 @@ pub(crate) async fn handle_incoming_tool_calls(
                             .await;
                             return;
                         }
-                        located = Some((node.x, node.y, "uia", true));
+                        located = Some(LocatedTarget {
+                            x: node.x,
+                            y: node.y,
+                            w: node.w,
+                            h: node.h,
+                            source: "uia",
+                            uia_focused: true,
+                            has_keyboard_focus: node.has_keyboard_focus,
+                        });
                     }
 
                     // 2. Local WinRT OCR fallback (offline, $0)
@@ -1401,7 +1477,15 @@ pub(crate) async fn handle_incoming_tool_calls(
                             } else {
                                 pt.y
                             };
-                            located = Some((pt.x, click_y, "winrt_ocr", false));
+                            located = Some(LocatedTarget {
+                                x: pt.x,
+                                y: click_y,
+                                w: pt.w,
+                                h: pt.h,
+                                source: "winrt_ocr",
+                                uia_focused: false,
+                                has_keyboard_focus: false,
+                            });
                         }
                     }
 
@@ -1418,11 +1502,19 @@ pub(crate) async fn handle_incoming_tool_calls(
                                 mgr.telemetry.inc_executor_call();
                                 mgr.telemetry.emit(&app_h, false);
                             }
-                            located = Some((pt.x, pt.y, "executor_model", false));
+                            located = Some(LocatedTarget {
+                                x: pt.x,
+                                y: pt.y,
+                                w: 0,
+                                h: 0,
+                                source: "executor_model",
+                                uia_focused: false,
+                                has_keyboard_focus: false,
+                            });
                         }
                     }
 
-                    let Some((tx, ty, source, uia_focused)) = located else {
+                    let Some(loc) = located else {
                         respond_tool(
                             &out_tx,
                             &app_h,
@@ -1441,12 +1533,27 @@ pub(crate) async fn handle_incoming_tool_calls(
 
                     let mut steps = Vec::new();
                     if is_fill {
-                        steps.push(os::GuiStep::Click {
-                            x: tx,
-                            y: ty,
-                            button: os::Button::Left,
-                            count: 1,
-                        });
+                        // Skip physical mouse click when UIA SetFocus() confirmed native keyboard
+                        // focus on the element (prevents clicking scrolled coordinates, autofill
+                        // popups, or moving the caret away). Otherwise click a safe left-inner point.
+                        if !loc.has_keyboard_focus {
+                            let (click_x, click_y) = if loc.w > 20 {
+                                let left = loc.x - loc.w / 2;
+                                let top = loc.y - loc.h / 2;
+                                (
+                                    (left + (loc.w / 4).clamp(8, 36)).clamp(0, 1000),
+                                    (top + (loc.h / 2).clamp(6, 22)).clamp(0, 1000),
+                                )
+                            } else {
+                                (loc.x, loc.y)
+                            };
+                            steps.push(os::GuiStep::Click {
+                                x: click_x,
+                                y: click_y,
+                                button: os::Button::Left,
+                                count: 1,
+                            });
+                        }
                         steps.push(os::GuiStep::Wait { ms: 70 });
                         if clear_first {
                             steps.push(os::GuiStep::Press {
@@ -1468,14 +1575,30 @@ pub(crate) async fn handle_incoming_tool_calls(
                         }
                     } else {
                         steps.push(os::GuiStep::Click {
-                            x: tx,
-                            y: ty,
+                            x: loc.x,
+                            y: loc.y,
                             button: btn,
                             count,
                         });
                     }
 
                     let batch_action = OsAction::GuiBatch { steps };
+                    let fg_now = os::get_foreground_window_info();
+                    if classify_action(&batch_action, fg_now.as_ref()) == ActionClass::Confirm {
+                        respond_tool(
+                            &out_tx,
+                            &app_h,
+                            &c_id,
+                            &c_name,
+                            serde_json::json!({
+                                "ok": false,
+                                "error": "terminal_confirm_required",
+                                "target": target_label
+                            }),
+                        )
+                        .await;
+                        return;
+                    }
                     let _esc = EscapeHookGuard::arm(
                         &app_h,
                         settings_snap.global_escape_stop,
@@ -1496,10 +1619,10 @@ pub(crate) async fn handle_incoming_tool_calls(
                     let ok = exec_res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
                     emit_action_log(
                         &app_h,
-                        if is_fill { "gui" } else { source },
+                        if is_fill { "gui" } else { loc.source },
                         if is_fill { "Ввод в поле" } else { "Клик по элементу" },
-                        &format!("'{target_label}' @ ({tx},{ty}) via {source}"),
-                        source,
+                        &format!("'{target_label}' @ ({},{}) via {}", loc.x, loc.y, loc.source),
+                        loc.source,
                         started.elapsed().as_millis() as u64,
                         ok,
                     );
@@ -1516,10 +1639,11 @@ pub(crate) async fn handle_incoming_tool_calls(
                     let payload = serde_json::json!({
                         "ok": ok,
                         "target": target_label,
-                        "source": source,
-                        "uiaFocused": uia_focused,
-                        "x": tx,
-                        "y": ty,
+                        "source": loc.source,
+                        "uiaFocused": loc.uia_focused,
+                        "hasKeyboardFocus": loc.has_keyboard_focus,
+                        "x": loc.x,
+                        "y": loc.y,
                         "execution": exec_res
                     });
                     respond_tool_rich(&out_tx, &app_h, &c_id, &c_name, payload, post_img, false).await;
@@ -1594,6 +1718,7 @@ pub(crate) async fn handle_incoming_tool_calls(
                 let armed_now = os_armed.load(Ordering::SeqCst);
                 let epoch_arc = Arc::clone(gui_epoch);
                 spawn_tool_worker(workers, &call_id, &group_id, cancel, async move {
+                    ensure_external_foreground(&app_h).await;
                     let frame = match tokio::task::spawn_blocking(move || {
                         capture_frame_fresh(target_mon)
                     })
@@ -1663,6 +1788,7 @@ pub(crate) async fn handle_incoming_tool_calls(
                     let batch_action = OsAction::GuiBatch {
                         steps: plan.steps.clone(),
                     };
+                    ensure_external_foreground(&app_h).await;
                     let fg = os::get_foreground_window_info();
                     let class = classify_action(&batch_action, fg.as_ref());
                     if class == ActionClass::Confirm {
@@ -1799,6 +1925,12 @@ pub(crate) async fn handle_incoming_tool_calls(
                 }
             }
 
+            if matches!(
+                action,
+                OsAction::TypeText { .. } | OsAction::PressKeys { .. }
+            ) {
+                ensure_external_foreground(app).await;
+            }
             let fg = os::get_foreground_window_info();
             let class = classify_action(&action, fg.as_ref());
             let settings_snap = settings.read().unwrap().clone();
