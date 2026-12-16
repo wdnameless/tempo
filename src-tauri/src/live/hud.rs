@@ -1,22 +1,19 @@
-//! Always-on-top detached floating agent activity widget (`live-hud`).
-//!
-//! Creates and toggles an always-on-top, frameless, translucent floating widget
-//! that runs autonomously outside the main Tempo window (even while Tempo is
-//! minimized to the system tray). Captures the user's previous foreground HWND
-//! via `FocusTracker` before taking focus so commands target the active app.
+//! Always-on-top minimalist floating companion widget (`live-hud`), inspired by
+//! Skydive's compact orb + glass pill with one-click expansion to activity log
+//! or fullscreen Tempo Live chat.
 
 use tauri::{AppHandle, Emitter, Manager, WindowEvent};
 
 use super::context::FocusTracker;
 
 pub const HUD_WINDOW_LABEL: &str = "live-hud";
-const HUD_WIDTH: u32 = 440;
-const HUD_DEFAULT_HEIGHT: u32 = 340;
-const HUD_MIN_WIDTH: u32 = 340;
-const HUD_MIN_HEIGHT: u32 = 96;
+const HUD_COMPACT_WIDTH: u32 = 340;
+const HUD_COMPACT_HEIGHT: u32 = 132;
+const HUD_MIN_WIDTH: u32 = 280;
+const HUD_MAX_WIDTH: u32 = 640;
+const HUD_MIN_HEIGHT: u32 = 104;
 const HUD_MAX_HEIGHT: u32 = 640;
-const HUD_TOP_MARGIN: i32 = 36;
-const HUD_RIGHT_MARGIN: i32 = 24;
+const HUD_TOP_MARGIN: i32 = 22;
 
 /// Shows the detached floating widget passively (without stealing keyboard focus
 /// from the active window) when Live starts automatically.
@@ -27,7 +24,7 @@ pub fn show_hud_passive(app: &AppHandle) -> Result<bool, String> {
         let _ = app.emit("live://hud-visibility", serde_json::json!({ "visible": true }));
         return Ok(true);
     }
-    let (x, y) = primary_top_right(app, HUD_WIDTH);
+    let (x, y) = primary_top_center(app, HUD_COMPACT_WIDTH);
     let win = build_hud_window(app, false)?;
     let _ = win.set_position(tauri::PhysicalPosition::new(x, y));
     let _ = win.show();
@@ -44,7 +41,7 @@ fn build_hud_window(app: &AppHandle, focused: bool) -> Result<tauri::WebviewWind
         HUD_WINDOW_LABEL,
         tauri::WebviewUrl::App("index.html?window=live-hud".into()),
     )
-    .title("Tempo Live Agent")
+    .title("Tempo Live Companion")
     .decorations(false)
     .transparent(true)
     .always_on_top(true)
@@ -53,7 +50,7 @@ fn build_hud_window(app: &AppHandle, focused: bool) -> Result<tauri::WebviewWind
     .resizable(true)
     .min_inner_size(f64::from(HUD_MIN_WIDTH), f64::from(HUD_MIN_HEIGHT))
     .shadow(false)
-    .inner_size(f64::from(HUD_WIDTH), f64::from(HUD_DEFAULT_HEIGHT))
+    .inner_size(f64::from(HUD_COMPACT_WIDTH), f64::from(HUD_COMPACT_HEIGHT))
     .build()
     .map_err(|e| format!("hud_window_build_failed: {e}"))?;
 
@@ -100,7 +97,7 @@ pub fn toggle_hud(
             return Ok(false);
         }
         focus_tracker.capture_if_external();
-        let (x, y) = primary_top_right(app, HUD_WIDTH);
+        let (x, y) = primary_top_center(app, HUD_COMPACT_WIDTH);
         let win = build_hud_window(app, true)?;
         let _ = win.set_position(tauri::PhysicalPosition::new(x, y));
         let _ = win.show();
@@ -114,22 +111,30 @@ pub fn clamp_hud_height(height: u32) -> u32 {
     height.clamp(HUD_MIN_HEIGHT, HUD_MAX_HEIGHT)
 }
 
-/// Resizes the floating widget height smoothly when collapsing/expanding the log.
-pub fn resize_hud(app: &AppHandle, height: u32) -> Result<(), String> {
-    let clamped = clamp_hud_height(height);
+pub fn clamp_hud_width(width: u32) -> u32 {
+    width.clamp(HUD_MIN_WIDTH, HUD_MAX_WIDTH)
+}
+
+/// Resizes the floating widget smoothly when toggling between compact companion pill
+/// and expanded activity drawer.
+pub fn resize_hud(app: &AppHandle, width: Option<u32>, height: u32) -> Result<(), String> {
+    let clamped_h = clamp_hud_height(height);
     if let Some(win) = app.get_webview_window(HUD_WINDOW_LABEL) {
-        let current_width = win
-            .inner_size()
-            .ok()
-            .and_then(|s| {
-                let scale = win.scale_factor().unwrap_or(1.0).max(0.5);
-                let logical_w = (f64::from(s.width) / scale).round() as u32;
-                (logical_w >= HUD_MIN_WIDTH).then_some(logical_w)
-            })
-            .unwrap_or(HUD_WIDTH);
+        let target_w = match width {
+            Some(w) => clamp_hud_width(w),
+            None => win
+                .inner_size()
+                .ok()
+                .and_then(|s| {
+                    let scale = win.scale_factor().unwrap_or(1.0).max(0.5);
+                    let logical_w = (f64::from(s.width) / scale).round() as u32;
+                    (logical_w >= HUD_MIN_WIDTH).then_some(logical_w)
+                })
+                .unwrap_or(HUD_COMPACT_WIDTH),
+        };
         win.set_size(tauri::LogicalSize::new(
-            f64::from(current_width),
-            f64::from(clamped),
+            f64::from(target_w),
+            f64::from(clamped_h),
         ))
         .map_err(|e| format!("hud_resize_failed: {e}"))?;
     }
@@ -144,13 +149,13 @@ pub fn hide_hud(app: &AppHandle) {
     }
 }
 
-fn primary_top_right(app: &AppHandle, width: u32) -> (i32, i32) {
+fn primary_top_center(app: &AppHandle, width: u32) -> (i32, i32) {
     if let Ok(Some(primary)) = app.primary_monitor() {
         let pos = primary.position();
         let size = primary.size();
         let scale = primary.scale_factor().max(1.0);
         let phys_w = (f64::from(width) * scale).round() as i32;
-        let x = pos.x + (size.width as i32 - phys_w - HUD_RIGHT_MARGIN).max(16);
+        let x = pos.x + ((size.width as i32 - phys_w) / 2).max(16);
         let y = pos.y + HUD_TOP_MARGIN;
         return (x, y);
     }
@@ -166,5 +171,8 @@ mod tests {
         assert_eq!(clamp_hud_height(10), HUD_MIN_HEIGHT);
         assert_eq!(clamp_hud_height(220), 220);
         assert_eq!(clamp_hud_height(9999), HUD_MAX_HEIGHT);
+        assert_eq!(clamp_hud_width(100), HUD_MIN_WIDTH);
+        assert_eq!(clamp_hud_width(440), 440);
+        assert_eq!(clamp_hud_width(2000), HUD_MAX_WIDTH);
     }
 }

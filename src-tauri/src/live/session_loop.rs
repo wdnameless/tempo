@@ -592,6 +592,9 @@ pub(crate) fn spawn_session_loop(
         let mut model_turn_id = uuid::Uuid::new_v4().to_string();
         let mut model_turn_text = String::new();
         let mut model_turn_seq: u64 = 0;
+        let mut user_turn_id = uuid::Uuid::new_v4().to_string();
+        let mut user_turn_text = String::new();
+        let mut user_turn_seq: u64 = 0;
         // TurnComplete only *schedules* the seal after endpointing_ms of
         // silence: Gemini 3.x keeps reasoning past turn_complete. Any new
         // model content bumps the generation and the stale timer no-ops.
@@ -886,22 +889,77 @@ pub(crate) fn spawn_session_loop(
                                         .as_millis() as u64;
                                     speech_active_until_ms
                                         .store(now_ms.saturating_add(4000), Ordering::Relaxed);
-                                    let _ = app.emit(
-                                        "live://transcript",
-                                        serde_json::json!({
-                                            "id": uuid::Uuid::new_v4().to_string(),
-                                            "role": "user",
-                                            "text": text,
-                                            "final": is_final,
-                                            "at": now_ms
-                                        }),
-                                    );
+                                    let id = if is_final {
+                                        if let Some(suffix) = text.strip_prefix(&user_turn_text) {
+                                            user_turn_text.push_str(suffix);
+                                        } else if !text.is_empty() {
+                                            user_turn_text.push_str(&text);
+                                        }
+                                        let sealed_text = user_turn_text.clone();
+                                        let id = format!("{user_turn_id}:final");
+                                        user_turn_id = uuid::Uuid::new_v4().to_string();
+                                        user_turn_text.clear();
+                                        user_turn_seq = 0;
+                                        if !sealed_text.trim().is_empty() {
+                                            let _ = app.emit(
+                                                "live://transcript",
+                                                serde_json::json!({
+                                                    "id": id,
+                                                    "role": "user",
+                                                    "text": sealed_text,
+                                                    "final": true,
+                                                    "at": now_ms
+                                                }),
+                                            );
+                                        }
+                                        continue;
+                                    } else {
+                                        if let Some(suffix) = text.strip_prefix(&user_turn_text) {
+                                            user_turn_text.push_str(suffix);
+                                        } else if !text.is_empty() {
+                                            user_turn_text.push_str(&text);
+                                        }
+                                        let id = format!("{user_turn_id}:{user_turn_seq}");
+                                        user_turn_seq += 1;
+                                        id
+                                    };
+                                    if !user_turn_text.trim().is_empty() {
+                                        let _ = app.emit(
+                                            "live://transcript",
+                                            serde_json::json!({
+                                                "id": id,
+                                                "role": "user",
+                                                "text": user_turn_text.clone(),
+                                                "final": false,
+                                                "at": now_ms
+                                            }),
+                                        );
+                                    }
                                 }
                                 ServerEvent::OutputTranscription { text, is_final } => {
                                     let now_ms = SystemTime::now()
                                         .duration_since(UNIX_EPOCH)
                                         .unwrap()
                                         .as_millis() as u64;
+                                    // Finalize any buffered interim user turn cleanly before
+                                    // the model begins answering so user chunks never split.
+                                    if !user_turn_text.trim().is_empty() {
+                                        let sealed_user = user_turn_text.clone();
+                                        let sealed_id = format!("{user_turn_id}:final");
+                                        user_turn_id = uuid::Uuid::new_v4().to_string();
+                                        user_turn_text.clear();
+                                        user_turn_seq = 0;
+                                        let _ = app.emit(
+                                            "live://transcript",
+                                            serde_json::json!({
+                                                "id": sealed_id,
+                                                "role": "user",
+                                                "text": sealed_user,
+                                                "final": true,
+                                                "at": now_ms
+                                            }),
+                                        );
+                                    }
                                     // Chunks with a fresh uuid per message overwrite
                                     // each other in the panel; stable turn-prefixed
                                     // ids let the frontend append deltas instead.

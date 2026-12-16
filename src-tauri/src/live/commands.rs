@@ -2067,10 +2067,10 @@ pub fn live_toggle_hud(
     hud::toggle_hud(&app, open, &manager.focus_tracker)
 }
 
-/// Resizes the floating Skydive Live HUD height smoothly.
+/// Resizes the floating Live companion widget smoothly between compact pill and expanded drawer.
 #[tauri::command]
-pub fn live_hud_resize(height: u32, app: AppHandle) -> Result<(), String> {
-    hud::resize_hud(&app, height)
+pub fn live_hud_resize(height: u32, width: Option<u32>, app: AppHandle) -> Result<(), String> {
+    hud::resize_hud(&app, width, height)
 }
 
 /// Stores the optional dedicated Executor model API key in the OS credential store.

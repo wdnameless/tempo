@@ -1161,11 +1161,18 @@ fn quit_app(app: tauri::AppHandle) {
 }
 
 #[tauri::command]
-fn focus_main_window(app: tauri::AppHandle, tab: Option<String>) -> Result<(), String> {
+fn focus_main_window(
+    app: tauri::AppHandle,
+    tab: Option<String>,
+    maximize: Option<bool>,
+) -> Result<(), String> {
     use tauri::Emitter;
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.unminimize();
         let _ = win.show();
+        if maximize == Some(true) {
+            let _ = win.maximize();
+        }
         let _ = win.set_focus();
     }
     if let Some(target_tab) = tab {

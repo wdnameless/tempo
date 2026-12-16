@@ -45,47 +45,75 @@ describe('LiveHud', () => {
     });
   });
 
-  it('renders detached Paseo-style widget, streams real-time actions/tools/transcripts, and sends text commands', async () => {
+  it('renders minimalist floating companion pill by default with dynamic icons for listening, thinking, and tools, and expands to full chat', async () => {
     render(<LiveHud />);
-    const root = screen.getByTestId('live-hud-root');
-    expect(root).toBeTruthy();
-    expect(root.textContent).not.toMatch(/skydive/i);
+    expect(screen.getByTestId('live-hud-compact')).toBeTruthy();
+    await waitFor(() => expect(listeners.has('live://state')).toBe(true));
 
-    await waitFor(() => expect(listeners.has('live://tool')).toBe(true));
+    // Listening / recording state icon
+    act(() => {
+      listeners.get('live://state')?.({ payload: { state: 'listening' } });
+    });
+    expect(screen.getByTestId('live-hud-orb').getAttribute('data-state-icon')).toBe('recording');
 
-    // Stream a shell tool call, a file read action, and a live model transcript
+    // Thinking state icon
     act(() => {
       listeners.get('live://state')?.({ payload: { state: 'thinking' } });
+    });
+    expect(screen.getByTestId('live-hud-orb').getAttribute('data-state-icon')).toBe('thinking');
+
+    // Tool call active -> dynamic tool icon (MCP)
+    act(() => {
       listeners.get('live://tool')?.({
-        payload: { id: 'call-1', name: 'os_shell', args: { command: 'git status' } },
+        payload: { id: 'call-obs', name: 'mcp__obsidian__search', args: { query: 'roadmap' } },
       });
-      listeners.get('live://action-log')?.({
-        payload: { id: 'act-1', source: 'ocr', label: 'Read', detail: 'src/App.tsx', ok: true, durationMs: 42 },
+    });
+    expect(screen.getByTestId('live-hud-orb').getAttribute('data-state-icon')).toBe('tool:mcp');
+    expect(screen.getByTestId('live-hud-status-btn').textContent).toContain('MCP: roadmap');
+
+    // Tool finishes -> returns to thinking/listening icon
+    act(() => {
+      listeners.get('live://tool-done')?.({ payload: { id: 'call-obs', ok: true } });
+    });
+    expect(screen.getByTestId('live-hud-orb').getAttribute('data-state-icon')).toBe('thinking');
+
+    // One-click expand to fullscreen Tempo chat for context & screenshots
+    fireEvent.click(screen.getByTestId('live-hud-open-main-btn'));
+    await waitFor(() => {
+      expect(invokeMock).toHaveBeenCalledWith('focus_main_window', { tab: 'live', maximize: true });
+    });
+  });
+
+  it('deduplicates streaming transcript chunks in expanded drawer and sends text commands', async () => {
+    render(<LiveHud />);
+    await waitFor(() => expect(listeners.has('live://transcript')).toBe(true));
+
+    // Expand from minimalist companion pill into activity log drawer
+    fireEvent.click(screen.getByTestId('live-hud-collapse-btn'));
+    const feed = screen.getByTestId('live-hud-feed');
+
+    // Emit 4 incremental chunks of ONE model turn (exact bug reported in screenshot!)
+    act(() => {
+      listeners.get('live://transcript')?.({
+        payload: { id: 'turn-abc:0', role: 'model', text: 'Понял, проверил инструменты: сервер', final: false, at: 1000 },
       });
       listeners.get('live://transcript')?.({
-        payload: { id: 'tr-1', role: 'model', text: 'Проверяю статус репозитория', final: true },
+        payload: { id: 'turn-abc:1', role: 'model', text: 'Понял, проверил инструменты: сервер Obsidian сейчас', final: false, at: 1100 },
+      });
+      listeners.get('live://transcript')?.({
+        payload: { id: 'turn-abc:2', role: 'model', text: 'Понял, проверил инструменты: сервер Obsidian сейчас отвечает.', final: false, at: 1200 },
+      });
+      listeners.get('live://transcript')?.({
+        payload: { id: 'turn-abc:final', role: 'model', text: 'Понял, проверил инструменты: сервер Obsidian сейчас отвечает.', final: true, at: 1300 },
       });
     });
 
-    const feed = screen.getByTestId('live-hud-feed');
-    expect(feed.textContent).toContain('Shell');
-    expect(feed.textContent).toContain('git status');
-    expect(feed.textContent).toContain('Read');
-    expect(feed.textContent).toContain('src/App.tsx');
-    expect(feed.textContent).toContain('Проверяю статус репозитория');
-    expect(screen.getByTestId('live-hud-thinking-row')).toBeTruthy();
+    // Must be merged into EXACTLY ONE row, never 4 duplicate rows!
+    const entries = screen.getAllByTestId(/^live-hud-entry-turn:/);
+    expect(entries).toHaveLength(1);
+    expect(entries[0].textContent).toContain('сервер Obsidian сейчас отвечает.');
 
-    // Status pill focuses main Tempo Live window
-    fireEvent.click(screen.getByTestId('live-hud-status-btn'));
-    await waitFor(() => {
-      expect(invokeMock).toHaveBeenCalledWith('focus_main_window', { tab: 'live' });
-    });
-
-    // Clear feed button empties the live log
-    fireEvent.click(screen.getByTestId('live-hud-clear-log-btn'));
-    expect(feed.textContent).not.toContain('git status');
-
-    // Command input sends text directly
+    // Send a text command from expanded bar
     const input = screen.getByRole('textbox');
     fireEvent.change(input, { target: { value: 'прокрути вниз' } });
     fireEvent.keyDown(input, { key: 'Enter' });
@@ -93,36 +121,25 @@ describe('LiveHud', () => {
     await waitFor(() => {
       expect(invokeMock).toHaveBeenCalledWith('live_send_text', { text: 'прокрути вниз' });
     });
+
+    // Clear log works
+    fireEvent.click(screen.getByTestId('live-hud-clear-log-btn'));
+    expect(feed.textContent).not.toContain('Obsidian');
   });
 
-  it('shows reconnecting status and hides widget on Escape when idle', async () => {
+  it('closes widget via right-click context menu and Escape when idle', async () => {
     render(<LiveHud />);
-    await waitFor(() => expect(listeners.has('live://state')).toBe(true));
-
-    act(() => {
-      listeners.get('live://state')?.({ payload: { state: 'reconnecting' } });
-    });
-    expect(screen.getByTestId('live-hud-status-btn').textContent).toContain('Переподключение…');
-
-    act(() => {
-      listeners.get('live://state')?.({ payload: { state: 'idle' } });
-    });
-
     const root = screen.getByTestId('live-hud-root');
-    fireEvent.keyDown(root, { key: 'Escape' });
 
+    fireEvent.contextMenu(root, { clientX: 80, clientY: 60 });
+    expect(screen.getByTestId('live-hud-context-menu')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('live-hud-ctx-close'));
     await waitFor(() => {
       expect(invokeMock).toHaveBeenCalledWith('live_toggle_hud', { open: false });
     });
-  });
 
-  it('closes widget via right-click context menu', async () => {
-    render(<LiveHud />);
-    const root = screen.getByTestId('live-hud-root');
-    fireEvent.contextMenu(root, { clientX: 80, clientY: 80 });
-    expect(screen.getByTestId('live-hud-context-menu')).toBeTruthy();
-
-    fireEvent.click(screen.getByTestId('live-hud-ctx-close'));
+    invokeMock.mockClear();
+    fireEvent.keyDown(root, { key: 'Escape' });
     await waitFor(() => {
       expect(invokeMock).toHaveBeenCalledWith('live_toggle_hud', { open: false });
     });

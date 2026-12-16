@@ -281,7 +281,17 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
         }
         if (prev.length > 0) {
           const last = prev[prev.length - 1];
-          if (!last.final && last.role === turn.role && !pfx && !turnPrefix(last.id)) {
+          // Merge consecutive non-final chunks of the same role OR deduplicate
+          // identical/extended text emitted back-to-back within 4 seconds.
+          const sameRole = last.role === turn.role;
+          const prevTrim = last.text.trim();
+          const nextTrim = turn.text.trim();
+          const nearInTime = Math.abs((turn.at ?? 0) - (last.at ?? 0)) < 4000;
+          if (
+            sameRole &&
+            ((!last.final && (!pfx || !turnPrefix(last.id))) ||
+              (nearInTime && prevTrim.length > 0 && (prevTrim === nextTrim || nextTrim.startsWith(prevTrim))))
+          ) {
             const next = [...prev];
             next[next.length - 1] = turn;
             return next;

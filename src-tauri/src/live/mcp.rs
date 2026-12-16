@@ -101,6 +101,8 @@ pub struct McpClient {
 /// On Windows, `.cmd`/`.bat` shims (like `npx`, `uvx`, npm global bins)
 /// cannot be spawned directly via `Command::new("npx")` without resolving the
 /// shim and running through `cmd.exe /C` (with `CREATE_NO_WINDOW`).
+/// Also checks common user tool directories (`%APPDATA%\npm`, `~/.local/bin`,
+/// `~/scoop/shims`, `Program Files\nodejs`) in case GUI launch inherits a trimmed PATH.
 #[cfg(windows)]
 fn resolve_command_windows(program: &str, args: &[String]) -> (String, Vec<String>) {
     let trimmed = program.trim();
@@ -115,21 +117,35 @@ fn resolve_command_windows(program: &str, args: &[String]) -> (String, Vec<Strin
     let path = Path::new(trimmed);
     let has_sep = trimmed.contains('\\') || trimmed.contains('/');
     if !has_sep && path.extension().is_none() {
+        let mut search_dirs: Vec<std::path::PathBuf> = Vec::new();
         if let Some(path_var) = std::env::var_os("PATH") {
-            for dir in std::env::split_paths(&path_var) {
-                let exe = dir.join(format!("{trimmed}.exe"));
-                if exe.is_file() {
-                    return (exe.to_string_lossy().to_string(), args.to_vec());
-                }
-                for ext in ["cmd", "bat"] {
-                    let shim = dir.join(format!("{trimmed}.{ext}"));
-                    if shim.is_file() {
-                        let mut wrapped = Vec::with_capacity(args.len() + 2);
-                        wrapped.push("/C".to_string());
-                        wrapped.push(shim.to_string_lossy().to_string());
-                        wrapped.extend(args.iter().cloned());
-                        return ("cmd.exe".to_string(), wrapped);
-                    }
+            search_dirs.extend(std::env::split_paths(&path_var));
+        }
+        if let Some(appdata) = std::env::var_os("APPDATA") {
+            search_dirs.push(std::path::PathBuf::from(appdata).join("npm"));
+        }
+        if let Some(home) = std::env::var_os("USERPROFILE") {
+            let h = std::path::PathBuf::from(home);
+            search_dirs.push(h.join(".local").join("bin"));
+            search_dirs.push(h.join(".cargo").join("bin"));
+            search_dirs.push(h.join("scoop").join("shims"));
+            search_dirs.push(h.join(".bun").join("bin"));
+        }
+        search_dirs.push(std::path::PathBuf::from(r"C:\Program Files\nodejs"));
+
+        for dir in search_dirs {
+            let exe = dir.join(format!("{trimmed}.exe"));
+            if exe.is_file() {
+                return (exe.to_string_lossy().to_string(), args.to_vec());
+            }
+            for ext in ["cmd", "bat"] {
+                let shim = dir.join(format!("{trimmed}.{ext}"));
+                if shim.is_file() {
+                    let mut wrapped = Vec::with_capacity(args.len() + 2);
+                    wrapped.push("/C".to_string());
+                    wrapped.push(shim.to_string_lossy().to_string());
+                    wrapped.extend(args.iter().cloned());
+                    return ("cmd.exe".to_string(), wrapped);
                 }
             }
         }
@@ -234,8 +250,9 @@ impl McpClient {
                 }
             });
         }
-        // Reader thread: owns stdout, forwards lines. Exits on EOF (child
-        // killed/exited — including via Drop) or when the receiver drops.
+        // Reader thread: owns stdout, forwards JSON-RPC messages (supporting BOTH
+        // standard NDJSON lines AND LSP-style `Content-Length: N\r\n\r\n{...}` framing).
+        // Exits on EOF (child killed/exited — including via Drop) or when receiver drops.
         let (tx, rx) = mpsc::channel::<String>();
         std::thread::spawn(move || {
             let mut reader = BufReader::new(stdout);
@@ -245,6 +262,37 @@ impl McpClient {
                 match reader.read_line(&mut line) {
                     Ok(0) | Err(_) => break,
                     Ok(_) => {
+                        let trimmed = line.trim();
+                        if trimmed.is_empty() {
+                            continue;
+                        }
+                        if let Some(len_str) = trimmed
+                            .strip_prefix("Content-Length:")
+                            .or_else(|| trimmed.strip_prefix("content-length:"))
+                        {
+                            if let Ok(content_len) = len_str.trim().parse::<usize>() {
+                                // Drain remaining headers until blank line
+                                loop {
+                                    let mut hdr = String::new();
+                                    match reader.read_line(&mut hdr) {
+                                        Ok(0) | Err(_) => return,
+                                        Ok(_) if hdr.trim().is_empty() => break,
+                                        Ok(_) => continue,
+                                    }
+                                }
+                                if content_len > 0 && content_len <= 16 * 1024 * 1024 {
+                                    let mut body = vec![0u8; content_len];
+                                    if reader.read_exact(&mut body).is_err() {
+                                        break;
+                                    }
+                                    let msg = String::from_utf8_lossy(&body).into_owned();
+                                    if tx.send(msg).is_err() {
+                                        break;
+                                    }
+                                }
+                                continue;
+                            }
+                        }
                         if tx.send(line.clone()).is_err() {
                             break;
                         }
@@ -317,8 +365,49 @@ impl McpClient {
             if trimmed.is_empty() {
                 continue;
             }
-            let val: serde_json::Value = serde_json::from_str(trimmed)
-                .map_err(|e| McpError::Protocol(format!("bad JSON: {e}")))?;
+            // Real-world MCP servers (e.g. `npx -y mcp-obsidian`, Node/Python CLIs)
+            // occasionally emit startup logs or warnings to stdout before JSON-RPC.
+            // Ignore non-JSON lines (recording them into stderr_buf for diagnostics)
+            // instead of aborting the roundtrip immediately.
+            if !trimmed.starts_with('{') {
+                if let Ok(mut guard) = self.stderr_buf.lock() {
+                    if !guard.is_empty() {
+                        guard.push('\n');
+                    }
+                    guard.push_str(trimmed);
+                    if guard.len() > MAX_STDERR_BYTES {
+                        let mut cut = guard.len() - MAX_STDERR_BYTES;
+                        while !guard.is_char_boundary(cut) {
+                            cut += 1;
+                        }
+                        guard.drain(..cut);
+                    }
+                }
+                continue;
+            }
+            let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) else {
+                continue;
+            };
+            // Answer server-initiated JSON-RPC requests (`ping`, `roots/list`) so
+            // strict MCP servers don't stall waiting for a client reply.
+            if let (Some(req_id), Some(req_method)) = (val.get("id"), val.get("method").and_then(|m| m.as_str())) {
+                if val.get("result").is_none() && val.get("error").is_none() {
+                    let reply_result = if req_method == "roots/list" {
+                        serde_json::json!({ "roots": [] })
+                    } else {
+                        serde_json::json!({})
+                    };
+                    let reply = serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "id": req_id,
+                        "result": reply_result,
+                    });
+                    if let Ok(s) = serde_json::to_string(&reply) {
+                        let _ = writeln!(self.stdin, "{s}").and_then(|_| self.stdin.flush());
+                    }
+                    continue;
+                }
+            }
             if val.get("id").and_then(|v| v.as_u64()) != Some(id) {
                 continue; // notification or another in-flight call; not ours
             }
@@ -806,7 +895,7 @@ fn acquire_client(
     pool: &Arc<Mutex<McpSupervisor>>,
     key: &str,
     server: &str,
-) -> Result<McpClient, McpError> {
+) -> Result<(McpClient, bool), McpError> {
     let (spec, timeout, pooled) = {
         let mut sup = pool.lock().unwrap();
         let spec = sup
@@ -816,10 +905,27 @@ fn acquire_client(
         let pooled = sup.take_pooled(server);
         (spec, timeout, pooled)
     };
-    let client = match pooled {
-        Some(c) => c,
-        None => McpClient::spawn_spec(&spec, timeout)?,
+    let (client, was_pooled) = match pooled {
+        Some(c) => (c, true),
+        None => (McpClient::spawn_spec(&spec, timeout)?, false),
     };
+    pool.lock().unwrap().register_checkout(key, client.child_handle());
+    Ok((client, was_pooled))
+}
+
+fn spawn_fresh_client(
+    pool: &Arc<Mutex<McpSupervisor>>,
+    key: &str,
+    server: &str,
+) -> Result<McpClient, McpError> {
+    let (spec, timeout) = {
+        let sup = pool.lock().unwrap();
+        let spec = sup
+            .spec_clone(server)
+            .ok_or_else(|| McpError::Protocol(format!("unknown server: {server}")))?;
+        (spec, sup.call_timeout())
+    };
+    let client = McpClient::spawn_spec(&spec, timeout)?;
     pool.lock().unwrap().register_checkout(key, client.child_handle());
     Ok(client)
 }
@@ -843,24 +949,37 @@ pub fn discover_with_key(
     key: &str,
     server: &str,
 ) -> Result<Vec<McpTool>, McpError> {
-    let mut client = acquire_client(pool, key, server)?;
+    let (mut client, was_pooled) = acquire_client(pool, key, server)?;
     match client.list_tools() {
         Ok(tools) => {
             release_client(pool, key, server, Some(client));
             Ok(tools)
         }
         Err(e) => {
-            // Drop outside the supervisor lock (kills child, reader EOFs).
             drop(client);
             release_client(pool, key, server, None);
+            if was_pooled {
+                let mut fresh = spawn_fresh_client(pool, key, server)?;
+                match fresh.list_tools() {
+                    Ok(tools) => {
+                        release_client(pool, key, server, Some(fresh));
+                        return Ok(tools);
+                    }
+                    Err(e2) => {
+                        drop(fresh);
+                        release_client(pool, key, server, None);
+                        return Err(e2);
+                    }
+                }
+            }
             Err(e)
         }
     }
 }
 
 /// Keyed `tools/call`: bounded by the client's own roundtrip deadline.
-/// Concurrent calls to the same server use distinct keys/clients, so
-/// killing one key never disturbs a sibling call.
+/// If a pooled client died or desynced between discovery and execution (common
+/// with stdio servers like Obsidian MCP), transparently respawns once and retries.
 pub fn call_with_key(
     pool: &Arc<Mutex<McpSupervisor>>,
     key: &str,
@@ -868,8 +987,8 @@ pub fn call_with_key(
     tool: &str,
     arguments: serde_json::Value,
 ) -> Result<serde_json::Value, McpError> {
-    let mut client = acquire_client(pool, key, server)?;
-    match client.call_tool(tool, arguments) {
+    let (mut client, was_pooled) = acquire_client(pool, key, server)?;
+    match client.call_tool(tool, arguments.clone()) {
         Ok(content) => {
             release_client(pool, key, server, Some(client));
             Ok(content)
@@ -877,6 +996,22 @@ pub fn call_with_key(
         Err(e) => {
             drop(client);
             release_client(pool, key, server, None);
+            // Retry once on a fresh server instance if the failure came from a
+            // previously pooled process (e.g. closed pipe / transient hang).
+            if was_pooled && !matches!(&e, McpError::Protocol(msg) if msg.starts_with("tool error:") || msg.starts_with("server error:")) {
+                let mut fresh = spawn_fresh_client(pool, key, server)?;
+                match fresh.call_tool(tool, arguments) {
+                    Ok(content) => {
+                        release_client(pool, key, server, Some(fresh));
+                        return Ok(content);
+                    }
+                    Err(e2) => {
+                        drop(fresh);
+                        release_client(pool, key, server, None);
+                        return Err(e2);
+                    }
+                }
+            }
             Err(e)
         }
     }
@@ -888,7 +1023,7 @@ pub fn list_resources_with_key(
     key: &str,
     server: &str,
 ) -> Result<Vec<McpResource>, McpError> {
-    let mut client = acquire_client(pool, key, server)?;
+    let (mut client, was_pooled) = acquire_client(pool, key, server)?;
     match client.list_resources() {
         Ok(resources) => {
             release_client(pool, key, server, Some(client));
@@ -897,6 +1032,20 @@ pub fn list_resources_with_key(
         Err(e) => {
             drop(client);
             release_client(pool, key, server, None);
+            if was_pooled {
+                let mut fresh = spawn_fresh_client(pool, key, server)?;
+                match fresh.list_resources() {
+                    Ok(resources) => {
+                        release_client(pool, key, server, Some(fresh));
+                        return Ok(resources);
+                    }
+                    Err(e2) => {
+                        drop(fresh);
+                        release_client(pool, key, server, None);
+                        return Err(e2);
+                    }
+                }
+            }
             Err(e)
         }
     }
@@ -909,7 +1058,7 @@ pub fn read_resource_with_key(
     server: &str,
     uri: &str,
 ) -> Result<serde_json::Value, McpError> {
-    let mut client = acquire_client(pool, key, server)?;
+    let (mut client, was_pooled) = acquire_client(pool, key, server)?;
     match client.read_resource(uri) {
         Ok(contents) => {
             release_client(pool, key, server, Some(client));
@@ -918,6 +1067,20 @@ pub fn read_resource_with_key(
         Err(e) => {
             drop(client);
             release_client(pool, key, server, None);
+            if was_pooled {
+                let mut fresh = spawn_fresh_client(pool, key, server)?;
+                match fresh.read_resource(uri) {
+                    Ok(contents) => {
+                        release_client(pool, key, server, Some(fresh));
+                        return Ok(contents);
+                    }
+                    Err(e2) => {
+                        drop(fresh);
+                        release_client(pool, key, server, None);
+                        return Err(e2);
+                    }
+                }
+            }
             Err(e)
         }
     }
@@ -1650,6 +1813,43 @@ for line in sys.stdin:
             .read_resource("tempo://mcp/status")
             .expect("resources/read");
         assert!(status_body.to_string().contains("tempo-test-mcp-server"));
+        client.close();
+    }
+
+    #[test]
+    fn test_mcp_tolerates_stdout_banner_content_length_and_server_ping() {
+        let script = r#"
+const readline = require('readline');
+// Emit non-JSON banner on stdout before JSON-RPC (common in real Node/Obsidian MCP servers)
+process.stdout.write("Obsidian MCP server booting...\n");
+const rl = readline.createInterface({ input: process.stdin });
+function sendFramed(obj) {
+  const s = JSON.stringify(obj);
+  process.stdout.write(`Content-Length: ${Buffer.byteLength(s, 'utf8')}\r\n\r\n${s}`);
+}
+let pinged = false;
+rl.on('line', (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (!msg.method) return;
+  if (msg.method === 'initialize') {
+    sendFramed({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: '2024-11-05', capabilities: {}, serverInfo: { name: 'obsidian-sim' } } });
+  } else if (msg.method === 'tools/list') {
+    if (!pinged) {
+      pinged = true;
+      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: 999, method: 'roots/list', params: {} }) + "\n");
+    }
+    process.stdout.write("non-json debug note\n");
+    sendFramed({ jsonrpc: '2.0', id: msg.id, result: { tools: [{ name: 'search_notes', description: 'search', inputSchema: { type: 'object' } }] } });
+  }
+});
+"#;
+        let spec = McpServerSpec::simple("obsidian_sim", "node", vec!["-e".into(), script.into()]);
+        let mut client = McpClient::spawn_spec(&spec, Duration::from_secs(8))
+            .expect("spawn simulated banner/framed MCP server");
+        let tools = client.list_tools().expect("list_tools over framed + banner stdout");
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0].name, "search_notes");
         client.close();
     }
 }
