@@ -505,9 +505,51 @@ fn overlay_exstyle(style: i32) -> i32 {
     (style & !0x0004_0000) | 0x0800_0000 | 0x0080 | 0x0008
 }
 
-/// One-time Win32 setup for the STT overlay at creation: kill the caption /
-/// border bits, mark it non-activating tool-window topmost, then
-/// `SWP_FRAMECHANGED` so DWM applies the frameless style exactly once.
+#[cfg(windows)]
+fn disable_dwm_frame_win32(hwnd: windows_sys::Win32::Foundation::HWND) {
+    #[link(name = "dwmapi")]
+    extern "system" {
+        fn DwmSetWindowAttribute(
+            hwnd: windows_sys::Win32::Foundation::HWND,
+            dw_attribute: u32,
+            pv_attribute: *const core::ffi::c_void,
+            cb_attribute: u32,
+        ) -> i32;
+    }
+    const DWMWA_NCRENDERING_POLICY: u32 = 2;
+    const DWMNCRP_DISABLED: u32 = 1;
+    const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
+    const DWMWCP_DONOTROUND: u32 = 1;
+    const DWMWA_BORDER_COLOR: u32 = 34;
+    const DWMWA_COLOR_NONE: u32 = 0xFFFF_FFFE;
+    unsafe {
+        let ncrp: u32 = DWMNCRP_DISABLED;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_NCRENDERING_POLICY,
+            (&ncrp as *const u32).cast(),
+            core::mem::size_of::<u32>() as u32,
+        );
+        let corner: u32 = DWMWCP_DONOTROUND;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            (&corner as *const u32).cast(),
+            core::mem::size_of::<u32>() as u32,
+        );
+        let border_none: u32 = DWMWA_COLOR_NONE;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_BORDER_COLOR,
+            (&border_none as *const u32).cast(),
+            core::mem::size_of::<u32>() as u32,
+        );
+    }
+}
+
+/// One-time Win32 setup for frameless floating overlays (STT pill, Live HUD):
+/// strip every caption / border bit, mark as non-activating topmost tool-window,
+/// disable Windows 11 DWM border/NC rendering, and flush with `SWP_FRAMECHANGED`.
 #[cfg(windows)]
 pub fn configure_overlay_window_win32(window: &tauri::WebviewWindow) {
     use windows_sys::Win32::Foundation::HWND;
@@ -528,6 +570,7 @@ pub fn configure_overlay_window_win32(window: &tauri::WebviewWindow) {
         if next_ex != ex {
             SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next_ex as isize);
         }
+        disable_dwm_frame_win32(hwnd);
         let _ = SetWindowPos(
             hwnd,
             HWND_TOPMOST,
@@ -575,7 +618,7 @@ pub fn show_overlay_no_activate(window: &tauri::WebviewWindow) -> Result<(), Str
         let hwnd = window.hwnd().map_err(|e| e.to_string())?;
         let hwnd = hwnd.0 as HWND;
         unsafe {
-            // Guard against any style drift back to WS_CAPTION before showing.
+            // Guard against any style drift back to WS_CAPTION / DWM border before showing.
             let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as i32;
             let next = frameless_overlay_style(style);
             if next != style {
@@ -590,6 +633,7 @@ pub fn show_overlay_no_activate(window: &tauri::WebviewWindow) -> Result<(), Str
                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
                 );
             }
+            disable_dwm_frame_win32(hwnd);
             ShowWindow(hwnd, SW_SHOWNOACTIVATE);
             let _ = SetWindowPos(
                 hwnd,
@@ -1754,6 +1798,8 @@ pub fn run() {
             live::live_prepare_hud,
             live::live_toggle_hud,
             live::live_hud_resize,
+            live::live_hud_transcripts,
+            live::live_hud_clear_transcripts,
             extensions::ext_overview,
             extensions::ext_set_plugin_enabled,
             extensions::ext_scaffold_plugin,

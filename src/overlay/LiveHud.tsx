@@ -535,6 +535,8 @@ export const LiveHud: React.FC = () => {
   const toolHoldTimerRef = useRef<number | null>(null);
   const activeToolMetaRef = useRef<{ id: string; startedAt: number } | null>(null);
   const lastRequestedHeightRef = useRef<number | null>(null);
+  const compactRef = useRef<HTMLDivElement | null>(null);
+  const captionScrollRef = useRef<HTMLDivElement | null>(null);
 
   const isActive = status.state !== 'idle' && status.state !== 'error';
 
@@ -587,15 +589,30 @@ export const LiveHud: React.FC = () => {
       }
     };
 
+    const hydrateTranscripts = () => {
+      void invoke<Array<{ id?: string; role: string; text: string; final?: boolean; at?: number }>>(
+        'live_hud_transcripts',
+      )
+        .then((items) => {
+          if (!mounted || !Array.isArray(items) || items.length === 0) return;
+          setTranscripts((prev) => items.reduce((acc, item) => upsertTranscriptEntry(acc, item), prev));
+        })
+        .catch(() => {});
+    };
+
     void invoke<HudStatus>('live_status')
       .then((s) => {
         if (mounted && s && typeof s.state === 'string') setStatus(s);
       })
       .catch(() => {});
+    hydrateTranscripts();
 
     void listen<HudStatus>('live://state', (ev) => {
       if (!mounted || !ev.payload) return;
       setStatus((prev) => ({ ...prev, ...ev.payload }));
+      if (ev.payload.state === 'connecting') {
+        setTranscripts([]);
+      }
       if (ev.payload.state === 'idle' || ev.payload.state === 'error') {
         clearToolTimer();
         activeToolMetaRef.current = null;
@@ -655,6 +672,10 @@ export const LiveHud: React.FC = () => {
     void listen<{ visible?: boolean }>('live://hud-visibility', (ev) => {
       if (!mounted || typeof ev.payload?.visible !== 'boolean') return;
       setHudVisible(ev.payload.visible);
+      if (ev.payload.visible) {
+        lastRequestedHeightRef.current = null;
+        hydrateTranscripts();
+      }
     }).then((u) => (mounted ? unsubs.push(u) : u()));
 
     return () => {
@@ -770,18 +791,55 @@ export const LiveHud: React.FC = () => {
 
   const pillHeadline = activeTool ? `${activeTool.verb}: ${activeTool.detail}` : statusLabel;
 
-  const latestTranscript = transcripts.length > 0 ? transcripts[transcripts.length - 1] : null;
-  const captionText =
-    latestTranscript?.text || (status.state === 'error' && status.error?.message ? status.error.message : '');
+  const captionEntries: Array<{ id: string; role: 'user' | 'model'; text: string }> =
+    transcripts.length > 0
+      ? transcripts.slice(-3).map((item) => ({ id: item.id, role: item.role, text: item.text }))
+      : status.state === 'error' && status.error?.message
+        ? [{ id: 'hud-error', role: 'model', text: status.error.message }]
+        : [];
+  const captionSignature = captionEntries.map((item) => `${item.id}:${item.text}`).join('\n');
+  const approxCaptionLines = captionEntries.reduce(
+    (sum, entry) => sum + Math.max(1, Math.ceil(entry.text.length / 44)),
+    0,
+  );
+  const fallbackHeight = ctxMenu
+    ? 248
+    : captionEntries.length > 0
+      ? Math.min(360, Math.max(188, 128 + approxCaptionLines * 22))
+      : 112;
+
+  // Auto-scroll caption box to newest line while streaming.
+  useEffect(() => {
+    const el = captionScrollRef.current;
+    if (el) {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, [captionSignature]);
 
   // Keep the native transparent window tightly fitted to visible content so it
-  // does not intercept clicks over Tempo's header when compact.
+  // never clips multi-line Skydive captions and never blocks clicks when compact.
   useEffect(() => {
-    const targetHeight = ctxMenu ? 240 : captionText ? 196 : 104;
-    if (lastRequestedHeightRef.current === targetHeight) return;
-    lastRequestedHeightRef.current = targetHeight;
-    void invoke('live_hud_resize', { height: targetHeight }).catch(() => {});
-  }, [ctxMenu, captionText]);
+    const requestResize = () => {
+      const measured = compactRef.current ? Math.ceil(compactRef.current.getBoundingClientRect().height) : 0;
+      const targetHeight = ctxMenu
+        ? Math.max(248, measured > 0 ? Math.min(440, measured + 20) : 248)
+        : measured > 0
+          ? Math.min(440, Math.max(112, measured + 20))
+          : fallbackHeight;
+      if (lastRequestedHeightRef.current === targetHeight) return;
+      lastRequestedHeightRef.current = targetHeight;
+      void invoke('live_hud_resize', { height: targetHeight }).catch(() => {});
+    };
+
+    requestResize();
+
+    if (typeof ResizeObserver === 'undefined' || !compactRef.current) return;
+    const observer = new ResizeObserver(() => {
+      requestResize();
+    });
+    observer.observe(compactRef.current);
+    return () => observer.disconnect();
+  }, [ctxMenu, fallbackHeight, captionSignature, hudVisible]);
 
   const orbLevel = isActive
     ? status.state === 'speaking'
@@ -900,6 +958,7 @@ export const LiveHud: React.FC = () => {
           onClick={() => {
             setCtxMenu(null);
             setTranscripts([]);
+            void invoke('live_hud_clear_transcripts').catch(() => {});
           }}
           style={{
             display: 'flex',
@@ -953,9 +1012,10 @@ export const LiveHud: React.FC = () => {
       onContextMenu={handleContextMenu}
       style={{
         width: '100vw',
-        height: '100vh',
+        minHeight: '100%',
         padding: 8,
         boxSizing: 'border-box',
+        background: 'transparent',
         fontFamily: 'Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
         color: '#f4f4f5',
         userSelect: 'none',
@@ -983,9 +1043,10 @@ export const LiveHud: React.FC = () => {
       `}</style>
 
       {/* =================================================================== */}
-      {/* MONOCHROME SKYDIVE COMPANION WIDGET + BELOW-PILL OUTLINED CAPTION   */}
+      {/* MONOCHROME SKYDIVE COMPANION WIDGET + SOLID BLACK CAPTION BUBBLE    */}
       {/* =================================================================== */}
       <div
+        ref={compactRef}
         data-testid="live-hud-compact"
         onMouseDown={handleDragMouseDown}
         style={{
@@ -1098,39 +1159,47 @@ export const LiveHud: React.FC = () => {
           </button>
         </div>
 
-        {/* Skydive-style live response caption below the pill with border & outlined text */}
-        {captionText && (
+        {/* Skydive-style solid black rounded multi-line live caption bubble */}
+        {captionEntries.length > 0 && (
           <div
+            ref={captionScrollRef}
             data-testid="live-hud-caption"
             style={{
-              marginTop: 8,
+              marginTop: 10,
               width: '100%',
-              maxWidth: 344,
-              padding: '10px 14px',
-              borderRadius: 18,
-              background: 'rgba(8, 8, 10, 0.94)',
-              border: '1.5px solid rgba(255, 255, 255, 0.20)',
-              boxShadow: '0 12px 32px rgba(0, 0, 0, 0.72)',
+              maxWidth: 400,
+              maxHeight: 240,
+              overflowY: 'auto',
+              padding: '12px 16px',
+              borderRadius: 20,
+              background: '#000000',
+              border: '1px solid rgba(255, 255, 255, 0.09)',
+              boxShadow: '0 14px 36px rgba(0, 0, 0, 0.62)',
               boxSizing: 'border-box',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 4,
               cursor: 'grab',
             }}
           >
-            <div
-              style={{
-                fontSize: 13,
-                lineHeight: 1.42,
-                fontWeight: 500,
-                display: '-webkit-box',
-                WebkitLineClamp: 4,
-                WebkitBoxOrient: 'vertical',
-                overflow: 'hidden',
-                wordBreak: 'break-word',
-                userSelect: 'text',
-                ...outlinedTextStyle,
-              }}
-            >
-              {captionText}
-            </div>
+            {captionEntries.map((entry) => (
+              <div
+                key={entry.id}
+                data-role={entry.role}
+                style={{
+                  fontSize: 14,
+                  lineHeight: 1.46,
+                  fontWeight: 500,
+                  letterSpacing: '-0.005em',
+                  color: entry.role === 'user' ? '#a1a1aa' : '#ffffff',
+                  whiteSpace: 'pre-wrap',
+                  wordBreak: 'break-word',
+                  userSelect: 'text',
+                }}
+              >
+                {entry.text}
+              </div>
+            ))}
           </div>
         )}
 

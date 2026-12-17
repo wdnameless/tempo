@@ -26,6 +26,9 @@ describe('LiveHud', () => {
       if (cmd === 'live_start') {
         return { state: 'listening' };
       }
+      if (cmd === 'live_hud_transcripts') {
+        return [];
+      }
       return { state: 'idle' };
     });
   });
@@ -184,10 +187,35 @@ describe('LiveHud', () => {
     });
   });
 
-  it('auto-resizes native HUD window height between compact (104), caption (196), and context menu (240)', async () => {
+  it('hydrates recent transcripts on mount and renders multi-line Skydive black caption bubble', async () => {
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === 'live_hud_transcripts') {
+        return [
+          { id: 't-1:final', role: 'model', text: 'Я здесь — говорите как обычно', final: true, at: 1000 },
+          {
+            id: 't-2:final',
+            role: 'model',
+            text: 'Autopapa предложил из-за 16 тыс. авто и связи с рынком Рустави',
+            final: true,
+            at: 2000,
+          },
+        ];
+      }
+      return { state: 'listening' };
+    });
+
+    render(<LiveHud />);
+
+    const caption = await screen.findByTestId('live-hud-caption');
+    expect(caption.textContent).toContain('Я здесь — говорите как обычно');
+    expect(caption.textContent).toContain('Autopapa предложил из-за 16 тыс. авто');
+    expect(caption.style.background).toBe('rgb(0, 0, 0)');
+  });
+
+  it('auto-resizes native HUD window height between compact (112), caption (188+), and context menu (248)', async () => {
     render(<LiveHud />);
     await waitFor(() => {
-      expect(invokeMock).toHaveBeenCalledWith('live_hud_resize', { height: 104 });
+      expect(invokeMock).toHaveBeenCalledWith('live_hud_resize', { height: 112 });
     });
     expect(listeners.has('live://transcript')).toBe(true);
 
@@ -197,18 +225,19 @@ describe('LiveHud', () => {
       });
     });
     await waitFor(() => {
-      expect(invokeMock).toHaveBeenCalledWith('live_hud_resize', { height: 196 });
+      expect(invokeMock).toHaveBeenCalledWith('live_hud_resize', { height: 188 });
     });
 
     const root = screen.getByTestId('live-hud-root');
     fireEvent.contextMenu(root, { clientX: 80, clientY: 60 });
     await waitFor(() => {
-      expect(invokeMock).toHaveBeenCalledWith('live_hud_resize', { height: 240 });
+      expect(invokeMock).toHaveBeenCalledWith('live_hud_resize', { height: 248 });
     });
 
     fireEvent.click(screen.getByTestId('live-hud-ctx-clear'));
     await waitFor(() => {
-      expect(invokeMock).toHaveBeenLastCalledWith('live_hud_resize', { height: 104 });
+      expect(invokeMock).toHaveBeenCalledWith('live_hud_clear_transcripts');
+      expect(invokeMock).toHaveBeenLastCalledWith('live_hud_resize', { height: 112 });
     });
   });
 });

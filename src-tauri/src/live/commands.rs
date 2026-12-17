@@ -1392,8 +1392,8 @@ pub async fn live_send_text(
                         .duration_since(std::time::UNIX_EPOCH)
                         .unwrap_or_default()
                         .as_millis() as u64;
-                    let _ = app.emit(
-                        "live://transcript",
+                    hud::emit_transcript(
+                        &app,
                         serde_json::json!({
                             "id": format!("{}:fast", uuid::Uuid::new_v4()),
                             "role": "model",
@@ -2086,6 +2086,18 @@ pub async fn live_hud_resize(
     app: AppHandle,
 ) -> Result<(), String> {
     hud::resize_hud(&app, width, height)
+}
+
+/// Returns recent buffered transcript turns so the HUD displays captions immediately on open.
+#[tauri::command]
+pub async fn live_hud_transcripts() -> Vec<serde_json::Value> {
+    hud::recent_transcripts()
+}
+
+/// Clears the HUD recent transcript buffer.
+#[tauri::command]
+pub async fn live_hud_clear_transcripts() {
+    hud::clear_recent_transcripts();
 }
 
 /// Stores the optional dedicated Executor model API key in the OS credential store.

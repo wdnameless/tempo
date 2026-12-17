@@ -165,12 +165,18 @@ fn emit_transcript(app: &AppHandle, role: &str, text: &str) {
     if trimmed.is_empty() {
         return;
     }
-    let _ = app.emit(
-        "live://transcript",
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64;
+    super::hud::emit_transcript(
+        app,
         serde_json::json!({
+            "id": format!("{}:local", uuid::Uuid::new_v4()),
             "role": role,
             "text": trimmed,
             "final": true,
+            "at": now_ms,
         }),
     );
 }

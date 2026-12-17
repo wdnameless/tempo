@@ -614,6 +614,7 @@ impl LiveManager {
 
         let cfg_snap = self.settings.read().unwrap().clone();
         self.telemetry.reset();
+        super::hud::clear_recent_transcripts();
         self.speech_active_until_ms.store(0, Ordering::SeqCst);
 
         // 2. Check microphone device availability off the async executor with a bounded timeout

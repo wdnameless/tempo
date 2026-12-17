@@ -562,8 +562,8 @@ pub(crate) fn spawn_session_loop(
                 .duration_since(UNIX_EPOCH)
                 .unwrap()
                 .as_millis() as u64;
-            let _ = app.emit(
-                "live://transcript",
+            crate::live::hud::emit_transcript(
+                app,
                 serde_json::json!({
                     "id": format!("{}:{tag}", uuid::Uuid::new_v4()),
                     "role": "model",
@@ -652,8 +652,8 @@ pub(crate) fn spawn_session_loop(
                 .duration_since(UNIX_EPOCH)
                 .unwrap()
                 .as_millis() as u64;
-            let _ = app.emit(
-                "live://transcript",
+            crate::live::hud::emit_transcript(
+                app,
                 serde_json::json!({
                     "id": format!("{model_turn_id}:final"),
                     "role": "model",
@@ -901,8 +901,8 @@ pub(crate) fn spawn_session_loop(
                                         user_turn_text.clear();
                                         user_turn_seq = 0;
                                         if !sealed_text.trim().is_empty() {
-                                            let _ = app.emit(
-                                                "live://transcript",
+                                            crate::live::hud::emit_transcript(
+                                                &app,
                                                 serde_json::json!({
                                                     "id": id,
                                                     "role": "user",
@@ -924,8 +924,8 @@ pub(crate) fn spawn_session_loop(
                                         id
                                     };
                                     if !user_turn_text.trim().is_empty() {
-                                        let _ = app.emit(
-                                            "live://transcript",
+                                        crate::live::hud::emit_transcript(
+                                            &app,
                                             serde_json::json!({
                                                 "id": id,
                                                 "role": "user",
@@ -949,8 +949,8 @@ pub(crate) fn spawn_session_loop(
                                         user_turn_id = uuid::Uuid::new_v4().to_string();
                                         user_turn_text.clear();
                                         user_turn_seq = 0;
-                                        let _ = app.emit(
-                                            "live://transcript",
+                                        crate::live::hud::emit_transcript(
+                                            &app,
                                             serde_json::json!({
                                                 "id": sealed_id,
                                                 "role": "user",
@@ -992,8 +992,8 @@ pub(crate) fn spawn_session_loop(
                                         model_turn_seq += 1;
                                         id
                                     };
-                                    let _ = app.emit(
-                                        "live://transcript",
+                                    crate::live::hud::emit_transcript(
+                                        &app,
                                         serde_json::json!({
                                             "id": id,
                                             "role": "model",

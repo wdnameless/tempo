@@ -1,19 +1,86 @@
 //! Always-on-top minimalist floating companion widget (`live-hud`), inspired by
-//! Skydive's compact orb + glass pill with one-click expansion to activity log
-//! or fullscreen Tempo Live chat.
+//! Skydive's compact orb + glass pill with a frameless below-pill caption card.
+
+use std::sync::{LazyLock, Mutex};
 
 use tauri::{AppHandle, Emitter, Manager, WindowEvent};
 
 use super::context::FocusTracker;
 
 pub const HUD_WINDOW_LABEL: &str = "live-hud";
-const HUD_COMPACT_WIDTH: u32 = 360;
-const HUD_COMPACT_HEIGHT: u32 = 104;
+const HUD_COMPACT_WIDTH: u32 = 420;
+const HUD_COMPACT_HEIGHT: u32 = 112;
 const HUD_MIN_WIDTH: u32 = 280;
 const HUD_MAX_WIDTH: u32 = 640;
 const HUD_MIN_HEIGHT: u32 = 96;
-const HUD_MAX_HEIGHT: u32 = 640;
+const HUD_MAX_HEIGHT: u32 = 480;
 const HUD_TOP_MARGIN: i32 = 22;
+const MAX_RECENT_TRANSCRIPTS: usize = 12;
+
+static RECENT_TRANSCRIPTS: LazyLock<Mutex<Vec<serde_json::Value>>> =
+    LazyLock::new(|| Mutex::new(Vec::new()));
+
+fn transcript_turn_prefix(val: &serde_json::Value) -> Option<&str> {
+    let id = val.get("id").and_then(|v| v.as_str())?;
+    let idx = id.find(':')?;
+    (idx > 0).then_some(&id[..idx])
+}
+
+/// Records a `live://transcript` payload in the bounded ring buffer (merging
+/// streaming deltas for the same turn prefix) so `live-hud` always hydrates
+/// recent captions even when opened mid-session.
+pub fn record_transcript(payload: &serde_json::Value) {
+    let text = payload
+        .get("text")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .unwrap_or("");
+    if text.is_empty() {
+        return;
+    }
+    let role = payload.get("role").and_then(|v| v.as_str()).unwrap_or("model");
+    let prefix = transcript_turn_prefix(payload);
+    let id = payload.get("id").and_then(|v| v.as_str());
+
+    if let Ok(mut buf) = RECENT_TRANSCRIPTS.lock() {
+        if let Some(pos) = buf.iter().position(|item| {
+            let item_id = item.get("id").and_then(|v| v.as_str());
+            let item_role = item.get("role").and_then(|v| v.as_str()).unwrap_or("model");
+            let item_prefix = transcript_turn_prefix(item);
+            (id.is_some() && item_id == id)
+                || (prefix.is_some() && item_role == role && item_prefix == prefix)
+        }) {
+            buf[pos] = payload.clone();
+            return;
+        }
+        buf.push(payload.clone());
+        if buf.len() > MAX_RECENT_TRANSCRIPTS {
+            let drain = buf.len() - MAX_RECENT_TRANSCRIPTS;
+            buf.drain(0..drain);
+        }
+    }
+}
+
+/// Records a transcript payload and emits `live://transcript` to all windows.
+pub fn emit_transcript(app: &AppHandle, payload: serde_json::Value) {
+    record_transcript(&payload);
+    let _ = app.emit("live://transcript", payload);
+}
+
+/// Returns recent transcript entries for immediate HUD caption hydration.
+pub fn recent_transcripts() -> Vec<serde_json::Value> {
+    RECENT_TRANSCRIPTS
+        .lock()
+        .map(|buf| buf.clone())
+        .unwrap_or_default()
+}
+
+/// Clears cached recent transcripts (called on new session start or manual clear).
+pub fn clear_recent_transcripts() {
+    if let Ok(mut buf) = RECENT_TRANSCRIPTS.lock() {
+        buf.clear();
+    }
+}
 
 /// Pre-builds the hidden `live-hud` WebView2 window at startup so revealing
 /// it when Live starts never cold-boots a WebView2 controller synchronously.
@@ -21,7 +88,7 @@ pub fn prepare_hud_window(app: &AppHandle) -> Result<bool, String> {
     if app.get_webview_window(HUD_WINDOW_LABEL).is_some() {
         return Ok(true);
     }
-    build_hud_window(app, false)?;
+    build_hud_window(app)?;
     Ok(true)
 }
 
@@ -31,45 +98,49 @@ pub fn show_hud_passive(app: &AppHandle) -> Result<bool, String> {
     let win = if let Some(win) = app.get_webview_window(HUD_WINDOW_LABEL) {
         win
     } else {
-        build_hud_window(app, false)?
+        build_hud_window(app)?
     };
     if !crate::is_overlay_visible_native(&win) {
         let (x, y) = primary_top_center(app, HUD_COMPACT_WIDTH);
         let _ = win.set_position(tauri::PhysicalPosition::new(x, y));
     }
-    let _ = win.unminimize();
+    crate::configure_overlay_window_win32(&win);
     let _ = crate::show_overlay_no_activate(&win);
     let _ = app.emit("live://hud-visibility", serde_json::json!({ "visible": true }));
     Ok(true)
 }
 
-fn build_hud_window(app: &AppHandle, focused: bool) -> Result<tauri::WebviewWindow, String> {
+fn build_hud_window(app: &AppHandle) -> Result<tauri::WebviewWindow, String> {
     if let Some(existing) = app.get_webview_window(HUD_WINDOW_LABEL) {
         return Ok(existing);
     }
     let (x, y) = primary_top_center(app, HUD_COMPACT_WIDTH);
-    // Route through `index.html?window=live-hud` — secondary HTML entrypoints
-    // (`src/overlay/*.html`) fail to initialize WebView2 on Windows, whereas
-    // `index.html?window=<name>` shares the verified single-document boot path.
+    // Match `build_bounded_stt_overlay`: empty title, non-resizable, non-maximizable,
+    // non-minimizable, non-closable, shadowless transparent window + Win32 WS_POPUP
+    // and DWM border-none attributes so Windows never renders a 1px white frame or
+    // pale-blue titlebar strip.
     let win = crate::apply_cdp_args(tauri::WebviewWindowBuilder::new(
         app,
         HUD_WINDOW_LABEL,
         tauri::WebviewUrl::App("index.html?window=live-hud".into()),
     ))
-    .title("Tempo Live Companion")
+    .title("")
     .decorations(false)
     .transparent(true)
     .always_on_top(true)
     .skip_taskbar(true)
     .visible(false)
-    .focused(focused)
-    .resizable(true)
-    .min_inner_size(f64::from(HUD_MIN_WIDTH), f64::from(HUD_MIN_HEIGHT))
+    .focused(false)
+    .resizable(false)
+    .maximizable(false)
+    .minimizable(false)
+    .closable(false)
     .shadow(false)
     .inner_size(f64::from(HUD_COMPACT_WIDTH), f64::from(HUD_COMPACT_HEIGHT))
     .build()
     .map_err(|e| format!("hud_window_build_failed: {e}"))?;
 
+    crate::configure_overlay_window_win32(&win);
     let _ = win.set_position(tauri::PhysicalPosition::new(x, y));
 
     let app_handle = app.clone();
@@ -77,7 +148,6 @@ fn build_hud_window(app: &AppHandle, focused: bool) -> Result<tauri::WebviewWind
     win.on_window_event(move |event| {
         if let WindowEvent::CloseRequested { api, .. } = event {
             api.prevent_close();
-            let _ = win_clone.hide();
             crate::hide_overlay_no_activate(&win_clone);
             let _ = app_handle.emit(
                 "live://hud-visibility",
@@ -104,13 +174,11 @@ pub fn toggle_hud(
                 let (x, y) = primary_top_center(app, HUD_COMPACT_WIDTH);
                 let _ = win.set_position(tauri::PhysicalPosition::new(x, y));
             }
-            let _ = win.unminimize();
-            let _ = win.show();
+            crate::configure_overlay_window_win32(&win);
             let _ = crate::show_overlay_no_activate(&win);
             let _ = app.emit("live://hud-visibility", serde_json::json!({ "visible": true }));
             Ok(true)
         } else {
-            let _ = win.hide();
             crate::hide_overlay_no_activate(&win);
             let _ = focus_tracker.restore_previous();
             let _ = app.emit("live://hud-visibility", serde_json::json!({ "visible": false }));
@@ -121,9 +189,8 @@ pub fn toggle_hud(
             return Ok(false);
         }
         focus_tracker.capture_if_external();
-        let win = build_hud_window(app, false)?;
-        let _ = win.unminimize();
-        let _ = win.show();
+        let win = build_hud_window(app)?;
+        crate::configure_overlay_window_win32(&win);
         let _ = crate::show_overlay_no_activate(&win);
         let _ = app.emit("live://hud-visibility", serde_json::json!({ "visible": true }));
         Ok(true)
@@ -138,28 +205,21 @@ pub fn clamp_hud_width(width: u32) -> u32 {
     width.clamp(HUD_MIN_WIDTH, HUD_MAX_WIDTH)
 }
 
-/// Resizes the floating widget smoothly when toggling between compact companion pill
-/// and expanded activity drawer.
+/// Resizes the floating widget smoothly when captions or context menu appear/hide,
+/// re-applying frameless Win32/DWM styles immediately so `tao` never restores a border.
 pub fn resize_hud(app: &AppHandle, width: Option<u32>, height: u32) -> Result<(), String> {
     let clamped_h = clamp_hud_height(height);
     if let Some(win) = app.get_webview_window(HUD_WINDOW_LABEL) {
         let target_w = match width {
             Some(w) => clamp_hud_width(w),
-            None => win
-                .inner_size()
-                .ok()
-                .and_then(|s| {
-                    let scale = win.scale_factor().unwrap_or(1.0).max(0.5);
-                    let logical_w = (f64::from(s.width) / scale).round() as u32;
-                    (logical_w >= HUD_MIN_WIDTH).then_some(logical_w)
-                })
-                .unwrap_or(HUD_COMPACT_WIDTH),
+            None => HUD_COMPACT_WIDTH,
         };
         win.set_size(tauri::LogicalSize::new(
             f64::from(target_w),
             f64::from(clamped_h),
         ))
         .map_err(|e| format!("hud_resize_failed: {e}"))?;
+        crate::configure_overlay_window_win32(&win);
     }
     Ok(())
 }
@@ -167,7 +227,6 @@ pub fn resize_hud(app: &AppHandle, width: Option<u32>, height: u32) -> Result<()
 /// Hides the floating widget if it exists (used on app shutdown or cleanup).
 pub fn hide_hud(app: &AppHandle) {
     if let Some(win) = app.get_webview_window(HUD_WINDOW_LABEL) {
-        let _ = win.hide();
         crate::hide_overlay_no_activate(&win);
         let _ = app.emit("live://hud-visibility", serde_json::json!({ "visible": false }));
     }
@@ -194,11 +253,35 @@ mod tests {
     fn clamp_hud_height_enforces_bounds() {
         assert_eq!(clamp_hud_height(10), HUD_MIN_HEIGHT);
         assert_eq!(HUD_MIN_HEIGHT, 96);
-        assert_eq!(HUD_COMPACT_HEIGHT, 104);
+        assert_eq!(HUD_COMPACT_HEIGHT, 112);
+        assert_eq!(HUD_COMPACT_WIDTH, 420);
         assert_eq!(clamp_hud_height(220), 220);
         assert_eq!(clamp_hud_height(9999), HUD_MAX_HEIGHT);
         assert_eq!(clamp_hud_width(100), HUD_MIN_WIDTH);
         assert_eq!(clamp_hud_width(440), 440);
         assert_eq!(clamp_hud_width(2000), HUD_MAX_WIDTH);
+    }
+
+    #[test]
+    fn recent_transcripts_dedupes_deltas_by_turn_prefix() {
+        clear_recent_transcripts();
+        record_transcript(&serde_json::json!({
+            "id": "turn-1:0",
+            "role": "model",
+            "text": "Я здесь",
+            "final": false,
+            "at": 1000
+        }));
+        record_transcript(&serde_json::json!({
+            "id": "turn-1:final",
+            "role": "model",
+            "text": "Я здесь — говорите как обычно",
+            "final": true,
+            "at": 1200
+        }));
+        let items = recent_transcripts();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0]["text"], "Я здесь — говорите как обычно");
+        clear_recent_transcripts();
     }
 }
