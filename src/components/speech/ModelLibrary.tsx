@@ -753,10 +753,41 @@ export const ModelLibrary: React.FC<ModelLibraryProps> = ({
               </div>
               {sec.list.length === 0 ? (
                 <div
-                  className="p-4 text-center text-xs border border-dashed rounded-[10px]"
+                  className="p-4 text-center text-xs border border-dashed rounded-[10px] space-y-2.5"
                   style={{ borderColor: 'var(--border)', color: 'var(--text-muted)' }}
                 >
-                  {sec.emptyText}
+                  <div>{sec.emptyText}</div>
+                  {sec.testId === 'models-section-downloaded' &&
+                    !searchQuery &&
+                    activeDownloadsList.length === 0 &&
+                    availableModels.length > 0 && (
+                      <div className="flex flex-wrap items-center justify-center gap-2 pt-0.5">
+                        {(() => {
+                          const suggested =
+                            availableModels.find((m) => m.id === 'parakeet-ultra') ??
+                            availableModels.find((m) => m.recommended) ??
+                            availableModels[0];
+                          if (!suggested) return null;
+                          return (
+                            <button
+                              type="button"
+                              data-testid="models-quick-install-btn"
+                              disabled={disabled}
+                              onClick={() => void handleDownload(suggested.id, suggested.quant)}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer transition-opacity hover:opacity-90 disabled:opacity-50"
+                              style={{ backgroundColor: 'var(--accent)', color: 'var(--bg)' }}
+                            >
+                              <Sparkles className="w-3.5 h-3.5" />
+                              <span>
+                                {isRu
+                                  ? `Скачать рекомендованную (${suggested.name})`
+                                  : `Download recommended (${suggested.name})`}
+                              </span>
+                            </button>
+                          );
+                        })()}
+                      </div>
+                    )}
                 </div>
               ) : (
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">

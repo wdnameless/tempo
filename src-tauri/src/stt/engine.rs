@@ -269,9 +269,9 @@ impl EngineManager {
         let (cancel_token, session, model_arch) = {
             let mut state = self.inner.lock().await;
 
-            // Check if model path changed or needs load
-            let need_reload = match (&state.loaded_model_path, &state.loaded_engine) {
-                (Some(p), Some(e)) => p != &model_path || e != engine_name,
+            // Check if model path/engine changed or model is absent.
+            let need_reload = match (&state.loaded_model_path, &state.loaded_engine, &state.model) {
+                (Some(p), Some(e), Some(_)) => p != &model_path || e != engine_name,
                 _ => true,
             };
 
@@ -309,6 +309,18 @@ impl EngineManager {
                 state.session = Some(session);
                 state.loaded_model_path = Some(model_path.clone());
                 state.loaded_engine = Some(engine_name.to_string());
+            } else if state.session.is_none() {
+                // `get_or_load_transcribe_cpp_model` (streaming path) caches `state.model`
+                // with `state.session = None`. Rebuild a fresh session on demand instead of
+                // failing batch fallback with "Session missing".
+                let arc_model = state
+                    .model
+                    .as_ref()
+                    .ok_or_else(|| format!("Cached {label} model missing"))?;
+                let session = arc_model
+                    .session()
+                    .map_err(|e| format!("Failed to create {label} session: {e}"))?;
+                state.session = Some(session);
             }
 
             state.last_used = Instant::now();

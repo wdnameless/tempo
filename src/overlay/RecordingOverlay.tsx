@@ -7,7 +7,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { cancelDictation, stopDictation } from '../services/stt';
 import './overlay.css';
 
-export type OverlayState = 'recording' | 'streaming' | 'transcribing';
+export type OverlayState = 'recording' | 'streaming' | 'transcribing' | 'error';
 
 export interface StreamTextPayload {
   committed: string;
@@ -29,6 +29,8 @@ export interface OverlayShowPayload {
   generation?: number;
   /** Missing or unknown origins may not raise the overlay. */
   origin?: string;
+  /** Optional short error message when `state === 'error'`. */
+  message?: string;
 }
 
 export interface OverlayHidePayload {
@@ -56,6 +58,7 @@ export const RecordingOverlay: React.FC<RecordingOverlayProps> = ({
   const [position, setPosition] = useState<'bottom' | 'top'>('bottom');
   const [phase, setPhase] = useState<string>('listening');
   const [streamText, setStreamText] = useState<StreamTextPayload>(initialStreamText);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [elapsed, setElapsed] = useState(0);
   // Handy parity: capture starts arming; `recording-ready` (first hardware
   // chunk) flips it live. A stuck arming pill means no mic samples, not VAD.
@@ -204,6 +207,7 @@ export const RecordingOverlay: React.FC<RecordingOverlayProps> = ({
         if (payload?.state) {
           setState(payload.state);
         }
+        setErrorMessage(payload?.state === 'error' ? (payload.message ?? null) : null);
         if (payload?.style) setStyle(payload.style);
         if (payload?.position) setPosition(payload.position);
         setElapsed(0);
@@ -227,6 +231,7 @@ export const RecordingOverlay: React.FC<RecordingOverlayProps> = ({
         }
         visibleRef.current = false;
         setIsVisible(false);
+        setErrorMessage(null);
         setElapsed(0);
         setCaptureReady(false);
         resetBars();
@@ -315,6 +320,7 @@ export const RecordingOverlay: React.FC<RecordingOverlayProps> = ({
           position?: string;
           generation: number;
           origin?: string;
+          message?: string;
         } | null>('stt_overlay_state');
         if (!isMounted || !current || eventSeqRef.current !== seqAtCatchup) return;
         if (current.generation > lastHideGenRef.current) {
@@ -324,6 +330,7 @@ export const RecordingOverlay: React.FC<RecordingOverlayProps> = ({
             position: current.position as OverlayShowPayload['position'],
             generation: current.generation,
             origin: current.origin,
+            message: current.message,
           });
         }
       } catch {
@@ -396,6 +403,7 @@ export const RecordingOverlay: React.FC<RecordingOverlayProps> = ({
     }
   };
 
+  const isError = state === 'error';
   const isWorking = state === 'transcribing' || phase === 'finalizing';
   // The card widens while the transcript is open. Keeping this next to the other
   // derived values keeps the JSX free of the condition.
@@ -447,7 +455,17 @@ export const RecordingOverlay: React.FC<RecordingOverlayProps> = ({
 
         {/* Pill row */}
         <div className="overlay-pill" data-testid="overlay-pill">
-          {isWorking ? (
+          {isError ? (
+            <>
+              <span
+                className="overlay-status-text"
+                data-testid="overlay-error-text"
+                style={{ color: '#fca5a5', maxWidth: 360, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+              >
+                {errorMessage || 'Ошибка STT'}
+              </span>
+            </>
+          ) : isWorking ? (
             <>
               <div className="overlay-spinner" data-testid="overlay-spinner" />
               <span className="overlay-status-text" data-testid="overlay-status-text">
@@ -506,7 +524,7 @@ export const RecordingOverlay: React.FC<RecordingOverlayProps> = ({
               </svg>
             </button>
 
-            {!isWorking && (
+            {!isWorking && !isError && (
               <button
                 type="button"
                 className="overlay-btn"

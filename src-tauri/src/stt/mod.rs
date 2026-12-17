@@ -471,9 +471,44 @@ fn pref_read_opt_string(
     }
 }
 
-fn pref_write<T: Serialize>(conn: &rusqlite::Connection, key: &str, val: &T) -> Result<(), String> {
+pub(crate) fn pref_write<T: Serialize>(
+    conn: &rusqlite::Connection,
+    key: &str,
+    val: &T,
+) -> Result<(), String> {
     let json = serde_json::to_string(val).map_err(|e| e.to_string())?;
     crate::storage::repo::pref_set(conn, key, &json)
+}
+
+/// Resolves the active local ASR model, falling back to any installed non-VAD
+/// model on disk so `silero-vad` is never mistakenly passed to an ASR engine.
+pub(crate) fn resolve_local_asr_model(
+    models: &ModelManager,
+    configured: Option<&str>,
+) -> Option<(String, PathBuf)> {
+    if let Some(id) = configured
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case(models::SILERO_VAD_MODEL_ID))
+    {
+        if let Some(path) = models.installed_path(id) {
+            return Some((id.to_string(), path));
+        }
+    }
+    models.first_installed_asr_model()
+}
+
+/// Returns whether Cloud (BYOK) STT can run right now (API key saved or local loopback endpoint).
+pub(crate) fn cloud_stt_is_configured(cfg: &SpeechConfig) -> bool {
+    let has_key = crate::credentials::get_stt_cloud()
+        .or_else(crate::credentials::get)
+        .is_some_and(|k| !k.trim().is_empty());
+    if has_key {
+        return true;
+    }
+    reqwest::Url::parse(cfg.cloud_base_url.trim())
+        .ok()
+        .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
+        .is_some_and(|h| matches!(h.as_str(), "localhost" | "127.0.0.1" | "::1"))
 }
 
 pub fn resolve_cancel_hotkey(s: &str) -> String {
@@ -674,6 +709,7 @@ struct OverlayDesired {
     /// Session provenance ("hotkey" only): the page refuses to paint a show
     /// that did not originate from the user's own recognition hotkey.
     origin: String,
+    message: Option<String>,
     bounds: Option<OverlayBounds>,
 }
 static OVERLAY_DESIRED: std::sync::Mutex<Option<OverlayDesired>> = std::sync::Mutex::new(None);
@@ -767,7 +803,13 @@ fn queue_overlay_present(app: &AppHandle, generation: u64) {
 /// Claims the next generation AND installs the desired snapshot under the
 /// SAME lock hold, so a hide/suppression racing this show can neither
 /// interleave between bump and insert nor be overwritten by one.
-fn claim_overlay_desired(state: &str, style: &str, position: &str, origin: &str) -> Option<u64> {
+fn claim_overlay_desired(
+    state: &str,
+    style: &str,
+    position: &str,
+    origin: &str,
+    message: Option<String>,
+) -> Option<u64> {
     let mut slot = OVERLAY_DESIRED.lock().ok()?;
     let generation = OVERLAY_GEN.fetch_add(1, Ordering::SeqCst) + 1;
     *slot = Some(OverlayDesired {
@@ -776,6 +818,7 @@ fn claim_overlay_desired(state: &str, style: &str, position: &str, origin: &str)
         style: style.to_string(),
         position: position.to_string(),
         origin: origin.to_string(),
+        message,
         bounds: None,
     });
     Some(generation)
@@ -878,6 +921,8 @@ pub struct OverlayCatchup {
     pub position: String,
     pub generation: u64,
     pub origin: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
 }
 
 /// Current desired snapshot as a catch-up payload, if one is live.
@@ -889,6 +934,7 @@ pub fn overlay_catchup() -> Option<OverlayCatchup> {
         position: desired.position,
         generation: desired.generation,
         origin: desired.origin,
+        message: desired.message,
     })
 }
 
@@ -1007,6 +1053,7 @@ pub fn show_overlay(app: &AppHandle, state: &str) {
                 &cfg.overlay_style,
                 &cfg.overlay_position,
                 "hotkey",
+                None,
             )
             else {
                 invalidate_overlay(app);
@@ -1053,6 +1100,61 @@ pub fn show_overlay(app: &AppHandle, state: &str) {
             invalidate_overlay(app);
         }
     }
+}
+
+/// Hides the STT overlay only if it is still displaying `expected_generation`.
+fn hide_overlay_if_generation(app: &AppHandle, expected_generation: u64) {
+    let still_same = overlay_desired_snapshot()
+        .is_some_and(|desired| desired.generation == expected_generation);
+    if still_same {
+        invalidate_overlay(app);
+    }
+}
+
+/// Shows a short non-activating error banner on the floating STT overlay pill
+/// (e.g. "No STT model installed" or missing Cloud API key) and auto-hides it
+/// after 3.2 seconds so the user sees actionable feedback even when Tempo is minimized.
+pub fn show_overlay_error(app: &AppHandle, message: &str) {
+    if let Some(live) = app.try_state::<crate::live::LiveManager>() {
+        if live.is_active() {
+            return;
+        }
+    }
+    if crate::interview::is_interview_session_active() {
+        return;
+    }
+    let cfg = load_speech_config(app);
+    if cfg.overlay_style.eq_ignore_ascii_case("none") || !cfg.overlay_enabled {
+        return;
+    }
+    if !ensure_overlay_window(app) {
+        return;
+    }
+    let Some(generation) = claim_overlay_desired(
+        "error",
+        &cfg.overlay_style,
+        &cfg.overlay_position,
+        "hotkey",
+        Some(message.to_string()),
+    ) else {
+        return;
+    };
+    let _ = app.emit(
+        "stt://overlay-show",
+        serde_json::json!({
+            "state": "error",
+            "message": message,
+            "style": cfg.overlay_style,
+            "position": cfg.overlay_position,
+            "generation": generation,
+            "origin": "hotkey",
+        }),
+    );
+    let app_clone = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(3200)).await;
+        hide_overlay_if_generation(&app_clone, generation);
+    });
 }
 
 /// Hides the STT overlay window and invalidates its lifecycle generation:
@@ -1121,6 +1223,48 @@ impl DictationDriver for TempoDictationDriver {
             }
         }
 
+        // Pre-flight readiness check BEFORE opening the microphone:
+        // failing fast prevents recording 20+ seconds of doomed speech and
+        // surfaces an immediate floating overlay error even when Tempo is minimized.
+        let resolved_local_model = if cfg.engine == "cloud" {
+            if !cloud_stt_is_configured(&cfg) {
+                let err = "cloud_refused: Cloud STT API key is not configured";
+                let _ = self.app.emit(
+                    "stt://speech-error",
+                    serde_json::json!({ "code": "cloud_refused", "message": err }),
+                );
+                if cfg.feedback_enabled {
+                    let theme = SoundTheme::from_str(&cfg.sound_theme).unwrap_or(SoundTheme::Default);
+                    feedback::play(SoundKind::Error, theme, cfg.feedback_volume);
+                }
+                if hotkey_origin && cfg.overlay_enabled {
+                    show_overlay_error(&self.app, "Нет API-ключа Cloud STT — откройте настройки STT");
+                }
+                return false;
+            }
+            None
+        } else {
+            match resolve_local_asr_model(&self.models, cfg.model_id.as_deref()) {
+                Some(pair) => Some(pair),
+                None => {
+                    let configured = cfg.model_id.as_deref().unwrap_or("whisper-small");
+                    let err = format!("no_model: Model '{configured}' is not installed");
+                    let _ = self.app.emit(
+                        "stt://speech-error",
+                        serde_json::json!({ "code": "no_model", "message": err }),
+                    );
+                    if cfg.feedback_enabled {
+                        let theme = SoundTheme::from_str(&cfg.sound_theme).unwrap_or(SoundTheme::Default);
+                        feedback::play(SoundKind::Error, theme, cfg.feedback_volume);
+                    }
+                    if hotkey_origin && cfg.overlay_enabled {
+                        show_overlay_error(&self.app, "Модель STT не установлена — скачайте в настройках");
+                    }
+                    return false;
+                }
+            }
+        };
+
         // No start cue: the pill appearing is the feedback. A beep on every
         // dictation was the loudest thing this app did.
 
@@ -1168,25 +1312,21 @@ impl DictationDriver for TempoDictationDriver {
         // audio ever reached the model and live text stayed empty even though the
         // session was "open". Batch transcription hid this completely.
         let mut overlay_state = "recording";
-        if cfg.engine != "cloud" {
-            if let Some(model_id) = cfg.model_id.as_deref() {
-                let streams = crate::stt::catalog::find(model_id)
-                    .map(|c| c.streaming)
-                    .unwrap_or(false);
-                if streams {
-                    if let Some(model_path) = self.models.installed_path(model_id) {
-                        self.stream_router.begin_session(
-                            self.app.clone(),
-                            Arc::clone(&self.engine),
-                            LoadedStreamModel {
-                                path: model_path,
-                                run_options: run_options_from_cfg(&cfg),
-                            },
-                        );
-                        self.capture_state.set_stream_router(Some(Arc::clone(&self.stream_router)));
-                        overlay_state = "streaming";
-                    }
-                }
+        if let Some((model_id, model_path)) = resolved_local_model {
+            let streams = crate::stt::catalog::find(&model_id)
+                .map(|c| c.streaming)
+                .unwrap_or_else(|| model_id.to_ascii_lowercase().contains("streaming"));
+            if streams {
+                self.stream_router.begin_session(
+                    self.app.clone(),
+                    Arc::clone(&self.engine),
+                    LoadedStreamModel {
+                        path: model_path,
+                        run_options: run_options_from_cfg(&cfg),
+                    },
+                );
+                self.capture_state.set_stream_router(Some(Arc::clone(&self.stream_router)));
+                overlay_state = "streaming";
             }
         }
 
@@ -1476,31 +1616,30 @@ impl DictationDriver for TempoDictationDriver {
             } else if let Some(text) = streamed_text.filter(|t| !t.trim().is_empty()) {
                 Ok(text)
             } else {
-                let model_id = cfg.model_id.as_deref().unwrap_or("whisper-small");
-                let (resolved_model_id, model_path) = match models.installed_path(model_id) {
-                    Some(p) => (model_id.to_string(), p),
-                    None => {
-                        let list = models.list().await;
-                        match list.into_iter().find(|m| m.installed && m.path.is_some()) {
-                            Some(m) => (m.id.clone(), PathBuf::from(m.path.unwrap())),
-                            None => {
-                                let err = format!("no_model: Model '{model_id}' is not installed");
-                                let _ = app_handle.emit(
-                                    "stt://speech-error",
-                                    serde_json::json!({ "code": "no_model", "message": err }),
-                                );
-                                if cfg.feedback_enabled {
-                                    feedback::play(SoundKind::Error, theme, cfg.feedback_volume);
-                                }
-                                hide_overlay(&app_handle);
-                                if let Some(coord) = app_handle.try_state::<TranscriptionCoordinator>() {
-                                    coord.notify_processing_finished();
-                                }
-                                return;
+                let (resolved_model_id, model_path) =
+                    match resolve_local_asr_model(&models, cfg.model_id.as_deref()) {
+                        Some(pair) => pair,
+                        None => {
+                            let model_id = cfg.model_id.as_deref().unwrap_or("whisper-small");
+                            let err = format!("no_model: Model '{model_id}' is not installed");
+                            let _ = app_handle.emit(
+                                "stt://speech-error",
+                                serde_json::json!({ "code": "no_model", "message": err }),
+                            );
+                            if cfg.feedback_enabled {
+                                feedback::play(SoundKind::Error, theme, cfg.feedback_volume);
                             }
+                            if hotkey_session && cfg.overlay_enabled {
+                                show_overlay_error(&app_handle, "Модель STT не установлена — скачайте в настройках");
+                            } else {
+                                hide_overlay(&app_handle);
+                            }
+                            if let Some(coord) = app_handle.try_state::<TranscriptionCoordinator>() {
+                                coord.notify_processing_finished();
+                            }
+                            return;
                         }
-                    }
-                };
+                    };
 
                 match models.resolve_engine(&resolved_model_id).await {
                     Ok(engine_name) => {
@@ -1744,12 +1883,9 @@ pub async fn stt_engine(
     // `true` while the configured one was missing, and the user only discovered
     // the truth after speaking — as a `no_model` error with their words lost.
     let available = if cfg.engine == "cloud" {
-        true
+        cloud_stt_is_configured(&cfg)
     } else {
-        match cfg.model_id.as_deref() {
-            Some(id) => state.models.installed_path(id).is_some(),
-            None => false,
-        }
+        resolve_local_asr_model(&state.models, cfg.model_id.as_deref()).is_some()
     };
 
     Ok(EngineInfo {
@@ -1946,9 +2082,6 @@ pub async fn stt_transcribe_file(
     }
 
     let cfg = load_speech_config(&app);
-    let model_id = cfg.model_id.as_deref().unwrap_or("whisper-small");
-    let model_path = state.models.installed_path(model_id)
-        .ok_or_else(|| format!("no_model: Model '{model_id}' is not installed"))?;
 
     // Read wav samples using hound
     let mut reader = hound::WavReader::open(p)
@@ -1973,7 +2106,22 @@ pub async fn stt_transcribe_file(
     };
 
     let pcm = capture::resample_linear(&mono, spec.sample_rate, 16000);
-    let engine_name = state.models.resolve_engine(model_id).await?;
+    if cfg.engine == "cloud" {
+        let params = cloud::CloudTranscriptionParams {
+            base_url: Some(cfg.cloud_base_url.clone()),
+            api_key: None,
+            model: Some(cfg.cloud_model.clone()),
+            language: cfg.language.clone(),
+        };
+        let (text, lang) = cloud::transcribe_audio_cloud(&pcm, 16000, params).await?;
+        return Ok(TranscribeFileResult { text, language: lang });
+    }
+    let (resolved_id, model_path) = resolve_local_asr_model(&state.models, cfg.model_id.as_deref())
+        .ok_or_else(|| {
+            let requested = cfg.model_id.as_deref().unwrap_or("whisper-small");
+            format!("no_model: Model '{requested}' is not installed")
+        })?;
+    let engine_name = state.models.resolve_engine(&resolved_id).await?;
     let run_options = run_options_from_cfg(&cfg);
     let text = state.engine.transcribe_samples(&engine_name, model_path, &pcm, &run_options).await?;
     Ok(TranscribeFileResult {

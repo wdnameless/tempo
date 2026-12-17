@@ -444,15 +444,15 @@ function CompanionCloudOrb({
         flexShrink: 0,
       }}
     >
-      {/* Audio-reactive monochrome ripple ring */}
+      {/* Soft audio-reactive monochrome halo (borderless) */}
       {showPulseRing && (
         <span
           aria-hidden="true"
           style={{
             position: 'absolute',
-            inset: 2,
+            inset: 4,
             borderRadius: 9999,
-            border: '1px solid rgba(255, 255, 255, 0.24)',
+            background: 'radial-gradient(circle, rgba(255, 255, 255, 0.14) 0%, rgba(255, 255, 255, 0) 72%)',
             animation: 'tempo-orb-pulse 1.8s ease-in-out infinite',
             pointerEvents: 'none',
           }}
@@ -498,8 +498,7 @@ function CompanionCloudOrb({
         <path
           d="M32 6 C39 6, 44 10, 46 15 C52 16, 57 21, 56 28 C59 33, 57 41, 51 44 C50 51, 44 56, 37 55 C33 59, 25 59, 21 54 C14 54, 9 49, 10 42 C6 37, 6 29, 11 25 C11 18, 17 13, 23 14 C25 9, 28 6, 32 6 Z"
           fill="url(#tempo-monochrome-orb)"
-          stroke={activeTool ? 'rgba(255, 255, 255, 0.42)' : 'rgba(255, 255, 255, 0.24)'}
-          strokeWidth="1.5"
+          stroke="none"
         />
       </svg>
 
@@ -1072,7 +1071,7 @@ export const LiveHud: React.FC = () => {
           />
         </div>
 
-        {/* Monochrome frosted obsidian capsule pill (no chat-drawer or expand-up arrows) */}
+        {/* Borderless monochrome obsidian capsule pill */}
         <div
           data-testid="live-hud-pill"
           style={{
@@ -1084,9 +1083,9 @@ export const LiveHud: React.FC = () => {
             gap: 8,
             padding: '7px 8px 7px 14px',
             borderRadius: 9999,
-            background: 'rgba(10, 10, 13, 0.92)',
-            border: '1.5px solid rgba(255, 255, 255, 0.22)',
-            boxShadow: '0 14px 34px rgba(0, 0, 0, 0.68), inset 0 1px 0 rgba(255, 255, 255, 0.14)',
+            background: 'rgba(10, 10, 13, 0.94)',
+            border: 'none',
+            boxShadow: '0 14px 34px rgba(0, 0, 0, 0.65)',
             backdropFilter: 'blur(24px)',
           }}
         >
@@ -1121,7 +1120,7 @@ export const LiveHud: React.FC = () => {
               width: 26,
               height: 26,
               borderRadius: 9999,
-              border: '1px solid rgba(255, 255, 255, 0.22)',
+              border: 'none',
               background: isActive ? '#f4f4f5' : '#27272a',
               color: isActive ? '#09090b' : '#f4f4f5',
               cursor: 'pointer',
@@ -1159,7 +1158,7 @@ export const LiveHud: React.FC = () => {
           </button>
         </div>
 
-        {/* Skydive-style solid black rounded multi-line live caption bubble */}
+        {/* Skydive-style pure black borderless rounded multi-line live caption bubble */}
         {captionEntries.length > 0 && (
           <div
             ref={captionScrollRef}
@@ -1173,7 +1172,7 @@ export const LiveHud: React.FC = () => {
               padding: '12px 16px',
               borderRadius: 20,
               background: '#000000',
-              border: '1px solid rgba(255, 255, 255, 0.09)',
+              border: 'none',
               boxShadow: '0 14px 36px rgba(0, 0, 0, 0.62)',
               boxSizing: 'border-box',
               display: 'flex',

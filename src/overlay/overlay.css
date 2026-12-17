@@ -65,8 +65,9 @@ body,
   max-height: min(96px, calc(100vh - 84px));
   padding: 10px 14px 4px;
   border-radius: 16px;
-  border: 1px solid var(--border);
+  border: none;
   background: var(--surface);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-width: none;
@@ -124,9 +125,9 @@ body,
   gap: 10px;
   padding: 7px 13px;
   border-radius: 9999px;
-  border: 1px solid var(--border);
+  border: none;
   background: var(--surface);
-  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.35);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
   color: var(--text);

@@ -210,6 +210,8 @@ describe('LiveHud', () => {
     expect(caption.textContent).toContain('Я здесь — говорите как обычно');
     expect(caption.textContent).toContain('Autopapa предложил из-за 16 тыс. авто');
     expect(caption.style.background).toBe('rgb(0, 0, 0)');
+    expect(caption.style.borderStyle).toBe('none');
+    expect(screen.getByTestId('live-hud-pill').style.borderStyle).toBe('none');
   });
 
   it('auto-resizes native HUD window height between compact (112), caption (188+), and context menu (248)', async () => {

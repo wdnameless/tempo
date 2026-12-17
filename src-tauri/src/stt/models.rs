@@ -497,6 +497,48 @@ impl ModelManager {
         None
     }
 
+    /// Returns the first installed speech-recognition (ASR) model on disk,
+    /// strictly excluding VAD-only weights (`silero-vad`, `silero_vad*.onnx`).
+    /// Synchronous so `TempoDictationDriver::start` can check readiness fast.
+    pub fn first_installed_asr_model(&self) -> Option<(String, PathBuf)> {
+        // 1. Catalog models first (preferring default quant files)
+        for cat in catalog::CATALOG.iter() {
+            if cat.id.eq_ignore_ascii_case(SILERO_VAD_MODEL_ID) {
+                continue;
+            }
+            if let Some(path) = self.installed_path(&cat.id) {
+                return Some((cat.id.clone(), path));
+            }
+        }
+        // 2. Custom local `.gguf` / `.bin` files in `models_dir`
+        if let Ok(entries) = fs::read_dir(&self.models_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if !path.is_file() {
+                    continue;
+                }
+                let Some(fname) = path.file_name().and_then(|f| f.to_str()) else {
+                    continue;
+                };
+                if fname.ends_with(".part")
+                    || fname.eq_ignore_ascii_case(SILERO_VAD_FILENAME)
+                    || fname.eq_ignore_ascii_case("silero_vad_v4.onnx")
+                {
+                    continue;
+                }
+                if fname.ends_with(".gguf") || fname.ends_with(".bin") {
+                    let id = path
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or(fname)
+                        .to_string();
+                    return Some((id, path));
+                }
+            }
+        }
+        None
+    }
+
     /// Resolves the engine name for a model in the catalog or in our own models dir.
     ///
     /// The catalog stays the primary source for known models.
@@ -890,6 +932,29 @@ impl ModelManager {
                         p.percentage = 100.0;
                         p.received = p.total;
                         p.phase = "done".to_string();
+                    }
+                    // Auto-activate the newly downloaded ASR model when no valid
+                    // model is currently selected, even if the user closed Settings
+                    // while the download was running in the background.
+                    if !model_id_owned.eq_ignore_ascii_case(SILERO_VAD_MODEL_ID) {
+                        let app_opt = app_handle_arc.read().ok().and_then(|g| g.clone());
+                        if let Some(app) = app_opt {
+                            let cfg = crate::stt::load_speech_config(&app);
+                            let temp_mgr = ModelManager::new(models_dir_owned.clone());
+                            let current_valid = cfg
+                                .model_id
+                                .as_deref()
+                                .filter(|id| !id.eq_ignore_ascii_case(SILERO_VAD_MODEL_ID))
+                                .and_then(|id| temp_mgr.installed_path(id))
+                                .is_some();
+                            if !current_valid {
+                                let _ = crate::storage::with_db(&app, |conn| {
+                                    crate::stt::pref_write(conn, "tempo_speech_model_id", &model_id_owned)?;
+                                    crate::stt::pref_write(conn, "alarmer_speech_model_id", &model_id_owned)?;
+                                    Ok(())
+                                });
+                            }
+                        }
                     }
                     emit_with_handle(
                         &app_handle_arc,
@@ -2087,5 +2152,32 @@ mod tests {
         assert_eq!(outcome, DownloadOutcome::Completed);
         assert_eq!(phases.lock().unwrap().as_slice(), &["verifying"]);
         server.await.unwrap();
+    }
+
+    #[test]
+    fn first_installed_asr_model_skips_silero_vad_and_finds_catalog_or_custom() {
+        let dir = tempdir().unwrap();
+        let models_dir = dir.path().to_path_buf();
+        fs::create_dir_all(&models_dir).unwrap();
+        // Silero VAD alone must never be selected as a speech recognition model.
+        fs::write(models_dir.join(SILERO_VAD_FILENAME), b"vad").unwrap();
+        fs::write(models_dir.join("whisper-tiny-Q8_0.gguf.part"), b"partial").unwrap();
+
+        let mgr = ModelManager::new(models_dir.clone());
+        assert!(mgr.first_installed_asr_model().is_none());
+
+        // Custom model is found when no catalog model is installed.
+        let custom = models_dir.join("custom-asr-q8_0.gguf");
+        fs::write(&custom, b"gguf").unwrap();
+        let found_custom = mgr.first_installed_asr_model().expect("custom model should be found");
+        assert_eq!(found_custom.0, "custom-asr-q8_0");
+        assert_eq!(found_custom.1, custom);
+
+        // Catalog model takes precedence when installed.
+        let catalog_file = models_dir.join("whisper-tiny-Q8_0.gguf");
+        fs::write(&catalog_file, b"gguf").unwrap();
+        let found_cat = mgr.first_installed_asr_model().expect("catalog model should be found");
+        assert_eq!(found_cat.0, "whisper-tiny");
+        assert_eq!(found_cat.1, catalog_file);
     }
 }
