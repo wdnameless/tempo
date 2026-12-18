@@ -56,6 +56,11 @@ pub enum ServerEvent {
         new_handle: Option<String>,
         resumable: Option<bool>,
     },
+    UsageMetadata {
+        prompt_tokens: u64,
+        response_tokens: u64,
+        total_tokens: u64,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -374,6 +379,30 @@ pub fn parse_server_message(val: &serde_json::Value) -> Vec<ServerEvent> {
             new_handle,
             resumable,
         });
+    }
+
+    if let Some(um) = val.get("usageMetadata") {
+        let prompt_tokens = um
+            .get("promptTokenCount")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        let response_tokens = um
+            .get("responseTokenCount")
+            .or_else(|| um.get("candidatesTokenCount"))
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        let raw_total = um
+            .get("totalTokenCount")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        let total_tokens = raw_total.max(prompt_tokens.saturating_add(response_tokens));
+        if total_tokens > 0 {
+            events.push(ServerEvent::UsageMetadata {
+                prompt_tokens,
+                response_tokens,
+                total_tokens,
+            });
+        }
     }
 
     events
@@ -931,6 +960,23 @@ mod live_smoke_probe {
             }
         }
         Err("closed_before_continuation".into())
+    }
+
+    #[test]
+    fn parse_server_message_extracts_usage_metadata() {
+        let frame = serde_json::json!({
+            "usageMetadata": {
+                "promptTokenCount": 14200,
+                "responseTokenCount": 850,
+                "totalTokenCount": 15050
+            }
+        });
+        let events = parse_server_message(&frame);
+        assert!(events.contains(&ServerEvent::UsageMetadata {
+            prompt_tokens: 14200,
+            response_tokens: 850,
+            total_tokens: 15050,
+        }));
     }
 
     #[tokio::test]

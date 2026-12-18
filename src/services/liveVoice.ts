@@ -96,6 +96,9 @@ export interface LiveTelemetrySnapshot {
   executorCalls: number;
   memoryRecalls: number;
   memoryRetains: number;
+  promptTokens?: number;
+  responseTokens?: number;
+  contextTokens?: number;
   estimatedSessionUsd: number;
   estimatedSavedUsd: number;
 }

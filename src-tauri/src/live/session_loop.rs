@@ -1056,6 +1056,18 @@ pub(crate) fn spawn_session_loop(
                                         }
                                     }
                                 }
+                                ServerEvent::UsageMetadata {
+                                    prompt_tokens,
+                                    response_tokens,
+                                    total_tokens,
+                                } => {
+                                    telemetry.record_usage(
+                                        prompt_tokens,
+                                        response_tokens,
+                                        total_tokens,
+                                    );
+                                    telemetry.emit(&app, true);
+                                }
                                 _ => {}
                             }
                         }

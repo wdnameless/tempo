@@ -26,6 +26,9 @@ pub struct LiveTelemetry {
     pub executor_calls: AtomicU64,
     pub memory_recalls: AtomicU64,
     pub memory_retains: AtomicU64,
+    pub prompt_tokens: AtomicU64,
+    pub response_tokens: AtomicU64,
+    pub context_tokens: AtomicU64,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -40,6 +43,9 @@ pub struct LiveTelemetrySnapshot {
     pub executor_calls: u64,
     pub memory_recalls: u64,
     pub memory_retains: u64,
+    pub prompt_tokens: u64,
+    pub response_tokens: u64,
+    pub context_tokens: u64,
     pub estimated_session_usd: f64,
     pub estimated_saved_usd: f64,
 }
@@ -105,6 +111,13 @@ impl LiveTelemetry {
         self.memory_retains.fetch_add(1, Ordering::Relaxed);
     }
 
+    pub fn record_usage(&self, prompt_tokens: u64, response_tokens: u64, total_tokens: u64) {
+        let total = total_tokens.max(prompt_tokens.saturating_add(response_tokens));
+        self.prompt_tokens.store(prompt_tokens, Ordering::Relaxed);
+        self.response_tokens.store(response_tokens, Ordering::Relaxed);
+        self.context_tokens.store(total, Ordering::Relaxed);
+    }
+
     pub fn reset(&self) {
         self.started_at_ms.store(now_ms(), Ordering::SeqCst);
         self.frames_sent.store(0, Ordering::SeqCst);
@@ -116,6 +129,9 @@ impl LiveTelemetry {
         self.executor_calls.store(0, Ordering::SeqCst);
         self.memory_recalls.store(0, Ordering::SeqCst);
         self.memory_retains.store(0, Ordering::SeqCst);
+        self.prompt_tokens.store(0, Ordering::SeqCst);
+        self.response_tokens.store(0, Ordering::SeqCst);
+        self.context_tokens.store(0, Ordering::SeqCst);
     }
 
     pub fn snapshot(&self, audio_streaming_active: bool) -> LiveTelemetrySnapshot {
@@ -128,6 +144,9 @@ impl LiveTelemetry {
         let executor_calls = self.executor_calls.load(Ordering::Relaxed);
         let memory_recalls = self.memory_recalls.load(Ordering::Relaxed);
         let memory_retains = self.memory_retains.load(Ordering::Relaxed);
+        let prompt_tokens = self.prompt_tokens.load(Ordering::Relaxed);
+        let response_tokens = self.response_tokens.load(Ordering::Relaxed);
+        let context_tokens = self.context_tokens.load(Ordering::Relaxed);
 
         let started = self.started_at_ms.load(Ordering::Relaxed);
         let elapsed_secs = if audio_streaming_active && started > 0 {
@@ -152,6 +171,9 @@ impl LiveTelemetry {
             executor_calls,
             memory_recalls,
             memory_retains,
+            prompt_tokens,
+            response_tokens,
+            context_tokens,
             estimated_session_usd: (raw_cost * 10_000.0).round() / 10_000.0,
             estimated_saved_usd: (raw_saved * 10_000.0).round() / 10_000.0,
         }
@@ -198,10 +220,16 @@ mod tests {
         t.uia_hits.fetch_add(3, Ordering::Relaxed);
         t.ocr_hits.fetch_add(2, Ordering::Relaxed);
         t.fast_commands_hit.fetch_add(4, Ordering::Relaxed);
+        t.record_usage(12_000, 1_500, 13_500);
         let snap = t.snapshot(false);
         assert_eq!(snap.frames_sent, 10);
         assert_eq!(snap.frames_skipped_dedup, 40);
         assert_eq!(snap.uia_hits, 3);
+        assert_eq!(snap.prompt_tokens, 12_000);
+        assert_eq!(snap.response_tokens, 1_500);
+        assert_eq!(snap.context_tokens, 13_500);
         assert!(snap.estimated_saved_usd > snap.estimated_session_usd);
+        t.reset();
+        assert_eq!(t.snapshot(false).context_tokens, 0);
     }
 }

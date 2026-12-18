@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useRef } from 'react';
+import React, { useEffect, useState, useRef, useMemo } from 'react';
 import {
   Mic,
   MicOff,
@@ -56,6 +56,8 @@ import { ReasoningModelPicker } from './ReasoningModelPicker';
 import { UserRulesPanel } from './UserRulesPanel';
 import { LiveTasksDrawer } from './LiveTasksDrawer';
 import { useLiveTasks } from '../services/liveTasks';
+import { estimateLiveContextUsage } from '../services/contextMeter';
+import { ContextMeter } from './ContextMeter';
 
 import { getPref, setPref } from '../services/settings';
 import {
@@ -388,6 +390,19 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
   }, []);
 
   const live = status.state !== 'idle' && status.state !== 'error';
+  const liveContextUsage = useMemo(
+    () =>
+      estimateLiveContextUsage({
+        model: status.model || liveCfg.model,
+        executorModel: liveCfg.executorModel,
+        voiceTransport: liveCfg.voiceTransport,
+        telemetry,
+        transcripts,
+        draftText: chatInput,
+        isLive: live,
+      }),
+    [status.model, liveCfg.model, liveCfg.executorModel, liveCfg.voiceTransport, telemetry, transcripts, chatInput, live],
+  );
   useEffect(() => {
     if (!live) {
       pushedVolumeRef.current = null;
@@ -737,6 +752,7 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
+            <ContextMeter usage={liveContextUsage} testId="live-context-meter" />
             {liveCfg.hindsightEnabled && (
               <button
                 type="button"

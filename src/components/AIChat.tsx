@@ -9,6 +9,8 @@ import { ChatMessage, AICompilerService, AlarmDraft, AIActionPlan, ConfirmPrevie
 import { emitDataChanged } from '../services/appEvents';
 import { StoreService } from '../services/store';
 import { I18nService, type Language } from '../services/i18n';
+import { estimateChatContextUsage } from '../services/contextMeter';
+import { ContextMeter } from './ContextMeter';
 
 /** Message ids and timestamps are created outside render so components stay pure. */
 let messageSeq = 0;
@@ -464,6 +466,16 @@ export const AIChat: React.FC<AIChatProps> = ({
     return messages.filter((m) => (m.sessionId || 'default') === currentSessionId);
   }, [messages, currentSessionId]);
 
+  const chatContextUsage = useMemo(
+    () =>
+      estimateChatContextUsage({
+        messages: currentMessages,
+        draftText: inputText,
+        model: activeModel,
+      }),
+    [currentMessages, inputText, activeModel],
+  );
+
   const handleSelectSession = (sid: string) => {
     setCurrentSessionId(sid);
     StoreService.setPreference('tempo_current_chat_session', sid);
@@ -821,8 +833,10 @@ export const AIChat: React.FC<AIChatProps> = ({
               )}
             </div>
 
-            {/* Model picker */}
-            <div className="relative ml-auto">
+            {/* Context usage meter + Model picker */}
+            <div className="ml-auto flex items-center gap-2 shrink-0">
+              <ContextMeter usage={chatContextUsage} testId="chat-context-meter" />
+            <div className="relative">
               <button
                 type="button"
                 data-testid="chat-model-picker-button"
@@ -906,6 +920,7 @@ export const AIChat: React.FC<AIChatProps> = ({
                   </div>
                 </div>
               )}
+            </div>
             </div>
       </div>
 

@@ -1546,6 +1546,10 @@ export interface Translations {
   liveMemorySavePlaceholder: string;
   liveMemorySave: string;
   liveTelemetrySaved: string;
+  contextUsageLabel: string;
+  contextUsageExact: string;
+  contextUsageEstimated: string;
+  contextUsageNearLimit: string;
   liveTakeoverNotice: string;
   liveModelsLoading: string;
   liveModelsError: string;
@@ -3214,6 +3218,10 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     liveMemorySavePlaceholder: 'Запомнить факт или предпочтение…',
     liveMemorySave: 'Запомнить',
     liveTelemetrySaved: 'сэкономлено',
+    contextUsageLabel: 'Контекст',
+    contextUsageExact: 'Точно от модели',
+    contextUsageEstimated: 'Оценка заполнения',
+    contextUsageNearLimit: 'Контекст почти заполнен — начните новую сессию, чтобы сохранить точность',
     liveTakeoverNotice: 'Пауза · Вы перехватили управление',
     liveModelsLoading: 'Загрузка моделей…',
     liveModelsError: 'Не удалось загрузить модели Live: {error}',
@@ -4873,6 +4881,10 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     liveMemorySavePlaceholder: 'Remember a fact or preference…',
     liveMemorySave: 'Retain',
     liveTelemetrySaved: 'saved',
+    contextUsageLabel: 'Context',
+    contextUsageExact: 'Exact from model',
+    contextUsageEstimated: 'Estimated fill',
+    contextUsageNearLimit: 'Context nearly full — start a new session to preserve accuracy',
     liveTakeoverNotice: 'Paused · You took control',
     liveModelsLoading: 'Loading models…',
     liveModelsError: 'Could not load Live models: {error}',
