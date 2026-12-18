@@ -140,6 +140,20 @@ pub fn read_file(
     }))
 }
 
+fn resolve_display_path(path: &Path) -> String {
+    let raw = fs::canonicalize(path)
+        .or_else(|_| {
+            if path.is_absolute() {
+                Ok(path.to_path_buf())
+            } else {
+                std::env::current_dir().map(|cwd| cwd.join(path))
+            }
+        })
+        .unwrap_or_else(|_| path.to_path_buf());
+    let s = raw.to_string_lossy().to_string();
+    s.strip_prefix(r"\\?\").unwrap_or(&s).to_string()
+}
+
 pub fn write_file(path_str: &str, content: &str, append: bool) -> Result<Value, String> {
     let path = Path::new(path_str.trim());
     if path.as_os_str().is_empty() {
@@ -161,13 +175,35 @@ pub fn write_file(path_str: &str, content: &str, append: bool) -> Result<Value, 
             .map_err(|e| format!("write_failed: {e}"))?;
         f.write_all(content.as_bytes())
             .map_err(|e| format!("write_failed: {e}"))?;
+        let _ = f.sync_all();
     } else {
-        fs::write(path, content.as_bytes()).map_err(|e| format!("write_failed: {e}"))?;
+        let mut f = OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .open(path)
+            .map_err(|e| format!("write_failed: {e}"))?;
+        f.write_all(content.as_bytes())
+            .map_err(|e| format!("write_failed: {e}"))?;
+        let _ = f.sync_all();
+    }
+    let meta = fs::metadata(path).map_err(|e| format!("write_verification_failed: {e}"))?;
+    let expected = content.len() as u64;
+    let verified = meta.is_file() && if append { meta.len() >= expected } else { meta.len() == expected };
+    if !verified {
+        return Err(format!(
+            "write_verification_failed: expected {} bytes on disk, found {}",
+            expected,
+            meta.len()
+        ));
     }
     Ok(json!({
         "ok": true,
+        "verified": true,
         "path": path.to_string_lossy(),
+        "resolvedPath": resolve_display_path(path),
         "bytes": content.len(),
+        "diskBytes": meta.len(),
         "mode": if append { "append" } else { "overwrite" },
     }))
 }
@@ -190,9 +226,17 @@ pub fn edit_file(path_str: &str, target: &str, replacement: &str) -> Result<Valu
     }
     let updated = content.replace(target, replacement);
     fs::write(path, updated.as_bytes()).map_err(|e| format!("write_failed: {e}"))?;
+    let disk_after =
+        fs::read_to_string(path).map_err(|e| format!("edit_verification_failed: {e}"))?;
+    if disk_after != updated {
+        return Err("edit_verification_failed: file_content_mismatch".into());
+    }
     Ok(json!({
         "ok": true,
+        "verified": true,
         "path": path.to_string_lossy(),
+        "resolvedPath": resolve_display_path(path),
+        "diskBytes": disk_after.len(),
         "replacements": matches,
     }))
 }
@@ -593,6 +637,9 @@ mod tests {
 
         let w = write_file(&p, "line1\nline2\nline3\n", false).unwrap();
         assert_eq!(w["ok"], true);
+        assert_eq!(w["verified"], true);
+        assert_eq!(w["diskBytes"], 18);
+        assert!(w["resolvedPath"].as_str().is_some_and(|s| s.ends_with("hello.txt")));
 
         let r = read_file(&p, Some(2), Some(3)).unwrap();
         assert_eq!(r["totalLines"], 3);
@@ -600,6 +647,7 @@ mod tests {
         assert!(!r["content"].as_str().unwrap().contains("1: line1"));
 
         let e = edit_file(&p, "line2", "LINE_TWO").unwrap();
+        assert_eq!(e["verified"], true);
         assert_eq!(e["replacements"], 1);
         assert!(fs::read_to_string(&file).unwrap().contains("LINE_TWO"));
 

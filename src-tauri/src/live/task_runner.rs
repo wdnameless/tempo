@@ -213,8 +213,18 @@ pub(super) async fn schedule(
                     let _lock = lock;
                     let result = run(&mgr, &call, channel.as_ref()).await;
                     let (status, level, msg) = match &result {
-                        Ok(v) if v["ok"] != false => (Status::Completed, "info", "Выполнено"),
-                        Ok(v) => (Status::Failed, "error", v["stderr"].as_str().unwrap_or("Ошибка выполнения")),
+                        Ok(v) if v.get("ok").and_then(Value::as_bool).unwrap_or_else(|| v.get("error").is_none()) => {
+                            (Status::Completed, "info", "Выполнено")
+                        }
+                        Ok(v) => (
+                            Status::Failed,
+                            "error",
+                            v["error"]
+                                .as_str()
+                                .or_else(|| v["stderr"].as_str())
+                                .filter(|s| !s.trim().is_empty())
+                                .unwrap_or("Ошибка выполнения"),
+                        ),
                         Err(e) => (Status::Failed, "error", e.as_str()),
                     };
                     emit_tasks_updated(&app, &mgr.task_ledger.set_status(&call.id, status, level, Some(msg)));
@@ -229,7 +239,10 @@ pub(super) async fn schedule(
         } else {
             json!({"ok":false,"error":"declined"})
         };
-        let ok = result.get("ok").and_then(Value::as_bool).unwrap_or(true);
+        let ok = result
+            .get("ok")
+            .and_then(Value::as_bool)
+            .unwrap_or_else(|| result.get("error").is_none());
         if ledger.get(id).is_some_and(|t| t.job_id.is_none() && !t.status.is_terminal()) {
             let (status, level, msg) = if ok {
                 (Status::Completed, "info", "Выполнено")
@@ -237,7 +250,11 @@ pub(super) async fn schedule(
                 (
                     Status::Failed,
                     "error",
-                    result["error"].as_str().unwrap_or("Ошибка выполнения"),
+                    result["error"]
+                        .as_str()
+                        .or_else(|| result["stderr"].as_str())
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or("Ошибка выполнения"),
                 )
             };
             emit_tasks_updated(
@@ -533,7 +550,7 @@ async fn run(
             return Err("missing_args".into());
         }
         if name == "paseo_cli" {
-            return Ok(json!({"ok":true,"output":paseo::run_cli_args(&cli_args).await?}));
+            return Ok(json!({"ok":true,"verified":true,"output":paseo::run_cli_args(&cli_args).await?}));
         }
         let cwd = args
             .get("cwd")
@@ -651,7 +668,14 @@ async fn run(
                         message: None,
                     },
                 );
-                serde_json::json!({ "ok": true, "run_id": run_id, "via": "gateway" })
+                serde_json::json!({
+                    "ok": true,
+                    "completed": false,
+                    "state": "started_in_background",
+                    "run_id": run_id,
+                    "via": "gateway",
+                    "reportHint": "Hermes task was ONLY STARTED in the background and is NOT finished yet. Tell the user it has been launched; do NOT claim completion until a final result arrives."
+                })
             }
             Err(gateway_err) => {
                 emit_job(
@@ -870,7 +894,16 @@ async fn run(
                         message: None,
                     },
                 );
-                serde_json::json!({ "ok": true, "agent_id": agent_id, "status": started.status, "title": title, "project_path": project_path })
+                serde_json::json!({
+                    "ok": true,
+                    "completed": false,
+                    "state": "started_in_background",
+                    "agent_id": agent_id,
+                    "status": started.status,
+                    "title": title,
+                    "project_path": project_path,
+                    "reportHint": "Dev task was ONLY STARTED in the background and is NOT finished yet. Tell the user it has been launched; do NOT claim completion until the session finishes."
+                })
             }
             Err(e) => {
                 emit_job(
@@ -950,7 +983,15 @@ async fn run(
                         message: None,
                     },
                 );
-                serde_json::json!({ "ok": true, "agent_id": session_id, "session_id": session_id, "result": v })
+                serde_json::json!({
+                    "ok": true,
+                    "completed": false,
+                    "state": "started_in_background",
+                    "agent_id": session_id,
+                    "session_id": session_id,
+                    "result": v,
+                    "reportHint": "Follow-up was sent to the background session; it is NOT finished yet. Wait for the completion update before reporting done."
+                })
             }
             Err(e) => {
                 emit_job(

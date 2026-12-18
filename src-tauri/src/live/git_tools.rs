@@ -175,10 +175,43 @@ pub async fn clone_repo(url: &str, dest_path: &str, depth: Option<u32>) -> Resul
     args.push(dest_t.to_string());
 
     let (ok, code, stdout, stderr) = run_git(args, None, CLONE_GIT_TIMEOUT).await?;
+    if !ok {
+        return Ok(json!({
+            "ok": false,
+            "verified": false,
+            "error": format!("git_exit_{code}"),
+            "url": url_t,
+            "dest": dest_t,
+            "exitCode": code,
+            "stdout": stdout,
+            "stderr": stderr,
+        }));
+    }
+    let git_dir_exists = Path::new(dest_t).join(".git").exists();
+    if !git_dir_exists {
+        return Ok(json!({
+            "ok": false,
+            "verified": false,
+            "error": "clone_verification_failed",
+            "url": url_t,
+            "dest": dest_t,
+            "exitCode": code,
+            "stdout": stdout,
+            "stderr": stderr,
+        }));
+    }
+    let resolved_dest = std::fs::canonicalize(dest_t)
+        .map(|p| {
+            let s = p.to_string_lossy().to_string();
+            s.strip_prefix(r"\\?\").unwrap_or(&s).to_string()
+        })
+        .unwrap_or_else(|_| dest_t.to_string());
     Ok(json!({
-        "ok": ok,
+        "ok": true,
+        "verified": true,
         "url": url_t,
         "dest": dest_t,
+        "resolvedDest": resolved_dest,
         "exitCode": code,
         "stdout": stdout,
         "stderr": stderr,
@@ -199,7 +232,39 @@ pub async fn checkout(repo_path: &str, branch: &str, create: bool) -> Result<Val
     // A missing branch must not fall through to restoring a same-named file.
     args.push("--".into());
     let (ok, code, stdout, stderr) = run_git(args, Some(dir.clone()), DEFAULT_GIT_TIMEOUT).await?;
-    Ok(json!({ "ok": ok, "repo": dir, "branch": br, "exitCode": code, "stdout": stdout, "stderr": stderr }))
+    if !ok {
+        return Ok(json!({
+            "ok": false,
+            "verified": false,
+            "error": format!("git_exit_{code}"),
+            "repo": dir,
+            "branch": br,
+            "exitCode": code,
+            "stdout": stdout,
+            "stderr": stderr,
+        }));
+    }
+    let verified_branch = run_git(
+        vec!["rev-parse".into(), "--abbrev-ref".into(), "HEAD".into()],
+        Some(dir.clone()),
+        DEFAULT_GIT_TIMEOUT,
+    )
+    .await
+    .ok()
+    .filter(|(vok, _, _, _)| *vok)
+    .map(|(_, _, out, _)| out.trim().to_string())
+    .unwrap_or_default();
+    let verified = !verified_branch.is_empty() && (verified_branch == br || verified_branch == "HEAD");
+    Ok(json!({
+        "ok": true,
+        "verified": verified,
+        "verifiedBranch": verified_branch,
+        "repo": dir,
+        "branch": br,
+        "exitCode": code,
+        "stdout": stdout,
+        "stderr": stderr,
+    }))
 }
 
 pub async fn commit(
@@ -225,6 +290,8 @@ pub async fn commit(
     if !add_ok {
         return Ok(json!({
             "ok": false,
+            "verified": false,
+            "error": format!("git_add_exit_{add_code}"),
             "stage": "add",
             "exitCode": add_code,
             "stderr": add_err,
@@ -236,7 +303,36 @@ pub async fn commit(
         DEFAULT_GIT_TIMEOUT,
     )
     .await?;
-    Ok(json!({ "ok": ok, "repo": dir, "exitCode": code, "stdout": stdout, "stderr": stderr }))
+    if !ok {
+        return Ok(json!({
+            "ok": false,
+            "verified": false,
+            "error": format!("git_commit_exit_{code}"),
+            "repo": dir,
+            "exitCode": code,
+            "stdout": stdout,
+            "stderr": stderr,
+        }));
+    }
+    let commit_hash = run_git(
+        vec!["rev-parse".into(), "--short".into(), "HEAD".into()],
+        Some(dir.clone()),
+        DEFAULT_GIT_TIMEOUT,
+    )
+    .await
+    .ok()
+    .filter(|(vok, _, _, _)| *vok)
+    .map(|(_, _, out, _)| out.trim().to_string())
+    .unwrap_or_default();
+    Ok(json!({
+        "ok": true,
+        "verified": !commit_hash.is_empty(),
+        "commitHash": commit_hash,
+        "repo": dir,
+        "exitCode": code,
+        "stdout": stdout,
+        "stderr": stderr,
+    }))
 }
 
 #[cfg(test)]
@@ -279,6 +375,8 @@ mod tests {
 
         let cm = commit(&repo_str, "feat: initial commit", None).await.unwrap();
         assert_eq!(cm["ok"], true);
+        assert_eq!(cm["verified"], true);
+        assert!(cm["commitHash"].as_str().is_some_and(|h| !h.is_empty()));
 
         let lg = log(&repo_str, Some(5)).await.unwrap();
         assert_eq!(lg["ok"], true);
@@ -287,6 +385,8 @@ mod tests {
         // Checkout new branch and verify diff
         let co = checkout(&repo_str, "feat/test-branch", true).await.unwrap();
         assert_eq!(co["ok"], true);
+        assert_eq!(co["verified"], true);
+        assert_eq!(co["verifiedBranch"], "feat/test-branch");
 
         let br = branches(&repo_str).await.unwrap();
         assert!(br["branches"].as_str().unwrap().contains("feat/test-branch"));
@@ -313,6 +413,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(cl["ok"], true);
+        assert_eq!(cl["verified"], true);
         assert!(clone_dest.join("README.md").is_file());
     }
 }

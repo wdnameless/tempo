@@ -438,12 +438,19 @@ pub async fn run_cli(
 
     let stdout = super::types::bound_text(&String::from_utf8_lossy(&output.stdout), 8000);
     let stderr = super::types::bound_text(&String::from_utf8_lossy(&output.stderr), 4000);
-    Ok(serde_json::json!({
-        "ok": output.status.success(),
-        "exitCode": output.status.code().unwrap_or(-1),
+    let ok = output.status.success();
+    let code = output.status.code().unwrap_or(-1);
+    let mut payload = serde_json::json!({
+        "ok": ok,
+        "verified": ok,
+        "exitCode": code,
         "stdout": stdout,
         "stderr": stderr,
-    }))
+    });
+    if !ok {
+        payload["error"] = serde_json::json!(format!("hermes_cli_exit_{code}"));
+    }
+    Ok(payload)
 }
 
 /// Runs a oneshot Hermes task directly via `hermes chat --query-file - --oneshot --quiet`

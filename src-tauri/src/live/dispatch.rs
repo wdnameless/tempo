@@ -27,7 +27,8 @@ use super::types::{
     OutboundMsg, PendingOsAction, PendingTool, WorkerHandle,
 };
 use super::vision::{
-    capture_frame_fresh, capture_frame_throttled, drop_cached_frame, MonitorRect, VisionMode,
+    capture_frame_fresh, capture_frame_throttled, drop_cached_frame, FrameFingerprint, MonitorRect,
+    VisionMode,
 };
 
 /// Abandons every `CancelScope::Abandon` pending entry and background
@@ -234,6 +235,108 @@ pub(crate) fn apply_refusal_loop_breaker(result: &mut serde_json::Value, streak:
     false
 }
 
+/// Annotates a failed tool response so Gemini Live cannot gloss over errors
+/// and hallucinate success.
+pub(crate) fn enrich_tool_failure_payload(result: &mut serde_json::Value, ok: bool) {
+    if ok {
+        return;
+    }
+    if let Some(obj) = result.as_object_mut() {
+        obj.insert("actionFailed".into(), serde_json::json!(true));
+        obj.entry("mustReportFailure".to_string()).or_insert_with(|| {
+            serde_json::json!(
+                "THIS TOOL CALL FAILED. Do NOT claim the action succeeded. Report the actual error to the user or try a verified alternative."
+            )
+        });
+    }
+}
+
+/// Snapshot of visible GUI & foreground state before/after a mutating OS action.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct GuiActionSnapshot {
+    pub fg_title: Option<String>,
+    pub fg_process: Option<String>,
+    pub fingerprint: Option<FrameFingerprint>,
+}
+
+impl GuiActionSnapshot {
+    fn from_fg_and_fp(
+        fg: Option<&os::ForegroundWindowInfo>,
+        fingerprint: Option<FrameFingerprint>,
+    ) -> Self {
+        Self {
+            fg_title: fg.map(|f| f.title.clone()),
+            fg_process: fg.map(|f| f.process.clone()),
+            fingerprint,
+        }
+    }
+}
+
+/// Computes a structured post-action GUI verification summary comparing
+/// foreground window + screen pixel fingerprint before vs after an action.
+pub(crate) fn build_gui_verification(
+    before: &GuiActionSnapshot,
+    after: &GuiActionSnapshot,
+) -> serde_json::Value {
+    let foreground_changed =
+        before.fg_title != after.fg_title || before.fg_process != after.fg_process;
+    let screen_changed = match (&before.fingerprint, &after.fingerprint) {
+        (Some(a), Some(b)) => Some(a.is_meaningfully_different(b)),
+        _ => None,
+    };
+    let state_unchanged = !foreground_changed && screen_changed == Some(false);
+    serde_json::json!({
+        "foregroundChanged": foreground_changed,
+        "screenChanged": screen_changed,
+        "stateUnchanged": state_unchanged,
+        "beforeWindow": before.fg_title,
+        "beforeProcess": before.fg_process,
+        "afterWindow": after.fg_title,
+        "afterProcess": after.fg_process,
+    })
+}
+
+/// Attaches `verification` metadata to an OS GUI tool result and flags
+/// `stateUnchanged: true` whenever neither screen pixels nor foreground window
+/// changed after a supposedly successful GUI action.
+pub(crate) fn annotate_gui_verification(
+    result: &mut serde_json::Value,
+    before: &GuiActionSnapshot,
+    after: &GuiActionSnapshot,
+) {
+    let verification = build_gui_verification(before, after);
+    let ok = result.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+    let state_unchanged = verification
+        .get("stateUnchanged")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let confirmed_change = verification
+        .get("foregroundChanged")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+        || verification
+            .get("screenChanged")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+
+    if let Some(obj) = result.as_object_mut() {
+        obj.insert("verification".into(), verification);
+        if ok && state_unchanged {
+            obj.insert("stateUnchanged".into(), serde_json::json!(true));
+            obj.insert("verified".into(), serde_json::json!(false));
+            obj.insert(
+                "verificationNote".into(),
+                serde_json::json!(
+                    "GUI and foreground window did NOT visually change after this action. Do NOT tell the user it succeeded — inspect with os_ui_tree or os_look_at_screen and verify first."
+                ),
+            );
+        } else if ok && confirmed_change {
+            obj.entry("verified".to_string())
+                .or_insert_with(|| serde_json::json!(true));
+        }
+    }
+}
+
 /// Answers a tool call with an optional inline post-action JPEG screenshot and
 /// optional `SILENT` scheduling (suppresses redundant model chatter on completed
 /// one-shot actions).
@@ -246,15 +349,37 @@ pub(super) async fn respond_tool_rich(
     image_b64: Option<String>,
     silent: bool,
 ) {
-    let ok = result.get("ok").and_then(|v| v.as_bool()).unwrap_or(true);
+    let ok = result
+        .get("ok")
+        .and_then(|v| v.as_bool())
+        .unwrap_or_else(|| result.get("error").is_none());
+    let is_dedup_skip =
+        result.get("error").and_then(|v| v.as_str()) == Some("duplicate_action_skipped");
+    let state_unchanged = result
+        .get("stateUnchanged")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    enrich_tool_failure_payload(&mut result, ok);
     let streak = if ok {
         TOOL_REFUSAL_STREAK.store(0, Ordering::SeqCst);
         0
+    } else if is_dedup_skip {
+        TOOL_REFUSAL_STREAK.load(Ordering::SeqCst)
     } else {
-        TOOL_REFUSAL_STREAK.fetch_add(1, Ordering::SeqCst).saturating_add(1)
+        TOOL_REFUSAL_STREAK
+            .fetch_add(1, Ordering::SeqCst)
+            .saturating_add(1)
     };
-    let loop_broken = apply_refusal_loop_breaker(&mut result, streak);
-    let effective_silent = if loop_broken { false } else { silent };
+    let loop_broken = if is_dedup_skip {
+        false
+    } else {
+        apply_refusal_loop_breaker(&mut result, streak)
+    };
+    let effective_silent = if !ok || loop_broken || state_unchanged {
+        false
+    } else {
+        silent
+    };
     let _ = outbound_tx
         .send(OutboundMsg::ToolResponse {
             id: call_id.to_string(),
@@ -319,33 +444,36 @@ fn build_execute_options(
     }
 }
 
-/// Captures a fresh post-action JPEG frame (after a brief UI settle delay) when
-/// `post_action_screenshot` is enabled and the user granted Continuous vision.
-async fn capture_post_action_b64(
+/// Captures a fresh post-action JPEG frame + fingerprint (after a brief UI settle delay)
+/// when `post_action_screenshot` is enabled and the user granted Continuous vision.
+async fn capture_post_action_frame(
     settings: &LiveSettings,
     vision_mode: &Arc<RwLock<VisionMode>>,
     vision_target: &Arc<RwLock<Option<u32>>>,
     last_monitor: &Arc<RwLock<Option<MonitorRect>>>,
     action: &OsAction,
     exec_res: &serde_json::Value,
-) -> Option<String> {
+) -> (Option<String>, Option<FrameFingerprint>) {
     if !settings.post_action_screenshot
         || !benefits_from_post_action_frame(action)
         || !exec_res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false)
         || *vision_mode.read().unwrap() != VisionMode::Continuous
     {
-        return None;
+        return (None, None);
     }
-    tokio::time::sleep(Duration::from_millis(80)).await;
+    tokio::time::sleep(Duration::from_millis(120)).await;
     drop_cached_frame();
     let target = *vision_target.read().unwrap();
     let captured = tokio::task::spawn_blocking(move || capture_frame_fresh(target)).await;
     match captured {
         Ok(Ok(frame)) => {
             *last_monitor.write().unwrap() = Some(frame.monitor);
-            Some(base64::engine::general_purpose::STANDARD.encode(&frame.jpeg))
+            (
+                Some(base64::engine::general_purpose::STANDARD.encode(&frame.jpeg)),
+                Some(frame.fingerprint),
+            )
         }
-        _ => None,
+        _ => (None, None),
     }
 }
 
@@ -1670,6 +1798,10 @@ pub(crate) async fn handle_incoming_tool_calls(
                         .await;
                         return;
                     }
+                    let before_snap = GuiActionSnapshot::from_fg_and_fp(
+                        fg_now.as_ref(),
+                        Some(frame.fingerprint.clone()),
+                    );
                     let _esc = EscapeHookGuard::arm(
                         &app_h,
                         settings_snap.global_escape_stop,
@@ -1697,17 +1829,32 @@ pub(crate) async fn handle_incoming_tool_calls(
                         started.elapsed().as_millis() as u64,
                         ok,
                     );
-                    let post_img = if ok && settings_snap.post_action_screenshot {
-                        tokio::time::sleep(Duration::from_millis(110)).await;
-                        tokio::task::spawn_blocking(move || capture_frame_fresh(target_mon))
+                    let (post_img, after_fp) = if ok {
+                        tokio::time::sleep(Duration::from_millis(120)).await;
+                        drop_cached_frame();
+                        match tokio::task::spawn_blocking(move || capture_frame_fresh(target_mon))
                             .await
                             .ok()
                             .and_then(|r| r.ok())
-                            .map(|f| base64::engine::general_purpose::STANDARD.encode(&f.jpeg))
+                        {
+                            Some(f) => {
+                                let img = if settings_snap.post_action_screenshot {
+                                    Some(base64::engine::general_purpose::STANDARD.encode(&f.jpeg))
+                                } else {
+                                    None
+                                };
+                                (img, Some(f.fingerprint))
+                            }
+                            None => (None, None),
+                        }
                     } else {
-                        None
+                        (None, None)
                     };
-                    let payload = serde_json::json!({
+                    let after_snap = GuiActionSnapshot::from_fg_and_fp(
+                        os::get_foreground_window_info().as_ref(),
+                        after_fp,
+                    );
+                    let mut payload = serde_json::json!({
                         "ok": ok,
                         "target": target_label,
                         "source": loc.source,
@@ -1717,6 +1864,7 @@ pub(crate) async fn handle_incoming_tool_calls(
                         "y": loc.y,
                         "execution": exec_res
                     });
+                    annotate_gui_verification(&mut payload, &before_snap, &after_snap);
                     respond_tool_rich(&out_tx, &app_h, &c_id, &c_name, payload, post_img, false).await;
                 })
                 .await;
@@ -1889,6 +2037,10 @@ pub(crate) async fn handle_incoming_tool_calls(
                         return;
                     }
 
+                    let before_snap = GuiActionSnapshot::from_fg_and_fp(
+                        fg.as_ref(),
+                        Some(frame.fingerprint.clone()),
+                    );
                     let _esc = EscapeHookGuard::arm(
                         &app_h,
                         settings_snap.global_escape_stop,
@@ -1916,19 +2068,40 @@ pub(crate) async fn handle_incoming_tool_calls(
                         started.elapsed().as_millis() as u64,
                         ok,
                     );
-                    respond_tool(
-                        &out_tx,
-                        &app_h,
-                        &c_id,
-                        &c_name,
-                        serde_json::json!({
-                            "ok": ok,
-                            "executorModel": settings_snap.executor_model,
-                            "answer": plan.answer,
-                            "execution": exec_res
-                        }),
-                    )
-                    .await;
+                    let (post_img, after_fp) = if ok {
+                        tokio::time::sleep(Duration::from_millis(120)).await;
+                        drop_cached_frame();
+                        match tokio::task::spawn_blocking(move || capture_frame_fresh(target_mon))
+                            .await
+                            .ok()
+                            .and_then(|r| r.ok())
+                        {
+                            Some(f) => {
+                                let img = if settings_snap.post_action_screenshot {
+                                    Some(base64::engine::general_purpose::STANDARD.encode(&f.jpeg))
+                                } else {
+                                    None
+                                };
+                                (img, Some(f.fingerprint))
+                            }
+                            None => (None, None),
+                        }
+                    } else {
+                        (None, None)
+                    };
+                    let after_snap = GuiActionSnapshot::from_fg_and_fp(
+                        os::get_foreground_window_info().as_ref(),
+                        after_fp,
+                    );
+                    let mut payload = serde_json::json!({
+                        "ok": ok,
+                        "executorModel": settings_snap.executor_model,
+                        "answer": plan.answer,
+                        "execution": exec_res
+                    });
+                    annotate_gui_verification(&mut payload, &before_snap, &after_snap);
+                    respond_tool_rich(&out_tx, &app_h, &c_id, &c_name, payload, post_img, false)
+                        .await;
                 })
                 .await;
                 continue;
@@ -1970,9 +2143,12 @@ pub(crate) async fn handle_incoming_tool_calls(
                             &call_id,
                             &name,
                             serde_json::json!({
-                                "ok": true,
+                                "ok": false,
+                                "error": "duplicate_action_skipped",
                                 "skipped": true,
-                                "note": "This action already ran moments ago; duplicate skipped. Inspect the updated screen before acting again."
+                                "executed": false,
+                                "verified": false,
+                                "note": "This identical action already ran moments ago and was NOT re-executed. Inspect the updated screen before acting or reporting."
                             }),
                         )
                         .await;
@@ -2008,12 +2184,26 @@ pub(crate) async fn handle_incoming_tool_calls(
             let target_mon = *vision_target.read().unwrap();
             let exec_opts = build_execute_options(&settings_snap, target_mon, gui_epoch);
 
+            let before_fp = if benefits_from_post_action_frame(&action)
+                && *vision_mode.read().unwrap() == VisionMode::Continuous
+            {
+                let t = target_mon;
+                tokio::task::spawn_blocking(move || capture_frame_throttled(t))
+                    .await
+                    .ok()
+                    .and_then(|r| r.ok())
+                    .map(|f| f.fingerprint)
+            } else {
+                None
+            };
+            let before_snap = GuiActionSnapshot::from_fg_and_fp(fg.as_ref(), before_fp);
+
             match class {
                 ActionClass::Safe => {
                     let mon = *last_monitor.read().unwrap();
                     let app_bg = app.clone();
                     let action_clone = action.clone();
-                    let exec_res = match tokio::task::spawn_blocking(move || {
+                    let mut exec_res = match tokio::task::spawn_blocking(move || {
                         os::execute_with_options(action_clone, &app_bg, mon.as_ref(), &exec_opts)
                     })
                     .await
@@ -2022,7 +2212,7 @@ pub(crate) async fn handle_incoming_tool_calls(
                         Ok(Err(e)) => serde_json::json!({ "ok": false, "error": e.message }),
                         Err(_) => serde_json::json!({ "ok": false, "error": "exec_task_panicked" }),
                     };
-                    let post_img = capture_post_action_b64(
+                    let (post_img, after_fp) = capture_post_action_frame(
                         &settings_snap,
                         vision_mode,
                         vision_target,
@@ -2031,6 +2221,13 @@ pub(crate) async fn handle_incoming_tool_calls(
                         &exec_res,
                     )
                     .await;
+                    if benefits_from_post_action_frame(&action) {
+                        let after_snap = GuiActionSnapshot::from_fg_and_fp(
+                            os::get_foreground_window_info().as_ref(),
+                            after_fp,
+                        );
+                        annotate_gui_verification(&mut exec_res, &before_snap, &after_snap);
+                    }
                     respond_tool_rich(outbound_tx, app, &call_id, &name, exec_res, post_img, false)
                         .await;
                 }
@@ -2061,7 +2258,7 @@ pub(crate) async fn handle_incoming_tool_calls(
                         let mon = *last_monitor.read().unwrap();
                         let app_bg = app.clone();
                         let action_clone = action.clone();
-                        let exec_res = match tokio::task::spawn_blocking(move || {
+                        let mut exec_res = match tokio::task::spawn_blocking(move || {
                             os::execute_with_options(
                                 action_clone,
                                 &app_bg,
@@ -2086,7 +2283,7 @@ pub(crate) async fn handle_incoming_tool_calls(
                             started.elapsed().as_millis() as u64,
                             exec_res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false),
                         );
-                        let post_img = capture_post_action_b64(
+                        let (post_img, after_fp) = capture_post_action_frame(
                             &settings_snap,
                             vision_mode,
                             vision_target,
@@ -2095,6 +2292,13 @@ pub(crate) async fn handle_incoming_tool_calls(
                             &exec_res,
                         )
                         .await;
+                        if benefits_from_post_action_frame(&action) {
+                            let after_snap = GuiActionSnapshot::from_fg_and_fp(
+                                os::get_foreground_window_info().as_ref(),
+                                after_fp,
+                            );
+                            annotate_gui_verification(&mut exec_res, &before_snap, &after_snap);
+                        }
                         respond_tool_rich(
                             outbound_tx,
                             app,
@@ -2750,5 +2954,56 @@ mod tests {
         let mut below_limit = serde_json::json!({ "ok": false, "error": "timeout" });
         assert!(!apply_refusal_loop_breaker(&mut below_limit, 2));
         assert!(below_limit.get("refusedTurnsLimitReached").is_none());
+    }
+
+    #[test]
+    fn test_gui_verification_flags_unchanged_screen_and_verifies_changed_screen() {
+        let fp_static = FrameFingerprint { samples: [42; 144] };
+        let mut fp_changed = FrameFingerprint { samples: [42; 144] };
+        fp_changed.samples[0] = 200;
+
+        let before = GuiActionSnapshot {
+            fg_title: Some("Browser".into()),
+            fg_process: Some("chrome".into()),
+            fingerprint: Some(fp_static.clone()),
+        };
+        let after_same = GuiActionSnapshot {
+            fg_title: Some("Browser".into()),
+            fg_process: Some("chrome".into()),
+            fingerprint: Some(fp_static),
+        };
+        let mut res_same = serde_json::json!({ "ok": true });
+        annotate_gui_verification(&mut res_same, &before, &after_same);
+        assert_eq!(res_same["stateUnchanged"], serde_json::json!(true));
+        assert_eq!(res_same["verified"], serde_json::json!(false));
+        assert!(res_same["verificationNote"].as_str().is_some());
+
+        let after_changed = GuiActionSnapshot {
+            fg_title: Some("Browser".into()),
+            fg_process: Some("chrome".into()),
+            fingerprint: Some(fp_changed),
+        };
+        let mut res_changed = serde_json::json!({ "ok": true });
+        annotate_gui_verification(&mut res_changed, &before, &after_changed);
+        assert!(res_changed.get("stateUnchanged").is_none());
+        assert_eq!(res_changed["verified"], serde_json::json!(true));
+        assert_eq!(
+            res_changed["verification"]["screenChanged"],
+            serde_json::json!(true)
+        );
+    }
+
+    #[test]
+    fn test_enrich_tool_failure_payload_marks_failed_actions_without_touching_success() {
+        let mut ok_res = serde_json::json!({ "ok": true });
+        enrich_tool_failure_payload(&mut ok_res, true);
+        assert!(ok_res.get("actionFailed").is_none());
+
+        let mut fail_res = serde_json::json!({ "ok": false, "error": "window_not_found" });
+        enrich_tool_failure_payload(&mut fail_res, false);
+        assert_eq!(fail_res["actionFailed"], serde_json::json!(true));
+        assert!(fail_res["mustReportFailure"]
+            .as_str()
+            .is_some_and(|s| s.contains("FAILED")));
     }
 }

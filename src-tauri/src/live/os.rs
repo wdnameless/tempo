@@ -1232,8 +1232,21 @@ pub fn execute_with_options(
             };
 
             const CREATE_NO_WINDOW: u32 = 0x08000000;
+            use std::collections::HashSet;
             use std::os::windows::process::CommandExt;
-            let child = if open_via_explorer {
+
+            let before_hwnds: HashSet<isize> = enumerate_app_windows(true)
+                .into_iter()
+                .map(|w| w.hwnd)
+                .collect();
+            let before_fg_hwnd = get_foreground_window_info().map(|f| f.hwnd);
+            let target_stem = Path::new(&target_path)
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .map(|s| s.to_lowercase())
+                .unwrap_or_default();
+
+            let mut child = if open_via_explorer {
                 // Explorer opens .lnk shortcuts and http(s) URLs directly with zero shell parsing.
                 std::process::Command::new("explorer.exe")
                     .arg(&target_path)
@@ -1256,11 +1269,65 @@ pub fn execute_with_options(
                 message: format!("Failed to spawn {target_path}: {e}"),
             })?;
 
-            Ok(serde_json::json!({
+            let pid = child.id();
+            let mut matched_window: Option<String> = None;
+            for _ in 0..10 {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                if !open_via_explorer {
+                    if let Ok(Some(status)) = child.try_wait() {
+                        if !status.success() {
+                            return Ok(serde_json::json!({
+                                "ok": false,
+                                "verified": false,
+                                "error": "process_exited_early",
+                                "exitCode": status.code().unwrap_or(-1),
+                                "pid": pid,
+                                "launched": target_path
+                            }));
+                        }
+                    }
+                }
+                let after_windows = enumerate_app_windows(true);
+                if let Some(new_win) = after_windows
+                    .iter()
+                    .find(|w| w.is_taskbar && w.visible && !before_hwnds.contains(&w.hwnd))
+                {
+                    matched_window = Some(if new_win.title.is_empty() {
+                        new_win.process.clone()
+                    } else {
+                        new_win.title.clone()
+                    });
+                    break;
+                }
+                if let Some(fg) = get_foreground_window_info() {
+                    let fg_changed = before_fg_hwnd != Some(fg.hwnd);
+                    let stem_matches = !target_stem.is_empty()
+                        && fg.process.to_lowercase().contains(&target_stem);
+                    if fg_changed && stem_matches {
+                        matched_window = Some(fg.title);
+                        break;
+                    }
+                }
+            }
+
+            let window_appeared = matched_window.is_some();
+            let fg_after = get_foreground_window_info();
+            let mut res = serde_json::json!({
                 "ok": true,
-                "pid": child.id(),
-                "launched": target_path
-            }))
+                "verified": window_appeared,
+                "windowAppeared": window_appeared,
+                "pid": pid,
+                "launched": target_path,
+                "matchedWindow": matched_window,
+                "foregroundTitle": fg_after.as_ref().map(|f| f.title.clone()),
+                "foregroundProcess": fg_after.as_ref().map(|f| f.process.clone()),
+            });
+            if !window_appeared {
+                res["verificationWarning"] = serde_json::json!(
+                    "Process spawned, but no new visible window was detected within 1s. Verify with os_get_context or os_look_at_screen before telling the user it opened."
+                );
+            }
+            Ok(res)
         }
 
         OsAction::FocusWindow { title } => {
@@ -1738,9 +1805,7 @@ pub fn execute_with_options(
                 c.args(["/C", &command]);
                 c
             } else {
-                let utf8_cmd = format!(
-                    "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8; {command}"
-                );
+                let utf8_cmd = wrap_powershell_strict(&command);
                 let mut c = std::process::Command::new("powershell.exe");
                 c.args(["-NoProfile", "-NonInteractive", "-Command", &utf8_cmd]);
                 c
@@ -1763,14 +1828,20 @@ pub fn execute_with_options(
                 4000,
             );
             let code = output.status.code().unwrap_or(-1);
+            let ok = output.status.success();
 
-            Ok(serde_json::json!({
-                "ok": output.status.success(),
+            let mut payload = serde_json::json!({
+                "ok": ok,
+                "verified": ok,
                 "shell": if use_cmd { "cmd" } else { "powershell" },
                 "exitCode": code,
                 "stdout": stdout,
                 "stderr": stderr
-            }))
+            });
+            if !ok {
+                payload["error"] = serde_json::json!(format!("shell_exit_{code}"));
+            }
+            Ok(payload)
         }
 
         // Frame capture/send lives in dispatch (needs the outbound channel
@@ -1780,6 +1851,16 @@ pub fn execute_with_options(
             Ok(serde_json::json!({ "ok": false, "error": "vision_required" }))
         }
     }
+}
+
+/// Wraps a PowerShell 5.1 command so non-terminating cmdlet errors (e.g.
+/// `Rename-Item`, `New-Item`, `Move-Item`) AND non-zero native CLI exit codes
+/// (`$LASTEXITCODE`) always fail with a non-zero exit code instead of silently
+/// returning exit code 0 (`ok: true`).
+pub(crate) fn wrap_powershell_strict(command: &str) -> String {
+    format!(
+        "$ErrorActionPreference = 'Stop'\n[Console]::OutputEncoding = [System.Text.Encoding]::UTF8\n$OutputEncoding = [System.Text.Encoding]::UTF8\n$global:LASTEXITCODE = 0\ntry {{\n{command}\nif ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) {{ exit $LASTEXITCODE }}\n}} catch {{\n[Console]::Error.WriteLine($_.Exception.Message)\nexit 1\n}}"
+    )
 }
 
 /// Exact alias for Tempo's main window («Tempo»/«темпо»/«темпа»).
@@ -3039,5 +3120,36 @@ mod tests {
         assert!(!is_sensitive_typing_window("chrome", "GitHub — Freefall"));
         assert!(!is_sensitive_typing_window("code", "os.rs — TEMPO"));
         assert!(!is_sensitive_typing_window("notepad", "Untitled - Notepad"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn test_wrap_powershell_strict_fails_on_cmdlet_and_native_errors() {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        let run_ps = |cmd: &str| {
+            let wrapped = wrap_powershell_strict(cmd);
+            std::process::Command::new("powershell.exe")
+                .args(["-NoProfile", "-NonInteractive", "-Command", &wrapped])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()
+                .expect("powershell.exe should run")
+        };
+
+        // Non-terminating PowerShell cmdlet failure must exit non-zero (not 0!).
+        let bad_cmdlet = run_ps("Get-Item 'Z:\\definitely-nonexistent-tempo-verify-path-99999'");
+        assert!(
+            !bad_cmdlet.status.success(),
+            "failing PowerShell cmdlet must not exit 0"
+        );
+
+        // Native CLI failure must propagate its exact exit code.
+        let bad_native = run_ps("cmd /c exit 7");
+        assert_eq!(bad_native.status.code(), Some(7));
+
+        // Clean command still succeeds with exit code 0.
+        let good = run_ps("Write-Output 'tempo-verified-ok'");
+        assert!(good.status.success());
+        assert!(String::from_utf8_lossy(&good.stdout).contains("tempo-verified-ok"));
     }
 }

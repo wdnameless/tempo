@@ -394,9 +394,16 @@ pub async fn run_local_text_turn(ctx: &LocalTurnContext, raw_text: &str) -> Resu
             .map_err(|_| "fast_command_panicked".to_string())?
             .map_err(|e| e.message)?;
 
-            let ok = res.get("ok").and_then(|v| v.as_bool()).unwrap_or(true);
-            let reply = if ok {
+            let ok = res
+                .get("ok")
+                .and_then(|v| v.as_bool())
+                .unwrap_or_else(|| res.get("error").is_none());
+            let verified = res.get("verified").and_then(|v| v.as_bool()).unwrap_or(true);
+            let reply = if ok && verified {
                 "Выполнено (быстрая локальная команда)".to_string()
+            } else if ok {
+                "Команда отправлена, но изменение окна не подтверждено — проверьте экран."
+                    .to_string()
             } else {
                 let err = res
                     .get("error")
@@ -467,12 +474,14 @@ pub async fn run_local_text_turn(ctx: &LocalTurnContext, raw_text: &str) -> Resu
     ctx.telemetry.inc_executor_call();
 
     let mut summary = plan.answer.clone();
+    let mut exec_ok = true;
     if !plan.steps.is_empty() {
         let all_annotations = plan
             .steps
             .iter()
             .all(|s| matches!(s, GuiStep::Label { .. } | GuiStep::Box { .. } | GuiStep::Line { .. }));
         if armed || all_annotations {
+            let before_fg = os::get_foreground_window_info().map(|f| (f.process, f.title));
             let _esc = EscapeHookGuard::arm(
                 &ctx.app,
                 settings.global_escape_stop,
@@ -491,14 +500,34 @@ pub async fn run_local_text_turn(ctx: &LocalTurnContext, raw_text: &str) -> Resu
             .map_err(|_| "gui_batch_panicked".to_string())?
             .map_err(|e| e.message)?;
             if res.get("ok").and_then(|v| v.as_bool()) == Some(false) {
+                exec_ok = false;
                 let reason = res
                     .get("reason")
                     .or_else(|| res.get("error"))
                     .and_then(|v| v.as_str())
                     .unwrap_or("aborted");
                 summary = format!("{summary} (остановлено: {reason})");
+            } else if !all_annotations {
+                tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+                vision::drop_cached_frame();
+                let after_fg = os::get_foreground_window_info().map(|f| (f.process, f.title));
+                let after_frame =
+                    tokio::task::spawn_blocking(move || vision::capture_frame_fresh(monitor_id))
+                        .await
+                        .ok()
+                        .and_then(|r| r.ok());
+                if let Some(af) = after_frame {
+                    let screen_changed = frame.fingerprint.is_meaningfully_different(&af.fingerprint);
+                    let fg_changed = before_fg != after_fg;
+                    if !screen_changed && !fg_changed {
+                        summary = format!(
+                            "{summary} (внимание: экран и активное окно визуально не изменились — проверьте результат)"
+                        );
+                    }
+                }
             }
         } else {
+            exec_ok = false;
             summary = format!(
                 "{summary} (для выполнения {} шагов включите «Управление ПК»)",
                 plan.steps.len()
@@ -513,7 +542,7 @@ pub async fn run_local_text_turn(ctx: &LocalTurnContext, raw_text: &str) -> Resu
         &format!("{} ({} steps)", summary, plan.steps.len()),
         "executor",
         started.elapsed().as_millis() as u64,
-        true,
+        exec_ok,
     );
     emit_transcript(&ctx.app, "model", &summary);
     ctx.telemetry.emit(&ctx.app, false);
