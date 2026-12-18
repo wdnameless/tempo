@@ -1031,6 +1031,85 @@ fn move_mouse_grid(
     Ok(())
 }
 
+/// Freefall `ADOPT_NEVER` guard: returns `true` for OS security, UAC, lock-screen,
+/// or credential prompt windows where automated typing / key injection must be refused.
+pub(crate) fn is_sensitive_typing_window(process: &str, title: &str) -> bool {
+    let proc_norm = process
+        .trim()
+        .to_lowercase()
+        .trim_end_matches(".exe")
+        .to_string();
+    if matches!(
+        proc_norm.as_str(),
+        "consent"
+            | "credentialuibroker"
+            | "lockapp"
+            | "logonui"
+            | "smartscreen"
+            | "secinit"
+            | "taskmgr"
+            | "winlogon"
+            | "werfaultsecure"
+    ) {
+        return true;
+    }
+
+    let title_norm = title.trim().to_lowercase();
+    if title_norm.is_empty() {
+        return false;
+    }
+    const SENSITIVE_TITLES: &[&str] = &[
+        "user account control",
+        "контроль учетных записей",
+        "контроль учётных записей",
+        "windows security",
+        "безопасность windows",
+        "экран блокировки",
+    ];
+    SENSITIVE_TITLES.iter().any(|needle| title_norm.contains(needle))
+}
+
+#[cfg(windows)]
+fn foreground_window_identity(hwnd: Hwnd) -> (String, String) {
+    use windows_sys::Win32::UI::WindowsAndMessaging as wam;
+    unsafe {
+        let mut pid: u32 = 0;
+        wam::GetWindowThreadProcessId(hwnd, &mut pid);
+        let process = process_stem_for_pid(pid);
+        let mut title_buf = [0u16; 512];
+        let tlen = wam::GetWindowTextW(hwnd, title_buf.as_mut_ptr(), title_buf.len() as i32);
+        let title = if tlen > 0 {
+            String::from_utf16_lossy(&title_buf[..tlen as usize])
+                .trim()
+                .to_string()
+        } else {
+            String::new()
+        };
+        (process, title)
+    }
+}
+
+fn check_foreground_sensitive(hwnd: Hwnd) -> Result<(), serde_json::Value> {
+    #[cfg(windows)]
+    {
+        let (process, title) = foreground_window_identity(hwnd);
+        if is_sensitive_typing_window(&process, &title) {
+            return Err(serde_json::json!({
+                "ok": false,
+                "error": "sensitive_window_refused",
+                "process": process,
+                "title": title,
+                "message": "Refused automated input into a protected OS security/credential window."
+            }));
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = hwnd;
+    }
+    Ok(())
+}
+
 fn type_text_chunked(
     text: &str,
     guard: &mut TakeoverGuard,
@@ -1040,6 +1119,7 @@ fn type_text_chunked(
     if initial_fg.is_null() {
         return Err(serde_json::json!({ "ok": false, "error": "no_foreground_window" }));
     }
+    check_foreground_sensitive(initial_fg)?;
 
     let chars: Vec<char> = text.chars().collect();
     const CHUNK_LEN: usize = 12;
@@ -1078,6 +1158,7 @@ fn press_keys_native(keys: &[String]) -> Result<(), serde_json::Value> {
     if initial_fg.is_null() {
         return Err(serde_json::json!({ "ok": false, "error": "no_foreground_window" }));
     }
+    check_foreground_sensitive(initial_fg)?;
 
     let mut vk_codes = Vec::with_capacity(keys.len());
     for k in keys {
@@ -2942,5 +3023,21 @@ mod tests {
 
         // Unknown app returns None cleanly.
         assert_eq!(select_best_window(&windows, "blender", None), None);
+    }
+
+    #[test]
+    fn test_is_sensitive_typing_window_blocks_uac_and_credential_prompts() {
+        assert!(is_sensitive_typing_window("consent", "User Account Control"));
+        assert!(is_sensitive_typing_window("consent.exe", ""));
+        assert!(is_sensitive_typing_window("CredentialUIBroker", "Windows Security"));
+        assert!(is_sensitive_typing_window("LockApp", ""));
+        assert!(is_sensitive_typing_window("smartscreen", "Windows Defender SmartScreen"));
+        assert!(is_sensitive_typing_window("unknown", "Контроль учётных записей"));
+        assert!(is_sensitive_typing_window("unknown", "Безопасность Windows"));
+
+        // Normal user windows remain allowed.
+        assert!(!is_sensitive_typing_window("chrome", "GitHub — Freefall"));
+        assert!(!is_sensitive_typing_window("code", "os.rs — TEMPO"));
+        assert!(!is_sensitive_typing_window("notepad", "Untitled - Notepad"));
     }
 }

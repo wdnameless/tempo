@@ -562,10 +562,34 @@ function CompanionCloudOrb({
   );
 }
 
+interface HudJobEvent {
+  id?: string;
+  kind?: string;
+  status?: string;
+  label?: string;
+  detail?: string;
+  summary?: string;
+  toolName?: string;
+}
+
+function isTaskActiveStatus(status?: string): boolean {
+  const s = (status || '').toLowerCase();
+  return (
+    s === 'running' ||
+    s === 'pending_approval' ||
+    s === 'blocked' ||
+    s === 'queued' ||
+    s === 'starting' ||
+    s === 'started' ||
+    s === 'in_progress'
+  );
+}
+
 export const LiveHud: React.FC = () => {
   const [status, setStatus] = useState<HudStatus>({ state: 'idle' });
   const [transcripts, setTranscripts] = useState<TranscriptEntry[]>([]);
   const [activeTool, setActiveTool] = useState<ActiveToolState | null>(null);
+  const [runningTaskCount, setRunningTaskCount] = useState(0);
   const [pinned, setPinned] = useState(true);
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number } | null>(null);
   const [micLevel, setMicLevel] = useState(0);
@@ -574,7 +598,9 @@ export const LiveHud: React.FC = () => {
   const [hudVisible, setHudVisible] = useState(true);
 
   const toolHoldTimerRef = useRef<number | null>(null);
-  const activeToolMetaRef = useRef<{ id: string; startedAt: number } | null>(null);
+  const inFlightToolsRef = useRef<Map<string, { tool: ActiveToolState; startedAt: number }>>(new Map());
+  const runningTasksRef = useRef<Map<string, ActiveToolState>>(new Map());
+  const heldToolRef = useRef<{ id: string; tool: ActiveToolState } | null>(null);
   const lastRequestedHeightRef = useRef<number | null>(null);
   const compactRef = useRef<HTMLDivElement | null>(null);
   const captionScrollRef = useRef<HTMLDivElement | null>(null);
@@ -604,30 +630,61 @@ export const LiveHud: React.FC = () => {
     let mounted = true;
     const unsubs: Array<() => void> = [];
 
-    const activateTool = (nextTool: ActiveToolState) => {
-      clearToolTimer();
-      activeToolMetaRef.current = { id: nextTool.id, startedAt: Date.now() };
-      setActiveTool(nextTool);
+    const recomputeActiveDisplay = () => {
+      if (!mounted) return;
+      const inFlight = Array.from(inFlightToolsRef.current.values());
+      const tasks = Array.from(runningTasksRef.current.values());
+      setRunningTaskCount(tasks.length);
+      if (inFlight.length > 0) {
+        setActiveTool(inFlight[inFlight.length - 1].tool);
+      } else if (tasks.length > 0) {
+        setActiveTool(tasks[tasks.length - 1]);
+      } else if (heldToolRef.current) {
+        setActiveTool(heldToolRef.current.tool);
+      } else {
+        setActiveTool(null);
+      }
     };
 
-    const scheduleReleaseTool = (targetId: string) => {
-      const meta = activeToolMetaRef.current;
-      if (!meta || meta.id !== targetId) return;
-      const elapsed = Date.now() - meta.startedAt;
-      const remaining = Math.max(0, TOOL_ICON_HOLD_MS - elapsed);
+    const startInFlightTool = (nextTool: ActiveToolState) => {
       clearToolTimer();
-      if (remaining === 0) {
-        activeToolMetaRef.current = null;
-        setActiveTool(null);
-      } else {
-        toolHoldTimerRef.current = window.setTimeout(() => {
-          toolHoldTimerRef.current = null;
-          if (mounted && activeToolMetaRef.current?.id === targetId) {
-            activeToolMetaRef.current = null;
-            setActiveTool(null);
-          }
-        }, remaining);
+      heldToolRef.current = null;
+      inFlightToolsRef.current.set(nextTool.id, { tool: nextTool, startedAt: Date.now() });
+      recomputeActiveDisplay();
+    };
+
+    const finishInFlightTool = (targetId: string) => {
+      const existing = inFlightToolsRef.current.get(targetId);
+      if (!existing) return;
+      inFlightToolsRef.current.delete(targetId);
+      const elapsed = Date.now() - existing.startedAt;
+      const remaining = Math.max(0, TOOL_ICON_HOLD_MS - elapsed);
+
+      // If another tool or background task is currently running, switch to it immediately.
+      if (inFlightToolsRef.current.size > 0 || runningTasksRef.current.size > 0 || remaining === 0) {
+        recomputeActiveDisplay();
+        return;
       }
+
+      clearToolTimer();
+      heldToolRef.current = { id: targetId, tool: existing.tool };
+      recomputeActiveDisplay();
+      toolHoldTimerRef.current = window.setTimeout(() => {
+        toolHoldTimerRef.current = null;
+        if (mounted && heldToolRef.current?.id === targetId) {
+          heldToolRef.current = null;
+          recomputeActiveDisplay();
+        }
+      }, remaining);
+    };
+
+    const upsertRunningTask = (id: string, taskTool: ActiveToolState | null) => {
+      if (taskTool) {
+        runningTasksRef.current.set(id, taskTool);
+      } else {
+        runningTasksRef.current.delete(id);
+      }
+      recomputeActiveDisplay();
     };
 
     const hydrateTranscripts = () => {
@@ -641,12 +698,35 @@ export const LiveHud: React.FC = () => {
         .catch(() => {});
     };
 
+    const hydrateTasks = () => {
+      void invoke<HudTaskRecord[]>('live_tasks_list')
+        .then((tasks) => {
+          if (!mounted || !Array.isArray(tasks)) return;
+          const nextMap = new Map<string, ActiveToolState>();
+          for (const task of tasks) {
+            if (!task?.id || !isTaskActiveStatus(task.status)) continue;
+            const { icon, verb } = classifyTaskKind(task.kind, task.toolName, task.title);
+            const id = `task:${task.id}`;
+            nextMap.set(id, {
+              id,
+              icon,
+              verb,
+              detail: task.title || task.detail || verb,
+            });
+          }
+          runningTasksRef.current = nextMap;
+          recomputeActiveDisplay();
+        })
+        .catch(() => {});
+    };
+
     void invoke<HudStatus>('live_status')
       .then((s) => {
         if (mounted && s && typeof s.state === 'string') setStatus(s);
       })
       .catch(() => {});
     hydrateTranscripts();
+    hydrateTasks();
 
     void listen<HudStatus>('live://state', (ev) => {
       if (!mounted || !ev.payload) return;
@@ -656,8 +736,10 @@ export const LiveHud: React.FC = () => {
       }
       if (ev.payload.state === 'idle' || ev.payload.state === 'error') {
         clearToolTimer();
-        activeToolMetaRef.current = null;
-        setActiveTool(null);
+        inFlightToolsRef.current.clear();
+        runningTasksRef.current.clear();
+        heldToolRef.current = null;
+        recomputeActiveDisplay();
       }
     }).then((u) => (mounted ? unsubs.push(u) : u()));
 
@@ -671,42 +753,71 @@ export const LiveHud: React.FC = () => {
       const { icon, verb } = classifyTool(ev.payload.name || 'tool', ev.payload.args);
       const argSummary = summarizeToolArgs(ev.payload.args);
       const detail = argSummary || verb;
-      activateTool({ id: ev.payload.id, icon, verb, detail });
+      startInFlightTool({ id: ev.payload.id, icon, verb, detail });
     }).then((u) => (mounted ? unsubs.push(u) : u()));
 
     void listen<{ id?: string; ok?: boolean }>('live://tool-done', (ev) => {
       if (!mounted || !ev.payload?.id) return;
-      scheduleReleaseTool(ev.payload.id);
+      finishInFlightTool(ev.payload.id);
     }).then((u) => (mounted ? unsubs.push(u) : u()));
 
     void listen<HudActionLog>('live://action-log', (ev) => {
       if (!mounted || !ev.payload) return;
-      if (activeToolMetaRef.current !== null) return;
+      if (inFlightToolsRef.current.size > 0 || runningTasksRef.current.size > 0) return;
       const { icon, verb } = classifyActionSource(ev.payload.source || 'tool', ev.payload.label);
       const id = `action:${ev.payload.id || Date.now()}`;
-      activateTool({
+      startInFlightTool({
         id,
         icon,
         verb,
         detail: ev.payload.detail || ev.payload.label || verb,
       });
-      scheduleReleaseTool(id);
+      finishInFlightTool(id);
     }).then((u) => (mounted ? unsubs.push(u) : u()));
 
-    void listen<HudTaskRecord>('live://task-updated', (ev) => {
-      if (!mounted || !ev.payload?.id) return;
+    void listen<HudTaskRecord & { __cleared?: boolean }>('live://task-updated', (ev) => {
+      if (!mounted || !ev.payload) return;
+      if (ev.payload.__cleared) {
+        runningTasksRef.current.clear();
+        recomputeActiveDisplay();
+        return;
+      }
+      if (!ev.payload.id) return;
       const task = ev.payload;
-      const { icon, verb } = classifyTaskKind(task.kind, task.toolName, task.title);
       const id = `task:${task.id}`;
-      if (task.status === 'running' || task.status === 'pending_approval') {
-        activateTool({
+      if (isTaskActiveStatus(task.status)) {
+        const { icon, verb } = classifyTaskKind(task.kind, task.toolName, task.title);
+        upsertRunningTask(id, {
           id,
           icon,
           verb,
           detail: task.title || task.detail || verb,
         });
       } else {
-        scheduleReleaseTool(id);
+        upsertRunningTask(id, null);
+      }
+    }).then((u) => (mounted ? unsubs.push(u) : u()));
+
+    void listen('live://tasks-cleared', () => {
+      if (!mounted) return;
+      runningTasksRef.current.clear();
+      recomputeActiveDisplay();
+    }).then((u) => (mounted ? unsubs.push(u) : u()));
+
+    void listen<HudJobEvent>('live://job', (ev) => {
+      if (!mounted || !ev.payload?.id) return;
+      const job = ev.payload;
+      const id = `job:${job.id}`;
+      if (isTaskActiveStatus(job.status)) {
+        const { icon, verb } = classifyTaskKind(job.kind || 'subagent', job.toolName, job.label || job.summary);
+        upsertRunningTask(id, {
+          id,
+          icon,
+          verb,
+          detail: job.label || job.summary || job.detail || verb,
+        });
+      } else {
+        upsertRunningTask(id, null);
       }
     }).then((u) => (mounted ? unsubs.push(u) : u()));
 
@@ -716,6 +827,7 @@ export const LiveHud: React.FC = () => {
       if (ev.payload.visible) {
         lastRequestedHeightRef.current = null;
         hydrateTranscripts();
+        hydrateTasks();
       }
     }).then((u) => (mounted ? unsubs.push(u) : u()));
 
@@ -830,7 +942,9 @@ export const LiveHud: React.FC = () => {
                   ? 'Ошибка'
                   : 'Tempo Live';
 
-  const pillHeadline = activeTool ? `${activeTool.verb}: ${activeTool.detail}` : statusLabel;
+  const pillHeadline = activeTool
+    ? `${activeTool.verb}: ${activeTool.detail}${runningTaskCount > 1 ? ` (+${runningTaskCount - 1})` : ''}`
+    : statusLabel;
 
   const captionEntries: Array<{ id: string; role: 'user' | 'model'; text: string }> =
     transcripts.length > 0

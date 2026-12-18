@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::future::Future;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, RwLock};
 use std::time::{Duration, Instant};
 
@@ -178,6 +178,62 @@ pub(super) async fn respond_tool(
     respond_tool_rich(outbound_tx, app, call_id, name, result, None, false).await;
 }
 
+/// Freefall `REFUSED_TURNS_LIMIT`: after 3 consecutive failed or refused tool
+/// calls, inject a stop hint so the Live model stops retrying blindly and asks
+/// the user for clarification or manual intervention.
+pub(crate) const REFUSED_TURNS_LIMIT: u32 = 3;
+
+static TOOL_REFUSAL_STREAK: AtomicU32 = AtomicU32::new(0);
+
+/// Resets the consecutive tool-failure streak at the start of a Live session.
+pub(crate) fn reset_tool_refusal_streak() {
+    TOOL_REFUSAL_STREAK.store(0, Ordering::SeqCst);
+}
+
+/// Pure streak tracker (unit-testable without global state).
+#[cfg(test)]
+#[derive(Debug, Default)]
+pub(crate) struct RefusalStreakTracker {
+    streak: u32,
+}
+
+#[cfg(test)]
+impl RefusalStreakTracker {
+    pub(crate) fn new() -> Self {
+        Self { streak: 0 }
+    }
+
+    /// Records a tool call outcome and returns `(streak, limit_reached)`.
+    pub(crate) fn record(&mut self, ok: bool) -> (u32, bool) {
+        if ok {
+            self.streak = 0;
+            (0, false)
+        } else {
+            self.streak = self.streak.saturating_add(1);
+            (self.streak, self.streak >= REFUSED_TURNS_LIMIT)
+        }
+    }
+}
+
+/// Annotates a failed tool response payload when `streak >= REFUSED_TURNS_LIMIT`.
+pub(crate) fn apply_refusal_loop_breaker(result: &mut serde_json::Value, streak: u32) -> bool {
+    if streak < REFUSED_TURNS_LIMIT {
+        return false;
+    }
+    if let Some(obj) = result.as_object_mut() {
+        obj.insert("refusedTurnsLimitReached".into(), serde_json::json!(true));
+        obj.insert("consecutiveFailures".into(), serde_json::json!(streak));
+        obj.insert(
+            "stopHint".into(),
+            serde_json::json!(
+                "3 tool calls failed or were refused in a row. Stop retrying automatically and ask the user for clarification or manual input."
+            ),
+        );
+        return true;
+    }
+    false
+}
+
 /// Answers a tool call with an optional inline post-action JPEG screenshot and
 /// optional `SILENT` scheduling (suppresses redundant model chatter on completed
 /// one-shot actions).
@@ -186,21 +242,36 @@ pub(super) async fn respond_tool_rich(
     app: &AppHandle,
     call_id: &str,
     name: &str,
-    result: serde_json::Value,
+    mut result: serde_json::Value,
     image_b64: Option<String>,
     silent: bool,
 ) {
     let ok = result.get("ok").and_then(|v| v.as_bool()).unwrap_or(true);
+    let streak = if ok {
+        TOOL_REFUSAL_STREAK.store(0, Ordering::SeqCst);
+        0
+    } else {
+        TOOL_REFUSAL_STREAK.fetch_add(1, Ordering::SeqCst).saturating_add(1)
+    };
+    let loop_broken = apply_refusal_loop_breaker(&mut result, streak);
+    let effective_silent = if loop_broken { false } else { silent };
     let _ = outbound_tx
         .send(OutboundMsg::ToolResponse {
             id: call_id.to_string(),
             name: name.to_string(),
             result,
             image_b64,
-            silent,
+            silent: effective_silent,
         })
         .await;
-    let _ = app.emit("live://tool-done", serde_json::json!({ "id": call_id, "ok": ok }));
+    let _ = app.emit(
+        "live://tool-done",
+        serde_json::json!({
+            "id": call_id,
+            "ok": ok,
+            "refusedTurnsLimitReached": loop_broken,
+        }),
+    );
 }
 
 /// True for OS actions that mutate visible screen state and therefore benefit
@@ -2657,5 +2728,27 @@ mod tests {
         for name in ["os_shell", "os_launch_app", "os_focus_window", "os_volume", "os_lock_screen", "os_look_at_screen", "os_annotate", "os_copy_region"] {
             assert!(!pending_os_blocks_tool(name, true), "{name} is not a gated GUI tool");
         }
+    }
+
+    #[test]
+    fn test_refusal_streak_tracker_triggers_at_limit_and_resets_on_success() {
+        let mut tracker = RefusalStreakTracker::new();
+        assert_eq!(tracker.record(false), (1, false));
+        assert_eq!(tracker.record(false), (2, false));
+        assert_eq!(tracker.record(false), (3, true));
+
+        let mut payload = serde_json::json!({ "ok": false, "error": "window_not_found" });
+        assert!(apply_refusal_loop_breaker(&mut payload, 3));
+        assert_eq!(payload["refusedTurnsLimitReached"], serde_json::json!(true));
+        assert_eq!(payload["consecutiveFailures"], serde_json::json!(3));
+        assert!(payload["stopHint"].as_str().is_some_and(|s| s.contains("3 tool calls")));
+
+        // Success resets the streak immediately.
+        assert_eq!(tracker.record(true), (0, false));
+        assert_eq!(tracker.record(false), (1, false));
+
+        let mut below_limit = serde_json::json!({ "ok": false, "error": "timeout" });
+        assert!(!apply_refusal_loop_breaker(&mut below_limit, 2));
+        assert!(below_limit.get("refusedTurnsLimitReached").is_none());
     }
 }

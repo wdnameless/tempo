@@ -614,6 +614,7 @@ impl LiveManager {
 
         let cfg_snap = self.settings.read().unwrap().clone();
         self.telemetry.reset();
+        super::dispatch::reset_tool_refusal_streak();
         super::hud::clear_recent_transcripts();
         self.speech_active_until_ms.store(0, Ordering::SeqCst);
 

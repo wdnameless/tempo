@@ -26,7 +26,7 @@ describe('LiveHud', () => {
       if (cmd === 'live_start') {
         return { state: 'listening' };
       }
-      if (cmd === 'live_hud_transcripts') {
+      if (cmd === 'live_hud_transcripts' || cmd === 'live_tasks_list') {
         return [];
       }
       return { state: 'idle' };
@@ -241,5 +241,60 @@ describe('LiveHud', () => {
       expect(invokeMock).toHaveBeenCalledWith('live_hud_clear_transcripts');
       expect(invokeMock).toHaveBeenLastCalledWith('live_hud_resize', { height: 112 });
     });
+  });
+
+  it('tracks live background tasks and jobs without losing icon when fast tools finish', async () => {
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === 'live_hud_transcripts') return [];
+      if (cmd === 'live_tasks_list') {
+        return [
+          {
+            id: 'bg-1',
+            kind: 'fs',
+            title: 'Поиск логов Paseo',
+            status: 'running',
+          },
+        ];
+      }
+      return { state: 'listening' };
+    });
+
+    render(<LiveHud />);
+
+    // Hydrated background task immediately updates orb icon & pill headline
+    await waitFor(() => {
+      expect(screen.getByTestId('live-hud-orb').getAttribute('data-state-icon')).toBe('tool:read');
+      expect(screen.getByTestId('live-hud-status-btn').textContent).toContain('Поиск логов Paseo');
+    });
+
+    // A short synchronous tool runs and finishes; background task must stay visible afterwards
+    act(() => {
+      listeners.get('live://tool')?.({
+        payload: { id: 'call-fast', name: 'web_search', args: { query: 'getpaseo/paseo' } },
+      });
+    });
+    expect(screen.getByTestId('live-hud-orb').getAttribute('data-state-icon')).toBe('tool:web');
+
+    act(() => {
+      listeners.get('live://tool-done')?.({ payload: { id: 'call-fast', ok: true } });
+    });
+    expect(screen.getByTestId('live-hud-orb').getAttribute('data-state-icon')).toBe('tool:read');
+    expect(screen.getByTestId('live-hud-status-btn').textContent).toContain('Поиск логов Paseo');
+
+    // Second background job via live://job updates icon and shows (+1) badge
+    act(() => {
+      listeners.get('live://job')?.({
+        payload: { id: 'job-paseo', kind: 'paseo', status: 'running', label: 'Агент Paseo' },
+      });
+    });
+    expect(screen.getByTestId('live-hud-orb').getAttribute('data-state-icon')).toBe('tool:agent');
+    expect(screen.getByTestId('live-hud-status-btn').textContent).toContain('(+1)');
+
+    // Completing both returns to listening microphone icon
+    act(() => {
+      listeners.get('live://job')?.({ payload: { id: 'job-paseo', kind: 'paseo', status: 'completed' } });
+      listeners.get('live://task-updated')?.({ payload: { id: 'bg-1', kind: 'fs', title: 'Поиск логов Paseo', status: 'completed' } });
+    });
+    expect(screen.getByTestId('live-hud-orb').getAttribute('data-state-icon')).toBe('recording');
   });
 });

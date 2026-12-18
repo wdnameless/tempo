@@ -333,8 +333,264 @@ fn cache_put(key: String, val: WebSearchResult) {
     }
 }
 
-/// Real-time web search with caching, exponential backoff on HTTP 429/5xx,
-/// model rotation, and automatic DuckDuckGo fallback.
+fn is_valid_github_ident(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 100
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        && s.chars().any(|c| c.is_ascii_alphabetic())
+}
+
+/// Extracts `(owner, repo)` from either a `github.com/owner/repo` URL or a bare
+/// `owner/repo` slug (e.g. `"getpaseo/paseo"` or `"найди репозиторий getpaseo/paseo"`).
+pub fn extract_github_repo_slug(query: &str) -> Option<(String, String)> {
+    let lower = query.to_ascii_lowercase();
+    if let Some(pos) = lower.find("github.com/") {
+        let rest = &query[pos + "github.com/".len()..];
+        let mut parts = rest
+            .split(|c: char| c.is_whitespace() || matches!(c, '?' | '#' | ')' | ']' | ',' | ';'))
+            .next()
+            .unwrap_or("")
+            .split('/')
+            .filter(|p| !p.is_empty());
+        let owner = parts.next()?.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_');
+        let repo = parts
+            .next()?
+            .trim_end_matches(".git")
+            .trim_matches(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '-' | '_' | '.'));
+        if is_valid_github_ident(owner) && is_valid_github_ident(repo) {
+            return Some((owner.to_string(), repo.to_string()));
+        }
+    }
+
+    for token in query.split_whitespace() {
+        let cleaned = token.trim_matches(|c: char| {
+            matches!(c, '(' | ')' | '[' | ']' | '"' | '\'' | ',' | ';' | '!' | '?' | '`')
+        });
+        if cleaned.contains("://") || cleaned.starts_with('/') || cleaned.contains('\\') {
+            continue;
+        }
+        let parts: Vec<&str> = cleaned.split('/').collect();
+        if parts.len() == 2 {
+            let owner = parts[0];
+            let repo = parts[1].trim_end_matches(".git");
+            if is_valid_github_ident(owner) && is_valid_github_ident(repo) {
+                // Exclude common non-repo pairs like "ru/en", "v1/v2", "ci/cd", "ui/ux"
+                if owner.len() <= 2 && repo.len() <= 2 {
+                    continue;
+                }
+                return Some((owner.to_string(), repo.to_string()));
+            }
+        }
+    }
+    None
+}
+
+/// Returns true when the query explicitly asks for a GitHub repository / open-source project.
+pub fn is_github_repo_query(query: &str) -> bool {
+    let lower = query.to_lowercase();
+    [
+        "github",
+        "гитхаб",
+        "репозитори",
+        "repo",
+        "repository",
+        "git clone",
+        "open source",
+        "open-source",
+        "опенсорс",
+    ]
+    .iter()
+    .any(|kw| lower.contains(kw))
+}
+
+/// Strips Russian/English search filler words so `api.github.com/search/repositories`
+/// receives crisp repository search keywords (e.g. `"найди репозиторий paseo на гитхабе"` -> `"paseo"`).
+pub fn clean_github_search_query(query: &str) -> String {
+    const STOP_WORDS: &[&str] = &[
+        "github", "гитхаб", "гитхабе", "гитхаба", "repo", "repository", "репозиторий",
+        "репозитория", "репозитории", "найди", "поищи", "покажи", "открой", "find",
+        "search", "look", "up", "for", "public", "публичный", "на", "в", "про", "о",
+        "the", "a", "an", "git", "project", "проект", "ссылка", "ссылку", "url",
+    ];
+    let kept: Vec<&str> = query
+        .split(|c: char| !c.is_alphanumeric() && !matches!(c, '-' | '_' | '.' | '/'))
+        .filter(|tok| {
+            let l = tok.to_lowercase();
+            !l.is_empty() && !STOP_WORDS.contains(&l.as_str())
+        })
+        .collect();
+    if kept.is_empty() {
+        query.trim().to_string()
+    } else {
+        kept.join(" ")
+    }
+}
+
+pub fn parse_github_repo_json(
+    body: &Value,
+    readme_excerpt: Option<&str>,
+) -> Result<WebSearchResult, String> {
+    let full_name = body
+        .get("full_name")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "github_invalid_repo".to_string())?;
+    let html_url = body
+        .get("html_url")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let description = body
+        .get("description")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let stars = body.get("stargazers_count").and_then(Value::as_u64).unwrap_or(0);
+    let language = body.get("language").and_then(Value::as_str).unwrap_or("unknown");
+    let default_branch = body.get("default_branch").and_then(Value::as_str).unwrap_or("main");
+    let updated_at = body.get("updated_at").and_then(Value::as_str).unwrap_or("");
+    let homepage = body.get("homepage").and_then(Value::as_str).unwrap_or("").trim();
+
+    let mut answer = format!(
+        "GitHub repository: {full_name}\nURL: {html_url}\nStars: {stars} | Language: {language} | Branch: {default_branch}"
+    );
+    if !updated_at.is_empty() {
+        answer.push_str(&format!(" | Updated: {updated_at}"));
+    }
+    if !description.is_empty() {
+        answer.push_str(&format!("\nDescription: {description}"));
+    }
+    if !homepage.is_empty() {
+        answer.push_str(&format!("\nHomepage: {homepage}"));
+    }
+    if let Some(readme) = readme_excerpt.map(str::trim).filter(|s| !s.is_empty()) {
+        answer.push_str("\n\nREADME:\n");
+        answer.push_str(&bound_text(readme, 1800));
+    }
+
+    let mut sources = Vec::new();
+    if !html_url.is_empty() {
+        sources.push(SearchSource {
+            title: full_name.to_string(),
+            url: html_url.to_string(),
+        });
+    }
+    if homepage.starts_with("http") {
+        sources.push(SearchSource {
+            title: format!("{full_name} homepage"),
+            url: homepage.to_string(),
+        });
+    }
+    Ok(WebSearchResult {
+        answer: bound_text(&answer, 4000),
+        sources,
+        provider: "github_api".into(),
+    })
+}
+
+pub fn parse_github_search_json(body: &Value) -> Result<WebSearchResult, String> {
+    let items = body
+        .get("items")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "github_empty_search".to_string())?;
+    let mut lines = Vec::new();
+    let mut sources = Vec::new();
+    for item in items.iter().take(5) {
+        let Some(full_name) = item.get("full_name").and_then(Value::as_str) else {
+            continue;
+        };
+        let url = item.get("html_url").and_then(Value::as_str).unwrap_or("");
+        let desc = item.get("description").and_then(Value::as_str).unwrap_or("").trim();
+        let stars = item.get("stargazers_count").and_then(Value::as_u64).unwrap_or(0);
+        let lang = item.get("language").and_then(Value::as_str).unwrap_or("-");
+        lines.push(format!("- {full_name} ({stars}★, {lang}): {desc} — {url}"));
+        if !url.is_empty() {
+            sources.push(SearchSource {
+                title: full_name.to_string(),
+                url: url.to_string(),
+            });
+        }
+    }
+    if sources.is_empty() {
+        return Err("github_empty_search".into());
+    }
+    Ok(WebSearchResult {
+        answer: bound_text(&lines.join("\n"), 3500),
+        sources,
+        provider: "github_api".into(),
+    })
+}
+
+fn apply_github_headers(req: reqwest::RequestBuilder, raw: bool) -> reqwest::RequestBuilder {
+    let accept = if raw {
+        "application/vnd.github.raw+json"
+    } else {
+        "application/vnd.github+json"
+    };
+    let mut req = req
+        .header("Accept", accept)
+        .header("X-GitHub-Api-Version", "2022-11-28");
+    if let Ok(token) = std::env::var("GITHUB_TOKEN").or_else(|_| std::env::var("GH_TOKEN")) {
+        let trimmed = token.trim();
+        if !trimmed.is_empty() {
+            req = req.bearer_auth(trimmed);
+        }
+    }
+    req
+}
+
+async fn search_github_repo_direct(
+    client: &reqwest::Client,
+    owner: &str,
+    repo: &str,
+) -> Result<WebSearchResult, String> {
+    let repo_url = format!("https://api.github.com/repos/{owner}/{repo}");
+    let resp = apply_github_headers(client.get(&repo_url), false)
+        .send()
+        .await
+        .map_err(|_| "github_network_error".to_string())?;
+    if !resp.status().is_success() {
+        return Err(format!("github_http_{}", resp.status().as_u16()));
+    }
+    let body: Value = resp
+        .json()
+        .await
+        .map_err(|_| "github_parse_error".to_string())?;
+
+    let readme_url = format!("https://api.github.com/repos/{owner}/{repo}/readme");
+    let readme_excerpt = match apply_github_headers(client.get(&readme_url), true).send().await {
+        Ok(r) if r.status().is_success() => r.text().await.ok(),
+        _ => None,
+    };
+    parse_github_repo_json(&body, readme_excerpt.as_deref())
+}
+
+async fn search_github_repositories(
+    client: &reqwest::Client,
+    query: &str,
+) -> Result<WebSearchResult, String> {
+    let cleaned = clean_github_search_query(query);
+    if cleaned.is_empty() {
+        return Err("github_empty_query".into());
+    }
+    let encoded =
+        percent_encoding::utf8_percent_encode(&cleaned, percent_encoding::NON_ALPHANUMERIC);
+    let url = format!("https://api.github.com/search/repositories?q={encoded}&per_page=5");
+    let resp = apply_github_headers(client.get(&url), false)
+        .send()
+        .await
+        .map_err(|_| "github_network_error".to_string())?;
+    if !resp.status().is_success() {
+        return Err(format!("github_http_{}", resp.status().as_u16()));
+    }
+    let body: Value = resp
+        .json()
+        .await
+        .map_err(|_| "github_parse_error".to_string())?;
+    parse_github_search_json(&body)
+}
+
+/// Real-time web search with GitHub API repo discovery, caching, exponential
+/// backoff on HTTP 429/5xx, model rotation, and automatic DuckDuckGo fallback.
 pub async fn search_web(query: &str) -> Result<WebSearchResult, String> {
     let trimmed = query.trim();
     if trimmed.is_empty() {
@@ -350,6 +606,22 @@ pub async fn search_web(query: &str) -> Result<WebSearchResult, String> {
         .user_agent("Tempo-Live-Assistant/1.0")
         .build()
         .map_err(|_| "client_build_failed".to_string())?;
+
+    // Fast-path 1: Explicit GitHub `owner/repo` slug or URL (e.g. `getpaseo/paseo`).
+    if let Some((owner, repo)) = extract_github_repo_slug(trimmed) {
+        if let Ok(gh) = search_github_repo_direct(&client, &owner, &repo).await {
+            cache_put(cache_key, gh.clone());
+            return Ok(gh);
+        }
+    }
+
+    // Fast-path 2: Explicit GitHub / open-source repo search intent.
+    if is_github_repo_query(trimmed) {
+        if let Ok(gh) = search_github_repositories(&client, trimmed).await {
+            cache_put(cache_key, gh.clone());
+            return Ok(gh);
+        }
+    }
 
     let mut last_err = "no_key".to_string();
     if let Some(key) = crate::credentials::get_live().filter(|k| !k.trim().is_empty()) {
@@ -401,6 +673,12 @@ pub async fn search_web(query: &str) -> Result<WebSearchResult, String> {
     if let Ok(ddg) = search_duckduckgo_fallback(&client, trimmed).await {
         cache_put(cache_key, ddg.clone());
         return Ok(ddg);
+    }
+
+    // Final fallback: GitHub repository search when DDG is CAPTCHA-blocked or empty.
+    if let Ok(gh) = search_github_repositories(&client, trimmed).await {
+        cache_put(cache_key, gh.clone());
+        return Ok(gh);
     }
 
     Err(last_err)
@@ -619,5 +897,51 @@ mod tests {
     async fn fetch_url_rejects_non_http_schemes() {
         let err = fetch_url("file:///C:/Windows/win.ini").await.unwrap_err();
         assert_eq!(err, "invalid_url_scheme");
+    }
+
+    #[test]
+    fn extracts_github_repo_slugs_from_bare_and_url_queries() {
+        assert_eq!(
+            extract_github_repo_slug("найди публичный репозиторий getpaseo/paseo"),
+            Some(("getpaseo".into(), "paseo".into()))
+        );
+        assert_eq!(
+            extract_github_repo_slug("https://github.com/walidboulanouar/freefall.git"),
+            Some(("walidboulanouar".into(), "freefall".into()))
+        );
+        assert_eq!(extract_github_repo_slug("переведи ru/en текст"), None);
+        assert!(is_github_repo_query("найди репозиторий paseo на гитхабе"));
+        assert_eq!(clean_github_search_query("найди репозиторий paseo на гитхабе"), "paseo");
+    }
+
+    #[test]
+    fn parses_github_repo_and_search_responses() {
+        let repo_json = serde_json::json!({
+            "full_name": "getpaseo/paseo",
+            "html_url": "https://github.com/getpaseo/paseo",
+            "description": "Orchestrate coding agents across workspaces",
+            "stargazers_count": 1420,
+            "language": "TypeScript",
+            "default_branch": "main"
+        });
+        let res = parse_github_repo_json(&repo_json, Some("# Paseo\nMulti-agent orchestrator"))
+            .expect("should parse repo");
+        assert_eq!(res.provider, "github_api");
+        assert_eq!(res.sources[0].url, "https://github.com/getpaseo/paseo");
+        assert!(res.answer.contains("1420"));
+        assert!(res.answer.contains("Multi-agent orchestrator"));
+
+        let search_json = serde_json::json!({
+            "items": [{
+                "full_name": "getpaseo/paseo",
+                "html_url": "https://github.com/getpaseo/paseo",
+                "description": "Agent orchestrator",
+                "stargazers_count": 1420,
+                "language": "TypeScript"
+            }]
+        });
+        let sres = parse_github_search_json(&search_json).expect("should parse search");
+        assert_eq!(sres.provider, "github_api");
+        assert_eq!(sres.sources[0].title, "getpaseo/paseo");
     }
 }

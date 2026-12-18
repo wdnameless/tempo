@@ -29,7 +29,15 @@ const SAMPLE_RATE: usize = 16_000;
 const PRE_SPEECH_SAMPLES: usize = SAMPLE_RATE * 4 / 10; // 400ms prefix buffer
 const MIN_SPEECH_SAMPLES: usize = SAMPLE_RATE * 3 / 10; // 300ms minimum utterance
 const MAX_UTTERANCE_SAMPLES: usize = SAMPLE_RATE * 25; // 25s cap
-const SPEECH_RMS_THRESHOLD: f32 = 0.018;
+const INITIAL_NOISE_DB: f32 = -60.0;
+const SPEECH_MIN_DB: f32 = -45.0;
+const SPEECH_MARGIN_DB: f32 = 12.0;
+const SPEECH_HOLD_MARGIN_DB: f32 = 8.0;
+const NOISE_EMA_ALPHA: f32 = 0.05;
+const NOISE_FLOOR_MAX_DB: f32 = -15.0;
+const NOISE_ESCAPE_SAMPLES: usize = SAMPLE_RATE * 750 / 1000; // 750ms steady background hum closes utterance
+const NOISE_ESCAPE_DROP_DB: f32 = 10.0; // at least 10 dB quieter than speech peak
+const NOISE_ESCAPE_STEADY_BAND_DB: f32 = 6.0; // within a 6 dB steady band
 
 /// Lightweight context bundle for executing a Local STT or text-driven turn.
 #[derive(Clone)]
@@ -54,11 +62,25 @@ pub fn chunk_rms(samples: &[f32]) -> f32 {
     (sum / samples.len() as f64).sqrt() as f32
 }
 
+/// Converts linear RMS amplitude `[0.0..1.0]` to dBFS (`-120.0` for silence).
+pub fn rms_to_dbfs(rms: f32) -> f32 {
+    if rms <= 1e-6 {
+        -120.0
+    } else {
+        20.0 * rms.log10()
+    }
+}
+
 struct VadState {
     pre_buffer: VecDeque<f32>,
     utterance: Vec<f32>,
     in_speech: bool,
     silence_samples: usize,
+    noise_db: f32,
+    peak_db: f32,
+    steady_samples: usize,
+    steady_lo: f32,
+    steady_hi: f32,
 }
 
 impl VadState {
@@ -68,15 +90,27 @@ impl VadState {
             utterance: Vec::new(),
             in_speech: false,
             silence_samples: 0,
+            noise_db: INITIAL_NOISE_DB,
+            peak_db: -120.0,
+            steady_samples: 0,
+            steady_lo: -120.0,
+            steady_hi: -120.0,
         }
     }
 
     /// Feeds a 16kHz mono chunk; returns `Some(utterance)` when end-of-speech is detected.
+    ///
+    /// Adopts Freefall's adaptive noise-floor + `noise_escape` pattern:
+    /// - Idle chunks slowly adapt `noise_db` via EMA so steady room hum never false-triggers.
+    /// - If steady background noise (fan, AC, road) persists for 750ms at >=10 dB below
+    ///   the utterance's `peak_db` within a 6 dB band, the utterance closes cleanly and
+    ///   `noise_db` rises to match the hum instead of hanging until `MAX_UTTERANCE_SAMPLES`.
     fn push_chunk(&mut self, samples: &[f32], silence_limit_samples: usize) -> Option<Vec<f32>> {
         if samples.is_empty() {
             return None;
         }
         let rms = chunk_rms(samples);
+        let db = rms_to_dbfs(rms);
         if !self.in_speech {
             for &s in samples {
                 if self.pre_buffer.len() >= PRE_SPEECH_SAMPLES {
@@ -84,27 +118,70 @@ impl VadState {
                 }
                 self.pre_buffer.push_back(s);
             }
-            if rms >= SPEECH_RMS_THRESHOLD {
+            let start_thresh_db = SPEECH_MIN_DB.max(self.noise_db + SPEECH_MARGIN_DB);
+            if db >= start_thresh_db {
                 self.in_speech = true;
                 self.silence_samples = 0;
+                self.peak_db = db;
+                self.steady_samples = 0;
+                self.steady_lo = db;
+                self.steady_hi = db;
                 self.utterance.clear();
                 self.utterance.extend(self.pre_buffer.drain(..));
+            } else {
+                let clamped_db = db.clamp(-90.0, NOISE_FLOOR_MAX_DB);
+                self.noise_db =
+                    (1.0 - NOISE_EMA_ALPHA) * self.noise_db + NOISE_EMA_ALPHA * clamped_db;
             }
             return None;
         }
 
         self.utterance.extend_from_slice(samples);
-        if rms >= SPEECH_RMS_THRESHOLD * 0.75 {
+        if db > self.peak_db {
+            self.peak_db = db;
+        }
+
+        let hold_thresh_db = SPEECH_MIN_DB.max(self.noise_db + SPEECH_HOLD_MARGIN_DB);
+        if db >= hold_thresh_db {
             self.silence_samples = 0;
         } else {
             self.silence_samples += samples.len();
         }
 
+        // Freefall noise-escape: detect steady hum quieter than peak speech.
+        if db <= self.peak_db - NOISE_ESCAPE_DROP_DB && db >= -85.0 {
+            if self.steady_samples == 0 {
+                self.steady_lo = db;
+                self.steady_hi = db;
+                self.steady_samples = samples.len();
+            } else {
+                let next_lo = self.steady_lo.min(db);
+                let next_hi = self.steady_hi.max(db);
+                if next_hi - next_lo <= NOISE_ESCAPE_STEADY_BAND_DB {
+                    self.steady_lo = next_lo;
+                    self.steady_hi = next_hi;
+                    self.steady_samples += samples.len();
+                } else {
+                    self.steady_lo = db;
+                    self.steady_hi = db;
+                    self.steady_samples = samples.len();
+                }
+            }
+        } else {
+            self.steady_samples = 0;
+        }
+
+        let noise_escaped = self.steady_samples >= NOISE_ESCAPE_SAMPLES;
         let timed_out = self.silence_samples >= silence_limit_samples;
         let max_reached = self.utterance.len() >= MAX_UTTERANCE_SAMPLES;
-        if timed_out || max_reached {
+        if noise_escaped || timed_out || max_reached {
+            if noise_escaped {
+                self.noise_db = self.noise_db.max(self.steady_hi).min(NOISE_FLOOR_MAX_DB);
+            }
             self.in_speech = false;
             self.silence_samples = 0;
+            self.steady_samples = 0;
+            self.peak_db = -120.0;
             let finished = std::mem::take(&mut self.utterance);
             if finished.len() >= MIN_SPEECH_SAMPLES {
                 return Some(finished);
@@ -471,5 +548,51 @@ mod tests {
         let utt = vad.push_chunk(&silence, 4800);
         assert!(utt.is_some());
         assert!(utt.unwrap().len() >= MIN_SPEECH_SAMPLES);
+    }
+
+    #[test]
+    fn vad_noise_escape_closes_utterance_under_steady_fan_noise() {
+        let mut vad = VadState::new();
+        let speech = vec![0.25f32; 1600]; // ~-12 dBFS, 100ms
+        let fan = vec![0.04f32; 1600]; // ~-28 dBFS (above -45 dBFS floor, >=10 dB below peak)
+
+        // 400ms of speech
+        for _ in 0..4 {
+            assert!(vad.push_chunk(&speech, 16_000).is_none());
+        }
+
+        // Steady fan hum after speech finishes: silence_limit is 1s (16_000),
+        // and fan is louder than hold_thresh_db so pure silence timeout would NEVER fire.
+        // Noise-escape closes at 750ms (8th 100ms chunk = 800ms).
+        let mut emitted = None;
+        for _ in 0..10 {
+            if let Some(u) = vad.push_chunk(&fan, 16_000) {
+                emitted = Some(u);
+                break;
+            }
+        }
+        assert!(emitted.is_some(), "noise-escape must close utterance under steady fan hum");
+        assert!(
+            vad.noise_db >= -29.0,
+            "noise_db should adapt up to the fan hum level, got {}",
+            vad.noise_db
+        );
+
+        // Subsequent steady fan hum must NOT immediately re-trigger speech.
+        for _ in 0..6 {
+            assert!(vad.push_chunk(&fan, 16_000).is_none());
+        }
+        assert!(!vad.in_speech);
+    }
+
+    #[test]
+    fn vad_ignores_steady_room_noise_without_speech() {
+        let mut vad = VadState::new();
+        let room_hum = vec![0.004f32; 1600]; // ~-48 dBFS
+        for _ in 0..15 {
+            assert!(vad.push_chunk(&room_hum, 4800).is_none());
+        }
+        assert!(!vad.in_speech);
+        assert!(vad.noise_db > -58.0 && vad.noise_db < -47.0);
     }
 }
