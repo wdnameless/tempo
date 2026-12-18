@@ -2462,6 +2462,16 @@ pub async fn stt_apply_speech_settings(
 
     let updated = load_speech_config(&app);
 
+    // Explicitly enabling STT must also clear a forgotten global-hotkeys
+    // kill-switch so flipping "Enable Speech to Text" ON actually activates
+    // the dictation hotkey instead of silently staying suspended.
+    if patch.enabled == Some(true) {
+        let _ = crate::storage::with_db(&app, |conn| {
+            crate::storage::repo::pref_set(conn, "tempo_global_hotkeys_enabled", "true")
+        });
+        shortcuts::resume(&app);
+    }
+
     // Apply hotkey bindings: unregister all when disabled
     if updated.enabled {
         let bindings = SpeechBindings {
@@ -2482,6 +2492,7 @@ pub async fn stt_apply_speech_settings(
     } else {
         shortcuts::unregister_all(&app);
     }
+    let _ = app.emit("stt://hotkey-status-changed", shortcuts::status(&app));
 
     // Update model unload seconds for background janitor
     state
@@ -2533,9 +2544,36 @@ fn validate_field_is_transcribe(field: Option<&str>) -> Result<bool, String> {
     }
 }
 
+/// Resumes global speech shortcuts and re-applies bindings if `transcribe` was
+/// cleared or never registered, then notifies the frontend of the live status.
+pub(crate) fn resume_and_ensure_shortcuts(app: &AppHandle) {
+    shortcuts::resume(app);
+    let cfg = load_speech_config(app);
+    if cfg.enabled && !shortcuts::status(app).transcribe_registered {
+        let bindings = SpeechBindings {
+            transcribe: cfg.hotkey.clone(),
+            cancel: cfg.cancel_hotkey.clone(),
+        };
+        if let Err(e) = shortcuts::apply_bindings(app, &bindings) {
+            eprintln!("[stt] hotkey not registered on resume: {e}");
+            let _ = app.emit(
+                "stt://hotkey-error",
+                serde_json::json!({ "hotkey": bindings.transcribe, "message": e }),
+            );
+        }
+    }
+    let _ = app.emit("stt://hotkey-status-changed", shortcuts::status(app));
+}
+
+/// Suspends global speech shortcuts and notifies the frontend of the live status.
+pub(crate) fn suspend_and_notify_shortcuts(app: &AppHandle) {
+    shortcuts::suspend(app);
+    let _ = app.emit("stt://hotkey-status-changed", shortcuts::status(app));
+}
+
 #[tauri::command]
 pub async fn stt_suspend_shortcuts(app: AppHandle) -> Result<(), String> {
-    shortcuts::suspend(&app);
+    suspend_and_notify_shortcuts(&app);
     Ok(())
 }
 
@@ -2544,7 +2582,7 @@ pub async fn stt_resume_shortcuts(app: AppHandle) -> Result<(), String> {
     if !crate::global_hotkeys_enabled(&app) {
         return Ok(());
     }
-    shortcuts::resume(&app);
+    resume_and_ensure_shortcuts(&app);
     Ok(())
 }
 

@@ -1157,4 +1157,25 @@ mod tests {
         println!("Nemotron text: {text:?}");
         assert!(!text.trim().is_empty(), "Transcribed text should not be empty");
     }
+
+    #[tokio::test]
+    async fn test_real_parakeet_ultra_transcription_if_present() {
+        let model_path = PathBuf::from(r"D:\progg\Tempo\data\models\parakeet-ultra-Q8_0.gguf");
+        let wav_path = PathBuf::from(r"D:\progg\Tempo\data\stt-audio\7f623266-b28e-40af-be9e-1319d80f3b6d.wav");
+        if !model_path.is_file() || !wav_path.is_file() {
+            return;
+        }
+        let pcm = read_wav_as_f32_mono(&wav_path);
+        let engine = EngineManager::new();
+        let opts = RunOptions {
+            language: Some("ru".to_string()),
+            ..Default::default()
+        };
+        let res = engine
+            .transcribe_samples("transcribecpp", model_path, &pcm, &opts)
+            .await;
+        println!("Parakeet Ultra result: {res:?}");
+        assert!(res.is_ok(), "Parakeet Ultra transcription failed: {res:?}");
+        assert!(!res.unwrap().trim().is_empty(), "Parakeet Ultra returned empty text");
+    }
 }

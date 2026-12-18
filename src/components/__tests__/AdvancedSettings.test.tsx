@@ -29,6 +29,7 @@ vi.mock('../../services/stt', () => ({
   validateHotkey: vi.fn().mockResolvedValue(undefined),
   suspendShortcuts: vi.fn().mockResolvedValue(undefined),
   resumeShortcuts: vi.fn().mockResolvedValue(undefined),
+  hotkeyStatus: vi.fn().mockResolvedValue(null),
   inputDevices: vi.fn().mockResolvedValue([]),
   inputChannels: vi.fn().mockResolvedValue(1),
   outputDevices: vi.fn().mockResolvedValue([]),

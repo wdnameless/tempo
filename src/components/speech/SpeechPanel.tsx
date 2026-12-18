@@ -6,8 +6,17 @@ import {
   subscribeSpeechConfig,
   DEFAULT_SPEECH_CONFIG,
 } from '../../services/speechSettings';
-import { setEngine, sttErrorKey, type SttEngineKind } from '../../services/stt';
+import {
+  hotkeyStatus,
+  resumeShortcuts,
+  setEngine,
+  sttErrorKey,
+  type HotkeyStatus,
+  type SttEngineKind,
+} from '../../services/stt';
 import { onSttEvent } from '../../services/sttEvents';
+import { setPref, subscribePrefs } from '../../services/settings';
+import { isTauri } from '../../services/platform';
 import { LiveVoice } from '../../services/liveVoice';
 import { I18nService, type Translations } from '../../services/i18n';
 import { Toggle } from '../ui/Toggle';
@@ -26,7 +35,7 @@ import {
 
 import { ModelLibrary } from './ModelLibrary';
 import { CloudByokSettings } from './CloudByokSettings';
-import { PttSettings } from './PttSettings';
+import { GLOBAL_HOTKEYS_PREF_KEY, PttSettings } from './PttSettings';
 import { AudioSettings } from './AudioSettings';
 import { OverlaySettings } from './OverlaySettings';
 import { TextProcessingSettings } from './TextProcessingSettings';
@@ -124,6 +133,9 @@ export const SpeechPanel: React.FC<SpeechPanelProps> = ({
   const [prevOnboarded, setPrevOnboarded] = useState(config.onboarded);
   const [dismissedOnboarding, setDismissedOnboarding] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [hkStatus, setHkStatus] = useState<HotkeyStatus | null>(null);
+  const [resumingHotkeys, setResumingHotkeys] = useState(false);
+  const isRu = I18nService.getLang() === 'ru';
   const [liveActive, setLiveActive] = useState<boolean>(() => {
     try {
       const s = LiveVoice.status?.()?.state;
@@ -168,6 +180,71 @@ export const SpeechPanel: React.FC<SpeechPanelProps> = ({
       unsub();
     };
   }, [t]);
+
+  // Track live global hotkey registration & kill-switch state so the user
+  // immediately sees why dictation hotkey (e.g. Ctrl+Space) is inactive.
+  useEffect(() => {
+    let alive = true;
+    const refresh = () => {
+      if (typeof hotkeyStatus !== 'function') return;
+      void hotkeyStatus()
+        .then((s) => {
+          if (alive) setHkStatus(s);
+        })
+        .catch(() => {});
+    };
+    refresh();
+
+    const unsubPref =
+      typeof subscribePrefs === 'function'
+        ? subscribePrefs((key) => {
+            if (key === GLOBAL_HOTKEYS_PREF_KEY) refresh();
+          })
+        : () => {};
+
+    let unlistenStatus: (() => void) | null = null;
+    if (typeof isTauri === 'function' && isTauri()) {
+      void import('@tauri-apps/api/event')
+        .then(({ listen }) =>
+          listen<HotkeyStatus>('stt://hotkey-status-changed', (ev) => {
+            if (alive && ev.payload) {
+              setHkStatus(ev.payload);
+            }
+          }),
+        )
+        .then((u) => {
+          if (alive) {
+            unlistenStatus = u;
+          } else {
+            u();
+          }
+        })
+        .catch(() => {});
+    }
+
+    return () => {
+      alive = false;
+      unsubPref();
+      if (unlistenStatus) unlistenStatus();
+    };
+  }, [config.enabled, config.hotkey, config.cancelHotkey]);
+
+  const handleEnableGlobalHotkeys = async () => {
+    if (resumingHotkeys) return;
+    setResumingHotkeys(true);
+    try {
+      await setPref(GLOBAL_HOTKEYS_PREF_KEY, true);
+      if (typeof resumeShortcuts === 'function') {
+        await resumeShortcuts();
+      }
+      if (typeof hotkeyStatus === 'function') {
+        const next = await hotkeyStatus();
+        setHkStatus(next);
+      }
+    } finally {
+      setResumingHotkeys(false);
+    }
+  };
 
   const handleSelectEngine = async (nextEngine: SttEngineKind) => {
     handleChange({ engine: nextEngine });
@@ -321,6 +398,64 @@ export const SpeechPanel: React.FC<SpeechPanelProps> = ({
               >
                 {t.sttLivePausedStopBtn}
               </button>
+            </div>
+          )}
+
+          {/* Global Hotkeys Suspended / Unregistered Banner */}
+          {config.enabled && hkStatus && (hkStatus.suspended || !hkStatus.transcribeRegistered) && (
+            <div
+              data-testid="speech-hotkey-warning-banner"
+              role="alert"
+              className="p-3.5 rounded-xl border border-amber-500/40 bg-amber-500/10 text-xs flex items-center justify-between gap-3"
+            >
+              <div className="min-w-0 space-y-0.5">
+                <div className="font-semibold text-[var(--text)]">
+                  {hkStatus.suspended
+                    ? isRu
+                      ? `Глобальные горячие клавиши отключены — диктовка по ${hkStatus.transcribe || config.hotkey} приостановлена`
+                      : `Global hotkeys are paused — dictation shortcut ${hkStatus.transcribe || config.hotkey} is inactive`
+                    : isRu
+                      ? `Клавиша диктовки ${hkStatus.transcribe || config.hotkey} не зарегистрирована в системе`
+                      : `Dictation shortcut ${hkStatus.transcribe || config.hotkey} is not registered by the OS`}
+                </div>
+                <div className="text-[11px] text-[var(--text-muted)]">
+                  {hkStatus.suspended
+                    ? isRu
+                      ? 'Включите глобальные горячие клавиши, чтобы запускать диктовку из любого окна.'
+                      : 'Re-enable global hotkeys to trigger dictation from any window.'
+                    : isRu
+                      ? 'Возможно, комбинация занята другим приложением — попробуйте повторить или выберите другую клавишу.'
+                      : 'Another application may own this chord — retry or pick another shortcut in Hotkeys.'}
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  data-testid="speech-enable-hotkeys-btn"
+                  disabled={disabled || resumingHotkeys}
+                  onClick={() => void handleEnableGlobalHotkeys()}
+                  className="px-3 py-1.5 rounded-lg text-[11px] font-semibold transition-opacity hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                  style={{ backgroundColor: 'var(--accent)', color: 'var(--bg)' }}
+                >
+                  {hkStatus.suspended
+                    ? isRu
+                      ? 'Включить горячие клавиши'
+                      : 'Enable hotkeys'
+                    : isRu
+                      ? 'Повторить'
+                      : 'Retry'}
+                </button>
+                {!hkStatus.suspended && (
+                  <button
+                    type="button"
+                    data-testid="speech-open-hotkeys-tab-btn"
+                    onClick={() => setActiveTab('keys')}
+                    className="px-2.5 py-1.5 rounded-lg border border-amber-500/40 bg-[var(--surface)] text-[11px] font-medium text-[var(--text)] hover:bg-[var(--elevated)] cursor-pointer"
+                  >
+                    {isRu ? 'Настроить' : 'Hotkeys'}
+                  </button>
+                )}
+              </div>
             </div>
           )}
 

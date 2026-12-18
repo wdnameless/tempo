@@ -1928,7 +1928,11 @@ pub fn run() {
                         let _ = crate::storage::with_db(app, |conn| {
                             crate::storage::repo::pref_set(conn, "tempo_global_hotkeys_enabled", if enabled { "false" } else { "true" })
                         });
-                        if enabled { stt::shortcuts::suspend(app); } else { stt::shortcuts::resume(app); }
+                        if enabled {
+                            stt::suspend_and_notify_shortcuts(app);
+                        } else {
+                            stt::resume_and_ensure_shortcuts(app);
+                        }
                     }
                     "quit" => {
                         app.exit(0);
