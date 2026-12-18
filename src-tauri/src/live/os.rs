@@ -1183,7 +1183,7 @@ pub fn execute_with_options(
         }
 
         OsAction::FocusWindow { title } => {
-            let target_hwnd = resolve_window_hwnd(app, &title);
+            let target_hwnd = resolve_window_hwnd_for_action(app, &title, None);
             match target_hwnd {
                 Some(hwnd) => {
                     focus_window_native(hwnd);
@@ -1199,14 +1199,35 @@ pub fn execute_with_options(
                         Ok(serde_json::json!({ "ok": false, "error": "focus_refused" }))
                     }
                 }
-                None => Ok(serde_json::json!({ "ok": false, "error": "window_not_found" })),
+                None => {
+                    let available: Vec<String> = list_open_windows().into_iter().take(20).collect();
+                    Ok(serde_json::json!({
+                        "ok": false,
+                        "error": "window_not_found",
+                        "requested": title,
+                        "available": available
+                    }))
+                }
             }
         }
 
         OsAction::WindowAction { title, action } => {
-            let hwnd = match resolve_window_hwnd(app, &title) {
+            let prefer_minimized = match action {
+                WindowAction::Restore => Some(true),
+                WindowAction::Minimize => Some(false),
+                _ => None,
+            };
+            let hwnd = match resolve_window_hwnd_for_action(app, &title, prefer_minimized) {
                 Some(h) => h,
-                None => return Ok(serde_json::json!({ "ok": false, "error": "window_not_found" })),
+                None => {
+                    let available: Vec<String> = list_open_windows().into_iter().take(20).collect();
+                    return Ok(serde_json::json!({
+                        "ok": false,
+                        "error": "window_not_found",
+                        "requested": title,
+                        "available": available
+                    }));
+                }
             };
             Ok(apply_window_action(hwnd, action)) // verified state, see fn
         }
@@ -1690,6 +1711,8 @@ pub(crate) fn is_tempo_alias(query: &str) -> bool {
 
 fn apply_window_action(hwnd: Hwnd, action: WindowAction) -> serde_json::Value {
     use windows_sys::Win32::UI::WindowsAndMessaging as wam;
+    const WM_SYSCOMMAND: u32 = 0x0112;
+    const SC_MINIMIZE: usize = 0xF020;
     let name = match action {
         WindowAction::Minimize => "minimize",
         WindowAction::Restore => "restore",
@@ -1704,15 +1727,19 @@ fn apply_window_action(hwnd: Hwnd, action: WindowAction) -> serde_json::Value {
                 if wam::IsWindowVisible(hwnd) == 0 {
                     wam::ShowWindow(hwnd, wam::SW_SHOW);
                 }
+                focus_window_native(hwnd);
                 true
             }
-            _ => {
-                let cmd = match action {
-                    WindowAction::Minimize => wam::SW_MINIMIZE,
-                    WindowAction::Maximize => wam::SW_MAXIMIZE,
-                    _ => unreachable!(),
-                };
-                wam::ShowWindow(hwnd, cmd);
+            WindowAction::Minimize => {
+                wam::ShowWindow(hwnd, wam::SW_MINIMIZE);
+                if wam::IsIconic(hwnd) == 0 {
+                    let _ = wam::PostMessageW(hwnd, WM_SYSCOMMAND, SC_MINIMIZE, 0);
+                    std::thread::sleep(std::time::Duration::from_millis(30));
+                }
+                true
+            }
+            WindowAction::Maximize => {
+                wam::ShowWindow(hwnd, wam::SW_MAXIMIZE);
                 true
             }
         }
@@ -1742,107 +1769,379 @@ fn apply_window_action(hwnd: Hwnd, action: WindowAction) -> serde_json::Value {
     result
 }
 
-/// Tempo alias → Tauri «main» HWND exclusively (works tray-hidden/minimized,
-/// fail-closed if absent). Other titles → external enumeration.
-fn resolve_window_hwnd(app: &tauri::AppHandle, title: &str) -> Option<Hwnd> {
-    if is_tempo_alias(title) {
-        let win = app.get_webview_window("main")?;
-        return win.hwnd().ok().map(|h| h.0 as Hwnd);
-    }
-    find_window_by_title(title)
+/// Metadata for a top-level Windows application window (OS-neutral for pure unit tests).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct WindowCandidate {
+    pub hwnd: isize,
+    pub title: String,
+    pub process: String,
+    pub visible: bool,
+    pub minimized: bool,
+    pub cloaked: bool,
+    pub is_taskbar: bool,
 }
 
-pub fn list_open_windows() -> Vec<String> {
-    unsafe extern "system" fn enum_proc(
+/// Expands Russian / colloquial app names into process stems & title aliases so
+/// voice commands like "сверни хром", "разверни телегу", or "открой вскод"
+/// match real Windows taskbar windows reliably.
+pub(crate) fn expand_window_aliases(query: &str) -> Vec<String> {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return Vec::new();
+    }
+    let mut aliases = vec![q.clone()];
+    let pairs: &[(&[&str], &[&str])] = &[
+        (&["хром", "гугл хром", "chrome", "google chrome", "браузер"], &["chrome", "google chrome"]),
+        (&["телеграм", "телега", "телеграмм", "тг", "telegram"], &["telegram"]),
+        (&["обсидиан", "obsidian"], &["obsidian"]),
+        (&["вскод", "вс код", "vs code", "vscode", "visual studio code"], &["code", "visual studio code"]),
+        (&["курсор", "cursor"], &["cursor"]),
+        (&["блокнот", "notepad"], &["notepad"]),
+        (&["проводник", "файлы", "explorer", "file explorer"], &["explorer"]),
+        (&["терминал", "консоль", "powershell", "terminal", "wt"], &["windowsterminal", "wt", "powershell", "pwsh", "cmd"]),
+        (&["дискорд", "discord"], &["discord"]),
+        (&["спотифай", "spotify"], &["spotify"]),
+        (&["эдж", "edge", "microsoft edge"], &["msedge", "edge"]),
+        (&["файрфокс", "лиса", "firefox"], &["firefox"]),
+        (&["яндекс", "яндекс браузер", "yandex"], &["browser", "yandex"]),
+        (&["калькулятор", "calculator"], &["calculator", "calculatorapp"]),
+        (&["настройки", "параметры", "settings"], &["systemsettings", "settings"]),
+        (&["стим", "steam"], &["steam"]),
+        (&["слак", "slack"], &["slack"]),
+        (&["ноушн", "notion"], &["notion"]),
+        (&["вотсап", "ватсап", "whatsapp"], &["whatsapp"]),
+    ];
+    for (triggers, targets) in pairs {
+        if triggers.iter().any(|t| q == *t || q.contains(t)) {
+            for target in *targets {
+                let s = (*target).to_string();
+                if !aliases.contains(&s) {
+                    aliases.push(s);
+                }
+            }
+        }
+    }
+    aliases
+}
+
+/// Pure ranked matcher for top-level windows across title, process exe stem,
+/// RU↔EN aliases, and taskbar grouping (`prefer_minimized` lets Restore pick
+/// minimized windows and Minimize pick open windows when an app has multiple windows).
+pub(crate) fn select_best_window(
+    candidates: &[WindowCandidate],
+    query: &str,
+    prefer_minimized: Option<bool>,
+) -> Option<isize> {
+    let aliases = expand_window_aliases(query);
+    if aliases.is_empty() {
+        return None;
+    }
+    let raw_tokens: Vec<String> = query
+        .split(|c: char| !c.is_alphanumeric())
+        .map(|s| s.to_lowercase())
+        .filter(|s| s.chars().count() >= 2)
+        .collect();
+
+    let mut best: Option<(i32, isize)> = None;
+    for cand in candidates {
+        if cand.cloaked {
+            continue;
+        }
+        let title_l = cand.title.to_lowercase();
+        let proc_l = cand.process.to_lowercase();
+        if title_l.is_empty() && proc_l.is_empty() {
+            continue;
+        }
+
+        let mut text_score = 0i32;
+        for alias in &aliases {
+            if title_l == *alias {
+                text_score = text_score.max(100);
+            } else if !proc_l.is_empty() && proc_l == *alias {
+                text_score = text_score.max(92);
+            } else if title_l.contains(alias.as_str()) {
+                text_score = text_score.max(78);
+            } else if !proc_l.is_empty() && proc_l.contains(alias.as_str()) {
+                text_score = text_score.max(68);
+            }
+        }
+
+        if text_score == 0 && !raw_tokens.is_empty() {
+            let haystack = format!("{title_l} {proc_l}");
+            if raw_tokens.iter().all(|tok| haystack.contains(tok.as_str())) {
+                text_score = 52;
+            }
+        }
+
+        if text_score == 0 {
+            continue;
+        }
+
+        let mut score = text_score;
+        if cand.is_taskbar {
+            score += 25;
+        }
+        if let Some(want_min) = prefer_minimized {
+            if cand.minimized == want_min {
+                score += 14;
+            }
+        } else if cand.visible && !cand.minimized {
+            score += 6;
+        }
+
+        if best.is_none_or(|(b_score, _)| score > b_score) {
+            best = Some((score, cand.hwnd));
+        }
+    }
+
+    best.map(|(_, hwnd)| hwnd)
+}
+
+#[cfg(windows)]
+fn process_stem_for_pid(pid: u32) -> String {
+    if pid == 0 {
+        return String::new();
+    }
+    unsafe {
+        let handle = windows_sys::Win32::System::Threading::OpenProcess(
+            windows_sys::Win32::System::Threading::PROCESS_QUERY_LIMITED_INFORMATION,
+            0,
+            pid,
+        );
+        if handle.is_null() {
+            return String::new();
+        }
+        let mut buf = [0u16; 1024];
+        let mut size = buf.len() as u32;
+        let ok = windows_sys::Win32::System::Threading::QueryFullProcessImageNameW(
+            handle,
+            0,
+            buf.as_mut_ptr(),
+            &mut size,
+        );
+        windows_sys::Win32::Foundation::CloseHandle(handle);
+        if ok == 0 || size == 0 {
+            return String::new();
+        }
+        let full = String::from_utf16_lossy(&buf[..size as usize]);
+        Path::new(&full)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_lowercase()
+    }
+}
+
+#[cfg(windows)]
+fn is_window_cloaked(hwnd: Hwnd) -> bool {
+    #[link(name = "dwmapi")]
+    extern "system" {
+        fn DwmGetWindowAttribute(
+            hwnd: Hwnd,
+            dw_attribute: u32,
+            pv_attribute: *mut core::ffi::c_void,
+            cb_attribute: u32,
+        ) -> i32;
+    }
+    const DWMWA_CLOAKED: u32 = 14;
+    let mut cloaked: u32 = 0;
+    let hr = unsafe {
+        DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAKED,
+            (&mut cloaked as *mut u32).cast(),
+            core::mem::size_of::<u32>() as u32,
+        )
+    };
+    hr == 0 && cloaked != 0
+}
+
+/// For UWP / Store apps hosted inside `ApplicationFrameHost.exe` (`ApplicationFrameWindow`),
+/// resolves the real hosted child `Windows.UI.Core.CoreWindow` process ID (Freefall `winlist.rs` parity).
+#[cfg(windows)]
+fn resolve_uwp_child_pid(frame_hwnd: Hwnd, frame_pid: u32) -> u32 {
+    struct ChildSearch {
+        frame_pid: u32,
+        found_pid: Option<u32>,
+    }
+    unsafe extern "system" fn child_proc(
         hwnd: Hwnd,
         lparam: windows_sys::Win32::Foundation::LPARAM,
     ) -> windows_sys::Win32::Foundation::BOOL {
+        use windows_sys::Win32::UI::WindowsAndMessaging as wam;
         unsafe {
-            let visible = windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible(hwnd) != 0;
-            let iconic = windows_sys::Win32::UI::WindowsAndMessaging::IsIconic(hwnd) != 0;
-            if visible || iconic {
-                let mut title_buf = [0u16; 512];
-                let len = windows_sys::Win32::UI::WindowsAndMessaging::GetWindowTextW(
-                    hwnd,
-                    title_buf.as_mut_ptr(),
-                    512,
-                );
-                if len > 0 {
-                    let title = String::from_utf16_lossy(&title_buf[..len as usize]);
-                    let list = &mut *(lparam as *mut Vec<String>);
-                    if !title.trim().is_empty() {
-                        list.push(title);
+            let state = &mut *(lparam as *mut ChildSearch);
+            let mut pid: u32 = 0;
+            wam::GetWindowThreadProcessId(hwnd, &mut pid);
+            if pid != 0 && pid != state.frame_pid {
+                let mut cls = [0u16; 128];
+                let clen = wam::GetClassNameW(hwnd, cls.as_mut_ptr(), cls.len() as i32);
+                let cname = if clen > 0 {
+                    String::from_utf16_lossy(&cls[..clen as usize])
+                } else {
+                    String::new()
+                };
+                if cname == "Windows.UI.Core.CoreWindow" || state.found_pid.is_none() {
+                    state.found_pid = Some(pid);
+                    if cname == "Windows.UI.Core.CoreWindow" {
+                        return 0;
                     }
                 }
             }
             1
         }
     }
-
-    let mut list = Vec::new();
+    let mut search = ChildSearch {
+        frame_pid,
+        found_pid: None,
+    };
     unsafe {
-        windows_sys::Win32::UI::WindowsAndMessaging::EnumWindows(
-            Some(enum_proc),
-            &mut list as *mut Vec<String> as isize,
+        windows_sys::Win32::UI::WindowsAndMessaging::EnumChildWindows(
+            frame_hwnd,
+            Some(child_proc),
+            &mut search as *mut ChildSearch as isize,
         );
     }
-    list
+    search.found_pid.unwrap_or(frame_pid)
 }
 
-fn find_window_by_title(title_query: &str) -> Option<Hwnd> {
-    if title_query.trim().is_empty() {
-        return None;
-    }
-    let query = title_query.trim().to_lowercase();
-    struct Search {
-        query: String,
-        found_hwnd: Option<Hwnd>,
+#[cfg(windows)]
+fn enumerate_app_windows(exclude_own_pid: bool) -> Vec<WindowCandidate> {
+    struct EnumState {
         own_pid: u32,
+        exclude_own: bool,
+        out: Vec<WindowCandidate>,
     }
-
     unsafe extern "system" fn enum_proc(
         hwnd: Hwnd,
         lparam: windows_sys::Win32::Foundation::LPARAM,
     ) -> windows_sys::Win32::Foundation::BOOL {
         use windows_sys::Win32::UI::WindowsAndMessaging as wam;
         unsafe {
-            let search = &mut *(lparam as *mut Search);
-            // Own-process windows (main + STT/overlays) never resolve here;
-            // the main window goes exclusively through Tauri (see above).
+            let st = &mut *(lparam as *mut EnumState);
             let mut pid: u32 = 0;
             wam::GetWindowThreadProcessId(hwnd, &mut pid);
-            if pid == search.own_pid {
+            if st.exclude_own && pid == st.own_pid {
                 return 1;
             }
-            if wam::IsWindowVisible(hwnd) == 0 && wam::IsIconic(hwnd) == 0 {
+            let visible = wam::IsWindowVisible(hwnd) != 0;
+            let minimized = wam::IsIconic(hwnd) != 0;
+            if !visible && !minimized {
                 return 1;
             }
+
+            let mut cls_buf = [0u16; 128];
+            let cls_len = wam::GetClassNameW(hwnd, cls_buf.as_mut_ptr(), cls_buf.len() as i32);
+            let class_name = if cls_len > 0 {
+                String::from_utf16_lossy(&cls_buf[..cls_len as usize])
+            } else {
+                String::new()
+            };
+            if matches!(
+                class_name.as_str(),
+                "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd" | "#32769"
+            ) {
+                return 1;
+            }
+
+            let cloaked = is_window_cloaked(hwnd);
+            if cloaked {
+                return 1;
+            }
+
             let mut title_buf = [0u16; 512];
-            let len = wam::GetWindowTextW(hwnd, title_buf.as_mut_ptr(), 512);
-            if len > 0
-                && String::from_utf16_lossy(&title_buf[..len as usize])
-                    .to_lowercase()
-                    .contains(&search.query)
-            {
-                search.found_hwnd = Some(hwnd);
-                return 0;
+            let tlen = wam::GetWindowTextW(hwnd, title_buf.as_mut_ptr(), title_buf.len() as i32);
+            let title = if tlen > 0 {
+                String::from_utf16_lossy(&title_buf[..tlen as usize])
+                    .trim()
+                    .to_string()
+            } else {
+                String::new()
+            };
+
+            let effective_pid = if class_name == "ApplicationFrameWindow" {
+                resolve_uwp_child_pid(hwnd, pid)
+            } else {
+                pid
+            };
+            let process = process_stem_for_pid(effective_pid);
+            if title.is_empty() && process.is_empty() {
+                return 1;
             }
+
+            let ex_style = wam::GetWindowLongPtrW(hwnd, wam::GWL_EXSTYLE) as u32;
+            let is_tool = (ex_style & wam::WS_EX_TOOLWINDOW) != 0;
+            let is_app = (ex_style & wam::WS_EX_APPWINDOW) != 0;
+            let owner = wam::GetWindow(hwnd, wam::GW_OWNER);
+            let is_taskbar = is_app || (!is_tool && owner.is_null() && !title.is_empty());
+
+            st.out.push(WindowCandidate {
+                hwnd: hwnd as isize,
+                title,
+                process,
+                visible,
+                minimized,
+                cloaked,
+                is_taskbar,
+            });
             1
         }
     }
 
-    let mut search = Search {
+    let mut state = EnumState {
         own_pid: std::process::id(),
-        query,
-        found_hwnd: None,
+        exclude_own: exclude_own_pid,
+        out: Vec::new(),
     };
     unsafe {
         windows_sys::Win32::UI::WindowsAndMessaging::EnumWindows(
             Some(enum_proc),
-            &mut search as *mut Search as isize,
+            &mut state as *mut EnumState as isize,
         );
     }
-    search.found_hwnd
+    state.out
+}
+
+fn find_window_by_title(title_query: &str) -> Option<Hwnd> {
+    if title_query.trim().is_empty() {
+        return None;
+    }
+    let candidates = enumerate_app_windows(true);
+    select_best_window(&candidates, title_query, None).map(|h| h as Hwnd)
+}
+
+/// Tempo alias → Tauri «main» HWND exclusively (works tray-hidden/minimized,
+/// fail-closed if absent). Other titles → ranked taskbar & process-aware enumeration.
+fn resolve_window_hwnd_for_action(
+    app: &tauri::AppHandle,
+    title: &str,
+    prefer_minimized: Option<bool>,
+) -> Option<Hwnd> {
+    if is_tempo_alias(title) {
+        let win = app.get_webview_window("main")?;
+        return win.hwnd().ok().map(|h| h.0 as Hwnd);
+    }
+    if prefer_minimized.is_none() {
+        return find_window_by_title(title);
+    }
+    let candidates = enumerate_app_windows(true);
+    select_best_window(&candidates, title, prefer_minimized).map(|h| h as Hwnd)
+}
+
+pub fn list_open_windows() -> Vec<String> {
+    let mut out = Vec::new();
+    for cand in enumerate_app_windows(false) {
+        if !cand.is_taskbar || cand.title.is_empty() {
+            continue;
+        }
+        let suffix = if cand.minimized { " (minimized)" } else { "" };
+        if cand.process.is_empty() {
+            out.push(format!("{}{}", cand.title, suffix));
+        } else {
+            out.push(format!("{} [{}]{}", cand.title, cand.process, suffix));
+        }
+    }
+    out
 }
 
 fn focus_window_native(target_hwnd: Hwnd) {
@@ -2578,5 +2877,70 @@ mod tests {
             ),
             ActionClass::Safe
         );
+    }
+
+    #[test]
+    fn test_select_best_window_matches_process_ru_aliases_and_grouped_state() {
+        let windows = vec![
+            WindowCandidate {
+                hwnd: 10,
+                title: "Chrome Helper".into(),
+                process: "chrome".into(),
+                visible: true,
+                minimized: false,
+                cloaked: true, // cloaked virtual-desktop window must be skipped
+                is_taskbar: true,
+            },
+            WindowCandidate {
+                hwnd: 20,
+                title: "YouTube — Google AI Studio".into(),
+                process: "chrome".into(),
+                visible: true,
+                minimized: true,
+                cloaked: false,
+                is_taskbar: true,
+            },
+            WindowCandidate {
+                hwnd: 21,
+                title: "GitHub — Freefall".into(),
+                process: "chrome".into(),
+                visible: true,
+                minimized: false,
+                cloaked: false,
+                is_taskbar: true,
+            },
+            WindowCandidate {
+                hwnd: 30,
+                title: "Telegram (3)".into(),
+                process: "telegram".into(),
+                visible: true,
+                minimized: true,
+                cloaked: false,
+                is_taskbar: true,
+            },
+            WindowCandidate {
+                hwnd: 40,
+                title: "os.rs — TEMPO".into(),
+                process: "code".into(),
+                visible: true,
+                minimized: false,
+                cloaked: false,
+                is_taskbar: true,
+            },
+        ];
+
+        // Russian alias "хром" matches process "chrome" even when "Chrome" is not in the title!
+        // Minimize prefers the open grouped window (21); Restore prefers the minimized grouped window (20).
+        assert_eq!(select_best_window(&windows, "хром", Some(false)), Some(21));
+        assert_eq!(select_best_window(&windows, "хром", Some(true)), Some(20));
+
+        // Russian colloquial "телега" matches minimized Telegram.
+        assert_eq!(select_best_window(&windows, "телега", Some(true)), Some(30));
+
+        // Russian "вскод" matches VS Code via process stem "code".
+        assert_eq!(select_best_window(&windows, "вскод", None), Some(40));
+
+        // Unknown app returns None cleanly.
+        assert_eq!(select_best_window(&windows, "blender", None), None);
     }
 }

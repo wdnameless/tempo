@@ -102,13 +102,55 @@ interface ActiveToolState {
 /** Minimum duration (ms) an active tool icon remains visible in the orb so fast tools (e.g. alarms) never flash invisibly. */
 export const TOOL_ICON_HOLD_MS = 1500;
 
-async function startHudDrag(): Promise<void> {
-  try {
-    const { getCurrentWindow } = await import('@tauri-apps/api/window');
-    await getCurrentWindow().startDragging();
-  } catch {
-    // Ignore outside desktop runtime
-  }
+/**
+ * Drag the frameless Live HUD using screen-coordinate deltas + Win32 SetWindowPos
+ * (`live_hud_move_by`) instead of Tauri's `startDragging()` (`WM_NCLBUTTONDOWN(HTCAPTION)`),
+ * which causes Windows to paint a legacy pale-blue non-client titlebar over transparent overlays.
+ */
+function beginManualHudDrag(startEvent: React.MouseEvent): void {
+  let lastX = startEvent.screenX;
+  let lastY = startEvent.screenY;
+  let pendingDx = 0;
+  let pendingDy = 0;
+  let rafId = 0;
+
+  const flush = () => {
+    rafId = 0;
+    const dx = Math.round(pendingDx);
+    const dy = Math.round(pendingDy);
+    pendingDx -= dx;
+    pendingDy -= dy;
+    if (dx !== 0 || dy !== 0) {
+      void invoke('live_hud_move_by', { dx, dy }).catch(() => {});
+    }
+  };
+
+  const onMove = (ev: MouseEvent) => {
+    const dx = ev.screenX - lastX;
+    const dy = ev.screenY - lastY;
+    lastX = ev.screenX;
+    lastY = ev.screenY;
+    pendingDx += dx;
+    pendingDy += dy;
+    if (!rafId) {
+      rafId = window.requestAnimationFrame(flush);
+    }
+  };
+
+  const onUp = () => {
+    window.removeEventListener('mousemove', onMove);
+    window.removeEventListener('mouseup', onUp);
+    window.removeEventListener('blur', onUp);
+    if (rafId) {
+      window.cancelAnimationFrame(rafId);
+      rafId = 0;
+    }
+    flush();
+  };
+
+  window.addEventListener('mousemove', onMove);
+  window.addEventListener('mouseup', onUp);
+  window.addEventListener('blur', onUp);
 }
 
 async function setHudAlwaysOnTop(pinned: boolean): Promise<void> {
@@ -419,7 +461,7 @@ function CompanionCloudOrb({
       onMouseDown={(e) => {
         if (isActive && e.button === 0) {
           e.stopPropagation();
-          void startHudDrag();
+          beginManualHudDrag(e);
         }
       }}
       onClick={() => {
@@ -766,7 +808,7 @@ export const LiveHud: React.FC = () => {
     if (e.button !== 0) return;
     const target = e.target as HTMLElement | null;
     if (target?.closest('button, [data-no-drag]')) return;
-    void startHudDrag();
+    beginManualHudDrag(e);
   };
 
   const statusLabel =

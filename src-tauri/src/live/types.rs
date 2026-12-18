@@ -361,7 +361,7 @@ fn default_executor_model() -> String {
 }
 
 fn default_vad_silence_ms() -> u32 {
-    300
+    1100
 }
 
 fn default_true() -> bool {
@@ -873,7 +873,7 @@ mod tests {
         assert_eq!(parsed.executor_mode, ExecutorMode::Same);
         assert_eq!(parsed.executor_provider, ExecutorProvider::Gemini);
         assert_eq!(parsed.executor_model, "gemini-2.5-flash");
-        assert_eq!(parsed.vad_silence_ms, 300);
+        assert_eq!(parsed.vad_silence_ms, 1100);
         assert!(parsed.frame_dedup);
         assert!(parsed.post_action_screenshot);
         assert!(parsed.takeover_guard);

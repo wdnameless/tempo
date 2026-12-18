@@ -121,6 +121,13 @@ pub fn build_setup_payload(
         format!("models/{}", cfg.model)
     };
 
+    let silence_ms = cfg.vad_silence_ms.clamp(300, 3000);
+    let end_sensitivity = if silence_ms >= 700 {
+        "END_SENSITIVITY_LOW"
+    } else {
+        "END_SENSITIVITY_HIGH"
+    };
+
     let mut setup_obj = serde_json::json!({
         "model": model_full,
         "generationConfig": {
@@ -144,7 +151,10 @@ pub fn build_setup_payload(
         "outputAudioTranscription": {},
         "realtimeInputConfig": {
             "automaticActivityDetection": {
-                "silenceDurationMs": cfg.vad_silence_ms.clamp(150, 2000)
+                "silenceDurationMs": silence_ms,
+                "prefixPaddingMs": 300,
+                "startOfSpeechSensitivity": "START_SENSITIVITY_LOW",
+                "endOfSpeechSensitivity": end_sensitivity
             }
         },
         "contextWindowCompression": {

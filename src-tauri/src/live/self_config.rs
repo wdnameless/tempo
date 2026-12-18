@@ -245,7 +245,7 @@ pub fn apply_config_patch(settings: &mut LiveSettings, patch: &Value) -> Result<
         .or_else(|| patch.get("vad_silence_ms"))
         .and_then(|v| v.as_u64())
     {
-        settings.vad_silence_ms = (vad as u32).clamp(150, 2000);
+        settings.vad_silence_ms = (vad as u32).clamp(300, 3000);
         updated.push("vadSilenceMs".into());
     }
     for (camel, snake, target) in [

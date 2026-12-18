@@ -139,7 +139,7 @@ describe('liveSettings mcpServers persistence', () => {
       executorProvider: 'openai_compatible',
       executorBaseUrl: 'http://127.0.0.1:11434/v1',
       executorModel: 'qwen3-vl:2b-instruct',
-      vadSilenceMs: 260,
+      vadSilenceMs: 1100,
       frameDedup: true,
       postActionScreenshot: true,
       takeoverGuard: true,
@@ -152,21 +152,21 @@ describe('liveSettings mcpServers persistence', () => {
     expect(saved.executorProvider).toBe('openai_compatible');
     expect(saved.executorBaseUrl).toBe('http://127.0.0.1:11434/v1');
     expect(saved.executorModel).toBe('qwen3-vl:2b-instruct');
-    expect(saved.vadSilenceMs).toBe(260);
+    expect(saved.vadSilenceMs).toBe(1100);
     expect(saved.smoothMouse).toBe(true);
     expect(saved.parkWindowOnClick).toBe(false);
 
     const reloaded = loadLiveSettings();
     expect(reloaded.executorMode).toBe('external');
     expect(reloaded.executorModel).toBe('qwen3-vl:2b-instruct');
-    expect(reloaded.vadSilenceMs).toBe(260);
+    expect(reloaded.vadSilenceMs).toBe(1100);
     expect(reloaded.smoothMouse).toBe(true);
     expect(reloaded.parkWindowOnClick).toBe(false);
   });
 
   it('clamps vadSilenceMs and syncs executor fields from backend snapshots', async () => {
     const clampedLow = await saveLiveSettings({ vadSilenceMs: 20 });
-    expect(clampedLow.vadSilenceMs).toBe(150);
+    expect(clampedLow.vadSilenceMs).toBe(300);
 
     const synced = await applyBackendLiveSettingsSnapshot({
       executorMode: 'external',

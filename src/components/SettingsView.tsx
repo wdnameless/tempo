@@ -2009,11 +2009,13 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
                     color: 'var(--text)',
                   }}
                 >
-                  <option value={200}>200 ms</option>
-                  <option value={260}>260 ms</option>
                   <option value={300}>300 ms</option>
                   <option value={500}>500 ms</option>
                   <option value={800}>800 ms</option>
+                  <option value={1100}>1100 ms (Recommended)</option>
+                  <option value={1500}>1500 ms</option>
+                  <option value={2000}>2000 ms</option>
+                  <option value={2500}>2500 ms</option>
                 </select>
               </div>
 

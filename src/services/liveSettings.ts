@@ -152,7 +152,7 @@ export const DEFAULT_LIVE_SETTINGS: LiveSettings = {
   executorProvider: 'gemini',
   executorBaseUrl: 'https://generativelanguage.googleapis.com/v1beta',
   executorModel: 'gemini-2.5-flash',
-  vadSilenceMs: 300,
+  vadSilenceMs: 1100,
   frameDedup: true,
   postActionScreenshot: true,
   takeoverGuard: true,
@@ -325,7 +325,7 @@ function parseExecutorProvider(val: unknown, fallback: ExecutorProvider): Execut
 
 function parseVadSilenceMs(val: unknown, fallback: number): number {
   const n = typeof val === 'number' ? val : typeof val === 'string' ? Number(val) : NaN;
-  return Number.isFinite(n) ? Math.max(150, Math.min(2000, Math.round(n))) : fallback;
+  return Number.isFinite(n) ? Math.max(300, Math.min(3000, Math.round(n))) : fallback;
 }
 
 function parseVoiceTransport(val: unknown, fallback: VoiceTransport): VoiceTransport {

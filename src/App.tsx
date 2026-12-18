@@ -40,6 +40,7 @@ import { CommandPalette } from './components/CommandPalette';
 
 import { DictationIndicator } from './components/DictationIndicator';
 import { SttNotices } from './components/SttNotices';
+import { AppContextMenu } from './components/AppContextMenu';
 import { CaptureOverlay } from './components/screenshot/CaptureOverlay';
 import { ConfirmOsCard } from './components/ConfirmOsCard';
 import { LiveVoice, type LiveConfirmRequest } from './services/liveVoice';
@@ -934,6 +935,7 @@ export default function App() {
         <MainShell />
       )}
       <SttNotices />
+      <AppContextMenu />
     </ErrorBoundary>
   );
 }

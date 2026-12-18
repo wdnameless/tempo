@@ -506,7 +506,14 @@ fn overlay_exstyle(style: i32) -> i32 {
 }
 
 #[cfg(windows)]
-fn disable_dwm_frame_win32(hwnd: windows_sys::Win32::Foundation::HWND) {
+fn configure_dwm_transparent_overlay_win32(hwnd: windows_sys::Win32::Foundation::HWND) {
+    #[repr(C)]
+    struct Margins {
+        cx_left_width: i32,
+        cx_right_width: i32,
+        cy_top_height: i32,
+        cy_bottom_height: i32,
+    }
     #[link(name = "dwmapi")]
     extern "system" {
         fn DwmSetWindowAttribute(
@@ -515,21 +522,21 @@ fn disable_dwm_frame_win32(hwnd: windows_sys::Win32::Foundation::HWND) {
             pv_attribute: *const core::ffi::c_void,
             cb_attribute: u32,
         ) -> i32;
+        fn DwmExtendFrameIntoClientArea(
+            hwnd: windows_sys::Win32::Foundation::HWND,
+            p_mar_inset: *const Margins,
+        ) -> i32;
     }
-    const DWMWA_NCRENDERING_POLICY: u32 = 2;
-    const DWMNCRP_DISABLED: u32 = 1;
+    // IMPORTANT: Never set DWMWA_NCRENDERING_POLICY = DWMNCRP_DISABLED here!
+    // Disabling DWM NC rendering forces Windows 10/11 to fall back to legacy GDI
+    // "Windows Basic" painting, which draws a pale-blue titlebar strip across the
+    // top of transparent WebView2 overlays. Instead, keep DWM active with
+    // BORDER_COLOR = NONE, DONOTROUND, and full-sheet glass margins (-1).
     const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
     const DWMWCP_DONOTROUND: u32 = 1;
     const DWMWA_BORDER_COLOR: u32 = 34;
     const DWMWA_COLOR_NONE: u32 = 0xFFFF_FFFE;
     unsafe {
-        let ncrp: u32 = DWMNCRP_DISABLED;
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_NCRENDERING_POLICY,
-            (&ncrp as *const u32).cast(),
-            core::mem::size_of::<u32>() as u32,
-        );
         let corner: u32 = DWMWCP_DONOTROUND;
         let _ = DwmSetWindowAttribute(
             hwnd,
@@ -544,12 +551,20 @@ fn disable_dwm_frame_win32(hwnd: windows_sys::Win32::Foundation::HWND) {
             (&border_none as *const u32).cast(),
             core::mem::size_of::<u32>() as u32,
         );
+        let margins = Margins {
+            cx_left_width: -1,
+            cx_right_width: -1,
+            cy_top_height: -1,
+            cy_bottom_height: -1,
+        };
+        let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
     }
 }
 
 /// One-time Win32 setup for frameless floating overlays (STT pill, Live HUD):
 /// strip every caption / border bit, mark as non-activating topmost tool-window,
-/// disable Windows 11 DWM border/NC rendering, and flush with `SWP_FRAMECHANGED`.
+/// keep DWM alpha composition active with border-none + full-sheet margins,
+/// and flush with `SWP_FRAMECHANGED`.
 #[cfg(windows)]
 pub fn configure_overlay_window_win32(window: &tauri::WebviewWindow) {
     use windows_sys::Win32::Foundation::HWND;
@@ -570,7 +585,7 @@ pub fn configure_overlay_window_win32(window: &tauri::WebviewWindow) {
         if next_ex != ex {
             SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next_ex as isize);
         }
-        disable_dwm_frame_win32(hwnd);
+        configure_dwm_transparent_overlay_win32(hwnd);
         let _ = SetWindowPos(
             hwnd,
             HWND_TOPMOST,
@@ -633,7 +648,7 @@ pub fn show_overlay_no_activate(window: &tauri::WebviewWindow) -> Result<(), Str
                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
                 );
             }
-            disable_dwm_frame_win32(hwnd);
+            configure_dwm_transparent_overlay_win32(hwnd);
             ShowWindow(hwnd, SW_SHOWNOACTIVATE);
             let _ = SetWindowPos(
                 hwnd,
@@ -1798,6 +1813,7 @@ pub fn run() {
             live::live_prepare_hud,
             live::live_toggle_hud,
             live::live_hud_resize,
+            live::live_hud_move_by,
             live::live_hud_transcripts,
             live::live_hud_clear_transcripts,
             extensions::ext_overview,

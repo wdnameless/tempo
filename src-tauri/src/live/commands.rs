@@ -264,7 +264,7 @@ fn self_config_tool_declarations() -> Vec<serde_json::Value> {
                     "volume": { "type": "NUMBER", "description": "Громкость ответа агента 0.0..1.5" },
                     "accessLevel": { "type": "STRING", "enum": ["ask", "apps", "full"], "description": "Уровень доступа агента" },
                     "endpointingMs": { "type": "INTEGER", "description": "Пауза завершения реплики в мс (0..5000)" },
-                    "vadSilenceMs": { "type": "INTEGER", "description": "Пауза тишины VAD в мс (150..2000, меньше = быстрее отклик)" },
+                    "vadSilenceMs": { "type": "INTEGER", "description": "Пауза тишины VAD в мс (300..3000, рекомендуемое 1100 чтобы не перебивать на паузах и хезитации)" },
                     "interruptionMode": { "type": "STRING", "enum": ["server", "local"], "description": "Режим перебивания" },
                     "executorMode": { "type": "STRING", "enum": ["same", "external"], "description": "same — та же Live модель; external — отдельная модель исполнителя для экрана/GUI" },
                     "executorProvider": { "type": "STRING", "enum": ["gemini", "openai_compatible"], "description": "Провайдер модели исполнителя (gemini или openai_compatible для OpenRouter/Ollama/LM Studio)" },
@@ -1871,7 +1871,7 @@ pub async fn live_settings_set(
         .or_else(|| patch.get("vad_silence_ms"))
         .and_then(|v| v.as_u64())
     {
-        current.vad_silence_ms = (vad as u32).clamp(150, 2000);
+        current.vad_silence_ms = (vad as u32).clamp(300, 3000);
     }
     let read_bool = |camel: &str, snake: &str| {
         patch.get(camel).or_else(|| patch.get(snake)).and_then(|v| v.as_bool())
@@ -2086,6 +2086,12 @@ pub async fn live_hud_resize(
     app: AppHandle,
 ) -> Result<(), String> {
     hud::resize_hud(&app, width, height)
+}
+
+/// Moves the floating Live companion widget by a logical delta `(dx, dy)` via Win32 SetWindowPos.
+#[tauri::command]
+pub async fn live_hud_move_by(dx: i32, dy: i32, app: AppHandle) -> Result<(), String> {
+    hud::move_hud_by(&app, dx, dy)
 }
 
 /// Returns recent buffered transcript turns so the HUD displays captions immediately on open.

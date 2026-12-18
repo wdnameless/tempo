@@ -136,6 +136,7 @@ fn build_hud_window(app: &AppHandle) -> Result<tauri::WebviewWindow, String> {
     .minimizable(false)
     .closable(false)
     .shadow(false)
+    .focusable(false)
     .inner_size(f64::from(HUD_COMPACT_WIDTH), f64::from(HUD_COMPACT_HEIGHT))
     .build()
     .map_err(|e| format!("hud_window_build_failed: {e}"))?;
@@ -205,8 +206,9 @@ pub fn clamp_hud_width(width: u32) -> u32 {
     width.clamp(HUD_MIN_WIDTH, HUD_MAX_WIDTH)
 }
 
-/// Resizes the floating widget smoothly when captions or context menu appear/hide,
-/// re-applying frameless Win32/DWM styles immediately so `tao` never restores a border.
+/// Resizes the floating widget smoothly when captions or context menu appear/hide.
+/// Uses Win32 `SetWindowPos` directly on Windows so `tao` never mutates `WindowFlags`
+/// or triggers GDI non-client titlebar repaints.
 pub fn resize_hud(app: &AppHandle, width: Option<u32>, height: u32) -> Result<(), String> {
     let clamped_h = clamp_hud_height(height);
     if let Some(win) = app.get_webview_window(HUD_WINDOW_LABEL) {
@@ -214,12 +216,86 @@ pub fn resize_hud(app: &AppHandle, width: Option<u32>, height: u32) -> Result<()
             Some(w) => clamp_hud_width(w),
             None => HUD_COMPACT_WIDTH,
         };
-        win.set_size(tauri::LogicalSize::new(
-            f64::from(target_w),
-            f64::from(clamped_h),
-        ))
-        .map_err(|e| format!("hud_resize_failed: {e}"))?;
-        crate::configure_overlay_window_win32(&win);
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::Foundation::HWND;
+            use windows_sys::Win32::UI::WindowsAndMessaging::{
+                SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER,
+            };
+            let scale = win.scale_factor().unwrap_or(1.0).max(1.0);
+            let phys_w = (f64::from(target_w) * scale).round() as i32;
+            let phys_h = (f64::from(clamped_h) * scale).round() as i32;
+            if let Ok(hwnd) = win.hwnd() {
+                unsafe {
+                    let _ = SetWindowPos(
+                        hwnd.0 as HWND,
+                        HWND_TOPMOST,
+                        0,
+                        0,
+                        phys_w,
+                        phys_h,
+                        SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOZORDER,
+                    );
+                }
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            win.set_size(tauri::LogicalSize::new(
+                f64::from(target_w),
+                f64::from(clamped_h),
+            ))
+            .map_err(|e| format!("hud_resize_failed: {e}"))?;
+        }
+    }
+    Ok(())
+}
+
+/// Moves the floating widget by a logical delta `(dx, dy)` using Win32 `SetWindowPos`
+/// directly instead of `startDragging()` (`WM_NCLBUTTONDOWN(HTCAPTION)`), preventing
+/// Windows from painting a non-client caption strip during drag.
+pub fn move_hud_by(app: &AppHandle, dx: i32, dy: i32) -> Result<(), String> {
+    if dx == 0 && dy == 0 {
+        return Ok(());
+    }
+    if let Some(win) = app.get_webview_window(HUD_WINDOW_LABEL) {
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::Foundation::{HWND, RECT};
+            use windows_sys::Win32::UI::WindowsAndMessaging::{
+                GetWindowRect, SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
+            };
+            if let Ok(hwnd) = win.hwnd() {
+                let mut rect = RECT {
+                    left: 0,
+                    top: 0,
+                    right: 0,
+                    bottom: 0,
+                };
+                unsafe {
+                    if GetWindowRect(hwnd.0 as HWND, &mut rect) != 0 {
+                        let scale = win.scale_factor().unwrap_or(1.0).max(1.0);
+                        let pdx = (f64::from(dx) * scale).round() as i32;
+                        let pdy = (f64::from(dy) * scale).round() as i32;
+                        let _ = SetWindowPos(
+                            hwnd.0 as HWND,
+                            HWND_TOPMOST,
+                            rect.left + pdx,
+                            rect.top + pdy,
+                            0,
+                            0,
+                            SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER,
+                        );
+                    }
+                }
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            if let Ok(pos) = win.outer_position() {
+                let _ = win.set_position(tauri::PhysicalPosition::new(pos.x + dx, pos.y + dy));
+            }
+        }
     }
     Ok(())
 }
