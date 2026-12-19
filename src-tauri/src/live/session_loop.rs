@@ -20,9 +20,9 @@ use crate::live::session::{self, ServerEvent, SessionConfig};
 use crate::live::takeover::ActionDeduplicator;
 use crate::live::telemetry::LiveTelemetry;
 use crate::live::types::{
-    bound_text, emit_job, AccessLevel, InterruptionMode, LiveError, LiveErrorCode, LiveJobEvent,
-    LiveJobKind, LiveJobStatus, LiveJobs, LiveSession, LiveSettings, LiveState, LiveStatus,
-    OutboundMsg, PendingOsAction, PendingTool, WorkerHandle,
+    bound_text, emit_job, is_narration_stop_phrase, AccessLevel, InterruptionMode, LiveError,
+    LiveErrorCode, LiveJobEvent, LiveJobKind, LiveJobStatus, LiveJobs, LiveSession, LiveSettings,
+    LiveState, LiveStatus, NarrationState, OutboundMsg, PendingOsAction, PendingTool, WorkerHandle,
 };
 use crate::live::vision::{capture_frame_throttled, FrameFingerprint, MonitorRect, VisionMode};
 
@@ -104,6 +104,8 @@ pub(crate) fn spawn_session_loop(
     action_dedup: Arc<StdMutex<ActionDeduplicator>>,
     telemetry: Arc<LiveTelemetry>,
     speech_active_until_ms: Arc<AtomicU64>,
+    barge_in_signal: Arc<AtomicBool>,
+    narration: Arc<StdMutex<NarrationState>>,
 ) -> tauri::async_runtime::JoinHandle<()> {
     tauri::async_runtime::spawn(async move {
         let (mut ws_sink, mut ws_src) = ws_stream.split();
@@ -629,7 +631,7 @@ pub(crate) fn spawn_session_loop(
             let mut streak: u8 = 0;
             loop {
                 tokio::time::sleep(Duration::from_millis(50)).await;
-                if *state.read().unwrap() == LiveState::Speaking && capture.level() > 0.30 {
+                if *state.read().unwrap() == LiveState::Speaking && capture.level() > 0.10 {
                     streak = streak.saturating_add(1);
                     if streak >= 3 {
                         return;
@@ -638,6 +640,83 @@ pub(crate) fn spawn_session_loop(
                     streak = 0;
                 }
             }
+        }
+
+        /// Watches `LiveWatcher`'s adaptive reference echo-gate barge-in flag so
+        /// sustained user voice over agent playback flushes speakers within ~30ms.
+        async fn watch_barge_in(
+            barge_in_signal: &Arc<AtomicBool>,
+            state: &Arc<RwLock<LiveState>>,
+        ) {
+            loop {
+                tokio::time::sleep(Duration::from_millis(30)).await;
+                if *state.read().unwrap() == LiveState::Speaking
+                    && barge_in_signal.swap(false, Ordering::AcqRel)
+                {
+                    return;
+                }
+            }
+        }
+
+        /// Builds the next continuation prompt if continuous narration mode is active.
+        /// Returns `Some((prompt, topic, segment))` to send to Gemini Live, or `None`.
+        fn next_narration_prompt(
+            narration: &Arc<StdMutex<NarrationState>>,
+            app: &AppHandle,
+        ) -> Option<String> {
+            let mut guard = narration.lock().unwrap();
+            if !guard.active {
+                return None;
+            }
+            if guard.segments_delivered >= guard.max_segments {
+                guard.stop();
+                let _ = app.emit(
+                    "live://narration",
+                    serde_json::json!({ "active": false, "topic": guard.topic, "segment": guard.segments_delivered }),
+                );
+                return None;
+            }
+            guard.segments_delivered += 1;
+            let seg = guard.segments_delivered;
+            let topic = guard.topic.clone();
+            if guard.file_path.is_some() {
+                match guard.read_next_file_chunk() {
+                    Ok(Some(chunk)) => {
+                        let _ = app.emit(
+                            "live://narration",
+                            serde_json::json!({ "active": true, "topic": topic, "segment": seg }),
+                        );
+                        return Some(format!(
+                            "[Непрерывное чтение файла «{topic}», фрагмент {seg}. Прочитай этот отрывок вслух плавно и выразительно, без вступлений, пока пользователь не скажет стоп.]\n\n{chunk}"
+                        ));
+                    }
+                    Ok(None) => {
+                        guard.stop();
+                        let _ = app.emit(
+                            "live://narration",
+                            serde_json::json!({ "active": false, "topic": topic, "segment": seg }),
+                        );
+                        return Some(format!(
+                            "[Файл «{topic}» дочитан до конца. Коротко и естественно сообщи пользователю, что текст закончился.]"
+                        ));
+                    }
+                    Err(_) => {
+                        guard.stop();
+                        let _ = app.emit(
+                            "live://narration",
+                            serde_json::json!({ "active": false, "topic": topic, "segment": seg }),
+                        );
+                        return None;
+                    }
+                }
+            }
+            let _ = app.emit(
+                "live://narration",
+                serde_json::json!({ "active": true, "topic": topic, "segment": seg }),
+            );
+            Some(format!(
+                "[Режим непрерывного повествования активен (часть {seg}). Продолжай рассказывать/читать «{topic}» ровно с места остановки — без фраз «продолжаю», без вступлений и без искусственного завершения, пока пользователь не остановит.]"
+            ))
         }
 
         /// Emits the final buffered model turn unless this generation already
@@ -680,6 +759,7 @@ pub(crate) fn spawn_session_loop(
         playback_drain_interval.tick().await;
         let mut turn_generation_done = false;
         let mut playback_tail_until: Option<std::time::Instant> = None;
+        let mut barge_in_suppress_until: Option<std::time::Instant> = None;
         let mut last_rx_at = std::time::Instant::now();
 
         'read: loop {
@@ -795,23 +875,68 @@ pub(crate) fn spawn_session_loop(
                         if let Some(sess) = inner.lock().await.as_ref() {
                             sess.playback.set_playing_flag(false);
                         }
-                        let mut s = state.write().unwrap();
-                        if *s == LiveState::Speaking {
-                            *s = LiveState::Listening;
-                            drop(s);
+                        if let Some(cont_prompt) = next_narration_prompt(&narration, &app) {
+                            let _ = outbound_tx.try_send(OutboundMsg::Text(cont_prompt));
+                        } else {
+                            let mut s = state.write().unwrap();
+                            if *s == LiveState::Speaking {
+                                *s = LiveState::Listening;
+                                drop(s);
+                                let _ = app.emit(
+                                    "live://state",
+                                    LiveStatus {
+                                        state: LiveState::Listening,
+                                        model: session_cfg.model.clone(),
+                                        vision: *vision_mode.read().unwrap(),
+                                        os_armed: os_armed.load(Ordering::SeqCst),
+                                        awaiting_arm: awaiting_arm.load(Ordering::SeqCst),
+                                        since_ms: None,
+                                        error: None,
+                                    },
+                                );
+                            }
+                        }
+                    }
+                    continue 'read;
+                }
+                () = watch_barge_in(&barge_in_signal, &state) => {
+                    // Instant local speaker flush when the user speaks over the agent:
+                    // silences queued rodio audio immediately while full-gain mic audio
+                    // flows to Gemini so the model yields cleanly without double-talk.
+                    turn_generation_done = false;
+                    playback_tail_until = None;
+                    // Drop any in-flight AudioChunk frames from the old turn while Gemini's
+                    // server VAD processes our unattenuated speech and sends `Interrupted`.
+                    barge_in_suppress_until = Some(std::time::Instant::now() + Duration::from_millis(750));
+                    {
+                        let mut n = narration.lock().unwrap();
+                        if n.active {
+                            n.stop();
                             let _ = app.emit(
-                                "live://state",
-                                LiveStatus {
-                                    state: LiveState::Listening,
-                                    model: session_cfg.model.clone(),
-                                    vision: *vision_mode.read().unwrap(),
-                                    os_armed: os_armed.load(Ordering::SeqCst),
-                                    awaiting_arm: awaiting_arm.load(Ordering::SeqCst),
-                                    since_ms: None,
-                                    error: None,
-                                },
+                                "live://narration",
+                                serde_json::json!({ "active": false, "topic": n.topic, "segment": n.segments_delivered }),
                             );
                         }
+                    }
+                    if let Some(sess) = inner.lock().await.as_ref() {
+                        sess.playback.flush();
+                    }
+                    let mut s = state.write().unwrap();
+                    if *s == LiveState::Speaking {
+                        *s = LiveState::Listening;
+                        drop(s);
+                        let _ = app.emit(
+                            "live://state",
+                            LiveStatus {
+                                state: LiveState::Listening,
+                                model: session_cfg.model.clone(),
+                                vision: *vision_mode.read().unwrap(),
+                                os_armed: os_armed.load(Ordering::SeqCst),
+                                awaiting_arm: awaiting_arm.load(Ordering::SeqCst),
+                                since_ms: None,
+                                error: None,
+                            },
+                        );
                     }
                     continue 'read;
                 }
@@ -820,6 +945,7 @@ pub(crate) fn spawn_session_loop(
                     // waiting for the server signal.
                     turn_generation_done = false;
                     playback_tail_until = None;
+                    narration.lock().unwrap().stop();
                     if let Some(sess) = inner.lock().await.as_ref() {
                         sess.playback.flush();
                     }
@@ -849,6 +975,12 @@ pub(crate) fn spawn_session_loop(
                         for event in events {
                             match event {
                                 ServerEvent::AudioChunk(pcm24k) => {
+                                    if barge_in_suppress_until
+                                        .is_some_and(|until| std::time::Instant::now() < until)
+                                    {
+                                        continue;
+                                    }
+                                    barge_in_suppress_until = None;
                                     turn_generation_done = false;
                                     playback_tail_until = None;
                                     if let Some(sess) = inner.lock().await.as_ref() {
@@ -875,6 +1007,18 @@ pub(crate) fn spawn_session_loop(
                                 ServerEvent::Interrupted => {
                                     turn_generation_done = false;
                                     playback_tail_until = None;
+                                    barge_in_suppress_until = None;
+                                    barge_in_signal.store(false, Ordering::SeqCst);
+                                    {
+                                        let mut n = narration.lock().unwrap();
+                                        if n.active {
+                                            n.stop();
+                                            let _ = app.emit(
+                                                "live://narration",
+                                                serde_json::json!({ "active": false, "topic": n.topic, "segment": n.segments_delivered }),
+                                            );
+                                        }
+                                    }
                                     gui_epoch.fetch_add(1, Ordering::SeqCst);
                                     action_dedup.lock().unwrap().reset();
                                     annotate::clear_annotations(&app);
@@ -904,6 +1048,7 @@ pub(crate) fn spawn_session_loop(
                                     );
                                 }
                                 ServerEvent::TurnComplete => {
+                                    barge_in_suppress_until = None;
                                     // Keep echo-gate & Speaking active until queued rodio playback
                                     // actually drains so long stories never get self-interrupted
                                     // by speaker bleed after the server finishes streaming early.
@@ -921,21 +1066,25 @@ pub(crate) fn spawn_session_loop(
                                         if let Some(sess) = inner.lock().await.as_ref() {
                                             sess.playback.set_playing_flag(false);
                                         }
-                                        let mut s = state.write().unwrap();
-                                        *s = LiveState::Listening;
-                                        drop(s);
-                                        let _ = app.emit(
-                                            "live://state",
-                                            LiveStatus {
-                                                state: LiveState::Listening,
-                                                model: session_cfg.model.clone(),
-                                                vision: *vision_mode.read().unwrap(),
-                                                os_armed: os_armed.load(Ordering::SeqCst),
-                                                awaiting_arm: awaiting_arm.load(Ordering::SeqCst),
-                                                since_ms: None,
-                                                error: None,
-                                            },
-                                        );
+                                        if let Some(cont_prompt) = next_narration_prompt(&narration, &app) {
+                                            let _ = outbound_tx.try_send(OutboundMsg::Text(cont_prompt));
+                                        } else {
+                                            let mut s = state.write().unwrap();
+                                            *s = LiveState::Listening;
+                                            drop(s);
+                                            let _ = app.emit(
+                                                "live://state",
+                                                LiveStatus {
+                                                    state: LiveState::Listening,
+                                                    model: session_cfg.model.clone(),
+                                                    vision: *vision_mode.read().unwrap(),
+                                                    os_armed: os_armed.load(Ordering::SeqCst),
+                                                    awaiting_arm: awaiting_arm.load(Ordering::SeqCst),
+                                                    since_ms: None,
+                                                    error: None,
+                                                },
+                                            );
+                                        }
                                     }
                                     // Schedule, don't seal: Gemini 3.x keeps reasoning
                                     // past turn_complete, and sealing now would split
@@ -963,6 +1112,26 @@ pub(crate) fn spawn_session_loop(
                                 }
                                 ServerEvent::InteractionIdle(false) => {}
                                 ServerEvent::InputTranscription { text, is_final } => {
+                                    if is_narration_stop_phrase(&text) {
+                                        let stopped = {
+                                            let mut n = narration.lock().unwrap();
+                                            if n.active {
+                                                n.stop();
+                                                let _ = app.emit(
+                                                    "live://narration",
+                                                    serde_json::json!({ "active": false, "topic": n.topic, "segment": n.segments_delivered }),
+                                                );
+                                                true
+                                            } else {
+                                                false
+                                            }
+                                        };
+                                        if stopped {
+                                            if let Some(sess) = inner.lock().await.as_ref() {
+                                                sess.playback.flush();
+                                            }
+                                        }
+                                    }
                                     let now_ms = SystemTime::now()
                                         .duration_since(UNIX_EPOCH)
                                         .unwrap()

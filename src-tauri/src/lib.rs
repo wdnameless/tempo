@@ -323,6 +323,7 @@ async fn toggle_mini_overlay(app: tauri::AppHandle, open: Option<bool>) -> Resul
     .resizable(false)
     .decorations(false)
     .transparent(true)
+    .background_color(tauri::window::Color(0, 0, 0, 0))
     .always_on_top(true)
     .skip_taskbar(true)
     .shadow(false)
@@ -413,6 +414,7 @@ fn build_bounded_stt_overlay(app: &tauri::AppHandle) -> Result<tauri::WebviewWin
     .closable(false)
     .decorations(false)
     .transparent(true)
+    .background_color(tauri::window::Color(0, 0, 0, 0))
     .always_on_top(true)
     .skip_taskbar(true)
     .shadow(false)
@@ -1809,6 +1811,11 @@ pub fn run() {
             live::live_hindsight_retain,
             live::live_hindsight_reflect,
             live::live_telemetry_get,
+            live::live_rules_list,
+            live::live_rules_add,
+            live::live_rules_remove,
+            live::live_rules_clear,
+            live::live_stop_narration,
             live::live_get_ambient_context,
             live::live_prepare_hud,
             live::live_toggle_hud,

@@ -1516,6 +1516,8 @@ export interface Translations {
   settingsVoiceGlobalEscHint: string;
   settingsVoiceAutoOpenHud: string;
   settingsVoiceAutoOpenHudHint: string;
+  settingsVoiceHeadphonesMode: string;
+  settingsVoiceHeadphonesModeHint: string;
   settingsNotesTab: string;
   settingsNotesTitle: string;
   settingsNotesSubtitle: string;
@@ -3188,6 +3190,8 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     settingsVoiceGlobalEscHint: 'Регистрируется только во время GUI-действий для мгновенной остановки',
     settingsVoiceAutoOpenHud: 'Автоматически открывать плавающий HUD-виджет',
     settingsVoiceAutoOpenHudHint: 'Показывает виджет визуализации агента поверх окон при запуске Live-режима (можно закрыть крестиком или через ПКМ)',
+    settingsVoiceHeadphonesMode: 'Режим наушников (мгновенное перебивание)',
+    settingsVoiceHeadphonesModeHint: 'Отключает подавление эха динамиков для мгновенного barge-in, если звук идёт в наушники',
     settingsNotesTab: 'Заметки',
     settingsNotesTitle: 'Хранилище заметок',
     settingsNotesSubtitle: 'Укажите папку на диске, в которой Tempo хранит и индексирует Markdown-заметки',
@@ -4851,6 +4855,8 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     settingsVoiceGlobalEscHint: 'Registered only while GUI actions run so Esc stops automation anywhere',
     settingsVoiceAutoOpenHud: 'Auto-open floating Live HUD widget',
     settingsVoiceAutoOpenHudHint: 'Shows the always-on-top agent visualization widget automatically when Live starts (close via ✕ or right-click menu)',
+    settingsVoiceHeadphonesMode: 'Headphones mode (instant barge-in)',
+    settingsVoiceHeadphonesModeHint: 'Disables speaker echo-gate attenuation for immediate voice interruption when wearing headphones',
     settingsNotesTab: 'Notes',
     settingsNotesTitle: 'Notes Storage',
     settingsNotesSubtitle: 'Configure the local folder where Tempo stores and indexes your Markdown notes',

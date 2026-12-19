@@ -276,6 +276,7 @@ pub fn pair_labels_to_inputs(controls: &mut [UiaControlNode], labels: &[UiaLabel
         let in_left = ctrl.x - ctrl.w / 2;
         let in_right = ctrl.x + ctrl.w / 2;
         let in_top = ctrl.y - ctrl.h / 2;
+        let in_bottom = ctrl.y + ctrl.h / 2;
 
         let mut best: Option<(i32, &str)> = None;
 
@@ -288,13 +289,27 @@ pub fn pair_labels_to_inputs(controls: &mut [UiaControlNode], labels: &[UiaLabel
             let lbl_right = lbl.x + lbl.w / 2;
             let lbl_bottom = lbl.y + lbl.h / 2;
 
+            // Case 0: Floating / placeholder label rendered inside the input bounding box
+            // (Material UI, Stripe, Google, modern React forms).
+            if lbl.x >= in_left - 8
+                && lbl.x <= in_right + 8
+                && lbl.y >= in_top - 4
+                && lbl.y <= in_bottom + 4
+            {
+                let score = (lbl.y - in_top).abs() + (lbl_left - in_left).abs() / 2;
+                if best.is_none_or(|(b, _)| score < b) {
+                    best = Some((score, trimmed));
+                }
+                continue;
+            }
+
             // Case 1: Label sits directly above the input (standard modern web form layout:
             // "Address line 1" above the text box).
             let dy_above = in_top - lbl_bottom;
             let horiz_overlap = lbl_left <= in_right && lbl_right >= in_left;
             let left_aligned = (lbl_left - in_left).abs() <= 90;
             if (-8..=65).contains(&dy_above) && (horiz_overlap || left_aligned) {
-                let score = dy_above.max(0) * 2 + (lbl_left - in_left).abs();
+                let score = 20 + dy_above.max(0) * 2 + (lbl_left - in_left).abs();
                 if best.is_none_or(|(b, _)| score < b) {
                     best = Some((score, trimmed));
                 }
@@ -305,7 +320,7 @@ pub fn pair_labels_to_inputs(controls: &mut [UiaControlNode], labels: &[UiaLabel
             let dy_row = (lbl.y - ctrl.y).abs();
             let dx_left = in_left - lbl_right;
             if dy_row <= 26 && (-8..=220).contains(&dx_left) {
-                let score = 40 + dx_left.max(0) + dy_row * 3;
+                let score = 60 + dx_left.max(0) + dy_row * 3;
                 if best.is_none_or(|(b, _)| score < b) {
                     best = Some((score, trimmed));
                 }
@@ -638,15 +653,31 @@ fn resolve_target_foreground_hwnd() -> windows_sys::Win32::Foundation::HWND {
     }
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct FieldVerifyResult {
+    /// `Some(true)` when read-back confirmed expected text landed in the control;
+    /// `Some(false)` when ValuePattern was readable and does NOT contain expected text;
+    /// `None` when the control does not expose ValuePattern (e.g. custom canvas/rich editor).
+    pub verified: Option<bool>,
+    pub actual_value: Option<String>,
+    pub healed_via_value_pattern: bool,
+}
+
 #[cfg(windows)]
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum UiaTargetAction {
-    /// Focus editable field (`os_fill_field`) and compute safe inner click point.
+    /// Scroll into view + focus editable field (`os_fill_field`) and compute safe inner click point.
     FocusForFill,
     /// Click control (`os_click_element`) without disrupting tab/button layout
     /// via premature `SetFocus()`; optionally uses native `SelectionItemPattern`
     /// for `TabItem` single left-clicks.
     Click { try_select_tab: bool },
+    /// Read back `ValuePattern::CurrentValue` after typing; if text did not land and
+    /// `allow_set_fallback` is true on a writable control, self-heal via `SetValue`.
+    VerifyOrSetValue {
+        expected: String,
+        allow_set_fallback: bool,
+    },
 }
 
 #[cfg(windows)]
@@ -661,12 +692,13 @@ fn collect_uia_snapshot_with_handles(
         COINIT_MULTITHREADED,
     };
     use windows::Win32::UI::Accessibility::{
-        CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationSelectionItemPattern,
-        IUIAutomationValuePattern, TreeScope_Subtree, UIA_AutomationIdPropertyId,
-        UIA_BoundingRectanglePropertyId, UIA_ControlTypePropertyId,
+        CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationScrollItemPattern,
+        IUIAutomationSelectionItemPattern, IUIAutomationValuePattern, TreeScope_Subtree,
+        UIA_AutomationIdPropertyId, UIA_BoundingRectanglePropertyId, UIA_ControlTypePropertyId,
         UIA_HasKeyboardFocusPropertyId, UIA_HelpTextPropertyId, UIA_IsEnabledPropertyId,
         UIA_IsOffscreenPropertyId, UIA_IsPasswordPropertyId, UIA_LabeledByPropertyId,
-        UIA_NamePropertyId, UIA_SelectionItemPatternId, UIA_ValuePatternId,
+        UIA_NamePropertyId, UIA_ScrollItemPatternId, UIA_SelectionItemPatternId,
+        UIA_ValuePatternId,
     };
 
     let started = Instant::now();
@@ -973,13 +1005,25 @@ fn collect_uia_snapshot_with_handles(
             //   `SelectionItemPattern::Select()` first, and always refresh exact
             //   `GetClickablePoint()` + `CurrentBoundingRectangle()` physical coords!
             let focused_node = if let Some((target, mode)) = target_action {
-                let prefer_editable = matches!(mode, UiaTargetAction::FocusForFill);
+                let prefer_editable = matches!(
+                    mode,
+                    UiaTargetAction::FocusForFill | UiaTargetAction::VerifyOrSetValue { .. }
+                );
                 match_uia_target_with_mode(&controls, target, prefer_editable).map(|matched| {
                     let mut out = matched.clone();
                     if let Some(idx) = controls.iter().position(|c| std::ptr::eq(c, matched)) {
                         if let Some(live) = live_handles.get(idx) {
-                            match mode {
+                            match &mode {
                                 UiaTargetAction::FocusForFill => {
+                                    if let Ok(scroll_pat) = live
+                                        .GetCurrentPatternAs::<IUIAutomationScrollItemPattern>(
+                                            UIA_ScrollItemPatternId,
+                                        )
+                                    {
+                                        if scroll_pat.ScrollIntoView().is_ok() {
+                                            std::thread::sleep(Duration::from_millis(30));
+                                        }
+                                    }
                                     let _ = live.SetFocus();
                                     std::thread::sleep(Duration::from_millis(25));
                                     if let Ok(focus_res) = live.CurrentHasKeyboardFocus() {
@@ -987,7 +1031,7 @@ fn collect_uia_snapshot_with_handles(
                                     }
                                 }
                                 UiaTargetAction::Click { try_select_tab } => {
-                                    if try_select_tab && out.control_type == "TabItem" {
+                                    if *try_select_tab && out.control_type == "TabItem" {
                                         if let Ok(pat) = live
                                             .GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(
                                                 UIA_SelectionItemPatternId,
@@ -1002,6 +1046,59 @@ fn collect_uia_snapshot_with_handles(
                                                 {
                                                     out.activated_via_uia = true;
                                                 }
+                                            }
+                                        }
+                                    }
+                                }
+                                UiaTargetAction::VerifyOrSetValue {
+                                    expected,
+                                    allow_set_fallback,
+                                } => {
+                                    if !out.is_password {
+                                        if let Ok(vp) = live
+                                            .GetCurrentPatternAs::<IUIAutomationValuePattern>(
+                                                UIA_ValuePatternId,
+                                            )
+                                        {
+                                            let cur = vp
+                                                .CurrentValue()
+                                                .ok()
+                                                .map(|b| b.to_string())
+                                                .unwrap_or_default();
+                                            let needle = expected.trim();
+                                            let already_ok =
+                                                !needle.is_empty() && cur.contains(needle);
+                                            if !already_ok && *allow_set_fallback {
+                                                let is_ro = vp
+                                                    .CurrentIsReadOnly()
+                                                    .map(|b| b.as_bool())
+                                                    .unwrap_or(true);
+                                                if !is_ro {
+                                                    let bstr = windows::core::BSTR::from(expected.as_str());
+                                                    if vp.SetValue(&bstr).is_ok() {
+                                                        std::thread::sleep(Duration::from_millis(30));
+                                                        if let Ok(after) = vp.CurrentValue() {
+                                                            let after_s = after.to_string();
+                                                            if after_s.contains(needle) {
+                                                                out.activated_via_uia = true;
+                                                            }
+                                                            out.value = Some(
+                                                                after_s
+                                                                    .chars()
+                                                                    .take(MAX_VALUE_CHARS)
+                                                                    .collect(),
+                                                            );
+                                                        }
+                                                    }
+                                                } else {
+                                                    out.value = Some(
+                                                        cur.chars().take(MAX_VALUE_CHARS).collect(),
+                                                    );
+                                                }
+                                            } else {
+                                                out.value = Some(
+                                                    cur.chars().take(MAX_VALUE_CHARS).collect(),
+                                                );
                                             }
                                         }
                                     }
@@ -1163,6 +1260,54 @@ pub async fn focus_control_via_uia(
     None
 }
 
+/// Verifies via UIA `ValuePattern::CurrentValue` that `expected_text` landed in
+/// the target editable control after typing. If typing missed and `allow_set_fallback`
+/// is true on a writable control, self-heals via native `ValuePattern::SetValue`.
+#[cfg(windows)]
+pub async fn verify_or_set_field_value_via_uia(
+    mon_override: Option<MonitorRect>,
+    target: String,
+    expected_text: String,
+    allow_set_fallback: bool,
+) -> FieldVerifyResult {
+    let expected_cmp = expected_text.trim().to_string();
+    if expected_cmp.is_empty() {
+        return FieldVerifyResult::default();
+    }
+    let task = tokio::task::spawn_blocking(move || {
+        let (_snap, matched) = collect_uia_snapshot_with_handles(
+            mon_override,
+            Some(600),
+            Some((
+                &target,
+                UiaTargetAction::VerifyOrSetValue {
+                    expected: expected_text,
+                    allow_set_fallback,
+                },
+            )),
+        )
+        .ok()?;
+        matched
+    });
+    let Ok(Ok(Some(node))) = tokio::time::timeout(Duration::from_millis(900), task).await else {
+        return FieldVerifyResult::default();
+    };
+    if node.is_password {
+        return FieldVerifyResult::default();
+    }
+    match node.value {
+        Some(actual) => {
+            let matched = actual.contains(&expected_cmp);
+            FieldVerifyResult {
+                verified: Some(matched),
+                actual_value: Some(actual),
+                healed_via_value_pattern: node.activated_via_uia && matched,
+            }
+        }
+        None => FieldVerifyResult::default(),
+    }
+}
+
 #[cfg(not(windows))]
 pub async fn click_target_via_uia(
     _mon_override: Option<MonitorRect>,
@@ -1170,6 +1315,16 @@ pub async fn click_target_via_uia(
     _try_select_tab: bool,
 ) -> Option<(UiaControlNode, MonitorRect)> {
     None
+}
+
+#[cfg(not(windows))]
+pub async fn verify_or_set_field_value_via_uia(
+    _mon_override: Option<MonitorRect>,
+    _target: String,
+    _expected_text: String,
+    _allow_set_fallback: bool,
+) -> FieldVerifyResult {
+    FieldVerifyResult::default()
 }
 
 /// Async bounded wrapper that attempts to locate a named control via deep cached UIA first
@@ -1431,5 +1586,22 @@ mod tests {
         )
         .unwrap();
         assert_eq!(clipped_pt, (1900, 120));
+    }
+
+    #[test]
+    fn pair_labels_to_inputs_matches_floating_inside_box_label() {
+        let mut field = mk_node("", "Edit", "", 400, 320);
+        field.w = 240;
+        field.h = 44;
+        let labels = vec![UiaLabelNode {
+            text: "Email address".into(),
+            x: 340,
+            y: 312,
+            w: 110,
+            h: 16,
+        }];
+        let mut controls = vec![field];
+        pair_labels_to_inputs(&mut controls, &labels);
+        assert_eq!(controls[0].labeled_by, "Email address");
     }
 }

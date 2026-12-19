@@ -324,6 +324,10 @@ pub struct LiveSettings {
     /// Automatically retain distilled session summaries into Hindsight on stop.
     #[serde(default = "default_true")]
     pub hindsight_auto_retain: bool,
+    /// When true, bypasses speaker echo-gate attenuation so voice barge-in is instant
+    /// when the user is wearing headphones.
+    #[serde(default)]
+    pub headphones_mode: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -418,6 +422,7 @@ impl Default for LiveSettings {
             hindsight_bank_id: default_hindsight_bank_id(),
             hindsight_auto_recall: true,
             hindsight_auto_retain: true,
+            headphones_mode: false,
         }
     }
 }
@@ -601,6 +606,118 @@ impl LiveJobRecord {
 }
 
 pub type LiveJobs = HashMap<String, LiveJobRecord>;
+
+/// Continuous narration/reading loop state (e.g. "читай Войну и мир, пока я не остановлю").
+/// When active, `session_loop` seamlessly feeds continuation turns (or next file chunks)
+/// after each `TurnComplete` until the user speaks/interrupts or says stop.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NarrationState {
+    pub active: bool,
+    pub topic: String,
+    pub file_path: Option<String>,
+    pub file_char_offset: usize,
+    pub chunk_chars: usize,
+    pub segments_delivered: u32,
+    pub max_segments: u32,
+}
+
+impl NarrationState {
+    pub const DEFAULT_CHUNK_CHARS: usize = 1400;
+    pub const DEFAULT_MAX_SEGMENTS: u32 = 80;
+
+    pub fn stop(&mut self) {
+        self.active = false;
+    }
+
+    /// Reads the next UTF-8 text chunk from `file_path` starting at `file_char_offset`,
+    /// preferring a paragraph or sentence boundary so narration sounds natural.
+    pub fn read_next_file_chunk(&mut self) -> Result<Option<String>, String> {
+        let Some(ref path) = self.file_path else {
+            return Ok(None);
+        };
+        let raw = std::fs::read_to_string(path).map_err(|e| format!("read_failed: {e}"))?;
+        let chars: Vec<char> = raw.chars().collect();
+        if self.file_char_offset >= chars.len() {
+            return Ok(None);
+        }
+        let chunk_len = if self.chunk_chars == 0 {
+            Self::DEFAULT_CHUNK_CHARS
+        } else {
+            self.chunk_chars.clamp(400, 3200)
+        };
+        let start = self.file_char_offset;
+        let hard_end = (start + chunk_len).min(chars.len());
+        let mut end = hard_end;
+        if hard_end < chars.len() {
+            // Try to snap backward within the last 30% of the chunk to a clean break.
+            let min_snap = start + (chunk_len * 7 / 10);
+            if let Some(rel) = chars[min_snap..hard_end]
+                .iter()
+                .rposition(|&c| c == '\n' || c == '.' || c == '!' || c == '?' || c == '…')
+            {
+                end = min_snap + rel + 1;
+            }
+        }
+        let slice: String = chars[start..end].iter().collect();
+        self.file_char_offset = end;
+        let trimmed = slice.trim().to_string();
+        if trimmed.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(trimmed))
+    }
+}
+
+/// Returns true when a user utterance clearly requests stopping continuous narration.
+pub fn is_narration_stop_phrase(text: &str) -> bool {
+    let lower = text.trim().to_lowercase();
+    if lower.is_empty() {
+        return false;
+    }
+    const CUES: &[&str] = &[
+        "стоп",
+        "хватит",
+        "остановись",
+        "останови",
+        "достаточно",
+        "прекрати",
+        "замолчи",
+        "тише",
+        "подожди",
+        "пауза",
+        "stop",
+        "enough",
+        "pause",
+        "shut up",
+        "quiet",
+    ];
+    CUES.iter().any(|cue| lower.contains(cue))
+}
+
+/// A pinned user constraint/rule for the active Live session that survives
+/// sliding-window context compression and is injected into Executor & Guard checks.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PinnedRule {
+    pub id: String,
+    pub text: String,
+    pub created_at_ms: u64,
+}
+
+/// Formats active pinned rules into an unambiguous prompt guardrail block.
+pub fn format_pinned_rules_block(rules: &[PinnedRule]) -> Option<String> {
+    if rules.is_empty() {
+        return None;
+    }
+    let mut out = String::from(
+        "\n\nОБЯЗАТЕЛЬНЫЕ ПРАВИЛА ПОЛЬЗОВАТЕЛЯ В ЭТОЙ СЕССИИ (НЕ НАРУШАЙ НИ ПРИ КАКИХ УСЛОВИЯХ):\n",
+    );
+    for (i, r) in rules.iter().enumerate() {
+        out.push_str(&format!("{}. [{}] {}\n", i + 1, r.id, r.text));
+    }
+    Some(out)
+}
 
 /// Bounds free text (labels, error summaries) before it reaches the UI or a
 /// job message: at most `max` chars, no newlines. Server/prompt text never
@@ -1170,5 +1287,23 @@ mod tests {
         let text = cc["turns"][0]["parts"][0]["text"].as_str().unwrap();
         assert!(text.contains("do not respond"), "got: {text}");
         assert!(text.contains("meeting at 3"), "got: {text}");
+    }
+
+    #[test]
+    fn test_narration_stop_phrases_and_pinned_rules_format() {
+        assert!(is_narration_stop_phrase("Стоп, хватит читать"));
+        assert!(is_narration_stop_phrase("Подожди на секунду"));
+        assert!(is_narration_stop_phrase("stop reading please"));
+        assert!(!is_narration_stop_phrase("продолжай дальше, очень интересно"));
+
+        assert!(format_pinned_rules_block(&[]).is_none());
+        let block = format_pinned_rules_block(&[PinnedRule {
+            id: "rule-1".into(),
+            text: "Не отправляй письма без подтверждения".into(),
+            created_at_ms: 1,
+        }])
+        .unwrap();
+        assert!(block.contains("ОБЯЗАТЕЛЬНЫЕ ПРАВИЛА"));
+        assert!(block.contains("[rule-1] Не отправляй письма без подтверждения"));
     }
 }

@@ -380,10 +380,12 @@ function CompanionCloudOrb({
   const isError = state === 'error';
   const isPaused = state === 'paused';
 
-  const voiceBoost = isRecording || isSpeaking ? Math.min(0.14, level * 0.18) : 0;
-  const scale = activeTool ? 1.05 : 1 + voiceBoost;
+  const voiceBoost = isRecording || isSpeaking ? Math.min(0.18, level * 0.28) : 0;
+  const scale = activeTool ? 1.07 : isThinking ? 1.03 : 1 + voiceBoost;
   const showSpinner = Boolean(activeTool) || isThinking || isReconnecting;
-  const showPulseRing = isActive && (isRecording || isSpeaking || Boolean(activeTool));
+  const showPulseRing = isActive && (isRecording || isSpeaking || Boolean(activeTool) || isThinking);
+  const haloOpacity = Math.min(0.42, 0.16 + level * 0.45);
+  const ringScale = 1.04 + Math.min(0.28, level * 0.42);
 
   const renderInnerIcon = () => {
     const iconProps = {
@@ -486,19 +488,38 @@ function CompanionCloudOrb({
         flexShrink: 0,
       }}
     >
-      {/* Soft audio-reactive monochrome halo (borderless) */}
+      {/* Dual audio-reactive monochrome ripple rings (borderless) */}
       {showPulseRing && (
-        <span
-          aria-hidden="true"
-          style={{
-            position: 'absolute',
-            inset: 4,
-            borderRadius: 9999,
-            background: 'radial-gradient(circle, rgba(255, 255, 255, 0.14) 0%, rgba(255, 255, 255, 0) 72%)',
-            animation: 'tempo-orb-pulse 1.8s ease-in-out infinite',
-            pointerEvents: 'none',
-          }}
-        />
+        <>
+          <span
+            aria-hidden="true"
+            style={{
+              position: 'absolute',
+              inset: 2,
+              borderRadius: 9999,
+              background: `radial-gradient(circle, rgba(255, 255, 255, ${haloOpacity.toFixed(2)}) 0%, rgba(255, 255, 255, 0) 72%)`,
+              transform: `scale(${ringScale.toFixed(3)})`,
+              transition: 'transform 90ms ease-out',
+              animation: isSpeaking
+                ? 'tempo-orb-pulse 1.15s ease-in-out infinite'
+                : 'tempo-orb-pulse 1.85s ease-in-out infinite',
+              pointerEvents: 'none',
+            }}
+          />
+          <span
+            aria-hidden="true"
+            style={{
+              position: 'absolute',
+              inset: 0,
+              borderRadius: 9999,
+              border: '1px solid rgba(255, 255, 255, 0.18)',
+              animation: isSpeaking
+                ? 'tempo-orb-ripple 1.25s cubic-bezier(0.16, 1, 0.3, 1) infinite'
+                : 'tempo-orb-ripple 2.1s cubic-bezier(0.16, 1, 0.3, 1) infinite',
+              pointerEvents: 'none',
+            }}
+          />
+        </>
       )}
 
       {/* Rotating monochrome activity arc during thinking / tool execution */}
@@ -510,15 +531,15 @@ function CompanionCloudOrb({
             inset: 1,
             borderRadius: 9999,
             border: '1.5px solid rgba(255, 255, 255, 0.10)',
-            borderTopColor: 'rgba(255, 255, 255, 0.85)',
-            borderRightColor: 'rgba(255, 255, 255, 0.35)',
-            animation: 'tempo-orb-spin 1.05s linear infinite',
+            borderTopColor: 'rgba(255, 255, 255, 0.90)',
+            borderRightColor: 'rgba(255, 255, 255, 0.42)',
+            animation: 'tempo-orb-spin 0.95s linear infinite',
             pointerEvents: 'none',
           }}
         />
       )}
 
-      {/* Organic 6-petal monochrome obsidian orb */}
+      {/* Organic 6-petal monochrome obsidian orb with continuous fluid rotation & morph */}
       <svg
         width={size}
         height={size}
@@ -528,13 +549,18 @@ function CompanionCloudOrb({
           position: 'absolute',
           inset: 0,
           filter: 'drop-shadow(0 8px 18px rgba(0, 0, 0, 0.78))',
+          animation: isSpeaking
+            ? 'tempo-orb-drift 5.5s linear infinite'
+            : isActive
+              ? 'tempo-orb-drift 11s linear infinite'
+              : 'tempo-orb-breathe 3.6s ease-in-out infinite',
         }}
       >
         <defs>
-          <radialGradient id="tempo-monochrome-orb" cx="36%" cy="28%" r="76%">
-            <stop offset="0%" stopColor={isActive ? '#3f3f46' : '#27272a'} stopOpacity="0.98" />
-            <stop offset="58%" stopColor="#18181b" stopOpacity="0.97" />
-            <stop offset="100%" stopColor="#09090b" stopOpacity="0.98" />
+          <radialGradient id="tempo-monochrome-orb" cx="34%" cy="26%" r="78%">
+            <stop offset="0%" stopColor={isSpeaking ? '#52525b' : isActive ? '#3f3f46' : '#27272a'} stopOpacity="0.98" />
+            <stop offset="56%" stopColor="#18181b" stopOpacity="0.97" />
+            <stop offset="100%" stopColor="#09090b" stopOpacity="0.99" />
           </radialGradient>
         </defs>
         <path
@@ -596,6 +622,16 @@ export const LiveHud: React.FC = () => {
   const [agentLevel, setAgentLevel] = useState(0);
   const [micMuted, setMicMuted] = useState(false);
   const [hudVisible, setHudVisible] = useState(true);
+  const [narration, setNarration] = useState<{ active: boolean; topic: string; segment: number } | null>(null);
+
+  // Enforce strictly transparent document canvas so WebView2 never flashes a white frame
+  // during resize or session stop transitions.
+  useEffect(() => {
+    document.documentElement.style.background = 'transparent';
+    document.body.style.background = 'transparent';
+    const rootEl = document.getElementById('root');
+    if (rootEl) rootEl.style.background = 'transparent';
+  }, []);
 
   const toolHoldTimerRef = useRef<number | null>(null);
   const inFlightToolsRef = useRef<Map<string, { tool: ActiveToolState; startedAt: number }>>(new Map());
@@ -739,7 +775,21 @@ export const LiveHud: React.FC = () => {
         inFlightToolsRef.current.clear();
         runningTasksRef.current.clear();
         heldToolRef.current = null;
+        setNarration(null);
         recomputeActiveDisplay();
+      }
+    }).then((u) => (mounted ? unsubs.push(u) : u()));
+
+    void listen<{ active?: boolean; topic?: string; segment?: number }>('live://narration', (ev) => {
+      if (!mounted || !ev.payload) return;
+      if (ev.payload.active) {
+        setNarration({
+          active: true,
+          topic: ev.payload.topic || 'Повествование',
+          segment: ev.payload.segment || 1,
+        });
+      } else {
+        setNarration(null);
       }
     }).then((u) => (mounted ? unsubs.push(u) : u()));
 
@@ -1183,17 +1233,46 @@ export const LiveHud: React.FC = () => {
       }}
     >
       <style>{`
+        html, body, #root {
+          background: transparent !important;
+          border: none !important;
+          outline: none !important;
+          margin: 0 !important;
+          overflow: hidden !important;
+        }
         @keyframes tempo-orb-spin {
           from { transform: rotate(0deg); }
           to { transform: rotate(360deg); }
         }
+        @keyframes tempo-orb-drift {
+          0% { transform: rotate(0deg) scale(1); }
+          50% { transform: rotate(180deg) scale(1.03); }
+          100% { transform: rotate(360deg) scale(1); }
+        }
+        @keyframes tempo-orb-breathe {
+          0%, 100% { transform: scale(0.98); }
+          50% { transform: scale(1.03); }
+        }
         @keyframes tempo-orb-pulse {
-          0%, 100% { transform: scale(1); opacity: 0.45; }
-          50% { transform: scale(1.12); opacity: 0.12; }
+          0%, 100% { opacity: 0.55; }
+          50% { opacity: 0.16; }
+        }
+        @keyframes tempo-orb-ripple {
+          0% { transform: scale(0.92); opacity: 0.55; }
+          100% { transform: scale(1.36); opacity: 0; }
         }
         @keyframes tempo-icon-pop {
-          0% { transform: scale(0.74); opacity: 0.35; }
+          0% { transform: scale(0.72); opacity: 0.3; }
+          65% { transform: scale(1.08); opacity: 1; }
           100% { transform: scale(1); opacity: 1; }
+        }
+        @keyframes tempo-hud-eq {
+          0%, 100% { transform: scaleY(0.28); opacity: 0.55; }
+          50% { transform: scaleY(1); opacity: 1; }
+        }
+        @keyframes tempo-caption-enter {
+          0% { opacity: 0; transform: translateY(6px) scale(0.985); }
+          100% { opacity: 1; transform: translateY(0) scale(1); }
         }
       `}</style>
 
@@ -1261,8 +1340,46 @@ export const LiveHud: React.FC = () => {
               ...outlinedTextStyle,
             }}
           >
-            {pillHeadline}
+            {narration?.active && !activeTool
+              ? `Читаю: ${narration.topic}`
+              : pillHeadline}
           </span>
+
+          {/* Dynamic mini voice equalizer bars inside the pill when active */}
+          {isActive && !micMuted && (
+            <span
+              aria-hidden="true"
+              data-testid="live-hud-eq"
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 2.5,
+                height: 14,
+                paddingRight: 2,
+                flexShrink: 0,
+              }}
+            >
+              {[0, 1, 2, 3].map((idx) => {
+                const harmonic = [0.7, 1.0, 0.85, 0.6][idx];
+                const boost = Math.min(1, 0.25 + orbLevel * 1.65 * harmonic);
+                const duration = status.state === 'speaking' ? 0.52 + idx * 0.09 : 0.95 + idx * 0.12;
+                return (
+                  <span
+                    key={idx}
+                    style={{
+                      width: 2.5,
+                      height: Math.round(6 + boost * 8),
+                      borderRadius: 9999,
+                      background: status.state === 'speaking' ? '#ffffff' : 'rgba(244, 244, 245, 0.72)',
+                      transformOrigin: 'center',
+                      transition: 'height 85ms ease-out',
+                      animation: `tempo-hud-eq ${duration.toFixed(2)}s ease-in-out ${(idx * 0.11).toFixed(2)}s infinite`,
+                    }}
+                  />
+                );
+              })}
+            </span>
+          )}
 
           {/* Dedicated white monochrome Stop / Start button (matching screenshot) */}
           <button
@@ -1335,6 +1452,7 @@ export const LiveHud: React.FC = () => {
               flexDirection: 'column',
               gap: 4,
               cursor: 'grab',
+              animation: 'tempo-caption-enter 180ms cubic-bezier(0.22, 1, 0.36, 1)',
             }}
           >
             {captionEntries.map((entry) => (

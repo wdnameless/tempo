@@ -68,6 +68,7 @@ import { estimateLiveContextUsage } from '../services/contextMeter';
 import { ContextMeter } from './ContextMeter';
 
 import { getPref, setPref } from '../services/settings';
+import { isTauri } from '../services/platform';
 import {
   loadUserRules,
   saveUserRules,
@@ -225,6 +226,8 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
 }) => {
   const t = I18nService.t();
   const [status, setStatus] = useState<LiveStatus>(() => LiveVoice.status() ?? DEFAULT_STATUS);
+  const [pinnedRules, setPinnedRules] = useState<Array<{ id: string; text: string }>>([]);
+  const [narrationBanner, setNarrationBanner] = useState<{ active: boolean; topic: string; segment: number } | null>(null);
 
   const [internalSessionId] = useState<string>(() => {
     const existing = getActiveLiveSessionId();
@@ -400,8 +403,40 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
         setJobs([]);
         setJobError(null);
         setMicMuted(false);
+        setNarrationBanner(null);
       }
     });
+
+    let rulesUnlisten: (() => void) | null = null;
+    let narrationUnlisten: (() => void) | null = null;
+    if (isTauri()) {
+      void (async () => {
+        try {
+          const [{ invoke }, { listen }] = await Promise.all([
+            import('@tauri-apps/api/core'),
+            import('@tauri-apps/api/event'),
+          ]);
+          const existing = await invoke<Array<{ id: string; text: string }>>('live_rules_list').catch(() => []);
+          if (Array.isArray(existing)) setPinnedRules(existing);
+          rulesUnlisten = await listen<Array<{ id: string; text: string }>>('live://rules-updated', (ev) => {
+            if (Array.isArray(ev.payload)) setPinnedRules(ev.payload);
+          });
+          narrationUnlisten = await listen<{ active?: boolean; topic?: string; segment?: number }>('live://narration', (ev) => {
+            if (ev.payload?.active) {
+              setNarrationBanner({
+                active: true,
+                topic: ev.payload.topic || 'Повествование',
+                segment: ev.payload.segment || 1,
+              });
+            } else {
+              setNarrationBanner(null);
+            }
+          });
+        } catch {
+          // Ignore outside desktop runtime
+        }
+      })();
+    }
 
     const unsubTranscript = LiveVoice.subscribeTranscript((turn) => {
       if (turn.final && turn.text.trim()) {
@@ -586,6 +621,8 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
         setCurrentScreen(null);
       }
       unsubStatus();
+      rulesUnlisten?.();
+      narrationUnlisten?.();
       unsubTranscript();
       unsubCursor();
       unsubJobs();
@@ -1008,6 +1045,30 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
+            {narrationBanner?.active && (
+              <span
+                data-testid="live-narration-badge"
+                className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border border-emerald-500/40 bg-emerald-500/12 text-emerald-300 text-[11px] font-medium"
+              >
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                <span className="max-w-[140px] truncate">Читаю: {narrationBanner.topic}</span>
+                <button
+                  type="button"
+                  title="Остановить чтение"
+                  onClick={() => {
+                    if (isTauri()) {
+                      void import('@tauri-apps/api/core').then(({ invoke }) =>
+                        invoke('live_stop_narration').catch(() => {}),
+                      );
+                    }
+                    setNarrationBanner(null);
+                  }}
+                  className="hover:text-white cursor-pointer"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </span>
+            )}
             <ContextMeter usage={liveContextUsage} testId="live-context-meter" />
             {liveCfg.hindsightEnabled && (
               <button
@@ -1026,6 +1087,46 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
             )}
           </div>
         </div>
+
+        {pinnedRules.length > 0 && (
+          <div
+            data-testid="live-pinned-rules-strip"
+            className="max-w-3xl mx-auto w-full mt-1.5 flex flex-wrap items-center gap-1.5"
+          >
+            <span className="text-[10px] uppercase tracking-wider text-[var(--text-muted)] font-semibold mr-0.5">
+              Правила сессии:
+            </span>
+            {pinnedRules.map((rule) => (
+              <span
+                key={rule.id}
+                data-testid="live-pinned-rule-chip"
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-amber-500/35 bg-amber-500/10 text-amber-200 text-[11px] max-w-[260px]"
+                title={rule.text}
+              >
+                <ShieldCheck className="w-3 h-3 text-amber-400 shrink-0" />
+                <span className="truncate">{rule.text}</span>
+                <button
+                  type="button"
+                  aria-label={`Удалить правило ${rule.text}`}
+                  onClick={() => {
+                    if (isTauri()) {
+                      void import('@tauri-apps/api/core').then(({ invoke }) =>
+                        invoke<Array<{ id: string; text: string }>>('live_rules_remove', { id: rule.id })
+                          .then((next) => setPinnedRules(next))
+                          .catch(() => {}),
+                      );
+                    } else {
+                      setPinnedRules((prev) => prev.filter((r) => r.id !== rule.id));
+                    }
+                  }}
+                  className="hover:text-white cursor-pointer shrink-0"
+                >
+                  <X className="w-2.5 h-2.5" />
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
 
         {memoryOpen && liveCfg.hindsightEnabled && (
           <div

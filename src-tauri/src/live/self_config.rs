@@ -262,6 +262,7 @@ pub fn apply_config_patch(settings: &mut LiveSettings, patch: &Value) -> Result<
         ("hindsightEnabled", "hindsight_enabled", &mut settings.hindsight_enabled),
         ("hindsightAutoRecall", "hindsight_auto_recall", &mut settings.hindsight_auto_recall),
         ("hindsightAutoRetain", "hindsight_auto_retain", &mut settings.hindsight_auto_retain),
+        ("headphonesMode", "headphones_mode", &mut settings.headphones_mode),
     ] {
         if let Some(b) = patch.get(camel).or_else(|| patch.get(snake)).and_then(|v| v.as_bool()) {
             *target = b;

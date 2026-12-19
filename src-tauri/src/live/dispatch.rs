@@ -852,6 +852,166 @@ pub(crate) async fn handle_incoming_tool_calls(
             respond_tool(outbound_tx, app, &call_id, &name, res).await;
             continue;
         }
+        if name == "cli_anything_discover" {
+            let query = args.get("app").and_then(|v| v.as_str());
+            let res = os::cli_anything_discover(query);
+            respond_tool(outbound_tx, app, &call_id, &name, res).await;
+            continue;
+        }
+        if name == "live_narration_mode" {
+            let enable = args.get("enable").and_then(|v| v.as_bool()).unwrap_or(false);
+            let topic = args
+                .get("topic")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Повествование")
+                .to_string();
+            let file_path = args
+                .get("file_path")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from);
+            let chunk_chars = args
+                .get("chunk_chars")
+                .and_then(|v| v.as_u64())
+                .map(|v| v as usize)
+                .unwrap_or(super::types::NarrationState::DEFAULT_CHUNK_CHARS);
+
+            let res = if let Some(mgr) = app.try_state::<super::manager::LiveManager>() {
+                let mut n = mgr.narration.lock().unwrap();
+                if enable {
+                    n.active = true;
+                    n.topic = topic.clone();
+                    n.file_path = file_path.clone();
+                    n.file_char_offset = 0;
+                    n.chunk_chars = chunk_chars;
+                    n.segments_delivered = 0;
+                    n.max_segments = super::types::NarrationState::DEFAULT_MAX_SEGMENTS;
+                    let chunk_res = if n.file_path.is_some() {
+                        n.read_next_file_chunk()
+                    } else {
+                        Ok(None)
+                    };
+                    match chunk_res {
+                        Ok(first_chunk) => {
+                            let _ = app.emit(
+                                "live://narration",
+                                serde_json::json!({ "active": true, "topic": topic, "segment": 1 }),
+                            );
+                            serde_json::json!({
+                                "ok": true,
+                                "active": true,
+                                "topic": topic,
+                                "firstChunk": first_chunk,
+                                "instruction": "Начинай плавное, подробное повествование/чтение сразу. После окончания фрагмента Tempo сам автоматически передаст тебе сигнал продолжения, пока пользователь не перебьёт или не скажет стоп."
+                            })
+                        }
+                        Err(e) => {
+                            n.stop();
+                            serde_json::json!({ "ok": false, "error": e })
+                        }
+                    }
+                } else {
+                    n.stop();
+                    let _ = app.emit(
+                        "live://narration",
+                        serde_json::json!({ "active": false, "topic": n.topic, "segment": n.segments_delivered }),
+                    );
+                    serde_json::json!({ "ok": true, "active": false })
+                }
+            } else {
+                serde_json::json!({ "ok": false, "error": "manager_unavailable" })
+            };
+            respond_tool(outbound_tx, app, &call_id, &name, res).await;
+            continue;
+        }
+        if name == "session_pin_rule" {
+            let rule_text = args
+                .get("rule")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .unwrap_or("");
+            let res = if rule_text.is_empty() {
+                serde_json::json!({ "ok": false, "error": "empty_rule" })
+            } else if let Some(mgr) = app.try_state::<super::manager::LiveManager>() {
+                let now_ms = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_millis() as u64;
+                let list = {
+                    let mut rules = mgr.session_rules.lock().unwrap();
+                    if !rules
+                        .iter()
+                        .any(|r| r.text.eq_ignore_ascii_case(rule_text))
+                    {
+                        let next_num = rules.len() + 1;
+                        rules.push(super::types::PinnedRule {
+                            id: format!("rule-{next_num}"),
+                            text: super::types::bound_text(rule_text, 240),
+                            created_at_ms: now_ms,
+                        });
+                    }
+                    rules.clone()
+                };
+                let _ = app.emit("live://rules-updated", &list);
+                serde_json::json!({
+                    "ok": true,
+                    "pinned": rule_text,
+                    "rules": list,
+                })
+            } else {
+                serde_json::json!({ "ok": false, "error": "manager_unavailable" })
+            };
+            respond_tool(outbound_tx, app, &call_id, &name, res).await;
+            continue;
+        }
+        if name == "session_list_rules" {
+            let list = app
+                .try_state::<super::manager::LiveManager>()
+                .map(|m| m.session_rules.lock().unwrap().clone())
+                .unwrap_or_default();
+            respond_tool(
+                outbound_tx,
+                app,
+                &call_id,
+                &name,
+                serde_json::json!({ "ok": true, "rules": list }),
+            )
+            .await;
+            continue;
+        }
+        if name == "session_clear_rule" {
+            let id = args.get("id").and_then(|v| v.as_str()).map(str::trim);
+            let clear_all = args
+                .get("clear_all")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let list = if let Some(mgr) = app.try_state::<super::manager::LiveManager>() {
+                let mut rules = mgr.session_rules.lock().unwrap();
+                if clear_all {
+                    rules.clear();
+                } else if let Some(target_id) = id.filter(|s| !s.is_empty()) {
+                    rules.retain(|r| r.id != target_id);
+                }
+                let snap = rules.clone();
+                drop(rules);
+                let _ = app.emit("live://rules-updated", &snap);
+                snap
+            } else {
+                Vec::new()
+            };
+            respond_tool(
+                outbound_tx,
+                app,
+                &call_id,
+                &name,
+                serde_json::json!({ "ok": true, "rules": list }),
+            )
+            .await;
+            continue;
+        }
         if name == "os_list_apps" {
             let allowlist = os::load_allowlist(app);
             let mut allowed: Vec<String> = allowlist.keys().cloned().collect();
@@ -1875,14 +2035,37 @@ pub(crate) async fn handle_incoming_tool_calls(
                         }
                     };
                     let ok = exec_res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+                    let mut field_verify = uia::FieldVerifyResult::default();
+                    if ok && is_fill && !press_enter && !fill_text.is_empty() {
+                        tokio::time::sleep(Duration::from_millis(80)).await;
+                        field_verify = uia::verify_or_set_field_value_via_uia(
+                            Some(active_mon),
+                            target_label.clone(),
+                            fill_text.clone(),
+                            clear_first,
+                        )
+                        .await;
+                    }
+                    let effective_ok = ok && field_verify.verified != Some(false);
                     emit_action_log(
                         &app_h,
                         if is_fill { "gui" } else { loc.source },
                         if is_fill { "Ввод в поле" } else { "Клик по элементу" },
-                        &format!("'{target_label}' @ ({},{}) via {}", loc.x, loc.y, loc.source),
+                        &format!(
+                            "'{}' @ ({},{}) via {}{}",
+                            target_label,
+                            loc.x,
+                            loc.y,
+                            loc.source,
+                            if field_verify.healed_via_value_pattern {
+                                " + ValuePattern"
+                            } else {
+                                ""
+                            }
+                        ),
                         loc.source,
                         started.elapsed().as_millis() as u64,
-                        ok,
+                        effective_ok,
                     );
                     let (post_img, after_fp) = if ok {
                         tokio::time::sleep(Duration::from_millis(120)).await;
@@ -1910,7 +2093,7 @@ pub(crate) async fn handle_incoming_tool_calls(
                         after_fp,
                     );
                     let mut payload = serde_json::json!({
-                        "ok": ok,
+                        "ok": effective_ok,
                         "target": target_label,
                         "source": loc.source,
                         "uiaFocused": loc.uia_focused,
@@ -1919,7 +2102,28 @@ pub(crate) async fn handle_incoming_tool_calls(
                         "y": loc.y,
                         "execution": exec_res
                     });
+                    if let Some(verified_val) = field_verify.verified {
+                        payload["fieldVerified"] = serde_json::json!(verified_val);
+                        if let Some(actual) = field_verify.actual_value {
+                            payload["fieldValue"] = serde_json::json!(actual);
+                        }
+                        if field_verify.healed_via_value_pattern {
+                            payload["healedViaValuePattern"] = serde_json::json!(true);
+                        }
+                    }
                     annotate_gui_verification(&mut payload, &before_snap, &after_snap);
+                    if field_verify.verified == Some(true) {
+                        payload["verified"] = serde_json::json!(true);
+                        if let Some(obj) = payload.as_object_mut() {
+                            obj.remove("stateUnchanged");
+                        }
+                    } else if field_verify.verified == Some(false) {
+                        payload["verified"] = serde_json::json!(false);
+                        payload["actionFailed"] = serde_json::json!(true);
+                        payload["hint"] = serde_json::json!(
+                            "Введённый текст не подтверждён в целевом поле (ValuePattern read-back). Вызови os_ui_tree, проверь точное название поля или сфокусируй форму вручную."
+                        );
+                    }
                     respond_tool_rich(&out_tx, &app_h, &c_id, &c_name, payload, post_img, false).await;
                 })
                 .await;
@@ -1948,7 +2152,7 @@ pub(crate) async fn handle_incoming_tool_calls(
                     .await;
                     continue;
                 }
-                let task_text = match args.get("task").and_then(|v| v.as_str()).map(str::trim) {
+                let mut task_text = match args.get("task").and_then(|v| v.as_str()).map(str::trim) {
                     Some(t) if !t.is_empty() => t.to_string(),
                     _ => {
                         respond_tool(
@@ -1962,6 +2166,12 @@ pub(crate) async fn handle_incoming_tool_calls(
                         continue;
                     }
                 };
+                if let Some(mgr) = app.try_state::<super::manager::LiveManager>() {
+                    let rules = mgr.session_rules.lock().unwrap().clone();
+                    if let Some(block) = super::types::format_pinned_rules_block(&rules) {
+                        task_text.push_str(&block);
+                    }
+                }
                 let execute_steps = args
                     .get("execute")
                     .and_then(|v| v.as_bool())

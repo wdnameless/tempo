@@ -133,6 +133,8 @@ export interface LiveSettings {
   hindsightAutoRecall: boolean;
   /** Automatically retain key session context into Hindsight. */
   hindsightAutoRetain: boolean;
+  /** Bypass speaker echo-gate attenuation when wearing headphones for instant barge-in. */
+  headphonesMode: boolean;
 }
 
 export const DEFAULT_LIVE_SETTINGS: LiveSettings = {
@@ -172,6 +174,7 @@ export const DEFAULT_LIVE_SETTINGS: LiveSettings = {
   hindsightBankId: 'tempo-user',
   hindsightAutoRecall: true,
   hindsightAutoRetain: true,
+  headphonesMode: false,
 };
 
 const FIELD_TO_PREF: Record<keyof LiveSettings, string> = {
@@ -211,6 +214,7 @@ const FIELD_TO_PREF: Record<keyof LiveSettings, string> = {
   hindsightBankId: 'tempo_live_hindsight_bank_id',
   hindsightAutoRecall: 'tempo_live_hindsight_auto_recall',
   hindsightAutoRetain: 'tempo_live_hindsight_auto_retain',
+  headphonesMode: 'tempo_live_headphones_mode',
 };
 
 /** Full prebuilt voice library for Gemini 2.5/3.x Live models (30 voices).
@@ -476,6 +480,10 @@ export function loadLiveSettings(): LiveSettings {
       getPref(FIELD_TO_PREF.hindsightAutoRetain, DEFAULT_LIVE_SETTINGS.hindsightAutoRetain),
       DEFAULT_LIVE_SETTINGS.hindsightAutoRetain,
     ),
+    headphonesMode: parseBoolean(
+      getPref(FIELD_TO_PREF.headphonesMode, DEFAULT_LIVE_SETTINGS.headphonesMode),
+      DEFAULT_LIVE_SETTINGS.headphonesMode,
+    ),
   };
 }
 
@@ -605,6 +613,10 @@ export async function saveLiveSettings(patch: Partial<LiveSettings>): Promise<Li
       patch.hindsightAutoRetain !== undefined
         ? parseBoolean(patch.hindsightAutoRetain, current.hindsightAutoRetain)
         : current.hindsightAutoRetain,
+    headphonesMode:
+      patch.headphonesMode !== undefined
+        ? parseBoolean(patch.headphonesMode, current.headphonesMode)
+        : current.headphonesMode,
   };
 
   // Backend owns `volume` (not `agentVolume`) and rejects `mcpServers` while
@@ -643,6 +655,7 @@ export async function saveLiveSettings(patch: Partial<LiveSettings>): Promise<Li
   if (patch.hindsightBankId !== undefined) backendPatch.hindsightBankId = merged.hindsightBankId;
   if (patch.hindsightAutoRecall !== undefined) backendPatch.hindsightAutoRecall = merged.hindsightAutoRecall;
   if (patch.hindsightAutoRetain !== undefined) backendPatch.hindsightAutoRetain = merged.hindsightAutoRetain;
+  if (patch.headphonesMode !== undefined) backendPatch.headphonesMode = merged.headphonesMode;
 
   let result = merged;
   let invokeFailed = false;
@@ -688,6 +701,7 @@ export async function saveLiveSettings(patch: Partial<LiveSettings>): Promise<Li
           hindsightBankId: parseString(back.hindsightBankId, merged.hindsightBankId),
           hindsightAutoRecall: parseBoolean(back.hindsightAutoRecall, merged.hindsightAutoRecall),
           hindsightAutoRetain: parseBoolean(back.hindsightAutoRetain, merged.hindsightAutoRetain),
+          headphonesMode: parseBoolean(back.headphonesMode, merged.headphonesMode),
         };
       }
     } catch (err) {
@@ -734,6 +748,7 @@ export async function saveLiveSettings(patch: Partial<LiveSettings>): Promise<Li
       setPref(FIELD_TO_PREF.hindsightBankId, result.hindsightBankId),
       setPref(FIELD_TO_PREF.hindsightAutoRecall, result.hindsightAutoRecall),
       setPref(FIELD_TO_PREF.hindsightAutoRetain, result.hindsightAutoRetain),
+      setPref(FIELD_TO_PREF.headphonesMode, result.headphonesMode),
     ]);
   }
 
@@ -814,6 +829,10 @@ export async function applyBackendLiveSettingsSnapshot(back: Record<string, unkn
       back.hindsightAutoRetain ?? back.hindsight_auto_retain,
       current.hindsightAutoRetain,
     ),
+    headphonesMode: parseBoolean(
+      back.headphonesMode ?? back.headphones_mode,
+      current.headphonesMode,
+    ),
   };
 
   await Promise.all([
@@ -849,6 +868,7 @@ export async function applyBackendLiveSettingsSnapshot(back: Record<string, unkn
     setPref(FIELD_TO_PREF.hindsightBankId, next.hindsightBankId),
     setPref(FIELD_TO_PREF.hindsightAutoRecall, next.hindsightAutoRecall),
     setPref(FIELD_TO_PREF.hindsightAutoRetain, next.hindsightAutoRetain),
+    setPref(FIELD_TO_PREF.headphonesMode, next.headphonesMode),
   ]);
 
   return next;

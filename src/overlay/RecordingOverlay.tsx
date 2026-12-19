@@ -467,8 +467,14 @@ export const RecordingOverlay: React.FC<RecordingOverlayProps> = ({
             </>
           ) : isWorking ? (
             <>
-              <div className="overlay-spinner" data-testid="overlay-spinner" />
-              <span className="overlay-status-text" data-testid="overlay-status-text">
+              <div className="overlay-spinner" data-testid="overlay-spinner" aria-hidden="true">
+                <span className="overlay-work-bar" />
+                <span className="overlay-work-bar" />
+                <span className="overlay-work-bar" />
+                <span className="overlay-work-bar" />
+                <span className="overlay-work-bar" />
+              </div>
+              <span className="overlay-status-text overlay-status-shimmer" data-testid="overlay-status-text">
                 Распознаём…
               </span>
             </>

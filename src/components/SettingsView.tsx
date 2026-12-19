@@ -2039,6 +2039,7 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
                     ['speechGatedVision', t.settingsVoiceSpeechGated, t.settingsVoiceSpeechGatedHint, 'voice-speech-gated-toggle'],
                     ['globalEscapeStop', t.settingsVoiceGlobalEsc, t.settingsVoiceGlobalEscHint, 'voice-global-esc-toggle'],
                     ['autoOpenHud', t.settingsVoiceAutoOpenHud, t.settingsVoiceAutoOpenHudHint, 'voice-auto-open-hud-toggle'],
+                    ['headphonesMode', t.settingsVoiceHeadphonesMode, t.settingsVoiceHeadphonesModeHint, 'voice-headphones-mode-toggle'],
                   ] as const
                 ).map(([field, label, hint, testId]) => (
                   <label key={field} className="flex items-start justify-between gap-3 cursor-pointer">

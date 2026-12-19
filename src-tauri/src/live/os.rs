@@ -791,6 +791,15 @@ pub fn discover_cli_tools() -> serde_json::Value {
         "python",
         "node",
         "bun",
+        "npm",
+        "pnpm",
+        "cargo",
+        "uv",
+        "rg",
+        "fd",
+        "jq",
+        "winget",
+        "sqlite3",
         "code",
         "ffmpeg",
         "docker",
@@ -804,7 +813,9 @@ pub fn discover_cli_tools() -> serde_json::Value {
         dirs.push(std::path::PathBuf::from(local).join("hermes").join("bin"));
     }
     if let Some(home) = std::env::var_os("USERPROFILE") {
-        dirs.push(std::path::PathBuf::from(home).join(".local").join("bin"));
+        let home_pb = std::path::PathBuf::from(home);
+        dirs.push(home_pb.join(".local").join("bin"));
+        dirs.push(home_pb.join(".cli-anything").join("bin"));
     }
 
     let mut cli_anything = std::collections::BTreeMap::<String, String>::new();
@@ -851,6 +862,108 @@ pub fn discover_cli_tools() -> serde_json::Value {
         "ok": true,
         "cliAnything": cli_anything.into_iter().map(|(name, path)| serde_json::json!({ "name": name, "path": path })).collect::<Vec<_>>(),
         "systemClis": system_clis.into_iter().map(|(name, path)| serde_json::json!({ "name": name, "path": path })).collect::<Vec<_>>(),
+    })
+}
+
+/// Builds a compact startup capability manifest of installed `cli-anything-*` wrappers
+/// and core system CLIs so the Live operator picks deterministic CLI execution over
+/// fragile GUI clicking from turn 1.
+pub fn format_cli_capability_manifest() -> Option<String> {
+    let val = discover_cli_tools();
+    let cli_anything: Vec<String> = val
+        .get("cliAnything")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|item| item.get("name").and_then(|n| n.as_str()).map(String::from))
+                .collect()
+        })
+        .unwrap_or_default();
+    let system_clis: Vec<String> = val
+        .get("systemClis")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|item| item.get("name").and_then(|n| n.as_str()).map(String::from))
+                .collect()
+        })
+        .unwrap_or_default();
+    if cli_anything.is_empty() && system_clis.is_empty() {
+        return None;
+    }
+    let mut out = String::from("\n\nДоступные быстрые CLI на этом ПК (приоритет выше кликов по GUI):");
+    if !cli_anything.is_empty() {
+        out.push_str(&format!("\n- CLI-Anything (--json): {}", cli_anything.join(", ")));
+    }
+    if !system_clis.is_empty() {
+        out.push_str(&format!("\n- Системные CLI (os_shell): {}", system_clis.join(", ")));
+    }
+    out.push_str(
+        "\nЕсли задача решается через любой из этих CLI (git/gh/ffmpeg/winget/python/powershell/cli-anything-*), выполняй её через os_shell с флагом --json вместо кликов мышкой.",
+    );
+    Some(out)
+}
+
+/// Searches installed `cli-anything-*` wrappers, matching system CLIs, and provides
+/// CLI-Anything (`HKUDS/CLI-Anything` / `clianything.cc`) discovery guidance for an app.
+pub fn cli_anything_discover(app_query: Option<&str>) -> serde_json::Value {
+    let tools = discover_cli_tools();
+    let q = app_query.unwrap_or("").trim().to_ascii_lowercase();
+    let matches_query = |name: &str| -> bool {
+        q.is_empty() || name.to_ascii_lowercase().contains(&q)
+    };
+    let installed_wrappers: Vec<serde_json::Value> = tools
+        .get("cliAnything")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter(|item| item.get("name").and_then(|n| n.as_str()).is_some_and(matches_query))
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+    let matching_system: Vec<serde_json::Value> = tools
+        .get("systemClis")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter(|item| item.get("name").and_then(|n| n.as_str()).is_some_and(matches_query))
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+    let has_generator = tools
+        .get("cliAnything")
+        .and_then(|v| v.as_array())
+        .is_some_and(|arr| {
+            arr.iter()
+                .any(|item| item.get("name").and_then(|n| n.as_str()) == Some("cli-anything"))
+        });
+
+    let recommended_path = if !installed_wrappers.is_empty() {
+        "cli_anything_installed"
+    } else if !matching_system.is_empty() {
+        "system_cli"
+    } else {
+        "install_or_gui_fallback"
+    };
+
+    serde_json::json!({
+        "ok": true,
+        "query": app_query.unwrap_or(""),
+        "recommendedPath": recommended_path,
+        "installedCliAnything": installed_wrappers,
+        "matchingSystemClis": matching_system,
+        "hasCliAnythingGenerator": has_generator,
+        "hubUrl": "https://clianything.cc/",
+        "repoUrl": "https://github.com/HKUDS/CLI-Anything",
+        "hint": if !installed_wrappers.is_empty() {
+            "Запускай найденную обёртку через os_shell с флагом --json (сначала --help для списка подкоманд)."
+        } else if !matching_system.is_empty() {
+            "Используй найденный системный CLI через os_shell вместо кликов по GUI."
+        } else {
+            "Готовой cli-anything-* обёртки для этого приложения не найдено. Проверь реестр clianything.cc, сгенерируй обёртку через coding-агента (HKUDS/CLI-Anything) или используй PowerShell / os_ui_tree."
+        }
     })
 }
 

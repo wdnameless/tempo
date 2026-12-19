@@ -20,16 +20,17 @@ use super::takeover::ActionDeduplicator;
 use super::task_ledger::{self, AgentTaskStatus, TaskLedger};
 use super::telemetry::LiveTelemetry;
 use super::types::{
-    bound_text, emit_job, AccessLevel, ExecutorMode, LiveError, LiveErrorCode, LiveJobEvent,
-    LiveJobKind, LiveJobRecord, LiveJobStatus, LiveSession, LiveSettings, LiveState, LiveStatus,
-    OutboundMsg, PendingOsAction, PendingTool, VoiceTransport, WorkerHandle,
+    bound_text, emit_job, format_pinned_rules_block, AccessLevel, ExecutorMode, LiveError,
+    LiveErrorCode, LiveJobEvent, LiveJobKind, LiveJobRecord, LiveJobStatus, LiveSession,
+    LiveSettings, LiveState, LiveStatus, NarrationState, OutboundMsg, PendingOsAction,
+    PendingTool, PinnedRule, VoiceTransport, WorkerHandle,
 };
 
 /// System instruction for the Live session (R02/R03): a proactive Russian
 /// operator that finds and verifies solutions itself, offers permitted
 /// alternatives on failure, and never bypasses the user's session grants
 /// or confirmations. Success claims require tool evidence.
-pub(crate) const LIVE_SYSTEM_INSTRUCTION: &str = "Ты — Tempo, голосовой оператор, базовый агент управления ПК и автономный агент разработки. Архитектура работы: 1) Для самонастройки Tempo (изменение конфига, установка/включение/удаление скиллов SKILL.md, регистрация и проверка MCP-серверов) ВСЕГДА используй собственные прямые инструменты tempo_config_get/update, tempo_skill_list/install/toggle/delete, tempo_mcp_list/test/register/remove — никогда не делегируй настройку Tempo сторонним агентам (Hermes). 2) Для работы с проектами, файлами и репозиториями используй прямые инструменты fs_* (fs_list_dir, fs_read_file, fs_search_files, fs_edit_file, fs_write_file, fs_file_info), git_* (git_clone, git_status, git_diff, git_show, git_log, git_branches, git_checkout, git_commit) и подключённые MCP-инструменты (mcp__*) — без кликов по GUI. 3) Для рутинных задач на ПК и работы с приложениями предпочитай прямой CLI (os_list_clis → cli-anything-* из HKUDS/CLI-Anything и системные утилиты, os_shell с PowerShell/CMD) и нативные инструменты os_*. 4) Для крупных многошаговых задач разработки делегируй Paseo (dev_list_projects, dev_list_sessions, dev_start_task, dev_send_followup, paseo_cli) или Hermes (hermes_task / hermes_cli) только для внешних задач вне настройки Tempo. 5) Для фактчекинга и актуальных данных из интернета ВСЕГДА используй web_search и web_fetch. 6) Для навигации и действий внутри Tempo используй tempo_command и tempo_context. ЖЕЛЕЗНОЕ ПРАВИЛО ВЕРИФИКАЦИИ (NO HALLUCINATIONS): НИКОГДА не заявляй «готово», «открыл окно», «создал файл», «переименовал репозиторий» или «команда выполнена», пока инструмент не вернул ok:true И реальное подтверждение результата (verified:true, exitCode:0, screenChanged:true или foregroundChanged:true). Если в ответе инструмента ok:false, actionFailed:true, stateUnchanged:true, verified:false, windowAppeared:false или completed:false (фоновый запуск) — ЗАПРЕЩЕНО подтверждать успех; честно сообщи фактический статус/ошибку и при необходимости перепроверь состояние (os_get_context, os_ui_tree, fs_file_info, git_status, os_look_at_screen). ДЛИННЫЕ РАССКАЗЫ И ПОВЕСТВОВАНИЕ: для команд и коротких вопросов отвечай кратко и чётко на русском языке; НО когда пользователь просит рассказать историю, сказку, миф или подробный разбор — НЕ обрывай повествование на полуслове и не сжимай его искусственно, доводи рассказ плавно до логического финала. Если рассказ прервался и пользователь просит продолжить — продолжай ровно с места остановки.";
+pub(crate) const LIVE_SYSTEM_INSTRUCTION: &str = "Ты — Tempo, голосовой оператор, базовый агент управления ПК и автономный агент разработки. ИЕРАРХИЯ ДЕЙСТВИЙ (ВСЕГДА ВЫБИРАЙ САМЫЙ БЫСТРЫЙ И ТОЧНЫЙ ПУТЬ): 1) Для самонастройки Tempo (конфиг, скиллы SKILL.md, MCP-серверы) ВСЕГДА используй tempo_config_get/update, tempo_skill_*, tempo_mcp_* — никогда не делегируй настройку Tempo сторонним агентам. 2) Для файлов, кода и репозиториев используй прямые fs_* (fs_list_dir, fs_read_file, fs_search_files, fs_edit_file, fs_write_file, fs_file_info), git_* и подключённые MCP-инструменты (mcp__*) — БЕЗ кликов по GUI. 3) Для приложений и задач на ПК ВСЕГДА СНАЧАЛА проверяй и используй прямой CLI: cli-anything-* (из HKUDS/CLI-Anything с --json), системные утилиты (git, gh, python, node, ffmpeg, winget, curl) и os_shell (PowerShell/CMD) — CLI быстрее и в разы точнее мыши. Если нужной обёртки нет, проверь cli_anything_discover. 4) Для крупных многошаговых задач разработки делегируй Paseo (dev_*) или Hermes (hermes_task / hermes_cli). 5) Для веб-фактов ВСЕГДА используй web_search и web_fetch. 6) Только если CLI/API недоступны, переходи к GUI: сначала os_ui_tree / os_fill_field / os_click_element, и лишь в крайнем случае сырые координаты. ЖЕЛЕЗНОЕ ПРАВИЛО ВЕРИФИКАЦИИ (NO HALLUCINATIONS): НИКОГДА не заявляй «готово», «открыл окно», «создал файл», «заполнил поле» или «команда выполнена», пока инструмент не вернул ok:true И реальное подтверждение (verified:true, exitCode:0, screenChanged:true или foregroundChanged:true). Если verified:false, ok:false, actionFailed:true, stateUnchanged:true или completed:false — ЗАПРЕЩЕНО подтверждать успех; честно сообщи статус/ошибку и перепроверь. СОБЛЮДЕНИЕ ПРАВИЛ ДИАЛОГА: как только пользователь в ходе беседы задаёт правило, ограничение или условие («не делай X», «всегда спрашивай Y», «пиши только в Z», «пока не скажу стоп») — НЕМЕДЛЕННО закрепи его через session_pin_rule(rule) и строго соблюдай до отмены. ДЛИННЫЕ ОТВЕТЫ И НЕПРЕРЫВНОЕ ЧТЕНИЕ: не ограничивайся односложными обрывками, когда пользователь просит объяснить подробно, рассказать историю или читать книгу. Если пользователь просит читать/рассказывать непрерывно («читай Войну и мир, пока не остановлю», «рассказывай дальше пока не скажу стоп») — СРАЗУ вызови live_narration_mode(enable=true, topic=...) (и file_path, если читаешь файл) и веди плавное, живое, подробное повествование без искусственного сжатия; если пользователь перебил или сказал «стоп» — мгновенно остановись и слушай.";
 
 /// Appends the live session's initial permission state AND optional previous
 /// session memory context so new sessions seamlessly continue prior dialogue.
@@ -127,6 +128,14 @@ pub struct LiveManager {
     pub(crate) focus_tracker: Arc<FocusTracker>,
     /// Epoch ms until which Speech-Gated Vision allows streaming frames after user speech.
     pub(crate) speech_active_until_ms: Arc<AtomicU64>,
+    /// Shared flag mirroring `settings.headphones_mode` for lock-free echo-gate bypass.
+    pub(crate) headphones_mode: Arc<AtomicBool>,
+    /// Raised by `LiveWatcher` on sustained user barge-in while agent is speaking.
+    pub(crate) barge_in_signal: Arc<AtomicBool>,
+    /// Continuous narration/reading state (auto-continues across Gemini Live turn boundaries).
+    pub(crate) narration: Arc<StdMutex<NarrationState>>,
+    /// User-pinned rules/constraints for this session (never lost to sliding-window compression).
+    pub(crate) session_rules: Arc<StdMutex<Vec<PinnedRule>>>,
 }
 
 impl LiveManager {
@@ -168,6 +177,10 @@ impl LiveManager {
             telemetry: Arc::new(LiveTelemetry::new()),
             focus_tracker: Arc::new(FocusTracker::new()),
             speech_active_until_ms: Arc::new(AtomicU64::new(0)),
+            headphones_mode: Arc::new(AtomicBool::new(false)),
+            barge_in_signal: Arc::new(AtomicBool::new(false)),
+            narration: Arc::new(StdMutex::new(NarrationState::default())),
+            session_rules: Arc::new(StdMutex::new(Vec::new())),
         }
     }
 
@@ -721,6 +734,10 @@ impl LiveManager {
         self.awaiting_arm.store(false, Ordering::SeqCst);
         *self.vision_mode.write().unwrap() = start_vision;
         self.mic_muted.store(false, Ordering::SeqCst);
+        self.headphones_mode
+            .store(cfg_snap.headphones_mode, Ordering::Relaxed);
+        self.barge_in_signal.store(false, Ordering::SeqCst);
+        *self.narration.lock().unwrap() = NarrationState::default();
         self.jobs.lock().await.clear();
         *self.last_error.write().unwrap() = None;
 
@@ -770,6 +787,15 @@ impl LiveManager {
         if let Some(ext) = self.app.try_state::<crate::extensions::ExtensionsManager>() {
             if let Some(skills_block) = ext.active_skills_prompt_section() {
                 system_instruction.push_str(&skills_block);
+            }
+        }
+        if let Some(cli_manifest) = super::os::format_cli_capability_manifest() {
+            system_instruction.push_str(&cli_manifest);
+        }
+        {
+            let rules = self.session_rules.lock().unwrap();
+            if let Some(rules_block) = format_pinned_rules_block(&rules) {
+                system_instruction.push_str(&rules_block);
             }
         }
 
@@ -843,12 +869,15 @@ impl LiveManager {
         };
         playback.set_volume(self.settings.read().unwrap().volume);
 
-        // Setup microphone watcher with speaker echo-gate tied to playback activity
+        // Setup microphone watcher with adaptive reference-aware echo-gate & instant barge-in
         let audio_queue = Arc::new(AudioOutboundQueue::new());
         let watcher = Arc::new(LiveWatcher::new(
             Arc::clone(&audio_queue),
             Arc::clone(&self.mic_muted),
             playback.playing_flag(),
+            playback.rms_atomic(),
+            Arc::clone(&self.headphones_mode),
+            Arc::clone(&self.barge_in_signal),
         ));
         self.capture.set_audio_watchers(vec![watcher]);
         self.capture.begin_session();
@@ -912,6 +941,8 @@ impl LiveManager {
             Arc::clone(&self.action_dedup),
             Arc::clone(&self.telemetry),
             Arc::clone(&self.speech_active_until_ms),
+            Arc::clone(&self.barge_in_signal),
+            Arc::clone(&self.narration),
         );
 
         *self.session_task.lock().await = Some(session_task);
@@ -1061,6 +1092,12 @@ impl LiveManager {
         // nothing while the user believes it does; a stale target captures the
         // wrong screen after monitor reconfiguration.
         self.mic_muted.store(false, Ordering::SeqCst);
+        self.barge_in_signal.store(false, Ordering::SeqCst);
+        self.narration.lock().unwrap().stop();
+        let _ = self.app.emit(
+            "live://narration",
+            serde_json::json!({ "active": false, "topic": "", "segment": 0 }),
+        );
         *self.vision_target.write().unwrap() = None;
         *self.vision_mode.write().unwrap() = VisionMode::Off;
         *self.last_monitor.write().unwrap() = None;
@@ -1068,6 +1105,8 @@ impl LiveManager {
         if *self.state.read().unwrap() != LiveState::Idle {
             self.set_state(LiveState::Idle);
         }
+        // Hide the floating HUD cleanly on stop so a stopped/blank WebView2 frame never lingers.
+        super::hud::hide_hud(&self.app);
 
         Ok(self.status())
     }

@@ -127,6 +127,7 @@ fn build_hud_window(app: &AppHandle) -> Result<tauri::WebviewWindow, String> {
     .title("")
     .decorations(false)
     .transparent(true)
+    .background_color(tauri::window::Color(0, 0, 0, 0))
     .always_on_top(true)
     .skip_taskbar(true)
     .visible(false)

@@ -19,7 +19,7 @@ use super::os::{self, ActionClass, ExecuteOptions};
 use super::telemetry::{emit_action_log, LiveTelemetrySnapshot};
 use super::types::{
     AccessLevel, ExecutorMode, ExecutorProvider, InterruptionMode, KeyCheck, LiveSettings,
-    LiveStatus, OutboundMsg, VoiceTransport,
+    LiveStatus, OutboundMsg, PinnedRule, VoiceTransport,
 };
 use super::vision::{capture_frame_fresh, capture_frame_throttled, VisionMode};
 use tauri::Emitter;
@@ -43,6 +43,9 @@ pub fn is_reserved_tool_name(name: &str) -> bool {
         || name.starts_with("dev_")
         || name.starts_with("web_")
         || name.starts_with("memory_")
+        || name.starts_with("live_")
+        || name.starts_with("session_")
+        || name.starts_with("cli_")
 }
 
 /// Validates webview-hosted tool declarations: each needs a string `name`
@@ -864,6 +867,84 @@ fn os_and_dev_tool_declarations() -> Vec<serde_json::Value> {
             "parameters": {
                 "type": "OBJECT",
                 "properties": {}
+            }
+        },
+        {
+            "name": "cli_anything_discover",
+            "description": "Подобрать лучший CLI-инструмент (обёртку cli-anything-* из HKUDS/CLI-Anything с --json или системный CLI) для конкретного приложения или задачи перед тем, как лезть в GUI мышкой.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "app": {
+                        "type": "STRING",
+                        "description": "Название приложения или задачи (например: blender, gimp, libreoffice, git, ffmpeg, chrome)"
+                    }
+                }
+            }
+        },
+        {
+            "name": "live_narration_mode",
+            "description": "Включить или выключить режим непрерывного чтения/повествования (например, «читай Войну и мир, пока я не остановлю» или чтение локального текстового файла вслух). Пока режим включён, Tempo автоматически продолжает повествование без обрывов, пока пользователь не перебьёт или не скажет «стоп».",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "enable": {
+                        "type": "BOOLEAN",
+                        "description": "true — включить непрерывное чтение/рассказ, false — остановить"
+                    },
+                    "topic": {
+                        "type": "STRING",
+                        "description": "Название книги, истории или темы непрерывного повествования"
+                    },
+                    "file_path": {
+                        "type": "STRING",
+                        "description": "Необязательный путь к локальному текстовому файлу (.txt/.md), чтобы читать его дословно по фрагментам"
+                    },
+                    "chunk_chars": {
+                        "type": "INTEGER",
+                        "description": "Размер фрагмента в символах для чтения файла (по умолчанию 1400)"
+                    }
+                },
+                "required": ["enable"]
+            }
+        },
+        {
+            "name": "session_pin_rule",
+            "description": "Закрепить обязательное правило или ограничение, которое пользователь задал в ходе диалога (например: «не отправляй сообщения без подтверждения», «не трогай папку X», «отвечай развёрнуто»). Закреплённые правила никогда не теряются при сжатии контекста и передаются в Executor.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "rule": {
+                        "type": "STRING",
+                        "description": "Точная и краткая формулировка правила пользователя"
+                    }
+                },
+                "required": ["rule"]
+            }
+        },
+        {
+            "name": "session_list_rules",
+            "description": "Показать все активные закреплённые правила текущей сессии.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {}
+            }
+        },
+        {
+            "name": "session_clear_rule",
+            "description": "Удалить закреплённое правило по id или очистить все правила сессии (если пользователь отменил ограничение).",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "id": {
+                        "type": "STRING",
+                        "description": "Идентификатор правила (например rule-1)"
+                    },
+                    "clear_all": {
+                        "type": "BOOLEAN",
+                        "description": "true — удалить все закреплённые правила сессии"
+                    }
+                }
             }
         },
         {
@@ -1915,6 +1996,10 @@ pub async fn live_settings_set(
     if let Some(b) = read_bool("hindsightAutoRetain", "hindsight_auto_retain") {
         current.hindsight_auto_retain = b;
     }
+    if let Some(b) = read_bool("headphonesMode", "headphones_mode") {
+        current.headphones_mode = b;
+        manager.headphones_mode.store(b, Ordering::Relaxed);
+    }
     if let Some(vt) = patch
         .get("voiceTransport")
         .or_else(|| patch.get("voice_transport"))
@@ -2052,6 +2137,96 @@ pub async fn live_hindsight_reflect(
 #[tauri::command]
 pub fn live_telemetry_get(manager: State<'_, LiveManager>) -> LiveTelemetrySnapshot {
     manager.telemetry.snapshot(manager.is_active())
+}
+
+/// Lists all user-pinned rules/constraints for the current Live session.
+#[tauri::command]
+pub fn live_rules_list(manager: State<'_, LiveManager>) -> Vec<PinnedRule> {
+    manager.session_rules.lock().unwrap().clone()
+}
+
+/// Adds a user-pinned rule for the current Live session and injects it immediately
+/// into any active voice session so the model obeys it right away.
+#[tauri::command]
+pub async fn live_rules_add(
+    text: String,
+    app: AppHandle,
+    manager: State<'_, LiveManager>,
+) -> Result<Vec<PinnedRule>, String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Err("empty_rule".into());
+    }
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64;
+    let list = {
+        let mut rules = manager.session_rules.lock().unwrap();
+        if !rules
+            .iter()
+            .any(|r| r.text.eq_ignore_ascii_case(trimmed))
+        {
+            let next_num = rules.len() + 1;
+            rules.push(PinnedRule {
+                id: format!("rule-{next_num}"),
+                text: super::types::bound_text(trimmed, 240),
+                created_at_ms: now_ms,
+            });
+        }
+        rules.clone()
+    };
+    let _ = app.emit("live://rules-updated", &list);
+    if let Some(tx) = manager.outbound_tx.lock().await.as_ref().cloned() {
+        if let Some(block) = super::types::format_pinned_rules_block(&list) {
+            let _ = tx.send(OutboundMsg::ContextInject(block)).await;
+        }
+    }
+    Ok(list)
+}
+
+/// Removes one pinned session rule by id.
+#[tauri::command]
+pub async fn live_rules_remove(
+    id: String,
+    app: AppHandle,
+    manager: State<'_, LiveManager>,
+) -> Result<Vec<PinnedRule>, String> {
+    let list = {
+        let mut rules = manager.session_rules.lock().unwrap();
+        rules.retain(|r| r.id != id);
+        rules.clone()
+    };
+    let _ = app.emit("live://rules-updated", &list);
+    Ok(list)
+}
+
+/// Clears all pinned session rules.
+#[tauri::command]
+pub async fn live_rules_clear(
+    app: AppHandle,
+    manager: State<'_, LiveManager>,
+) -> Result<Vec<PinnedRule>, String> {
+    let list = {
+        let mut rules = manager.session_rules.lock().unwrap();
+        rules.clear();
+        rules.clone()
+    };
+    let _ = app.emit("live://rules-updated", &list);
+    Ok(list)
+}
+
+/// Stops continuous narration mode immediately from the UI.
+#[tauri::command]
+pub fn live_stop_narration(app: AppHandle, manager: State<'_, LiveManager>) -> bool {
+    let mut n = manager.narration.lock().unwrap();
+    let was_active = n.active;
+    n.stop();
+    let _ = app.emit(
+        "live://narration",
+        serde_json::json!({ "active": false, "topic": n.topic, "segment": n.segments_delivered }),
+    );
+    was_active
 }
 
 /// Returns ambient desktop context (active window, process, open windows, scrubbed clipboard).
