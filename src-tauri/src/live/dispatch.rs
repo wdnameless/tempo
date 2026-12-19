@@ -601,9 +601,11 @@ struct LocatedTarget {
     y: i32,
     w: i32,
     h: i32,
+    phys: Option<(i32, i32)>,
     source: &'static str,
     uia_focused: bool,
     has_keyboard_focus: bool,
+    activated_via_uia: bool,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -987,6 +989,7 @@ pub(crate) async fn handle_incoming_tool_calls(
                     .await;
                     match res {
                         Ok(Ok((snap, table))) => {
+                            *mon_ref.write().unwrap() = Some(snap.monitor);
                             if let Some(mgr) = app_h.try_state::<super::manager::LiveManager>() {
                                 mgr.telemetry.inc_uia_hit();
                                 mgr.telemetry.emit(&app_h, false);
@@ -1289,9 +1292,10 @@ pub(crate) async fn handle_incoming_tool_calls(
                     let started = Instant::now();
 
                     // 1. Try native Windows UI Automation first ($0, <20ms, exact button rect)
-                    if let Some(pt) =
+                    if let Some((pt, uia_mon)) =
                         uia::locate_control_via_uia(Some(frame.monitor), target_label.clone()).await
                     {
+                        *mon_ref.write().unwrap() = Some(uia_mon);
                         if let Some(mgr) = app_h.try_state::<super::manager::LiveManager>() {
                             mgr.telemetry.inc_uia_hit();
                             mgr.telemetry.emit(&app_h, false);
@@ -1308,7 +1312,7 @@ pub(crate) async fn handle_incoming_tool_calls(
                         if highlight {
                             let _ = annotate::show_annotation(
                                 &app_h,
-                                Some(&frame.monitor),
+                                Some(&uia_mon),
                                 AnnotatePayload {
                                     kind: AnnotateKind::Label,
                                     x: pt.x,
@@ -1337,6 +1341,8 @@ pub(crate) async fn handle_incoming_tool_calls(
                                 "y": pt.y,
                                 "w": pt.w,
                                 "h": pt.h,
+                                "physX": pt.phys_x,
+                                "physY": pt.phys_y,
                                 "highlighted": highlight
                             }),
                         )
@@ -1621,15 +1627,31 @@ pub(crate) async fn handle_incoming_tool_calls(
                     };
                     *mon_ref.write().unwrap() = Some(frame.monitor);
 
-                    // 1. Deep cached Windows UIA + direct `SetFocus()` (Freefall architecture)
+                    // 1. Deep cached Windows UIA:
+                    //    - `is_fill`: `SetFocus()` + verified `HasKeyboardFocus` + exact physical pixel
+                    //    - click: NO premature `SetFocus()` (keeps tab strips / scrollbars stable),
+                    //      native `SelectionItemPattern::Select()` for single-left `TabItem` clicks,
+                    //      plus exact physical `GetClickablePoint` pixel bypassing `[0..1000]` grid.
                     let mut located: Option<LocatedTarget> = None;
-                    if let Some(node) = uia::focus_control_via_uia(
-                        Some(frame.monitor),
-                        target_label.clone(),
-                        is_fill,
-                    )
-                    .await
-                    {
+                    let mut active_mon = frame.monitor;
+                    let uia_res = if is_fill {
+                        uia::focus_control_via_uia(
+                            Some(frame.monitor),
+                            target_label.clone(),
+                            true,
+                        )
+                        .await
+                    } else {
+                        uia::click_target_via_uia(
+                            Some(frame.monitor),
+                            target_label.clone(),
+                            btn == os::Button::Left && count == 1,
+                        )
+                        .await
+                    };
+                    if let Some((node, uia_mon)) = uia_res {
+                        active_mon = uia_mon;
+                        *mon_ref.write().unwrap() = Some(uia_mon);
                         if let Some(mgr) = app_h.try_state::<super::manager::LiveManager>() {
                             mgr.telemetry.inc_uia_hit();
                             mgr.telemetry.emit(&app_h, false);
@@ -1654,9 +1676,11 @@ pub(crate) async fn handle_incoming_tool_calls(
                             y: node.y,
                             w: node.w,
                             h: node.h,
+                            phys: Some((node.phys_x, node.phys_y)),
                             source: "uia",
-                            uia_focused: true,
+                            uia_focused: is_fill,
                             has_keyboard_focus: node.has_keyboard_focus,
+                            activated_via_uia: node.activated_via_uia,
                         });
                     }
 
@@ -1681,9 +1705,11 @@ pub(crate) async fn handle_incoming_tool_calls(
                                 y: click_y,
                                 w: pt.w,
                                 h: pt.h,
+                                phys: None,
                                 source: "winrt_ocr",
                                 uia_focused: false,
                                 has_keyboard_focus: false,
+                                activated_via_uia: false,
                             });
                         }
                     }
@@ -1706,9 +1732,11 @@ pub(crate) async fn handle_incoming_tool_calls(
                                 y: pt.y,
                                 w: 0,
                                 h: 0,
+                                phys: None,
                                 source: "executor_model",
                                 uia_focused: false,
                                 has_keyboard_focus: false,
+                                activated_via_uia: false,
                             });
                         }
                     }
@@ -1734,24 +1762,36 @@ pub(crate) async fn handle_incoming_tool_calls(
                     if is_fill {
                         // Skip physical mouse click when UIA SetFocus() confirmed native keyboard
                         // focus on the element (prevents clicking scrolled coordinates, autofill
-                        // popups, or moving the caret away). Otherwise click a safe left-inner point.
+                        // popups, or moving the caret away). Otherwise click the exact UIA
+                        // physical pixel (or safe left-inner grid fallback for OCR/VLM).
                         if !loc.has_keyboard_focus {
-                            let (click_x, click_y) = if loc.w > 20 {
-                                let left = loc.x - loc.w / 2;
-                                let top = loc.y - loc.h / 2;
-                                (
-                                    (left + (loc.w / 4).clamp(8, 36)).clamp(0, 1000),
-                                    (top + (loc.h / 2).clamp(6, 22)).clamp(0, 1000),
-                                )
+                            if let Some((px, py)) = loc.phys {
+                                steps.push(os::GuiStep::ClickPhysical {
+                                    px,
+                                    py,
+                                    grid_x: loc.x,
+                                    grid_y: loc.y,
+                                    button: os::Button::Left,
+                                    count: 1,
+                                });
                             } else {
-                                (loc.x, loc.y)
-                            };
-                            steps.push(os::GuiStep::Click {
-                                x: click_x,
-                                y: click_y,
-                                button: os::Button::Left,
-                                count: 1,
-                            });
+                                let (click_x, click_y) = if loc.w > 20 {
+                                    let left = loc.x - loc.w / 2;
+                                    let top = loc.y - loc.h / 2;
+                                    (
+                                        (left + (loc.w / 4).clamp(8, 36)).clamp(0, 1000),
+                                        (top + (loc.h / 2).clamp(6, 22)).clamp(0, 1000),
+                                    )
+                                } else {
+                                    (loc.x, loc.y)
+                                };
+                                steps.push(os::GuiStep::Click {
+                                    x: click_x,
+                                    y: click_y,
+                                    button: os::Button::Left,
+                                    count: 1,
+                                });
+                            }
                         }
                         steps.push(os::GuiStep::Wait { ms: 70 });
                         if clear_first {
@@ -1772,52 +1812,67 @@ pub(crate) async fn handle_incoming_tool_calls(
                                 keys: vec!["ENTER".into()],
                             });
                         }
-                    } else {
-                        steps.push(os::GuiStep::Click {
-                            x: loc.x,
-                            y: loc.y,
-                            button: btn,
-                            count,
-                        });
+                    } else if !loc.activated_via_uia {
+                        if let Some((px, py)) = loc.phys {
+                            steps.push(os::GuiStep::ClickPhysical {
+                                px,
+                                py,
+                                grid_x: loc.x,
+                                grid_y: loc.y,
+                                button: btn,
+                                count,
+                            });
+                        } else {
+                            steps.push(os::GuiStep::Click {
+                                x: loc.x,
+                                y: loc.y,
+                                button: btn,
+                                count,
+                            });
+                        }
                     }
 
-                    let batch_action = OsAction::GuiBatch { steps };
                     let fg_now = os::get_foreground_window_info();
-                    if classify_action(&batch_action, fg_now.as_ref()) == ActionClass::Confirm {
-                        respond_tool(
-                            &out_tx,
-                            &app_h,
-                            &c_id,
-                            &c_name,
-                            serde_json::json!({
-                                "ok": false,
-                                "error": "terminal_confirm_required",
-                                "target": target_label
-                            }),
-                        )
-                        .await;
-                        return;
-                    }
                     let before_snap = GuiActionSnapshot::from_fg_and_fp(
                         fg_now.as_ref(),
                         Some(frame.fingerprint.clone()),
                     );
-                    let _esc = EscapeHookGuard::arm(
-                        &app_h,
-                        settings_snap.global_escape_stop,
-                        Arc::clone(&epoch_arc),
-                    );
-                    let opts = build_execute_options(&settings_snap, target_mon, &epoch_arc);
-                    let mon = frame.monitor;
-                    let app_bg = app_h.clone();
-                    let exec_res = match tokio::task::spawn_blocking(move || {
-                        os::execute_with_options(batch_action, &app_bg, Some(&mon), &opts)
-                    })
-                    .await
-                    {
-                        Ok(Ok(v)) => v,
-                        Ok(Err(e)) => serde_json::json!({ "ok": false, "error": e.message }),
-                        Err(_) => serde_json::json!({ "ok": false, "error": "exec_task_panicked" }),
+                    let exec_res = if steps.is_empty() && loc.activated_via_uia {
+                        serde_json::json!({ "ok": true, "activatedViaUia": true })
+                    } else {
+                        let batch_action = OsAction::GuiBatch { steps };
+                        if classify_action(&batch_action, fg_now.as_ref()) == ActionClass::Confirm {
+                            respond_tool(
+                                &out_tx,
+                                &app_h,
+                                &c_id,
+                                &c_name,
+                                serde_json::json!({
+                                    "ok": false,
+                                    "error": "terminal_confirm_required",
+                                    "target": target_label
+                                }),
+                            )
+                            .await;
+                            return;
+                        }
+                        let _esc = EscapeHookGuard::arm(
+                            &app_h,
+                            settings_snap.global_escape_stop,
+                            Arc::clone(&epoch_arc),
+                        );
+                        let opts = build_execute_options(&settings_snap, target_mon, &epoch_arc);
+                        let mon = active_mon;
+                        let app_bg = app_h.clone();
+                        match tokio::task::spawn_blocking(move || {
+                            os::execute_with_options(batch_action, &app_bg, Some(&mon), &opts)
+                        })
+                        .await
+                        {
+                            Ok(Ok(v)) => v,
+                            Ok(Err(e)) => serde_json::json!({ "ok": false, "error": e.message }),
+                            Err(_) => serde_json::json!({ "ok": false, "error": "exec_task_panicked" }),
+                        }
                     };
                     let ok = exec_res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
                     emit_action_log(

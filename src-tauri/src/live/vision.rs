@@ -154,6 +154,28 @@ pub struct Frame {
 
 static LAST_FRAME: Mutex<Option<(Instant, Frame)>> = Mutex::new(None);
 
+/// Projects an exact physical screen pixel `(px, py)` into Windows `SendInput`
+/// `MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK` coordinates `[0..65535]`
+/// using the exact pixel-center `((rel + 0.5) * 65536 / dim).floor()` formula
+/// so Windows maps it back to the exact physical pixel with 0-pixel rounding drift.
+pub fn physical_pixel_to_sendinput(
+    px: i32,
+    py: i32,
+    virtual_desktop: (i32, i32, u32, u32),
+) -> (i32, i32) {
+    let (vx, vy, vw, vh) = virtual_desktop;
+    if vw == 0 || vh == 0 {
+        return (0, 0);
+    }
+    let nx = (((px - vx) as f64 + 0.5) * 65536.0 / (vw as f64))
+        .floor()
+        .clamp(0.0, 65535.0) as i32;
+    let ny = (((py - vy) as f64 + 0.5) * 65536.0 / (vh as f64))
+        .floor()
+        .clamp(0.0, 65535.0) as i32;
+    (nx, ny)
+}
+
 /// Projects a logical-desktop point into absolute SendInput coordinates
 /// (0..65535). Shared tail of both click mappers; each caller converts its
 /// own wire format to the logical point first.
@@ -623,6 +645,26 @@ mod tests {
         let vd = (0, 0, 5760, 2160);
         assert_eq!(grid_to_physical(0, 0, &rect, vd), (21845, 0));
         assert_eq!(grid_to_physical(500, 500, &rect, vd), (43690, 32768));
+    }
+
+    #[test]
+    fn test_physical_pixel_to_sendinput_roundtrips_with_zero_drift() {
+        // Windows translates normalized SendInput coords back to pixel via:
+        // pixel = v_origin + floor(norm * v_size / 65536)
+        let cases = [
+            ((0, 0, 1920u32, 1080u32), vec![(0, 0), (1, 1), (960, 540), (1919, 1079)]),
+            ((0, 0, 3840u32, 2160u32), vec![(0, 0), (312, 18), (1920, 1080), (3839, 2159)]),
+            ((-1920, 0, 3840u32, 1080u32), vec![(-1920, 0), (-500, 22), (0, 0), (1919, 1079)]),
+        ];
+        for (vd, pts) in cases {
+            let (vx, vy, vw, vh) = vd;
+            for (px, py) in pts {
+                let (nx, ny) = physical_pixel_to_sendinput(px, py, vd);
+                let landed_x = vx + ((nx as i64 * vw as i64) / 65536) as i32;
+                let landed_y = vy + ((ny as i64 * vh as i64) / 65536) as i32;
+                assert_eq!((landed_x, landed_y), (px, py), "drift on vd={vd:?} pt=({px},{py})");
+            }
+        }
     }
     #[test]
     fn test_frame_fingerprint_dedups_static_and_detects_local_ui_change() {

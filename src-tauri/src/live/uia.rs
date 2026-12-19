@@ -43,9 +43,27 @@ pub struct UiaControlNode {
     pub y: i32,
     pub w: i32,
     pub h: i32,
+    /// Exact physical screen pixel click target (from UIA `GetClickablePoint`
+    /// or clipped safe inner rect) — bypasses `[0..1000]` grid quantization.
+    #[serde(default)]
+    pub phys_x: i32,
+    #[serde(default)]
+    pub phys_y: i32,
+    #[serde(default)]
+    pub phys_left: i32,
+    #[serde(default)]
+    pub phys_top: i32,
+    #[serde(default)]
+    pub phys_right: i32,
+    #[serde(default)]
+    pub phys_bottom: i32,
     /// True when Windows UIA reports this element currently holds keyboard focus.
     #[serde(default)]
     pub has_keyboard_focus: bool,
+    /// True when `os_click_element` already activated the control natively via
+    /// UIA `SelectionItemPattern::Select()` and verified `CurrentIsSelected()`.
+    #[serde(default)]
+    pub activated_via_uia: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -64,6 +82,7 @@ pub struct UiaTreeSnapshot {
     pub count: usize,
     pub truncated: bool,
     pub elapsed_ms: u64,
+    pub monitor: MonitorRect,
     pub controls: Vec<UiaControlNode>,
 }
 
@@ -101,6 +120,111 @@ pub fn is_interactive_control_type(id: i32) -> bool {
 /// True for text-editable form controls (Edit / ComboBox).
 pub fn is_editable_control_type(id: i32) -> bool {
     matches!(id, 50004 | 50003)
+}
+
+/// Clips a physical rectangle `(left, top, right, bottom)` to visible bounds
+/// (foreground window rect intersected with monitor bounds). Returns `None` if
+/// the element has no visible area inside the bounds.
+pub fn clip_rect_to_bounds(
+    rect: (i32, i32, i32, i32),
+    clip: (i32, i32, i32, i32),
+) -> Option<(i32, i32, i32, i32)> {
+    let l = rect.0.max(clip.0);
+    let t = rect.1.max(clip.1);
+    let r = rect.2.min(clip.2);
+    let b = rect.3.min(clip.3);
+    if r > l && b > t {
+        Some((l, t, r, b))
+    } else {
+        None
+    }
+}
+
+/// Computes the exact physical screen pixel `(px, py)` to click for a UIA control:
+/// 1. Clips the element's bounding rect to visible window/monitor bounds so
+///    partially scrolled tabs or sidebar items never target off-edge centers.
+/// 2. For wide `TabItem`s (>= 48 px), avoids the right-edge close `×` button
+///    zone (~28 px) and targets the tab title area unless UIA's `clickable_pt`
+///    already sits safely in that region.
+/// 3. Prefers Windows UIA's hit-tested `GetClickablePoint` whenever it falls
+///    inside the safe visible rect, otherwise uses the safe inner/center point.
+pub fn compute_uia_click_point(
+    rect: (i32, i32, i32, i32),
+    clip: Option<(i32, i32, i32, i32)>,
+    clickable_pt: Option<(i32, i32)>,
+    control_type: &str,
+    for_fill: bool,
+) -> Option<(i32, i32)> {
+    let (l, t, r, b) = match clip {
+        Some(bounds) => clip_rect_to_bounds(rect, bounds).unwrap_or(rect),
+        None => rect,
+    };
+    if r <= l || b <= t {
+        return None;
+    }
+    let w = r - l;
+    let h = b - t;
+    let cy = t + h / 2;
+
+    if control_type == "TabItem" && w >= 48 {
+        let safe_l = l + 4;
+        let safe_r = (r - 28).max(safe_l + 1);
+        if let Some((cx, py)) = clickable_pt {
+            if cx >= safe_l && cx <= safe_r && py >= t + 2 && py <= b - 2 {
+                return Some((cx, py));
+            }
+        }
+        let target_x = l + ((w * 35) / 100).clamp(8, (w - 28).max(8));
+        return Some((target_x.clamp(l, r - 1), cy));
+    }
+
+    if for_fill && w >= 40 {
+        let safe_l = l + 4;
+        let safe_r = r - 4;
+        if let Some((cx, py)) = clickable_pt {
+            if cx >= safe_l && cx <= safe_r && py >= t + 2 && py <= b - 2 {
+                return Some((cx, py));
+            }
+        }
+        let target_x = l + (w / 4).clamp(10, 44).min(w - 2);
+        return Some((target_x.clamp(l, r - 1), cy));
+    }
+
+    if let Some((cx, py)) = clickable_pt {
+        if cx >= l && cx < r && py >= t && py < b {
+            return Some((cx, py));
+        }
+    }
+    Some((l + w / 2, cy))
+}
+
+/// Converts a single physical screen point `(px, py)` and physical box size
+/// `(pw, ph)` into `[0..1000]` monitor-relative grid coordinates.
+pub fn physical_point_to_monitor_grid(
+    px: i32,
+    py: i32,
+    pw: i32,
+    ph: i32,
+    mon: &MonitorRect,
+) -> Option<GroundedPoint> {
+    if mon.w == 0 || mon.h == 0 {
+        return None;
+    }
+    let rx = px - mon.x;
+    let ry = py - mon.y;
+    if rx < 0 || ry < 0 || rx >= mon.w as i32 || ry >= mon.h as i32 {
+        return None;
+    }
+    let gx = ((rx as f64) * 1000.0 / (mon.w as f64)).round() as i32;
+    let gy = ((ry as f64) * 1000.0 / (mon.h as f64)).round() as i32;
+    let gw = ((pw.max(1) as f64) * 1000.0 / (mon.w as f64)).round() as i32;
+    let gh = ((ph.max(1) as f64) * 1000.0 / (mon.h as f64)).round() as i32;
+    Some(GroundedPoint {
+        x: gx.clamp(0, 1000),
+        y: gy.clamp(0, 1000),
+        w: gw.clamp(1, 1000),
+        h: gh.clamp(1, 1000),
+    })
 }
 
 /// Converts a physical screen bounding rect `(left, top, right, bottom)` into
@@ -394,8 +518,42 @@ pub fn format_element_table(snap: &UiaTreeSnapshot, limit: usize) -> String {
     lines.join("\n")
 }
 
-/// Resolves the monitor containing the foreground window (or primary fallback).
-fn monitor_for_hwnd_or_primary(mon_override: Option<MonitorRect>) -> MonitorRect {
+/// Resolves the exact physical monitor containing `hwnd` via Win32
+/// `MonitorFromWindow` + `GetMonitorInfoW` (`rcMonitor` — same Per-Monitor-V2
+/// physical coordinate space as UIA `BoundingRectangle` and `SendInput`).
+/// Falls back to `mon_override` or primary monitor only when unavailable.
+#[cfg(windows)]
+fn monitor_for_hwnd_or_primary(
+    hwnd: windows_sys::Win32::Foundation::HWND,
+    mon_override: Option<MonitorRect>,
+) -> MonitorRect {
+    use windows_sys::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    };
+    if !hwnd.is_null() {
+        unsafe {
+            let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+            if !hmon.is_null() {
+                let mut info: MONITORINFO = std::mem::zeroed();
+                info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+                if GetMonitorInfoW(hmon, &mut info) != 0 {
+                    let rc = info.rcMonitor;
+                    let w = (rc.right - rc.left).max(0) as u32;
+                    let h = (rc.bottom - rc.top).max(0) as u32;
+                    if w > 0 && h > 0 {
+                        let scale = mon_override.map(|m| m.scale).unwrap_or(1.0);
+                        return MonitorRect {
+                            x: rc.left,
+                            y: rc.top,
+                            w,
+                            h,
+                            scale,
+                        };
+                    }
+                }
+            }
+        }
+    }
     if let Some(m) = mon_override {
         return m;
     }
@@ -481,22 +639,34 @@ fn resolve_target_foreground_hwnd() -> windows_sys::Win32::Foundation::HWND {
 }
 
 #[cfg(windows)]
+#[derive(Clone, Copy)]
+enum UiaTargetAction {
+    /// Focus editable field (`os_fill_field`) and compute safe inner click point.
+    FocusForFill,
+    /// Click control (`os_click_element`) without disrupting tab/button layout
+    /// via premature `SetFocus()`; optionally uses native `SelectionItemPattern`
+    /// for `TabItem` single left-clicks.
+    Click { try_select_tab: bool },
+}
+
+#[cfg(windows)]
 fn collect_uia_snapshot_with_handles(
     mon_override: Option<MonitorRect>,
     max_nodes: Option<usize>,
-    target_for_focus: Option<(&str, bool)>,
+    target_action: Option<(&str, UiaTargetAction)>,
 ) -> Result<(UiaTreeSnapshot, Option<UiaControlNode>), String> {
-    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Foundation::{HWND, POINT};
     use windows::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
         COINIT_MULTITHREADED,
     };
     use windows::Win32::UI::Accessibility::{
-        CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationValuePattern,
-        TreeScope_Subtree, UIA_AutomationIdPropertyId, UIA_BoundingRectanglePropertyId,
-        UIA_ControlTypePropertyId, UIA_HasKeyboardFocusPropertyId, UIA_HelpTextPropertyId,
-        UIA_IsEnabledPropertyId, UIA_IsOffscreenPropertyId, UIA_IsPasswordPropertyId,
-        UIA_LabeledByPropertyId, UIA_NamePropertyId, UIA_ValuePatternId,
+        CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationSelectionItemPattern,
+        IUIAutomationValuePattern, TreeScope_Subtree, UIA_AutomationIdPropertyId,
+        UIA_BoundingRectanglePropertyId, UIA_ControlTypePropertyId,
+        UIA_HasKeyboardFocusPropertyId, UIA_HelpTextPropertyId, UIA_IsEnabledPropertyId,
+        UIA_IsOffscreenPropertyId, UIA_IsPasswordPropertyId, UIA_LabeledByPropertyId,
+        UIA_NamePropertyId, UIA_SelectionItemPatternId, UIA_ValuePatternId,
     };
 
     let started = Instant::now();
@@ -504,7 +674,30 @@ fn collect_uia_snapshot_with_handles(
     if fg_raw.is_null() {
         return Err("no_foreground_window".into());
     }
-    let mon = monitor_for_hwnd_or_primary(mon_override);
+    let mon = monitor_for_hwnd_or_primary(fg_raw, mon_override);
+    let mon_bounds = (
+        mon.x,
+        mon.y,
+        mon.x + mon.w as i32,
+        mon.y + mon.h as i32,
+    );
+    let visible_clip = {
+        let mut wr = windows_sys::Win32::Foundation::RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        let ok = unsafe {
+            windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect(fg_raw, &mut wr) != 0
+        };
+        if ok && wr.right > wr.left && wr.bottom > wr.top {
+            clip_rect_to_bounds((wr.left, wr.top, wr.right, wr.bottom), mon_bounds)
+                .unwrap_or(mon_bounds)
+        } else {
+            mon_bounds
+        }
+    };
     let limit = max_nodes.unwrap_or(MAX_UIA_NODES).clamp(10, 1000);
 
     unsafe {
@@ -608,13 +801,28 @@ fn collect_uia_snapshot_with_handles(
                         };
 
                         if let Ok(rect) = rect_res {
-                            if let Some(pt) = rect_to_monitor_grid(
-                                rect.left,
-                                rect.top,
-                                rect.right,
-                                rect.bottom,
-                                &mon,
-                            ) {
+                            let raw_rect = (rect.left, rect.top, rect.right, rect.bottom);
+                            let clipped = clip_rect_to_bounds(raw_rect, visible_clip);
+                            if let Some((cl, ct_top, cr, cb)) = clipped {
+                                let ct_label = control_type_label(ct);
+                                let editable = is_editable_control_type(ct);
+                                let (phys_x, phys_y) = compute_uia_click_point(
+                                    (cl, ct_top, cr, cb),
+                                    Some(visible_clip),
+                                    None,
+                                    ct_label,
+                                    editable,
+                                )
+                                .unwrap_or(((cl + cr) / 2, (ct_top + cb) / 2));
+                                let Some(pt) = physical_point_to_monitor_grid(
+                                    phys_x,
+                                    phys_y,
+                                    cr - cl,
+                                    cb - ct_top,
+                                    &mon,
+                                ) else {
+                                    continue;
+                                };
                                 if ct == 50020 && !name_trimmed.is_empty() && labels.len() < 400 {
                                     // Collect static Text labels for geometric <label> -> <input> pairing
                                     labels.push(UiaLabelNode {
@@ -666,7 +874,6 @@ fn collect_uia_snapshot_with_handles(
                                     } else {
                                         elem.CurrentHasKeyboardFocus().map(|b| b.as_bool()).unwrap_or(false)
                                     };
-                                    let editable = is_editable_control_type(ct);
                                     let auto_trimmed = auto_id.trim();
                                     let help_trimmed = help_text.trim();
                                     let labeled_trimmed = labeled_by.trim();
@@ -694,7 +901,7 @@ fn collect_uia_snapshot_with_handles(
 
                                         controls.push(UiaControlNode {
                                             name: name_trimmed.chars().take(120).collect(),
-                                            control_type: control_type_label(ct).to_string(),
+                                            control_type: ct_label.to_string(),
                                             automation_id: auto_trimmed.chars().take(80).collect(),
                                             help_text: help_trimmed.chars().take(120).collect(),
                                             labeled_by: labeled_trimmed.chars().take(120).collect(),
@@ -706,7 +913,14 @@ fn collect_uia_snapshot_with_handles(
                                             y: pt.y,
                                             w: pt.w,
                                             h: pt.h,
+                                            phys_x,
+                                            phys_y,
+                                            phys_left: cl,
+                                            phys_top: ct_top,
+                                            phys_right: cr,
+                                            phys_bottom: cb,
                                             has_keyboard_focus,
+                                            activated_via_uia: false,
                                         });
                                         live_handles.push(elem.clone());
                                     }
@@ -752,24 +966,83 @@ fn collect_uia_snapshot_with_handles(
             // Pair nearby static `<label>` text nodes to unlabeled form inputs
             pair_labels_to_inputs(&mut controls, &labels);
 
-            // Optional direct UIA focus (Freefall `SetFocus`) on matched target while
-            // live COM element handles are still valid on this thread!
-            let focused_node = if let Some((target, prefer_editable)) = target_for_focus {
+            // Resolve matched live COM element:
+            // - For `FocusForFill`: call `SetFocus()` and verify `HasKeyboardFocus`.
+            // - For `Click`: NEVER call premature `SetFocus()` (which shifts tab bars
+            //   and scroll containers); for `TabItem` single left-clicks try native
+            //   `SelectionItemPattern::Select()` first, and always refresh exact
+            //   `GetClickablePoint()` + `CurrentBoundingRectangle()` physical coords!
+            let focused_node = if let Some((target, mode)) = target_action {
+                let prefer_editable = matches!(mode, UiaTargetAction::FocusForFill);
                 match_uia_target_with_mode(&controls, target, prefer_editable).map(|matched| {
                     let mut out = matched.clone();
                     if let Some(idx) = controls.iter().position(|c| std::ptr::eq(c, matched)) {
                         if let Some(live) = live_handles.get(idx) {
-                            let _ = live.SetFocus();
-                            std::thread::sleep(Duration::from_millis(25));
-                            if let Ok(focus_res) = live.CurrentHasKeyboardFocus() {
-                                out.has_keyboard_focus = focus_res.as_bool();
+                            match mode {
+                                UiaTargetAction::FocusForFill => {
+                                    let _ = live.SetFocus();
+                                    std::thread::sleep(Duration::from_millis(25));
+                                    if let Ok(focus_res) = live.CurrentHasKeyboardFocus() {
+                                        out.has_keyboard_focus = focus_res.as_bool();
+                                    }
+                                }
+                                UiaTargetAction::Click { try_select_tab } => {
+                                    if try_select_tab && out.control_type == "TabItem" {
+                                        if let Ok(pat) = live
+                                            .GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(
+                                                UIA_SelectionItemPatternId,
+                                            )
+                                        {
+                                            if pat.Select().is_ok() {
+                                                std::thread::sleep(Duration::from_millis(30));
+                                                if pat
+                                                    .CurrentIsSelected()
+                                                    .map(|b| b.as_bool())
+                                                    .unwrap_or(false)
+                                                {
+                                                    out.activated_via_uia = true;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
-                            if let Ok(fresh_rect) = live.CurrentBoundingRectangle() {
-                                if let Some(fresh_pt) = rect_to_monitor_grid(
-                                    fresh_rect.left,
-                                    fresh_rect.top,
-                                    fresh_rect.right,
-                                    fresh_rect.bottom,
+
+                            let mut click_pt = POINT { x: 0, y: 0 };
+                            let got_clickable = live
+                                .GetClickablePoint(&mut click_pt)
+                                .map(|b| b.as_bool())
+                                .unwrap_or(false);
+                            let clickable = got_clickable.then_some((click_pt.x, click_pt.y));
+
+                            let fresh_tuple = live
+                                .CurrentBoundingRectangle()
+                                .ok()
+                                .map(|r| (r.left, r.top, r.right, r.bottom))
+                                .unwrap_or((
+                                    out.phys_left,
+                                    out.phys_top,
+                                    out.phys_right,
+                                    out.phys_bottom,
+                                ));
+                            if let Some((px, py)) = compute_uia_click_point(
+                                fresh_tuple,
+                                Some(visible_clip),
+                                clickable,
+                                &out.control_type,
+                                prefer_editable,
+                            ) {
+                                out.phys_x = px;
+                                out.phys_y = py;
+                                out.phys_left = fresh_tuple.0;
+                                out.phys_top = fresh_tuple.1;
+                                out.phys_right = fresh_tuple.2;
+                                out.phys_bottom = fresh_tuple.3;
+                                if let Some(fresh_pt) = physical_point_to_monitor_grid(
+                                    px,
+                                    py,
+                                    fresh_tuple.2 - fresh_tuple.0,
+                                    fresh_tuple.3 - fresh_tuple.1,
                                     &mon,
                                 ) {
                                     out.x = fresh_pt.x;
@@ -799,6 +1072,7 @@ fn collect_uia_snapshot_with_handles(
                 count: controls.len(),
                 truncated,
                 elapsed_ms: started.elapsed().as_millis() as u64,
+                monitor: mon,
                 controls,
             };
             Ok((snap, focused_node))
@@ -829,21 +1103,53 @@ pub fn inspect_foreground_uia(
 }
 
 /// Locates a named control via deep cached UIA and directly calls `SetFocus()` on it
-/// (Freefall-style accessibility focus) before returning its exact `[0..1000]` bounds.
+/// (for form filling) or resolves its exact physical clickable point (for clicking,
+/// optionally activating `TabItem` via `SelectionItemPattern::Select()`).
 #[cfg(windows)]
 pub async fn focus_control_via_uia(
     mon_override: Option<MonitorRect>,
     target: String,
     prefer_editable: bool,
-) -> Option<UiaControlNode> {
+) -> Option<(UiaControlNode, MonitorRect)> {
+    let mode = if prefer_editable {
+        UiaTargetAction::FocusForFill
+    } else {
+        UiaTargetAction::Click {
+            try_select_tab: false,
+        }
+    };
     let task = tokio::task::spawn_blocking(move || {
-        let (_, focused) =
-            collect_uia_snapshot_with_handles(mon_override, Some(600), Some((&target, prefer_editable)))
+        let (snap, focused) =
+            collect_uia_snapshot_with_handles(mon_override, Some(600), Some((&target, mode)))
                 .ok()?;
-        focused
+        focused.map(|n| (n, snap.monitor))
     });
     match tokio::time::timeout(Duration::from_millis(950), task).await {
-        Ok(Ok(node)) => node,
+        Ok(Ok(pair)) => pair,
+        _ => None,
+    }
+}
+
+/// Locates a clickable UIA control without premature `SetFocus()`, optionally
+/// activating `TabItem` natively via `SelectionItemPattern::Select()`, and returns
+/// its exact physical click pixel + resolved foreground monitor.
+#[cfg(windows)]
+pub async fn click_target_via_uia(
+    mon_override: Option<MonitorRect>,
+    target: String,
+    try_select_tab: bool,
+) -> Option<(UiaControlNode, MonitorRect)> {
+    let task = tokio::task::spawn_blocking(move || {
+        let (snap, matched) = collect_uia_snapshot_with_handles(
+            mon_override,
+            Some(600),
+            Some((&target, UiaTargetAction::Click { try_select_tab })),
+        )
+        .ok()?;
+        matched.map(|n| (n, snap.monitor))
+    });
+    match tokio::time::timeout(Duration::from_millis(950), task).await {
+        Ok(Ok(pair)) => pair,
         _ => None,
     }
 }
@@ -853,7 +1159,16 @@ pub async fn focus_control_via_uia(
     _mon_override: Option<MonitorRect>,
     _target: String,
     _prefer_editable: bool,
-) -> Option<UiaControlNode> {
+) -> Option<(UiaControlNode, MonitorRect)> {
+    None
+}
+
+#[cfg(not(windows))]
+pub async fn click_target_via_uia(
+    _mon_override: Option<MonitorRect>,
+    _target: String,
+    _try_select_tab: bool,
+) -> Option<(UiaControlNode, MonitorRect)> {
     None
 }
 
@@ -862,13 +1177,14 @@ pub async fn focus_control_via_uia(
 pub async fn locate_control_via_uia(
     mon_override: Option<MonitorRect>,
     target: String,
-) -> Option<UiaControlNode> {
+) -> Option<(UiaControlNode, MonitorRect)> {
     let task = tokio::task::spawn_blocking(move || {
         let snap = inspect_foreground_uia(mon_override, Some(600)).ok()?;
-        match_uia_target(&snap.controls, &target).cloned()
+        let mon = snap.monitor;
+        match_uia_target(&snap.controls, &target).cloned().map(|n| (n, mon))
     });
     match tokio::time::timeout(Duration::from_millis(950), task).await {
-        Ok(Ok(node)) => node,
+        Ok(Ok(pair)) => pair,
         _ => None,
     }
 }
@@ -893,7 +1209,14 @@ mod tests {
             y,
             w: 180,
             h: 32,
+            phys_x: x,
+            phys_y: y,
+            phys_left: x - 90,
+            phys_top: y - 16,
+            phys_right: x + 90,
+            phys_bottom: y + 16,
             has_keyboard_focus: false,
+            activated_via_uia: false,
         }
     }
 
@@ -946,7 +1269,14 @@ mod tests {
                 y: 350,
                 w: 260,
                 h: 34,
+                phys_x: 400,
+                phys_y: 350,
+                phys_left: 270,
+                phys_top: 333,
+                phys_right: 530,
+                phys_bottom: 367,
                 has_keyboard_focus: false,
+                activated_via_uia: false,
             },
             UiaControlNode {
                 name: String::new(),
@@ -962,7 +1292,14 @@ mod tests {
                 y: 440,
                 w: 200,
                 h: 32,
+                phys_x: 420,
+                phys_y: 440,
+                phys_left: 320,
+                phys_top: 424,
+                phys_right: 520,
+                phys_bottom: 456,
                 has_keyboard_focus: false,
+                activated_via_uia: false,
             },
         ];
         let labels = vec![
@@ -1040,6 +1377,13 @@ mod tests {
             count: 1,
             truncated: false,
             elapsed_ms: 14,
+            monitor: MonitorRect {
+                x: 0,
+                y: 0,
+                w: 1920,
+                h: 1080,
+                scale: 1.0,
+            },
             controls: vec![field],
         };
         let table = format_element_table(&snap, 50);
@@ -1047,5 +1391,45 @@ mod tests {
             table,
             "#1 Edit \"Address line 1\" [placeholder=\"Street and number\"] @420,310 (280x34)"
         );
+    }
+
+    #[test]
+    fn compute_uia_click_point_avoids_tab_close_button_and_clips_offscreen_edges() {
+        // Browser tab from x=200..400, y=8..42: close × sits around x=376..396.
+        // Even if UIA clickable_pt landed near the right close button (x=388),
+        // we must target the tab title region (~35% from left = 270) instead!
+        let tab_pt = compute_uia_click_point(
+            (200, 8, 400, 42),
+            Some((0, 0, 1920, 1080)),
+            Some((388, 25)),
+            "TabItem",
+            false,
+        )
+        .unwrap();
+        assert!(tab_pt.0 >= 220 && tab_pt.0 <= 320, "tab click must stay in title area: {tab_pt:?}");
+        assert_eq!(tab_pt.1, 25);
+
+        // If clickable_pt is already safely in the tab title (x=260), keep it verbatim!
+        let safe_tab_pt = compute_uia_click_point(
+            (200, 8, 400, 42),
+            Some((0, 0, 1920, 1080)),
+            Some((260, 24)),
+            "TabItem",
+            false,
+        )
+        .unwrap();
+        assert_eq!(safe_tab_pt, (260, 24));
+
+        // Partially scrolled-off button extending past right edge of window (x=1880..2020)
+        // must clip to visible window (1880..1920) -> center x=1900, never outside window!
+        let clipped_pt = compute_uia_click_point(
+            (1880, 100, 2020, 140),
+            Some((0, 0, 1920, 1080)),
+            None,
+            "Button",
+            false,
+        )
+        .unwrap();
+        assert_eq!(clipped_pt, (1900, 120));
     }
 }

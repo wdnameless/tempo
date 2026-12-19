@@ -8,7 +8,9 @@ use serde::{Deserialize, Serialize};
 
 pub use crate::live::annotate::AnnotateKind;
 use crate::live::takeover::{current_cursor_pos, TakeoverGuard};
-use crate::live::vision::{copy_region_to_clipboard, grid_to_physical, MonitorRect, VisionMode};
+use crate::live::vision::{
+    copy_region_to_clipboard, physical_pixel_to_sendinput, MonitorRect, VisionMode,
+};
 use crate::live::{LiveError, LiveErrorCode};
 use crate::stt::dictation::{build_direct_sequence, send_key_actions, KeyAction};
 use tauri::{Emitter, Manager};
@@ -53,6 +55,18 @@ pub enum GuiStep {
     Click {
         x: i32,
         y: i32,
+        #[serde(default = "default_left_button")]
+        button: Button,
+        #[serde(default = "default_click_count")]
+        count: u8,
+    },
+    /// Exact physical screen pixel click (used by UIA grounding so clicks never
+    /// suffer `[0..1000]` grid quantization or monitor-mismatch drift).
+    ClickPhysical {
+        px: i32,
+        py: i32,
+        grid_x: i32,
+        grid_y: i32,
         #[serde(default = "default_left_button")]
         button: Button,
         #[serde(default = "default_click_count")]
@@ -181,6 +195,11 @@ pub fn validate_gui_batch(steps: &[GuiStep]) -> Result<(), String> {
                 if !(0..=1000).contains(x) || !(0..=1000).contains(y) {
                     return Err(format!("step_{idx}_invalid_coords"));
                 }
+                if *count == 0 || *count > 3 {
+                    return Err(format!("step_{idx}_invalid_click_count"));
+                }
+            }
+            GuiStep::ClickPhysical { count, .. } => {
                 if *count == 0 || *count > 3 {
                     return Err(format!("step_{idx}_invalid_click_count"));
                 }
@@ -986,17 +1005,15 @@ fn grid_to_physical_pixel(x01k: i32, y01k: i32, rect: &MonitorRect) -> (i32, i32
     (px, py)
 }
 
-fn move_mouse_grid(
-    x: i32,
-    y: i32,
-    rect: &MonitorRect,
+fn move_mouse_physical(
+    target_px: i32,
+    target_py: i32,
     opts: &ExecuteOptions,
     guard: &mut TakeoverGuard,
 ) -> Result<(), serde_json::Value> {
     let vd = get_virtual_desktop_bounds();
     if opts.smooth_mouse {
         let (start_x, start_y) = current_cursor_pos();
-        let (target_px, target_py) = grid_to_physical_pixel(x, y, rect);
         const FRAMES: i32 = 14;
         for i in 1..=FRAMES {
             if let Err(reason) = guard.check(true) {
@@ -1008,27 +1025,38 @@ fn move_mouse_grid(
             }
             let cur_x = start_x + ((target_px - start_x) * i) / FRAMES;
             let cur_y = start_y + ((target_py - start_y) * i) / FRAMES;
-            let (vx, vy, vw, vh) = vd;
-            if vw > 0 && vh > 0 {
-                let nx = (((cur_x - vx) as f64 * 65535.0) / vw as f64)
-                    .round()
-                    .clamp(0.0, 65535.0) as i32;
-                let ny = (((cur_y - vy) as f64 * 65535.0) / vh as f64)
-                    .round()
-                    .clamp(0.0, 65535.0) as i32;
-                let _ = send_mouse_move(nx, ny);
-                guard.record_agent_cursor();
-            }
+            let (nx, ny) = physical_pixel_to_sendinput(cur_x, cur_y, vd);
+            let _ = send_mouse_move(nx, ny);
+            guard.record_agent_cursor();
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        return Ok(());
+    } else {
+        let (nx, ny) = physical_pixel_to_sendinput(target_px, target_py, vd);
+        send_mouse_move(nx, ny).map_err(|e| {
+            serde_json::json!({ "ok": false, "error": e.message })
+        })?;
     }
-    let (norm_x, norm_y) = grid_to_physical(x, y, rect, vd);
-    send_mouse_move(norm_x, norm_y).map_err(|e| {
-        serde_json::json!({ "ok": false, "error": e.message })
-    })?;
+    // Zero-drift verification: if Windows mixed-DPI virtual-desktop scaling
+    // shifted `SendInput` even by > 1 px, pin the cursor directly via SetCursorPos.
+    let (actual_x, actual_y) = current_cursor_pos();
+    if (actual_x - target_px).abs() > 1 || (actual_y - target_py).abs() > 1 {
+        unsafe {
+            windows_sys::Win32::UI::WindowsAndMessaging::SetCursorPos(target_px, target_py);
+        }
+    }
     guard.record_agent_cursor();
     Ok(())
+}
+
+fn move_mouse_grid(
+    x: i32,
+    y: i32,
+    rect: &MonitorRect,
+    opts: &ExecuteOptions,
+    guard: &mut TakeoverGuard,
+) -> Result<(), serde_json::Value> {
+    let (target_px, target_py) = grid_to_physical_pixel(x, y, rect);
+    move_mouse_physical(target_px, target_py, opts, guard)
 }
 
 /// Freefall `ADOPT_NEVER` guard: returns `true` for OS security, UAC, lock-screen,
@@ -1419,10 +1447,9 @@ pub fn execute_with_options(
                 let _ = app.emit("live://takeover", &err_val);
                 return Ok(err_val);
             }
-            let (vx, vy, vw, vh) = get_virtual_desktop_bounds();
-            let (norm_x, norm_y) = grid_to_physical(x, y, rect, (vx, vy, vw, vh));
+            std::thread::sleep(std::time::Duration::from_millis(15));
             let clicks = count.clamp(1, 3);
-            send_mouse_click_count(norm_x, norm_y, button, clicks)?;
+            send_mouse_click_here(button, clicks)?;
             let _ = app.emit(
                 "live://cursor",
                 serde_json::json!({ "x": x, "y": y, "action": if clicks >= 2 { "double_click" } else { "click" } }),
@@ -1581,13 +1608,40 @@ pub fn execute_with_options(
                             return Ok(err_val);
                         }
                         std::thread::sleep(std::time::Duration::from_millis(15));
-                        let (vx, vy, vw, vh) = get_virtual_desktop_bounds();
-                        let (nx, ny) = grid_to_physical(x, y, rect, (vx, vy, vw, vh));
-                        send_mouse_click_count(nx, ny, button, count.clamp(1, 3))?;
+                        send_mouse_click_here(button, count.clamp(1, 3))?;
                         guard.record_agent_cursor();
                         let _ = app.emit(
                             "live://cursor",
                             serde_json::json!({ "x": x, "y": y, "action": if count >= 2 { "double_click" } else { "click" } }),
+                        );
+                    }
+                    GuiStep::ClickPhysical {
+                        px,
+                        py,
+                        grid_x,
+                        grid_y,
+                        button,
+                        count,
+                    } => {
+                        let _park = WindowParkGuard::maybe_park(app, opts.park_window_on_click, px, py);
+                        if let Err(mut err_val) = move_mouse_physical(px, py, opts, &mut guard) {
+                            err_val["completedSteps"] = serde_json::json!(completed);
+                            let _ = app.emit("live://takeover", &err_val);
+                            return Ok(err_val);
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(15));
+                        // Click directly at the verified cursor position (already pinned to
+                        // exact physical `(px, py)` by `move_mouse_physical`) so Windows never
+                        // re-quantizes or shifts the click by 1-2 px on mixed-DPI desktops.
+                        send_mouse_click_here(button, count.clamp(1, 3))?;
+                        guard.record_agent_cursor();
+                        let _ = app.emit(
+                            "live://cursor",
+                            serde_json::json!({
+                                "x": grid_x,
+                                "y": grid_y,
+                                "action": if count >= 2 { "double_click" } else { "click" }
+                            }),
                         );
                     }
                     GuiStep::DoubleClick { x, y } => {
@@ -1600,9 +1654,7 @@ pub fn execute_with_options(
                             return Ok(err_val);
                         }
                         std::thread::sleep(std::time::Duration::from_millis(15));
-                        let (vx, vy, vw, vh) = get_virtual_desktop_bounds();
-                        let (nx, ny) = grid_to_physical(x, y, rect, (vx, vy, vw, vh));
-                        send_mouse_click_count(nx, ny, Button::Left, 2)?;
+                        send_mouse_click_here(Button::Left, 2)?;
                         guard.record_agent_cursor();
                         let _ = app.emit(
                             "live://cursor",
@@ -1619,9 +1671,7 @@ pub fn execute_with_options(
                             return Ok(err_val);
                         }
                         std::thread::sleep(std::time::Duration::from_millis(15));
-                        let (vx, vy, vw, vh) = get_virtual_desktop_bounds();
-                        let (nx, ny) = grid_to_physical(x, y, rect, (vx, vy, vw, vh));
-                        send_mouse_click_count(nx, ny, Button::Right, 1)?;
+                        send_mouse_click_here(Button::Right, 1)?;
                         guard.record_agent_cursor();
                         let _ = app.emit(
                             "live://cursor",
@@ -2403,83 +2453,6 @@ fn send_mouse_move(norm_x: i32, norm_y: i32) -> Result<(), LiveError> {
         Err(LiveError {
             code: LiveErrorCode::Unknown,
             message: "SendInput mouse move failed".into(),
-        })
-    }
-}
-
-fn send_mouse_click_count(
-    norm_x: i32,
-    norm_y: i32,
-    button: Button,
-    count: u8,
-) -> Result<(), LiveError> {
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-        SendInput, INPUT, INPUT_MOUSE, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN,
-        MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE,
-        MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEINPUT,
-    };
-
-    let (down_flag, up_flag) = match button {
-        Button::Left => (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
-        Button::Right => (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
-        Button::Middle => (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP),
-    };
-
-    let clicks = count.clamp(1, 3) as usize;
-    let mut inputs: Vec<INPUT> = Vec::with_capacity(1 + clicks * 2);
-
-    let mut move_in: INPUT = unsafe { std::mem::zeroed() };
-    move_in.r#type = INPUT_MOUSE;
-    move_in.Anonymous.mi = MOUSEINPUT {
-        dx: norm_x,
-        dy: norm_y,
-        mouseData: 0,
-        dwFlags: MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
-        time: 0,
-        dwExtraInfo: 0,
-    };
-    inputs.push(move_in);
-
-    for _ in 0..clicks {
-        let mut down_in: INPUT = unsafe { std::mem::zeroed() };
-        down_in.r#type = INPUT_MOUSE;
-        down_in.Anonymous.mi = MOUSEINPUT {
-            dx: norm_x,
-            dy: norm_y,
-            mouseData: 0,
-            dwFlags: down_flag | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
-            time: 0,
-            dwExtraInfo: 0,
-        };
-        inputs.push(down_in);
-
-        let mut up_in: INPUT = unsafe { std::mem::zeroed() };
-        up_in.r#type = INPUT_MOUSE;
-        up_in.Anonymous.mi = MOUSEINPUT {
-            dx: norm_x,
-            dy: norm_y,
-            mouseData: 0,
-            dwFlags: up_flag | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
-            time: 0,
-            dwExtraInfo: 0,
-        };
-        inputs.push(up_in);
-    }
-
-    let expected = inputs.len() as u32;
-    let sent = unsafe {
-        SendInput(
-            expected,
-            inputs.as_mut_ptr(),
-            std::mem::size_of::<INPUT>() as i32,
-        )
-    };
-    if sent == expected {
-        Ok(())
-    } else {
-        Err(LiveError {
-            code: LiveErrorCode::Unknown,
-            message: "SendInput mouse click failed".into(),
         })
     }
 }
