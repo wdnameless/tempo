@@ -23,6 +23,9 @@ pub struct LiveModelOption {
     pub id: String,
     #[serde(rename = "displayName")]
     pub display_name: String,
+    /// Exact context window reported by Google's `/v1beta/models` catalog, if present.
+    #[serde(rename = "inputTokenLimit", skip_serializing_if = "Option::is_none")]
+    pub input_token_limit: Option<u64>,
 }
 
 /// Page accumulator: filters by supported method, dedupes, and tracks page
@@ -64,9 +67,14 @@ impl CatalogAccumulator {
                     .filter(|s| !s.is_empty())
                     .unwrap_or(id)
                     .to_string();
+                let input_token_limit = model
+                    .get("inputTokenLimit")
+                    .and_then(Value::as_u64)
+                    .filter(|&n| n > 0);
                 self.out.push(LiveModelOption {
                     id: id.to_string(),
                     display_name,
+                    input_token_limit,
                 });
             }
         }
@@ -171,9 +179,10 @@ mod tests {
         let page1 = json!({
             "models": [
                 {"name": "models/gemini-3.1-flash-live-preview", "displayName": "Gemini 3.1 Flash Live",
+                 "inputTokenLimit": 128000,
                  "supportedGenerationMethods": ["generateContent", "bidiGenerateContent"]},
                 {"name": "models/gemini-2.5-flash", "supportedGenerationMethods": ["generateContent"]},
-                {"name": "models/gemini-4-live", "supportedGenerationMethods": ["bidiGenerateContent"]}
+                {"name": "models/gemini-4-live", "inputTokenLimit": 1048576, "supportedGenerationMethods": ["bidiGenerateContent"]}
             ],
             "nextPageToken": "tok-2"
         });
@@ -185,8 +194,14 @@ mod tests {
                 {"supportedGenerationMethods": ["bidiGenerateContent"]}
             ]
         });
-        let ids = absorb_all(&[page1, page2]).expect("pages absorb");
+        let mut acc = CatalogAccumulator::default();
+        assert_eq!(acc.absorb_page(&page1).unwrap(), Some("tok-2".to_string()));
+        assert_eq!(acc.absorb_page(&page2).unwrap(), None);
+        let models = acc.into_models();
+        let ids: Vec<String> = models.iter().map(|m| m.id.clone()).collect();
         assert_eq!(ids, ["gemini-3.1-flash-live-preview", "gemini-4-live"]);
+        assert_eq!(models[0].input_token_limit, Some(128_000));
+        assert_eq!(models[1].input_token_limit, Some(1_048_576));
     }
 
     #[test]

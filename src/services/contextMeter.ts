@@ -13,8 +13,11 @@ export interface ContextUsageSnapshot {
   percent: number;
   level: ContextLevel;
   source: ContextSource;
+  overflow?: boolean;
   promptTokens?: number;
   responseTokens?: number;
+  peakTokens?: number;
+  compressionCount?: number;
   messageCount?: number;
 }
 
@@ -29,11 +32,21 @@ const CHAT_SYSTEM_OVERHEAD = 1_200;
  * Resolves the context window limit (in tokens) for a model identifier.
  * Live sessions use Gemini Live's 128k sliding context window by default.
  */
-export function resolveModelContextLimit(model: string, mode: 'chat' | 'live' = 'chat'): number {
+export function resolveModelContextLimit(
+  model: string,
+  mode: 'chat' | 'live' = 'chat',
+  explicitLimit?: number,
+): number {
+  if (typeof explicitLimit === 'number' && Number.isFinite(explicitLimit) && explicitLimit > 0) {
+    return Math.round(explicitLimit);
+  }
   const raw = (model || '').trim().toLowerCase();
   const normalized = raw.replace(/^models\//, '').replace(/^[a-z0-9_-]+\//, '');
 
   if (mode === 'live') {
+    if (normalized.includes('gemini-4')) {
+      return 1_048_576;
+    }
     if (normalized.includes('gemini-live') || normalized.includes('flash-live') || normalized.includes('native-audio')) {
       return DEFAULT_LIVE_WINDOW;
     }
@@ -156,7 +169,12 @@ export function buildContextSnapshot(
   usedTokens: number,
   maxTokens: number,
   source: ContextSource,
-  extra?: Partial<Pick<ContextUsageSnapshot, 'promptTokens' | 'responseTokens' | 'messageCount'>>,
+  extra?: Partial<
+    Pick<
+      ContextUsageSnapshot,
+      'promptTokens' | 'responseTokens' | 'peakTokens' | 'compressionCount' | 'messageCount'
+    >
+  >,
 ): ContextUsageSnapshot {
   const safeMax = Math.max(1, Math.round(maxTokens));
   const safeUsed = Math.max(0, Math.round(usedTokens));
@@ -168,6 +186,7 @@ export function buildContextSnapshot(
     percent,
     level: resolveContextLevel(percent),
     source,
+    overflow: safeUsed > safeMax,
     ...extra,
   };
 }
@@ -198,6 +217,7 @@ export function estimateLiveContextUsage(params: {
   model: string;
   executorModel?: string;
   voiceTransport?: 'gemini_live' | 'local_stt';
+  explicitLimit?: number;
   telemetry: LiveTelemetrySnapshot | null;
   transcripts: LiveTurn[];
   draftText?: string;
@@ -205,15 +225,27 @@ export function estimateLiveContextUsage(params: {
 }): ContextUsageSnapshot {
   const isLocalStt = params.voiceTransport === 'local_stt';
   const effectiveModel = isLocalStt ? (params.executorModel || params.model) : params.model;
-  const maxTokens = resolveModelContextLimit(effectiveModel, isLocalStt ? 'chat' : 'live');
+  const catalogLimit =
+    params.explicitLimit && params.explicitLimit > 0
+      ? params.explicitLimit
+      : !isLocalStt && params.telemetry?.contextWindowTokens && params.telemetry.contextWindowTokens > 0
+        ? params.telemetry.contextWindowTokens
+        : undefined;
+  const maxTokens = resolveModelContextLimit(
+    effectiveModel,
+    isLocalStt ? 'chat' : 'live',
+    catalogLimit,
+  );
 
-  // Prefer real server-reported token counts from Gemini Live `usageMetadata`.
-  const exactTotal = params.telemetry?.contextTokens ?? 0;
-  if (!isLocalStt && exactTotal > 0) {
+  // Prefer real server-reported prompt occupancy from Gemini Live `usageMetadata`.
+  const exactContext = params.telemetry?.contextTokens ?? 0;
+  if (!isLocalStt && exactContext > 0) {
     const draftTokens = params.draftText?.trim() ? estimateTextTokens(params.draftText.trim()) : 0;
-    return buildContextSnapshot(exactTotal + draftTokens, maxTokens, 'exact', {
+    return buildContextSnapshot(exactContext + draftTokens, maxTokens, 'exact', {
       promptTokens: params.telemetry?.promptTokens,
       responseTokens: params.telemetry?.responseTokens,
+      peakTokens: params.telemetry?.peakContextTokens,
+      compressionCount: params.telemetry?.compressionCount,
       messageCount: params.transcripts.length,
     });
   }

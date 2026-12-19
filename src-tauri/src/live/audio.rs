@@ -63,6 +63,53 @@ impl Default for AudioOutboundQueue {
     }
 }
 
+/// Acoustic echo-gate state for `LiveWatcher`: suppresses low-level speaker
+/// bleed while the agent is speaking long narrations so Gemini's server-side
+/// VAD does not false-trigger `Interrupted` on its own playback, while still
+/// allowing deliberate loud user barge-in immediately.
+#[derive(Debug, Default)]
+pub(crate) struct EchoGateState {
+    loud_streak: u8,
+    barge_in_hangover_samples: usize,
+}
+
+const ECHO_GATE_BARGE_IN_RMS: f32 = 0.085;
+const ECHO_GATE_ATTENUATION: f32 = 0.025;
+const ECHO_GATE_HANGOVER_SAMPLES: usize = 16_000 * 500 / 1000; // 500ms
+
+pub(crate) fn compute_echo_gate_gain(
+    pcm16k_mono: &[f32],
+    agent_playing: bool,
+    state: &mut EchoGateState,
+) -> f32 {
+    if !agent_playing {
+        state.loud_streak = 0;
+        state.barge_in_hangover_samples = 0;
+        return 1.0;
+    }
+    if pcm16k_mono.is_empty() {
+        return 1.0;
+    }
+    let sum: f64 = pcm16k_mono.iter().map(|&s| f64::from(s) * f64::from(s)).sum();
+    let rms = (sum / pcm16k_mono.len() as f64).sqrt() as f32;
+    if rms >= ECHO_GATE_BARGE_IN_RMS {
+        state.loud_streak = state.loud_streak.saturating_add(1);
+        if state.loud_streak >= 2 {
+            state.barge_in_hangover_samples = ECHO_GATE_HANGOVER_SAMPLES;
+            return 1.0;
+        }
+    } else {
+        state.loud_streak = 0;
+    }
+    if state.barge_in_hangover_samples > 0 {
+        state.barge_in_hangover_samples = state
+            .barge_in_hangover_samples
+            .saturating_sub(pcm16k_mono.len());
+        return 1.0;
+    }
+    ECHO_GATE_ATTENUATION
+}
+
 /// Watches input 16 kHz mono f32 samples from microphone, converts to 16-bit PCM LE,
 /// encodes as base64, and pushes to the bounded outbound queue.
 pub struct LiveWatcher {
@@ -70,11 +117,24 @@ pub struct LiveWatcher {
     /// Shared with `LiveManager.mic_muted`: while set, chunks drop before
     /// the queue so the model hears silence but the session stays alive.
     muted: Arc<AtomicBool>,
+    /// Shared with `Playback`: true while queued agent speech is still playing
+    /// out of the speakers (including after `TurnComplete` until sink drains).
+    agent_playing: Arc<AtomicBool>,
+    echo_gate: Mutex<EchoGateState>,
 }
 
 impl LiveWatcher {
-    pub fn new(outbound: Arc<AudioOutboundQueue>, muted: Arc<AtomicBool>) -> Self {
-        Self { outbound, muted }
+    pub fn new(
+        outbound: Arc<AudioOutboundQueue>,
+        muted: Arc<AtomicBool>,
+        agent_playing: Arc<AtomicBool>,
+    ) -> Self {
+        Self {
+            outbound,
+            muted,
+            agent_playing,
+            echo_gate: Mutex::new(EchoGateState::default()),
+        }
     }
 }
 
@@ -86,9 +146,15 @@ impl AudioWatcher for LiveWatcher {
         if self.muted.load(Ordering::SeqCst) {
             return;
         }
+        let playing = self.agent_playing.load(Ordering::Relaxed);
+        let gain = if let Ok(mut gate) = self.echo_gate.lock() {
+            compute_echo_gate_gain(pcm16k_mono, playing, &mut gate)
+        } else {
+            1.0
+        };
         let mut pcm_bytes = Vec::with_capacity(pcm16k_mono.len() * 2);
         for &s in pcm16k_mono {
-            let clamped = s.clamp(-1.0, 1.0);
+            let clamped = (s * gain).clamp(-1.0, 1.0);
             let sample_i16 = if clamped < 0.0 {
                 (clamped * 32768.0) as i16
             } else {
@@ -116,6 +182,8 @@ pub struct Playback {
     /// Persisted gain, re-applied whenever the sink is (re)created: a barge-in
     /// flush installs a fresh sink, which would otherwise reset to unity.
     volume: Mutex<f32>,
+    /// Shared flag true while queued audio is playing out of the speakers.
+    playing: Arc<AtomicBool>,
     _stop_tx: std::sync::mpsc::Sender<()>,
 }
 
@@ -158,6 +226,7 @@ impl Playback {
             sink: Mutex::new(sink),
             level: Mutex::new(0.0),
             volume: Mutex::new(1.0),
+            playing: Arc::new(AtomicBool::new(false)),
             _stop_tx: stop_tx,
         })
     }
@@ -177,6 +246,7 @@ impl Playback {
         }
 
         Self::fold_level(&self.level, &samples);
+        self.playing.store(true, Ordering::Relaxed);
         // Rodio mixer automatically resamples mono 24 kHz to system output rate
         let buffer = SamplesBuffer::new(1, 24000, samples);
         if let Ok(sink) = self.sink.lock() {
@@ -224,6 +294,7 @@ impl Playback {
     /// Barge-in: stops current playback and immediately installs a fresh sink
     /// on the existing OutputStreamHandle.
     pub fn flush(&self) {
+        self.playing.store(false, Ordering::Relaxed);
         if let Ok(mut sink_guard) = self.sink.lock() {
             sink_guard.stop();
             if let Ok(new_sink) = Sink::try_new(&self.handle) {
@@ -237,12 +308,44 @@ impl Playback {
     pub fn is_active(&self) -> bool {
         self.sink.lock().map(|s| !s.empty()).unwrap_or(false)
     }
+
+    /// Shared flag used by `LiveWatcher` for speaker echo suppression.
+    pub fn playing_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.playing)
+    }
+
+    /// Explicitly updates the shared playing flag (called after drain + acoustic tail).
+    pub fn set_playing_flag(&self, active: bool) {
+        self.playing.store(active, Ordering::Relaxed);
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::Playback;
+    use super::{compute_echo_gate_gain, EchoGateState, Playback, ECHO_GATE_ATTENUATION};
     use std::sync::Mutex;
+
+    #[test]
+    fn echo_gate_attenuates_speaker_bleed_but_allows_deliberate_barge_in() {
+        let mut gate = EchoGateState::default();
+        let bleed = vec![0.03f32; 320]; // speaker echo
+        let loud = vec![0.18f32; 320]; // deliberate user voice
+
+        // Idle: full gain
+        assert!((compute_echo_gate_gain(&bleed, false, &mut gate) - 1.0).abs() < 1e-6);
+
+        // Agent speaking + quiet speaker echo -> attenuated
+        assert!(
+            (compute_echo_gate_gain(&bleed, true, &mut gate) - ECHO_GATE_ATTENUATION).abs() < 1e-6
+        );
+        // Single transient loud click -> still attenuated (requires 2 consecutive loud chunks)
+        assert!(
+            (compute_echo_gate_gain(&loud, true, &mut gate) - ECHO_GATE_ATTENUATION).abs() < 1e-6
+        );
+        // Sustained deliberate user speech -> opens full gain + hangover
+        assert!((compute_echo_gate_gain(&loud, true, &mut gate) - 1.0).abs() < 1e-6);
+        assert!((compute_echo_gate_gain(&bleed, true, &mut gate) - 1.0).abs() < 1e-6);
+    }
 
     #[test]
     fn silence_folds_to_zero() {

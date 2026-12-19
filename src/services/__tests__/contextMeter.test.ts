@@ -11,6 +11,8 @@ describe('contextMeter', () => {
   it('resolves accurate context limits for chat and live models', () => {
     expect(resolveModelContextLimit('gemini-3.1-flash-live-preview', 'live')).toBe(128_000);
     expect(resolveModelContextLimit('models/gemini-2.5-flash-native-audio-preview', 'live')).toBe(128_000);
+    expect(resolveModelContextLimit('gemini-4-live', 'live')).toBe(1_048_576);
+    expect(resolveModelContextLimit('gemini-4-live', 'live', 262_144)).toBe(262_144);
     expect(resolveModelContextLimit('gemini-2.5-pro', 'chat')).toBe(1_048_576);
     expect(resolveModelContextLimit('anthropic/claude-sonnet-4', 'chat')).toBe(200_000);
     expect(resolveModelContextLimit('gpt-4o-mini', 'chat')).toBe(128_000);

@@ -619,16 +619,23 @@ pub(crate) fn spawn_session_loop(
             settings.read().unwrap().interruption_mode == InterruptionMode::Local
         }
 
-        /// Waits for mic onset (level above threshold) while the agent speaks.
-        /// Polls at 20 Hz; the select! guard keeps it parked in server mode.
+        /// Waits for sustained mic onset (3 consecutive 50ms frames above
+        /// threshold) while the agent speaks so single transient clicks or
+        /// speaker echoes never chop off a long story.
         async fn mic_onset(
             capture: &Arc<crate::stt::capture::AudioCaptureState>,
             state: &Arc<RwLock<LiveState>>,
         ) {
+            let mut streak: u8 = 0;
             loop {
                 tokio::time::sleep(Duration::from_millis(50)).await;
-                if *state.read().unwrap() == LiveState::Speaking && capture.level() > 0.25 {
-                    return;
+                if *state.read().unwrap() == LiveState::Speaking && capture.level() > 0.30 {
+                    streak = streak.saturating_add(1);
+                    if streak >= 3 {
+                        return;
+                    }
+                } else {
+                    streak = 0;
                 }
             }
         }
@@ -669,6 +676,10 @@ pub(crate) fn spawn_session_loop(
 
         let mut ping_interval = tokio::time::interval(Duration::from_secs(15));
         ping_interval.tick().await; // consume immediate first tick
+        let mut playback_drain_interval = tokio::time::interval(Duration::from_millis(100));
+        playback_drain_interval.tick().await;
+        let mut turn_generation_done = false;
+        let mut playback_tail_until: Option<std::time::Instant> = None;
         let mut last_rx_at = std::time::Instant::now();
 
         'read: loop {
@@ -758,10 +769,57 @@ pub(crate) fn spawn_session_loop(
                     );
                     continue 'read;
                 }
+                _ = playback_drain_interval.tick(), if turn_generation_done => {
+                    let still_playing = if let Some(sess) = inner.lock().await.as_ref() {
+                        sess.playback.is_active()
+                    } else {
+                        false
+                    };
+                    if still_playing {
+                        playback_tail_until = None;
+                        continue 'read;
+                    }
+                    let now = std::time::Instant::now();
+                    let tail_done = match playback_tail_until {
+                        Some(deadline) => now >= deadline,
+                        None => {
+                            // 250ms acoustic tail grace after speakers drain so room
+                            // reverb fades before opening full mic gain.
+                            playback_tail_until = Some(now + Duration::from_millis(250));
+                            false
+                        }
+                    };
+                    if tail_done {
+                        turn_generation_done = false;
+                        playback_tail_until = None;
+                        if let Some(sess) = inner.lock().await.as_ref() {
+                            sess.playback.set_playing_flag(false);
+                        }
+                        let mut s = state.write().unwrap();
+                        if *s == LiveState::Speaking {
+                            *s = LiveState::Listening;
+                            drop(s);
+                            let _ = app.emit(
+                                "live://state",
+                                LiveStatus {
+                                    state: LiveState::Listening,
+                                    model: session_cfg.model.clone(),
+                                    vision: *vision_mode.read().unwrap(),
+                                    os_armed: os_armed.load(Ordering::SeqCst),
+                                    awaiting_arm: awaiting_arm.load(Ordering::SeqCst),
+                                    since_ms: None,
+                                    error: None,
+                                },
+                            );
+                        }
+                    }
+                    continue 'read;
+                }
                 () = mic_onset(&capture, &state), if local_barge_in(&settings) => {
-                    // Local mode: mic onset while speaking interrupts without
-                    // waiting for the server signal. Same handling as the
-                    // server Interrupted event below.
+                    // Local mode: sustained mic onset while speaking interrupts without
+                    // waiting for the server signal.
+                    turn_generation_done = false;
+                    playback_tail_until = None;
                     if let Some(sess) = inner.lock().await.as_ref() {
                         sess.playback.flush();
                     }
@@ -791,6 +849,8 @@ pub(crate) fn spawn_session_loop(
                         for event in events {
                             match event {
                                 ServerEvent::AudioChunk(pcm24k) => {
+                                    turn_generation_done = false;
+                                    playback_tail_until = None;
                                     if let Some(sess) = inner.lock().await.as_ref() {
                                         sess.playback.push(&pcm24k);
                                     }
@@ -813,6 +873,8 @@ pub(crate) fn spawn_session_loop(
                                     }
                                 }
                                 ServerEvent::Interrupted => {
+                                    turn_generation_done = false;
+                                    playback_tail_until = None;
                                     gui_epoch.fetch_add(1, Ordering::SeqCst);
                                     action_dedup.lock().unwrap().reset();
                                     annotate::clear_annotations(&app);
@@ -842,9 +904,39 @@ pub(crate) fn spawn_session_loop(
                                     );
                                 }
                                 ServerEvent::TurnComplete => {
-                                    let mut s = state.write().unwrap();
-                                    *s = LiveState::Listening;
-                                    drop(s);
+                                    // Keep echo-gate & Speaking active until queued rodio playback
+                                    // actually drains so long stories never get self-interrupted
+                                    // by speaker bleed after the server finishes streaming early.
+                                    let audio_still_playing = if let Some(sess) = inner.lock().await.as_ref() {
+                                        sess.playback.is_active()
+                                    } else {
+                                        false
+                                    };
+                                    if audio_still_playing {
+                                        turn_generation_done = true;
+                                        playback_tail_until = None;
+                                    } else {
+                                        turn_generation_done = false;
+                                        playback_tail_until = None;
+                                        if let Some(sess) = inner.lock().await.as_ref() {
+                                            sess.playback.set_playing_flag(false);
+                                        }
+                                        let mut s = state.write().unwrap();
+                                        *s = LiveState::Listening;
+                                        drop(s);
+                                        let _ = app.emit(
+                                            "live://state",
+                                            LiveStatus {
+                                                state: LiveState::Listening,
+                                                model: session_cfg.model.clone(),
+                                                vision: *vision_mode.read().unwrap(),
+                                                os_armed: os_armed.load(Ordering::SeqCst),
+                                                awaiting_arm: awaiting_arm.load(Ordering::SeqCst),
+                                                since_ms: None,
+                                                error: None,
+                                            },
+                                        );
+                                    }
                                     // Schedule, don't seal: Gemini 3.x keeps reasoning
                                     // past turn_complete, and sealing now would split
                                     // the answer. The watchdog seals after
@@ -853,18 +945,6 @@ pub(crate) fn spawn_session_loop(
                                     seal_generation += 1;
                                     let delay = settings.read().unwrap().endpointing_ms;
                                     seal_at = Some(std::time::Instant::now() + Duration::from_millis(delay));
-                                    let _ = app.emit(
-                                        "live://state",
-                                        LiveStatus {
-                                            state: LiveState::Listening,
-                                            model: session_cfg.model.clone(),
-                                            vision: *vision_mode.read().unwrap(),
-                                            os_armed: os_armed.load(Ordering::SeqCst),
-                                            awaiting_arm: awaiting_arm.load(Ordering::SeqCst),
-                                            since_ms: None,
-                                            error: None,
-                                        },
-                                    );
                                 }
                                 ServerEvent::InteractionIdle(true) => {
                                     // Reasoning finished while a seal is pending:

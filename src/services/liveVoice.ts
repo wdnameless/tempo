@@ -23,6 +23,7 @@ export interface LiveTurn {
 export interface LiveModelOption {
   id: string;
   displayName?: string;
+  inputTokenLimit?: number;
 }
 
 /** One attached display returned by `live_list_monitors`. */
@@ -59,6 +60,12 @@ export interface LiveToolCall {
   args: Record<string, unknown>;
   /** True for backend-handled tools (`os_*`, `task_runner`, `web_*`, `mcp_*`, etc.) so the webview tool host ignores them. */
   backendHandled?: boolean;
+}
+
+export interface LiveToolDoneEvent {
+  id: string;
+  ok: boolean;
+  refusedTurnsLimitReached?: boolean;
 }
 
 /** Backend `live://job` payload: Hermes/MCP/Paseo background work progress. */
@@ -99,6 +106,9 @@ export interface LiveTelemetrySnapshot {
   promptTokens?: number;
   responseTokens?: number;
   contextTokens?: number;
+  peakContextTokens?: number;
+  compressionCount?: number;
+  contextWindowTokens?: number;
   estimatedSessionUsd: number;
   estimatedSavedUsd: number;
 }
@@ -547,6 +557,10 @@ export class LiveVoice {
 
   static subscribeTools(cb: (c: LiveToolCall) => void): () => void {
     return bindListener<LiveToolCall>('live://tool', cb);
+  }
+
+  static subscribeToolDone(cb: (ev: LiveToolDoneEvent) => void): () => void {
+    return bindListener<LiveToolDoneEvent>('live://tool-done', cb);
   }
 
   static subscribeConfirm(cb: (c: LiveConfirmRequest) => void): () => void {

@@ -14,6 +14,21 @@ const USD_PER_LOCAL_BYPASS: f64 = 0.002;
 /// Published Gemini Live audio streaming cost (25 tok/s @ $3/1M).
 const USD_PER_AUDIO_SEC: f64 = 0.000075;
 
+/// Default Live context window fallback when the fetched `/v1beta/models`
+/// catalog has not yet provided an explicit `inputTokenLimit`.
+pub fn default_live_context_window(model: &str) -> u64 {
+    let norm = model
+        .trim()
+        .to_lowercase()
+        .trim_start_matches("models/")
+        .to_string();
+    if norm.contains("gemini-4") {
+        1_048_576
+    } else {
+        128_000
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct LiveTelemetry {
     pub started_at_ms: AtomicU64,
@@ -29,6 +44,9 @@ pub struct LiveTelemetry {
     pub prompt_tokens: AtomicU64,
     pub response_tokens: AtomicU64,
     pub context_tokens: AtomicU64,
+    pub peak_context_tokens: AtomicU64,
+    pub compression_count: AtomicU64,
+    pub context_window_tokens: AtomicU64,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -46,6 +64,9 @@ pub struct LiveTelemetrySnapshot {
     pub prompt_tokens: u64,
     pub response_tokens: u64,
     pub context_tokens: u64,
+    pub peak_context_tokens: u64,
+    pub compression_count: u64,
+    pub context_window_tokens: u64,
     pub estimated_session_usd: f64,
     pub estimated_saved_usd: f64,
 }
@@ -111,11 +132,42 @@ impl LiveTelemetry {
         self.memory_retains.fetch_add(1, Ordering::Relaxed);
     }
 
+    pub fn set_context_window(&self, limit: u64) {
+        if limit > 0 {
+            self.context_window_tokens.store(limit, Ordering::Relaxed);
+        }
+    }
+
+    /// Records Gemini Live `usageMetadata` without jitter:
+    /// - Canonical context occupancy is `promptTokenCount` (actual tokens in the
+    ///   active context window), NOT `totalTokenCount` (which spikes with output/
+    ///   thought tokens and then drops back on the next turn).
+    /// - Response-only sub-frames (`prompt_tokens == 0`) update `response_tokens`
+    ///   without clobbering `context_tokens` once a prompt count is known.
+    /// - Genuine sliding-window compression (drop >= 15% from >= 32k) increments
+    ///   `compression_count` while preserving `peak_context_tokens`.
     pub fn record_usage(&self, prompt_tokens: u64, response_tokens: u64, total_tokens: u64) {
-        let total = total_tokens.max(prompt_tokens.saturating_add(response_tokens));
-        self.prompt_tokens.store(prompt_tokens, Ordering::Relaxed);
-        self.response_tokens.store(response_tokens, Ordering::Relaxed);
-        self.context_tokens.store(total, Ordering::Relaxed);
+        if response_tokens > 0 {
+            self.response_tokens.store(response_tokens, Ordering::Relaxed);
+        }
+        let prev = self.context_tokens.load(Ordering::Relaxed);
+        let occupancy = if prompt_tokens > 0 {
+            self.prompt_tokens.store(prompt_tokens, Ordering::Relaxed);
+            prompt_tokens
+        } else if prev == 0 && total_tokens > 0 {
+            total_tokens
+        } else {
+            return;
+        };
+
+        if prev >= 32_000 && occupancy.saturating_mul(100) <= prev.saturating_mul(85) {
+            self.compression_count.fetch_add(1, Ordering::Relaxed);
+        }
+        self.context_tokens.store(occupancy, Ordering::Relaxed);
+        let prev_peak = self.peak_context_tokens.load(Ordering::Relaxed);
+        if occupancy > prev_peak {
+            self.peak_context_tokens.store(occupancy, Ordering::Relaxed);
+        }
     }
 
     pub fn reset(&self) {
@@ -132,6 +184,8 @@ impl LiveTelemetry {
         self.prompt_tokens.store(0, Ordering::SeqCst);
         self.response_tokens.store(0, Ordering::SeqCst);
         self.context_tokens.store(0, Ordering::SeqCst);
+        self.peak_context_tokens.store(0, Ordering::SeqCst);
+        self.compression_count.store(0, Ordering::SeqCst);
     }
 
     pub fn snapshot(&self, audio_streaming_active: bool) -> LiveTelemetrySnapshot {
@@ -147,6 +201,9 @@ impl LiveTelemetry {
         let prompt_tokens = self.prompt_tokens.load(Ordering::Relaxed);
         let response_tokens = self.response_tokens.load(Ordering::Relaxed);
         let context_tokens = self.context_tokens.load(Ordering::Relaxed);
+        let peak_context_tokens = self.peak_context_tokens.load(Ordering::Relaxed);
+        let compression_count = self.compression_count.load(Ordering::Relaxed);
+        let context_window_tokens = self.context_window_tokens.load(Ordering::Relaxed);
 
         let started = self.started_at_ms.load(Ordering::Relaxed);
         let elapsed_secs = if audio_streaming_active && started > 0 {
@@ -174,6 +231,9 @@ impl LiveTelemetry {
             prompt_tokens,
             response_tokens,
             context_tokens,
+            peak_context_tokens,
+            compression_count,
+            context_window_tokens,
             estimated_session_usd: (raw_cost * 10_000.0).round() / 10_000.0,
             estimated_saved_usd: (raw_saved * 10_000.0).round() / 10_000.0,
         }
@@ -220,16 +280,31 @@ mod tests {
         t.uia_hits.fetch_add(3, Ordering::Relaxed);
         t.ocr_hits.fetch_add(2, Ordering::Relaxed);
         t.fast_commands_hit.fetch_add(4, Ordering::Relaxed);
-        t.record_usage(12_000, 1_500, 13_500);
+        t.set_context_window(default_live_context_window("gemini-4-live"));
+        t.record_usage(200_000, 1_500, 201_500);
+        // Response-only sub-frame (prompt=0) must NOT overwrite context_tokens
+        t.record_usage(0, 420, 420);
         let snap = t.snapshot(false);
         assert_eq!(snap.frames_sent, 10);
         assert_eq!(snap.frames_skipped_dedup, 40);
         assert_eq!(snap.uia_hits, 3);
-        assert_eq!(snap.prompt_tokens, 12_000);
-        assert_eq!(snap.response_tokens, 1_500);
-        assert_eq!(snap.context_tokens, 13_500);
+        assert_eq!(snap.prompt_tokens, 200_000);
+        assert_eq!(snap.response_tokens, 420);
+        assert_eq!(snap.context_tokens, 200_000);
+        assert_eq!(snap.peak_context_tokens, 200_000);
+        assert_eq!(snap.context_window_tokens, 1_048_576);
+        assert_eq!(snap.compression_count, 0);
         assert!(snap.estimated_saved_usd > snap.estimated_session_usd);
+
+        // Sliding-window compression drop >= 15% increments compression_count & keeps peak
+        t.record_usage(128_000, 300, 128_300);
+        let compressed = t.snapshot(false);
+        assert_eq!(compressed.context_tokens, 128_000);
+        assert_eq!(compressed.peak_context_tokens, 200_000);
+        assert_eq!(compressed.compression_count, 1);
+
         t.reset();
         assert_eq!(t.snapshot(false).context_tokens, 0);
+        assert_eq!(t.snapshot(false).compression_count, 0);
     }
 }

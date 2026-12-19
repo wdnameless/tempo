@@ -52,6 +52,12 @@ export const ContextMeter: React.FC<ContextMeterProps> = ({
     `${t.contextUsageLabel}: ${prefix}${usedLabel} / ${maxLabel} (${roundedPct}%)`,
     sourceLabel,
   ];
+  if (usage.peakTokens && usage.peakTokens > usage.usedTokens) {
+    tooltipParts.push(`peak ${formatTokenCount(usage.peakTokens)}`);
+  }
+  if (usage.compressionCount && usage.compressionCount > 0) {
+    tooltipParts.push(`compressed ×${usage.compressionCount}`);
+  }
   if (usage.level === 'warning' || usage.level === 'critical') {
     tooltipParts.push(t.contextUsageNearLimit);
   }

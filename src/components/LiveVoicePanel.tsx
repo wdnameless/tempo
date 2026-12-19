@@ -20,6 +20,14 @@ import {
   Brain,
   Zap,
   Sparkles,
+  CheckCircle2,
+  XCircle,
+  Terminal,
+  FileCode,
+  Search,
+  Wrench,
+  ChevronDown,
+  ChevronRight,
 } from 'lucide-react';
 import {
   LiveVoice,
@@ -97,6 +105,112 @@ function formatTurnTime(at: number): string {
   }
 }
 
+interface InlineLiveTool {
+  id: string;
+  toolName?: string;
+  source: string;
+  label: string;
+  detail: string;
+  argsPreview?: string;
+  status: 'running' | 'done' | 'error';
+  at: number;
+  durationMs?: number;
+}
+
+function summarizeToolCall(name: string, args: Record<string, unknown> | undefined): {
+  source: string;
+  label: string;
+  detail: string;
+  argsPreview?: string;
+} {
+  const safeArgs = args && typeof args === 'object' ? args : {};
+  const str = (key: string): string => {
+    const v = safeArgs[key];
+    return typeof v === 'string' ? v.trim() : '';
+  };
+
+  let source = 'TOOL';
+  if (name === 'os_ui_tree' || name === 'os_find_element' || name === 'os_fill_field' || name === 'os_click_element') {
+    source = 'UIA';
+  } else if (name.startsWith('os_')) {
+    source = name === 'os_shell' ? 'SHELL' : 'OS';
+  } else if (name.startsWith('fs_')) {
+    source = 'FS';
+  } else if (name.startsWith('git_')) {
+    source = 'GIT';
+  } else if (name.startsWith('web_')) {
+    source = 'WEB';
+  } else if (name.startsWith('memory_')) {
+    source = 'MEMORY';
+  } else if (name.startsWith('mcp__')) {
+    source = 'MCP';
+  } else if (name.startsWith('dev_') || name === 'paseo_cli') {
+    source = 'PASEO';
+  } else if (name.startsWith('hermes_')) {
+    source = 'HERMES';
+  } else if (name.startsWith('tempo_')) {
+    source = 'TEMPO';
+  }
+
+  const target =
+    str('target') ||
+    str('title') ||
+    str('query') ||
+    str('command') ||
+    str('path') ||
+    str('repo_path') ||
+    str('url') ||
+    str('name') ||
+    str('task') ||
+    str('input') ||
+    str('prompt') ||
+    str('text');
+
+  const compactDetail = target
+    ? target.length > 96
+      ? `${target.slice(0, 96)}…`
+      : target
+    : name;
+
+  let argsPreview: string | undefined;
+  const keys = Object.keys(safeArgs);
+  if (keys.length > 0) {
+    try {
+      const raw = JSON.stringify(safeArgs, null, 2);
+      argsPreview = raw.length > 600 ? `${raw.slice(0, 600)}…` : raw;
+    } catch {
+      argsPreview = undefined;
+    }
+  }
+
+  return {
+    source,
+    label: name,
+    detail: compactDetail,
+    argsPreview,
+  };
+}
+
+function renderInlineToolIcon(source: string) {
+  const s = source.toLowerCase();
+  if (s === 'uia' || s === 'gui' || s === 'os' || s === 'executor' || s === 'fast') {
+    return <MousePointerClick className="w-3 h-3 shrink-0" />;
+  }
+  if (s === 'shell' || s === 'paseo' || s === 'hermes') {
+    return <Terminal className="w-3 h-3 shrink-0" />;
+  }
+  if (s === 'fs' || s === 'git') {
+    return <FileCode className="w-3 h-3 shrink-0" />;
+  }
+  if (s === 'web' || s === 'ocr') {
+    return <Search className="w-3 h-3 shrink-0" />;
+  }
+  if (s === 'memory') {
+    return <Brain className="w-3 h-3 shrink-0" />;
+  }
+  return <Wrench className="w-3 h-3 shrink-0" />;
+}
+
 export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
   onClose,
   onOpenSettings,
@@ -135,6 +249,9 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
     return loadLiveHistory().map((e) => ({ id: e.id, role: e.role, text: e.text, final: true, at: e.at }));
   });
 
+  const [inlineTools, setInlineTools] = useState<InlineLiveTool[]>([]);
+  const [expandedToolIds, setExpandedToolIds] = useState<Record<string, boolean>>({});
+
   const prevControlledSessionRef = useRef(controlledSessionId);
   useEffect(() => {
     if (controlledSessionId === undefined || controlledSessionId === prevControlledSessionRef.current) return;
@@ -144,6 +261,8 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
     setTranscripts(
       match ? match.turns.map((e) => ({ id: e.id, role: e.role, text: e.text, final: true, at: e.at })) : [],
     );
+    setInlineTools([]);
+    setExpandedToolIds({});
   }, [controlledSessionId]);
 
   const [micLevel, setMicLevel] = useState(0);
@@ -187,7 +306,7 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
     };
   });
   const [telemetry, setTelemetry] = useState<LiveTelemetrySnapshot | null>(null);
-  const [actionLog, setActionLog] = useState<LiveActionLogEvent[]>([]);
+  const [modelLimits, setModelLimits] = useState<Record<string, number>>({});
   const [memoryOpen, setMemoryOpen] = useState(false);
   const [memoryQuery, setMemoryQuery] = useState('');
   const [memoryNote, setMemoryNote] = useState('');
@@ -220,6 +339,29 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
       document.removeEventListener('keydown', handleEsc);
     };
   }, [controlsMenuOpen]);
+
+  useEffect(() => {
+    let active = true;
+    if (typeof LiveVoice.listModels !== 'function') return undefined;
+    void LiveVoice.listModels()
+      .then((list) => {
+        if (!active || !Array.isArray(list)) return;
+        const map: Record<string, number> = {};
+        for (const m of list) {
+          if (m.id && typeof m.inputTokenLimit === 'number' && m.inputTokenLimit > 0) {
+            map[m.id] = m.inputTokenLimit;
+            map[m.id.replace(/^models\//, '')] = m.inputTokenLimit;
+          }
+        }
+        if (Object.keys(map).length > 0) {
+          setModelLimits(map);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -344,10 +486,92 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
         ? LiveVoice.subscribeTelemetry((snap) => setTelemetry(snap))
         : () => {};
 
+    const unsubTools =
+      typeof LiveVoice.subscribeTools === 'function'
+        ? LiveVoice.subscribeTools((call) => {
+            const summary = summarizeToolCall(call.name, call.args);
+            const now = Date.now();
+            setInlineTools((prev) => {
+              const entry: InlineLiveTool = {
+                id: call.id || `tool-${now}-${Math.random().toString(36).slice(2, 6)}`,
+                toolName: call.name,
+                source: summary.source,
+                label: summary.label,
+                detail: summary.detail,
+                argsPreview: summary.argsPreview,
+                status: 'running',
+                at: now,
+              };
+              const idx = prev.findIndex((item) => item.id === entry.id);
+              if (idx >= 0) {
+                const next = [...prev];
+                next[idx] = { ...next[idx], ...entry };
+                return next;
+              }
+              return [...prev.slice(-79), entry];
+            });
+          })
+        : () => {};
+
+    const unsubToolDone =
+      typeof LiveVoice.subscribeToolDone === 'function'
+        ? LiveVoice.subscribeToolDone((done) => {
+            setInlineTools((prev) => {
+              const idx = prev.findIndex((item) => item.id === done.id);
+              if (idx < 0) return prev;
+              const next = [...prev];
+              const existing = next[idx];
+              next[idx] = {
+                ...existing,
+                status: done.ok ? 'done' : 'error',
+                durationMs: existing.durationMs ?? Math.max(1, Date.now() - existing.at),
+              };
+              return next;
+            });
+          })
+        : () => {};
+
     const unsubActionLog =
       typeof LiveVoice.subscribeActionLog === 'function'
-        ? LiveVoice.subscribeActionLog((ev) => {
-            setActionLog((prev) => [...prev.slice(-5), ev]);
+        ? LiveVoice.subscribeActionLog((ev: LiveActionLogEvent) => {
+            const at = ev.atMs > 0 ? ev.atMs : Date.now();
+            setInlineTools((prev) => {
+              // Merge into an active/recent matching `live://tool` card if one was just
+              // emitted within 2.5s so UIA/OCR/Executor calls never show duplicate rows.
+              const matchIdx = (() => {
+                for (let i = prev.length - 1; i >= 0; i -= 1) {
+                  const item = prev[i];
+                  if (Math.abs(at - item.at) > 2500) break;
+                  if (item.toolName && item.status === 'running') {
+                    return i;
+                  }
+                }
+                return -1;
+              })();
+              if (matchIdx >= 0) {
+                const next = [...prev];
+                const existing = next[matchIdx];
+                next[matchIdx] = {
+                  ...existing,
+                  source: ev.source.toUpperCase(),
+                  label: ev.label || existing.label,
+                  detail: ev.detail || existing.detail,
+                  status: ev.ok ? 'done' : 'error',
+                  durationMs: ev.durationMs,
+                };
+                return next;
+              }
+              const entry: InlineLiveTool = {
+                id: ev.id || `act-${at}`,
+                source: ev.source.toUpperCase(),
+                label: ev.label,
+                detail: ev.detail,
+                status: ev.ok ? 'done' : 'error',
+                at,
+                durationMs: ev.durationMs,
+              };
+              return [...prev.slice(-79), entry];
+            });
           })
         : () => {};
 
@@ -367,6 +591,8 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
       unsubJobs();
       unsubTakeover();
       unsubTelemetry();
+      unsubTools();
+      unsubToolDone();
       unsubActionLog();
       if (cursorTimerRef.current !== null) {
         window.clearTimeout(cursorTimerRef.current);
@@ -390,19 +616,47 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
   }, []);
 
   const live = status.state !== 'idle' && status.state !== 'error';
+  const activeLiveModel = status.model || liveCfg.model;
+  const activeModelLimit =
+    modelLimits[activeLiveModel] ?? modelLimits[activeLiveModel.replace(/^models\//, '')];
   const liveContextUsage = useMemo(
     () =>
       estimateLiveContextUsage({
-        model: status.model || liveCfg.model,
+        model: activeLiveModel,
         executorModel: liveCfg.executorModel,
         voiceTransport: liveCfg.voiceTransport,
+        explicitLimit: activeModelLimit,
         telemetry,
         transcripts,
         draftText: chatInput,
         isLive: live,
       }),
-    [status.model, liveCfg.model, liveCfg.executorModel, liveCfg.voiceTransport, telemetry, transcripts, chatInput, live],
+    [
+      activeLiveModel,
+      activeModelLimit,
+      liveCfg.executorModel,
+      liveCfg.voiceTransport,
+      telemetry,
+      transcripts,
+      chatInput,
+      live,
+    ],
   );
+
+  const timelineItems = useMemo(() => {
+    type TimelineItem =
+      | { kind: 'turn'; at: number; order: number; turn: LiveTurn }
+      | { kind: 'tool'; at: number; order: number; tool: InlineLiveTool };
+    const merged: TimelineItem[] = [];
+    transcripts.forEach((turn, idx) => {
+      merged.push({ kind: 'turn', at: turn.at || idx, order: idx, turn });
+    });
+    inlineTools.forEach((tool, idx) => {
+      merged.push({ kind: 'tool', at: tool.at || idx, order: transcripts.length + idx, tool });
+    });
+    merged.sort((a, b) => (a.at !== b.at ? a.at - b.at : a.order - b.order));
+    return merged;
+  }, [transcripts, inlineTools]);
   useEffect(() => {
     if (!live) {
       pushedVolumeRef.current = null;
@@ -444,7 +698,7 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
     if (scrollRef.current) {
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
     }
-  }, [transcripts]);
+  }, [transcripts, inlineTools]);
 
   const reportAction = (err: unknown) => {
     setActionError(err instanceof Error ? err.message : String(err));
@@ -577,6 +831,8 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
     clearLiveHistory();
     deleteLiveSession(activeSessionIdRef.current);
     setTranscripts([]);
+    setInlineTools([]);
+    setExpandedToolIds({});
     setControlsMenuOpen(false);
   };
 
@@ -770,29 +1026,6 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
             )}
           </div>
         </div>
-
-        {actionLog.length > 0 && (
-          <div
-            data-testid="live-action-timeline"
-            className="max-w-3xl mx-auto w-full mt-1.5 flex items-center gap-1.5 overflow-x-auto pb-0.5"
-          >
-            {actionLog.map((ev) => (
-              <span
-                key={ev.id}
-                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-mono shrink-0 ${
-                  ev.ok
-                    ? 'border-[var(--border)]/70 bg-[var(--bg)]/80 text-[var(--text-muted)]'
-                    : 'border-[var(--danger)]/40 bg-[var(--danger)]/10 text-[var(--danger)]'
-                }`}
-                title={`${ev.label}: ${ev.detail}`}
-              >
-                <span className="uppercase font-semibold text-[var(--accent)]">{ev.source}</span>
-                <span className="max-w-[140px] truncate">{ev.detail}</span>
-                <span className="opacity-65">{ev.durationMs}ms</span>
-              </span>
-            ))}
-          </div>
-        )}
 
         {memoryOpen && liveCfg.hindsightEnabled && (
           <div
@@ -1014,7 +1247,7 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
         className="flex-1 min-h-0 overflow-y-auto px-5 py-6 scrollbar-thin"
       >
         <div className="max-w-3xl mx-auto w-full h-full flex flex-col">
-          {transcripts.length === 0 ? (
+          {timelineItems.length === 0 ? (
             <div className="flex-1 flex flex-col items-center justify-center text-center py-12 px-4 gap-3">
               <AgentPresence level={live ? agentLevel : 0} state={status.state} size={56} />
               <div className="space-y-1 max-w-sm">
@@ -1027,8 +1260,75 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
               </div>
             </div>
           ) : (
-            <div className="space-y-5 pb-4">
-              {transcripts.map((turn) => {
+            <div className="space-y-3.5 pb-4">
+              {timelineItems.map((entry) => {
+                if (entry.kind === 'tool') {
+                  const item = entry.tool;
+                  const expandable = Boolean(item.argsPreview || item.detail.length > 72);
+                  const expanded = Boolean(expandedToolIds[item.id]);
+                  return (
+                    <div
+                      key={`tool-${item.id}`}
+                      data-testid="live-inline-tool"
+                      data-tool-status={item.status}
+                      className="flex justify-start"
+                    >
+                      <div
+                        className={`max-w-[92%] rounded-xl border px-3 py-1.5 text-[11.5px] transition-colors ${
+                          item.status === 'error'
+                            ? 'border-[var(--danger-border)] bg-[var(--danger-soft)]/70 text-[var(--danger)]'
+                            : item.status === 'running'
+                              ? 'border-[var(--accent)]/40 bg-[var(--surface)] text-[var(--text)]'
+                              : 'border-[var(--border)]/65 bg-[var(--surface)]/75 text-[var(--text-muted)]'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          disabled={!expandable}
+                          onClick={() => {
+                            if (!expandable) return;
+                            setExpandedToolIds((prev) => ({ ...prev, [item.id]: !prev[item.id] }));
+                          }}
+                          className={`flex items-center gap-2 text-left w-full ${
+                            expandable ? 'cursor-pointer' : 'cursor-default'
+                          }`}
+                        >
+                          {item.status === 'running' ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--accent)] shrink-0" />
+                          ) : item.status === 'done' ? (
+                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                          ) : (
+                            <XCircle className="w-3.5 h-3.5 text-[var(--danger)] shrink-0" />
+                          )}
+                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-[var(--elevated)] border border-[var(--border)]/60 font-mono text-[10px] font-semibold uppercase text-[var(--accent)] shrink-0">
+                            {renderInlineToolIcon(item.source)}
+                            <span>{item.source}</span>
+                          </span>
+                          <span className="font-mono text-[11px] text-[var(--text)] truncate">
+                            {item.label !== item.detail ? `${item.label} · ${item.detail}` : item.detail}
+                          </span>
+                          <span className="ml-auto flex items-center gap-1.5 text-[10px] font-mono opacity-65 shrink-0 pl-2">
+                            {typeof item.durationMs === 'number' && <span>{item.durationMs}ms</span>}
+                            {item.at > 0 && <span>{formatTurnTime(item.at)}</span>}
+                            {expandable &&
+                              (expanded ? (
+                                <ChevronDown className="w-3 h-3" />
+                              ) : (
+                                <ChevronRight className="w-3 h-3" />
+                              ))}
+                          </span>
+                        </button>
+                        {expanded && (
+                          <pre className="mt-1.5 pt-1.5 border-t border-[var(--border)]/50 text-[10.5px] font-mono text-[var(--text-muted)] whitespace-pre-wrap break-words max-h-40 overflow-y-auto">
+                            {item.argsPreview ?? item.detail}
+                          </pre>
+                        )}
+                      </div>
+                    </div>
+                  );
+                }
+
+                const turn = entry.turn;
                 const isUser = turn.role === 'user';
                 return (
                   <div
