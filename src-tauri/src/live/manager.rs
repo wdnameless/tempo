@@ -894,7 +894,10 @@ impl LiveManager {
             return Err("cancelled_by_stop".into());
         }
 
-        let (out_tx, out_rx) = mpsc::channel::<OutboundMsg>(64);
+        // Dedicated control-plane outbound channel (ToolResponse, Text, ContextInject,
+        // ToolsUpdate). Continuous mic audio and vision frames ride a separate droppable
+        // media channel inside `session_loop`, preventing backpressure self-deadlocks.
+        let (out_tx, out_rx) = mpsc::channel::<OutboundMsg>(512);
         *self.outbound_tx.lock().await = Some(out_tx.clone());
 
         let session = LiveSession {

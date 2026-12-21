@@ -704,9 +704,18 @@ pub(crate) async fn handle_incoming_tool_calls(
             continue;
         }
         if name == "os_list_windows" {
-            let windows = os::list_open_windows();
-            let res = serde_json::json!({ "ok": true, "windows": windows });
-            respond_tool(outbound_tx, app, &call_id, &name, res).await;
+            let out_tx = outbound_tx.clone();
+            let app_h = app.clone();
+            let c_id = call_id.clone();
+            let c_name = name.clone();
+            spawn_tool_worker(workers, &call_id, &group_id, cancel, async move {
+                let windows = tokio::task::spawn_blocking(os::list_open_windows)
+                    .await
+                    .unwrap_or_default();
+                let res = serde_json::json!({ "ok": true, "windows": windows });
+                respond_tool(&out_tx, &app_h, &c_id, &c_name, res).await;
+            })
+            .await;
             continue;
         }
         if name.starts_with("plugin__") {
@@ -848,14 +857,34 @@ pub(crate) async fn handle_incoming_tool_calls(
             continue;
         }
         if name == "os_list_clis" {
-            let res = os::discover_cli_tools();
-            respond_tool(outbound_tx, app, &call_id, &name, res).await;
+            let out_tx = outbound_tx.clone();
+            let app_h = app.clone();
+            let c_id = call_id.clone();
+            let c_name = name.clone();
+            spawn_tool_worker(workers, &call_id, &group_id, cancel, async move {
+                let res = tokio::task::spawn_blocking(os::discover_cli_tools)
+                    .await
+                    .unwrap_or_else(|_| serde_json::json!({ "ok": false, "error": "cli_scan_panicked" }));
+                respond_tool(&out_tx, &app_h, &c_id, &c_name, res).await;
+            })
+            .await;
             continue;
         }
         if name == "cli_anything_discover" {
-            let query = args.get("app").and_then(|v| v.as_str());
-            let res = os::cli_anything_discover(query);
-            respond_tool(outbound_tx, app, &call_id, &name, res).await;
+            let query = args.get("app").and_then(|v| v.as_str()).map(String::from);
+            let out_tx = outbound_tx.clone();
+            let app_h = app.clone();
+            let c_id = call_id.clone();
+            let c_name = name.clone();
+            spawn_tool_worker(workers, &call_id, &group_id, cancel, async move {
+                let res = tokio::task::spawn_blocking(move || {
+                    os::cli_anything_discover(query.as_deref())
+                })
+                .await
+                .unwrap_or_else(|_| serde_json::json!({ "ok": false, "error": "cli_discover_panicked" }));
+                respond_tool(&out_tx, &app_h, &c_id, &c_name, res).await;
+            })
+            .await;
             continue;
         }
         if name == "live_narration_mode" {
@@ -1094,22 +1123,32 @@ pub(crate) async fn handle_incoming_tool_calls(
                     }
                     LookDecision::Capture => {
                         let target = *vision_target.read().unwrap();
-                        match capture_frame_throttled(target) {
-                            Ok(frame) => {
-                                *last_monitor.write().unwrap() = Some(frame.monitor);
-                                let b64 = base64::engine::general_purpose::STANDARD.encode(&frame.jpeg);
-                                if outbound_tx.send(OutboundMsg::Video(b64)).await.is_err() {
-                                    respond_tool(outbound_tx, app, &call_id, &name, serde_json::json!({ "ok": false, "error": "session_closed" })).await;
-                                } else {
-                                    // Success only now: a real frame is on
-                                    // the wire. Mode untouched (user-owned).
-                                    respond_tool(outbound_tx, app, &call_id, &name, serde_json::json!({ "ok": true })).await;
+                        let out_tx = outbound_tx.clone();
+                        let app_h = app.clone();
+                        let c_id = call_id.clone();
+                        let c_name = name.clone();
+                        let mon_ref = Arc::clone(last_monitor);
+                        spawn_tool_worker(workers, &call_id, &group_id, cancel, async move {
+                            let cap = tokio::task::spawn_blocking(move || capture_frame_throttled(target))
+                                .await
+                                .ok()
+                                .and_then(|r| r.ok());
+                            match cap {
+                                Some(frame) => {
+                                    *mon_ref.write().unwrap() = Some(frame.monitor);
+                                    let b64 = base64::engine::general_purpose::STANDARD.encode(&frame.jpeg);
+                                    if out_tx.send(OutboundMsg::Video(b64)).await.is_err() {
+                                        respond_tool(&out_tx, &app_h, &c_id, &c_name, serde_json::json!({ "ok": false, "error": "session_closed" })).await;
+                                    } else {
+                                        respond_tool(&out_tx, &app_h, &c_id, &c_name, serde_json::json!({ "ok": true })).await;
+                                    }
+                                }
+                                None => {
+                                    respond_tool(&out_tx, &app_h, &c_id, &c_name, serde_json::json!({ "ok": false, "error": "capture_failed" })).await;
                                 }
                             }
-                            Err(_) => {
-                                respond_tool(outbound_tx, app, &call_id, &name, serde_json::json!({ "ok": false, "error": "capture_failed" })).await;
-                            }
-                        }
+                        })
+                        .await;
                     }
                 }
                 continue;
@@ -2465,36 +2504,46 @@ pub(crate) async fn handle_incoming_tool_calls(
 
             match class {
                 ActionClass::Safe => {
-                    let mon = *last_monitor.read().unwrap();
-                    let app_bg = app.clone();
-                    let action_clone = action.clone();
-                    let mut exec_res = match tokio::task::spawn_blocking(move || {
-                        os::execute_with_options(action_clone, &app_bg, mon.as_ref(), &exec_opts)
-                    })
-                    .await
-                    {
-                        Ok(Ok(v)) => v,
-                        Ok(Err(e)) => serde_json::json!({ "ok": false, "error": e.message }),
-                        Err(_) => serde_json::json!({ "ok": false, "error": "exec_task_panicked" }),
-                    };
-                    let (post_img, after_fp) = capture_post_action_frame(
-                        &settings_snap,
-                        vision_mode,
-                        vision_target,
-                        last_monitor,
-                        &action,
-                        &exec_res,
-                    )
-                    .await;
-                    if benefits_from_post_action_frame(&action) {
-                        let after_snap = GuiActionSnapshot::from_fg_and_fp(
-                            os::get_foreground_window_info().as_ref(),
-                            after_fp,
-                        );
-                        annotate_gui_verification(&mut exec_res, &before_snap, &after_snap);
-                    }
-                    respond_tool_rich(outbound_tx, app, &call_id, &name, exec_res, post_img, false)
+                    let out_tx = outbound_tx.clone();
+                    let app_h = app.clone();
+                    let c_id = call_id.clone();
+                    let c_name = name.clone();
+                    let vm = Arc::clone(vision_mode);
+                    let vt = Arc::clone(vision_target);
+                    let lm = Arc::clone(last_monitor);
+                    spawn_tool_worker(workers, &call_id, &group_id, cancel, async move {
+                        let mon = *lm.read().unwrap();
+                        let app_bg = app_h.clone();
+                        let action_clone = action.clone();
+                        let mut exec_res = match tokio::task::spawn_blocking(move || {
+                            os::execute_with_options(action_clone, &app_bg, mon.as_ref(), &exec_opts)
+                        })
+                        .await
+                        {
+                            Ok(Ok(v)) => v,
+                            Ok(Err(e)) => serde_json::json!({ "ok": false, "error": e.message }),
+                            Err(_) => serde_json::json!({ "ok": false, "error": "exec_task_panicked" }),
+                        };
+                        let (post_img, after_fp) = capture_post_action_frame(
+                            &settings_snap,
+                            &vm,
+                            &vt,
+                            &lm,
+                            &action,
+                            &exec_res,
+                        )
                         .await;
+                        if benefits_from_post_action_frame(&action) {
+                            let after_snap = GuiActionSnapshot::from_fg_and_fp(
+                                os::get_foreground_window_info().as_ref(),
+                                after_fp,
+                            );
+                            annotate_gui_verification(&mut exec_res, &before_snap, &after_snap);
+                        }
+                        respond_tool_rich(&out_tx, &app_h, &c_id, &c_name, exec_res, post_img, false)
+                            .await;
+                    })
+                    .await;
                 }
                 ActionClass::Armed => {
                     if !os_armed.load(Ordering::SeqCst) {
@@ -2514,65 +2563,76 @@ pub(crate) async fn handle_incoming_tool_calls(
                         let res = serde_json::json!({ "ok": false, "error": "os_not_armed" });
                         respond_tool(outbound_tx, app, &call_id, &name, res).await;
                     } else {
-                        let started = Instant::now();
-                        let _esc = EscapeHookGuard::arm(
-                            app,
-                            settings_snap.global_escape_stop,
-                            Arc::clone(gui_epoch),
-                        );
-                        let mon = *last_monitor.read().unwrap();
-                        let app_bg = app.clone();
-                        let action_clone = action.clone();
-                        let mut exec_res = match tokio::task::spawn_blocking(move || {
-                            os::execute_with_options(
-                                action_clone,
-                                &app_bg,
-                                mon.as_ref(),
-                                &exec_opts,
-                            )
-                        })
-                        .await
-                        {
-                            Ok(Ok(v)) => v,
-                            Ok(Err(e)) => serde_json::json!({ "ok": false, "error": e.message }),
-                            Err(_) => {
-                                serde_json::json!({ "ok": false, "error": "exec_task_panicked" })
-                            }
-                        };
-                        emit_action_log(
-                            app,
-                            "gui",
-                            &name,
-                            "GUI action",
-                            "gui",
-                            started.elapsed().as_millis() as u64,
-                            exec_res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false),
-                        );
-                        let (post_img, after_fp) = capture_post_action_frame(
-                            &settings_snap,
-                            vision_mode,
-                            vision_target,
-                            last_monitor,
-                            &action,
-                            &exec_res,
-                        )
-                        .await;
-                        if benefits_from_post_action_frame(&action) {
-                            let after_snap = GuiActionSnapshot::from_fg_and_fp(
-                                os::get_foreground_window_info().as_ref(),
-                                after_fp,
+                        let out_tx = outbound_tx.clone();
+                        let app_h = app.clone();
+                        let c_id = call_id.clone();
+                        let c_name = name.clone();
+                        let vm = Arc::clone(vision_mode);
+                        let vt = Arc::clone(vision_target);
+                        let lm = Arc::clone(last_monitor);
+                        let epoch_arc = Arc::clone(gui_epoch);
+                        spawn_tool_worker(workers, &call_id, &group_id, cancel, async move {
+                            let started = Instant::now();
+                            let _esc = EscapeHookGuard::arm(
+                                &app_h,
+                                settings_snap.global_escape_stop,
+                                epoch_arc,
                             );
-                            annotate_gui_verification(&mut exec_res, &before_snap, &after_snap);
-                        }
-                        respond_tool_rich(
-                            outbound_tx,
-                            app,
-                            &call_id,
-                            &name,
-                            exec_res,
-                            post_img,
-                            false,
-                        )
+                            let mon = *lm.read().unwrap();
+                            let app_bg = app_h.clone();
+                            let action_clone = action.clone();
+                            let mut exec_res = match tokio::task::spawn_blocking(move || {
+                                os::execute_with_options(
+                                    action_clone,
+                                    &app_bg,
+                                    mon.as_ref(),
+                                    &exec_opts,
+                                )
+                            })
+                            .await
+                            {
+                                Ok(Ok(v)) => v,
+                                Ok(Err(e)) => serde_json::json!({ "ok": false, "error": e.message }),
+                                Err(_) => {
+                                    serde_json::json!({ "ok": false, "error": "exec_task_panicked" })
+                                }
+                            };
+                            emit_action_log(
+                                &app_h,
+                                "gui",
+                                &c_name,
+                                "GUI action",
+                                "gui",
+                                started.elapsed().as_millis() as u64,
+                                exec_res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false),
+                            );
+                            let (post_img, after_fp) = capture_post_action_frame(
+                                &settings_snap,
+                                &vm,
+                                &vt,
+                                &lm,
+                                &action,
+                                &exec_res,
+                            )
+                            .await;
+                            if benefits_from_post_action_frame(&action) {
+                                let after_snap = GuiActionSnapshot::from_fg_and_fp(
+                                    os::get_foreground_window_info().as_ref(),
+                                    after_fp,
+                                );
+                                annotate_gui_verification(&mut exec_res, &before_snap, &after_snap);
+                            }
+                            respond_tool_rich(
+                                &out_tx,
+                                &app_h,
+                                &c_id,
+                                &c_name,
+                                exec_res,
+                                post_img,
+                                false,
+                            )
+                            .await;
+                        })
                         .await;
                     }
                 }

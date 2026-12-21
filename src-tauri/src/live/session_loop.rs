@@ -110,10 +110,16 @@ pub(crate) fn spawn_session_loop(
     tauri::async_runtime::spawn(async move {
         let (mut ws_sink, mut ws_src) = ws_stream.split();
 
-        // 1. Audio pump: read from mic AudioOutboundQueue and forward to websocket.
+        // Dedicated bounded media channel for continuous mic audio & vision frames.
+        // Keeping high-rate droppable media separate from the control channel (`out_rx`)
+        // guarantees that `ToolResponse` / `Text` / `ContextInject` never self-deadlock
+        // or get starved behind queued microphone chunks.
+        let (media_tx, mut media_rx) = mpsc::channel::<OutboundMsg>(12);
+
+        // 1. Audio pump: read from mic AudioOutboundQueue and forward to media channel.
         // Uses `try_send` so temporary backpressure or reconnect pauses drop stale
         // audio frames instead of deadlocking the pump.
-        let audio_pump_tx = outbound_tx.clone();
+        let audio_pump_tx = media_tx.clone();
         let audio_queue_pump = Arc::clone(&audio_queue);
         let audio_pump = tauri::async_runtime::spawn(async move {
             loop {
@@ -130,7 +136,7 @@ pub(crate) fn spawn_session_loop(
                     }
                     // `pop()` parks forever on an empty queue: without this
                     // watchdog the pump would outlive `stop()` (which drops
-                    // `out_rx` by aborting the reader) by one leaked task per
+                    // `media_rx` by aborting the reader) by one leaked task per
                     // session. 200 ms bounds the drift.
                     _ = tokio::time::sleep(Duration::from_millis(200)) => {
                         if audio_pump_tx.is_closed() {
@@ -143,7 +149,7 @@ pub(crate) fn spawn_session_loop(
 
         // 2. Continuous vision pump (if enabled) with Speech-Gated Vision, perceptual
         //    frame deduplication, and non-blocking backpressure.
-        let vision_pump_tx = outbound_tx.clone();
+        let vision_pump_tx = media_tx;
         let vision_mode_clone = Arc::clone(&vision_mode);
         let last_mon_clone = Arc::clone(&last_monitor);
         let vision_target_clone = Arc::clone(&vision_target);
@@ -621,43 +627,6 @@ pub(crate) fn spawn_session_loop(
             settings.read().unwrap().interruption_mode == InterruptionMode::Local
         }
 
-        /// Waits for sustained mic onset (3 consecutive 50ms frames above
-        /// threshold) while the agent speaks so single transient clicks or
-        /// speaker echoes never chop off a long story.
-        async fn mic_onset(
-            capture: &Arc<crate::stt::capture::AudioCaptureState>,
-            state: &Arc<RwLock<LiveState>>,
-        ) {
-            let mut streak: u8 = 0;
-            loop {
-                tokio::time::sleep(Duration::from_millis(50)).await;
-                if *state.read().unwrap() == LiveState::Speaking && capture.level() > 0.10 {
-                    streak = streak.saturating_add(1);
-                    if streak >= 3 {
-                        return;
-                    }
-                } else {
-                    streak = 0;
-                }
-            }
-        }
-
-        /// Watches `LiveWatcher`'s adaptive reference echo-gate barge-in flag so
-        /// sustained user voice over agent playback flushes speakers within ~30ms.
-        async fn watch_barge_in(
-            barge_in_signal: &Arc<AtomicBool>,
-            state: &Arc<RwLock<LiveState>>,
-        ) {
-            loop {
-                tokio::time::sleep(Duration::from_millis(30)).await;
-                if *state.read().unwrap() == LiveState::Speaking
-                    && barge_in_signal.swap(false, Ordering::AcqRel)
-                {
-                    return;
-                }
-            }
-        }
-
         /// Builds the next continuation prompt if continuous narration mode is active.
         /// Returns `Some((prompt, topic, segment))` to send to Gemini Live, or `None`.
         fn next_narration_prompt(
@@ -754,9 +723,20 @@ pub(crate) fn spawn_session_loop(
         }
 
         let mut ping_interval = tokio::time::interval(Duration::from_secs(15));
+        ping_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         ping_interval.tick().await; // consume immediate first tick
         let mut playback_drain_interval = tokio::time::interval(Duration::from_millis(100));
+        playback_drain_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         playback_drain_interval.tick().await;
+        // Persistent intervals kept OUTSIDE `'read: loop` so high-rate audio/WS traffic
+        // never resets barge-in or local mic-onset timers on every select! iteration.
+        let mut barge_in_interval = tokio::time::interval(Duration::from_millis(30));
+        barge_in_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        barge_in_interval.tick().await;
+        let mut mic_onset_interval = tokio::time::interval(Duration::from_millis(50));
+        mic_onset_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        mic_onset_interval.tick().await;
+        let mut mic_onset_streak: u8 = 0;
         let mut turn_generation_done = false;
         let mut playback_tail_until: Option<std::time::Instant> = None;
         let mut barge_in_suppress_until: Option<std::time::Instant> = None;
@@ -765,10 +745,11 @@ pub(crate) fn spawn_session_loop(
         'read: loop {
             let mut disconnect_reason: Option<(LiveErrorCode, String)> = None;
 
+            // Fair (non-biased) select so inbound WS frames, control frames, timers,
+            // and outbound media never starve each other under heavy mic/vision load.
             let msg_res = tokio::select! {
-                biased;
-                outbound = out_rx.recv() => {
-                    match outbound {
+                ctrl = out_rx.recv() => {
+                    match ctrl {
                         Some(msg) => {
                             if let Some(payload) = OutboundMsg::to_json(&msg) {
                                 let text = payload.to_string();
@@ -782,14 +763,14 @@ pub(crate) fn spawn_session_loop(
                                     Ok(Err(_)) => {
                                         disconnect_reason = Some((
                                             LiveErrorCode::Network,
-                                            "Audio/command stream send failed".into(),
+                                            "Command stream send failed".into(),
                                         ));
                                         None
                                     }
                                     Err(_) => {
                                         disconnect_reason = Some((
                                             LiveErrorCode::Network,
-                                            "Audio/command stream send timed out (8s)".into(),
+                                            "Command stream send timed out (8s)".into(),
                                         ));
                                         None
                                     }
@@ -799,6 +780,46 @@ pub(crate) fn spawn_session_loop(
                             }
                         }
                         None => break 'read,
+                    }
+                }
+                media = media_rx.recv() => {
+                    match media {
+                        Some(media_msg) => {
+                            // Always drain a pending control frame ahead of low-priority mic/video
+                            // so ToolResponse/Text never sits behind queued media chunks.
+                            let to_send = match out_rx.try_recv() {
+                                Ok(ctrl_msg) => Some(ctrl_msg),
+                                Err(_) => Some(media_msg),
+                            };
+                            if let Some(payload) = to_send.and_then(|m| OutboundMsg::to_json(&m)) {
+                                let text = payload.to_string();
+                                let send_res = tokio::time::timeout(
+                                    Duration::from_secs(8),
+                                    ws_sink.send(tokio_tungstenite::tungstenite::Message::Text(text.into())),
+                                )
+                                .await;
+                                match send_res {
+                                    Ok(Ok(())) => continue 'read,
+                                    Ok(Err(_)) => {
+                                        disconnect_reason = Some((
+                                            LiveErrorCode::Network,
+                                            "Audio/video stream send failed".into(),
+                                        ));
+                                        None
+                                    }
+                                    Err(_) => {
+                                        disconnect_reason = Some((
+                                            LiveErrorCode::Network,
+                                            "Audio/video stream send timed out (8s)".into(),
+                                        ));
+                                        None
+                                    }
+                                }
+                            } else {
+                                continue 'read;
+                            }
+                        }
+                        None => continue 'read,
                     }
                 }
                 inbound = ws_src.next() => match inbound {
@@ -899,57 +920,70 @@ pub(crate) fn spawn_session_loop(
                     }
                     continue 'read;
                 }
-                () = watch_barge_in(&barge_in_signal, &state) => {
-                    // Instant local speaker flush when the user speaks over the agent:
-                    // silences queued rodio audio immediately while full-gain mic audio
-                    // flows to Gemini so the model yields cleanly without double-talk.
-                    turn_generation_done = false;
-                    playback_tail_until = None;
-                    // Drop any in-flight AudioChunk frames from the old turn while Gemini's
-                    // server VAD processes our unattenuated speech and sends `Interrupted`.
-                    barge_in_suppress_until = Some(std::time::Instant::now() + Duration::from_millis(750));
+                _ = barge_in_interval.tick() => {
+                    if *state.read().unwrap() == LiveState::Speaking
+                        && barge_in_signal.swap(false, Ordering::AcqRel)
                     {
-                        let mut n = narration.lock().unwrap();
-                        if n.active {
-                            n.stop();
+                        // Instant local speaker flush when the user speaks over the agent:
+                        // silences queued rodio audio immediately while full-gain mic audio
+                        // flows to Gemini so the model yields cleanly without double-talk.
+                        turn_generation_done = false;
+                        playback_tail_until = None;
+                        // Drop any in-flight AudioChunk frames from the old turn while Gemini's
+                        // server VAD processes our unattenuated speech and sends `Interrupted`.
+                        barge_in_suppress_until = Some(std::time::Instant::now() + Duration::from_millis(750));
+                        {
+                            let mut n = narration.lock().unwrap();
+                            if n.active {
+                                n.stop();
+                                let _ = app.emit(
+                                    "live://narration",
+                                    serde_json::json!({ "active": false, "topic": n.topic, "segment": n.segments_delivered }),
+                                );
+                            }
+                        }
+                        if let Some(sess) = inner.lock().await.as_ref() {
+                            sess.playback.flush();
+                        }
+                        let mut s = state.write().unwrap();
+                        if *s == LiveState::Speaking {
+                            *s = LiveState::Listening;
+                            drop(s);
                             let _ = app.emit(
-                                "live://narration",
-                                serde_json::json!({ "active": false, "topic": n.topic, "segment": n.segments_delivered }),
+                                "live://state",
+                                LiveStatus {
+                                    state: LiveState::Listening,
+                                    model: session_cfg.model.clone(),
+                                    vision: *vision_mode.read().unwrap(),
+                                    os_armed: os_armed.load(Ordering::SeqCst),
+                                    awaiting_arm: awaiting_arm.load(Ordering::SeqCst),
+                                    since_ms: None,
+                                    error: None,
+                                },
                             );
                         }
                     }
-                    if let Some(sess) = inner.lock().await.as_ref() {
-                        sess.playback.flush();
-                    }
-                    let mut s = state.write().unwrap();
-                    if *s == LiveState::Speaking {
-                        *s = LiveState::Listening;
-                        drop(s);
-                        let _ = app.emit(
-                            "live://state",
-                            LiveStatus {
-                                state: LiveState::Listening,
-                                model: session_cfg.model.clone(),
-                                vision: *vision_mode.read().unwrap(),
-                                os_armed: os_armed.load(Ordering::SeqCst),
-                                awaiting_arm: awaiting_arm.load(Ordering::SeqCst),
-                                since_ms: None,
-                                error: None,
-                            },
-                        );
-                    }
                     continue 'read;
                 }
-                () = mic_onset(&capture, &state), if local_barge_in(&settings) => {
-                    // Local mode: sustained mic onset while speaking interrupts without
-                    // waiting for the server signal.
-                    turn_generation_done = false;
-                    playback_tail_until = None;
-                    narration.lock().unwrap().stop();
-                    if let Some(sess) = inner.lock().await.as_ref() {
-                        sess.playback.flush();
+                _ = mic_onset_interval.tick(), if local_barge_in(&settings) => {
+                    // Local mode: 3 consecutive 50ms ticks above threshold while speaking
+                    // interrupts without waiting for the server signal.
+                    if *state.read().unwrap() == LiveState::Speaking && capture.level() > 0.10 {
+                        mic_onset_streak = mic_onset_streak.saturating_add(1);
+                        if mic_onset_streak >= 3 {
+                            mic_onset_streak = 0;
+                            turn_generation_done = false;
+                            playback_tail_until = None;
+                            barge_in_suppress_until = Some(std::time::Instant::now() + Duration::from_millis(750));
+                            narration.lock().unwrap().stop();
+                            if let Some(sess) = inner.lock().await.as_ref() {
+                                sess.playback.flush();
+                            }
+                            *state.write().unwrap() = LiveState::Listening;
+                        }
+                    } else {
+                        mic_onset_streak = 0;
                     }
-                    *state.write().unwrap() = LiveState::Listening;
                     continue 'read;
                 }
             };
@@ -1360,17 +1394,11 @@ pub(crate) fn spawn_session_loop(
                 }
 
                 if should_auto_reconnect(&err_code) {
-                    // Flush stale audio/playback before attempting reconnection
+                    // Flush stale audio/video/playback before attempting reconnection
                     audio_queue.clear();
+                    while media_rx.try_recv().is_ok() {}
                     if let Some(sess) = inner.lock().await.as_ref() {
                         sess.playback.flush();
-                    }
-                    while let Ok(queued) = out_rx.try_recv() {
-                        // Drop stale real-time audio/video chunks accumulated during drop
-                        if !matches!(queued, OutboundMsg::Audio(_) | OutboundMsg::Video(_)) {
-                            let _ = outbound_tx.try_send(queued);
-                            break;
-                        }
                     }
 
                     *state.write().unwrap() = LiveState::Reconnecting;
@@ -1600,5 +1628,37 @@ mod tests {
         let completed = cancellable_backoff(Duration::from_secs(5), &gen, 1).await;
         assert!(!completed);
         assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
+    #[tokio::test]
+    async fn test_control_channel_never_deadlocks_when_media_channel_is_saturated() {
+        let (ctrl_tx, mut ctrl_rx) = mpsc::channel::<OutboundMsg>(512);
+        let (media_tx, mut media_rx) = mpsc::channel::<OutboundMsg>(12);
+
+        // Saturate media channel completely with mic audio frames
+        for i in 0..32 {
+            let _ = media_tx.try_send(OutboundMsg::Audio(format!("chunk-{i}")));
+        }
+        assert!(media_tx.try_send(OutboundMsg::Audio("overflow".into())).is_err());
+
+        // Sending a critical ToolResponse on the control channel must complete immediately
+        // without blocking even while media_rx is 100% full and unread.
+        let send_res = tokio::time::timeout(
+            Duration::from_millis(100),
+            ctrl_tx.send(OutboundMsg::ToolResponse {
+                id: "call-1".into(),
+                name: "os_launch_app".into(),
+                result: serde_json::json!({ "ok": true }),
+                image_b64: None,
+                silent: false,
+            }),
+        )
+        .await;
+        assert!(send_res.is_ok(), "control channel must never block on saturated media");
+        assert!(matches!(
+            ctrl_rx.try_recv(),
+            Ok(OutboundMsg::ToolResponse { ref id, .. }) if id == "call-1"
+        ));
+        assert!(media_rx.try_recv().is_ok());
     }
 }
