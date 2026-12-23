@@ -11,7 +11,8 @@ describe('contextMeter', () => {
   it('resolves accurate context limits for chat and live models', () => {
     expect(resolveModelContextLimit('gemini-3.1-flash-live-preview', 'live')).toBe(128_000);
     expect(resolveModelContextLimit('models/gemini-2.5-flash-native-audio-preview', 'live')).toBe(128_000);
-    expect(resolveModelContextLimit('gemini-4-live', 'live')).toBe(1_048_576);
+    expect(resolveModelContextLimit('gemini-4-live', 'live')).toBe(131_072);
+    expect(resolveModelContextLimit('models/gemini-live-1', 'live')).toBe(131_072);
     expect(resolveModelContextLimit('gemini-4-live', 'live', 262_144)).toBe(262_144);
     expect(resolveModelContextLimit('gemini-2.5-pro', 'chat')).toBe(1_048_576);
     expect(resolveModelContextLimit('anthropic/claude-sonnet-4', 'chat')).toBe(200_000);
@@ -77,8 +78,8 @@ describe('contextMeter', () => {
       isLive: true,
     });
     expect(exact.source).toBe('exact');
-    expect(exact.usedTokens).toBe(96_000);
-    expect(exact.percent).toBe(75);
+    expect(exact.usedTokens).toBe(92_000);
+    expect(exact.percent).toBe(71.9);
     expect(exact.level).toBe('warning');
 
     const est = estimateLiveContextUsage({
@@ -91,6 +92,19 @@ describe('contextMeter', () => {
     expect(est.source).toBe('estimated');
     expect(est.usedTokens).toBeGreaterThan(3_200);
     expect(est.level).toBe('normal');
+  });
+
+  it('does not count the lifetime video traffic as the active context window', () => {
+    const usage = estimateLiveContextUsage({
+      model: 'gemini-4-live', isLive: true, transcripts: [],
+      telemetry: {
+        framesSent: 5000, framesSkippedDedup: 0, framesSkippedSpeechGate: 0,
+        fastCommandsHit: 0, uiaHits: 0, ocrHits: 0, executorCalls: 0,
+        memoryRecalls: 0, memoryRetains: 0, estimatedSessionUsd: 0, estimatedSavedUsd: 0,
+      },
+    });
+    expect(usage.source).toBe('estimated');
+    expect(usage.overflow).toBe(false);
   });
 
   it('formats token counts cleanly', () => {

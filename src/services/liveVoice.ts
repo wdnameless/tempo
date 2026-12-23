@@ -24,6 +24,18 @@ export interface LiveModelOption {
   id: string;
   displayName?: string;
   inputTokenLimit?: number;
+  /** Documented candidate added when the fetched catalog omitted it. */
+  unconfirmed?: boolean;
+}
+
+/** One prebuilt voice of the fetched voice catalog (`live_list_voices`). */
+export interface LiveVoiceOption {
+  id: string;
+  displayName: string;
+  description?: string;
+  languageCode?: string;
+  accent?: string;
+  gender?: string;
 }
 
 /** One attached display returned by `live_list_monitors`. */
@@ -109,6 +121,7 @@ export interface LiveTelemetrySnapshot {
   peakContextTokens?: number;
   compressionCount?: number;
   contextWindowTokens?: number;
+  ambientFiltered?: number;
   estimatedSessionUsd: number;
   estimatedSavedUsd: number;
 }
@@ -170,6 +183,8 @@ export function isLiveDesktop(): boolean {
  */
 let cachedLiveModels: LiveModelOption[] | null = null;
 let liveModelsInflight: Promise<LiveModelOption[]> | null = null;
+let cachedLiveVoices: LiveVoiceOption[] | null = null;
+let liveVoicesInflight: Promise<LiveVoiceOption[]> | null = null;
 /**
  * Bumped by `invalidateLiveModels()`. A request started under an older
  * generation must never write the cache on resolve — after a key change a
@@ -179,6 +194,7 @@ let liveModelsInflight: Promise<LiveModelOption[]> | null = null;
 let liveModelsGeneration = 0;
 /** Monotonic per-request sequence: only the newest request may cache. */
 let liveModelsRequestSeq = 0;
+let liveVoicesRequestSeq = 0;
 
 if (isTauri()) {
   invoke<LiveStatus>('live_status')
@@ -361,6 +377,8 @@ export class LiveVoice {
   static invalidateLiveModels(): void {
     cachedLiveModels = null;
     liveModelsInflight = null;
+    cachedLiveVoices = null;
+    liveVoicesInflight = null;
     liveModelsGeneration += 1;
   }
 
@@ -389,6 +407,33 @@ export class LiveVoice {
       return await pending;
     } finally {
       if (liveModelsInflight === pending) liveModelsInflight = null;
+    }
+  }
+
+  /**
+   * Full fetched prebuilt voice catalog (`live_list_voices`), shared across
+   * surfaces. Errors are never cached; `force=true` bypasses a cached success.
+   */
+  static async listVoices(force = false): Promise<LiveVoiceOption[]> {
+    if (!isTauri()) return cachedLiveVoices ?? [];
+    if (!force) {
+      if (cachedLiveVoices) return cachedLiveVoices;
+      if (liveVoicesInflight) return liveVoicesInflight;
+    }
+    const generation = liveModelsGeneration;
+    const seq = ++liveVoicesRequestSeq;
+    const pending = (async () => {
+      const voices = await invoke<LiveVoiceOption[]>('live_list_voices');
+      if (liveModelsGeneration === generation && liveVoicesRequestSeq === seq) {
+        cachedLiveVoices = voices;
+      }
+      return voices;
+    })();
+    liveVoicesInflight = pending;
+    try {
+      return await pending;
+    } finally {
+      if (liveVoicesInflight === pending) liveVoicesInflight = null;
     }
   }
 
@@ -515,6 +560,7 @@ export class LiveVoice {
         executorCalls: 0,
         memoryRecalls: 0,
         memoryRetains: 0,
+        ambientFiltered: 0,
         estimatedSessionUsd: 0,
         estimatedSavedUsd: 0,
       };

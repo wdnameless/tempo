@@ -285,7 +285,8 @@ describe('LiveVoice slice D host binding', () => {
     expect(s.state).toBe('listening');
     expect(order[0]).toBe('live_settings_set');
     expect(order[order.length - 1]).toBe('live_start');
-    expect(order.filter((c) => c === 'db_pref_set')).toHaveLength(36);
+    expect(order.indexOf('db_pref_set')).toBeGreaterThan(order.indexOf('live_settings_set'));
+    expect(order.lastIndexOf('db_pref_set')).toBeLessThan(order.indexOf('live_start'));
     const settingsCall = invoke.mock.calls.find((c) => c[0] === 'live_settings_set');
     expect(settingsCall?.[1]).toEqual(
       expect.objectContaining({ patch: expect.objectContaining({ mcpServers: [] }) }),

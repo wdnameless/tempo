@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::future::Future;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
@@ -211,6 +211,8 @@ pub(crate) fn pending_os_blocks_tool(name: &str, has_pending: bool) -> bool {
             name,
             "os_click"
                 | "os_click_mark"
+                | "os_fill_field"
+                | "os_click_element"
                 | "os_move_mouse"
                 | "os_scroll"
                 | "os_press_keys"
@@ -234,44 +236,36 @@ pub(super) async fn respond_tool(
     respond_tool_rich(outbound_tx, app, call_id, name, result, None, false).await;
 }
 
-/// Freefall `REFUSED_TURNS_LIMIT`: after 3 consecutive failed or refused tool
-/// calls, inject a stop hint so the Live model stops retrying blindly and asks
-/// the user for clarification or manual intervention.
-pub(crate) const REFUSED_TURNS_LIMIT: u32 = 3;
+const REFUSED_TURNS_LIMIT: u32 = 3;
 
-static TOOL_REFUSAL_STREAK: AtomicU32 = AtomicU32::new(0);
-
-/// Resets the consecutive tool-failure streak at the start of a Live session.
-pub(crate) fn reset_tool_refusal_streak() {
-    TOOL_REFUSAL_STREAK.store(0, Ordering::SeqCst);
-}
-
-/// Pure streak tracker (unit-testable without global state).
-#[cfg(test)]
 #[derive(Debug, Default)]
-pub(crate) struct RefusalStreakTracker {
+pub(super) struct RefusalStreakTracker {
+    last: Option<(String, String)>,
     streak: u32,
 }
 
-#[cfg(test)]
 impl RefusalStreakTracker {
-    pub(crate) fn new() -> Self {
-        Self { streak: 0 }
+    pub(super) fn reset(&mut self) {
+        *self = Self::default();
     }
 
-    /// Records a tool call outcome and returns `(streak, limit_reached)`.
-    pub(crate) fn record(&mut self, ok: bool) -> (u32, bool) {
-        if ok {
-            self.streak = 0;
-            (0, false)
-        } else {
-            self.streak = self.streak.saturating_add(1);
-            (self.streak, self.streak >= REFUSED_TURNS_LIMIT)
+    fn record(&mut self, name: &str, error: Option<&str>) -> u32 {
+        let Some(error) = error else {
+            self.reset();
+            return 0;
+        };
+        if matches!(error, "duplicate_action" | "duplicate_action_skipped" | "desktop_busy" | "cancelled" | "confirm_pending" | "session_paused" | "user_took_control") {
+            return 0;
         }
+        if !self.last.as_ref().is_some_and(|(tool, reason)| tool == name && reason == error) {
+            self.last = Some((name.to_owned(), error.to_owned()));
+            self.streak = 0;
+        }
+        self.streak = self.streak.saturating_add(1);
+        self.streak
     }
 }
 
-/// Annotates a failed tool response payload when `streak >= REFUSED_TURNS_LIMIT`.
 pub(crate) fn apply_refusal_loop_breaker(result: &mut serde_json::Value, streak: u32) -> bool {
     if streak < REFUSED_TURNS_LIMIT {
         return false;
@@ -282,7 +276,7 @@ pub(crate) fn apply_refusal_loop_breaker(result: &mut serde_json::Value, streak:
         obj.insert(
             "stopHint".into(),
             serde_json::json!(
-                "3 tool calls failed or were refused in a row. Stop retrying automatically and ask the user for clarification or manual input."
+                "The same tool failed repeatedly for this step. Do not repeat that operation. The session is NOT locked. Inspect the current state, use a different permitted method or ask one specific question. Follow the user's next request normally."
             ),
         );
         return true;
@@ -408,28 +402,14 @@ pub(super) async fn respond_tool_rich(
         .get("ok")
         .and_then(|v| v.as_bool())
         .unwrap_or_else(|| result.get("error").is_none());
-    let is_dedup_skip =
-        result.get("error").and_then(|v| v.as_str()) == Some("duplicate_action_skipped");
     let state_unchanged = result
         .get("stateUnchanged")
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
     enrich_tool_failure_payload(&mut result, ok);
-    let streak = if ok {
-        TOOL_REFUSAL_STREAK.store(0, Ordering::SeqCst);
-        0
-    } else if is_dedup_skip {
-        TOOL_REFUSAL_STREAK.load(Ordering::SeqCst)
-    } else {
-        TOOL_REFUSAL_STREAK
-            .fetch_add(1, Ordering::SeqCst)
-            .saturating_add(1)
-    };
-    let loop_broken = if is_dedup_skip {
-        false
-    } else {
-        apply_refusal_loop_breaker(&mut result, streak)
-    };
+    let error = (!ok).then(|| result["error"].as_str().unwrap_or("failed"));
+    let streak = app.state::<super::LiveManager>().refusals.lock().unwrap().record(name, error);
+    let loop_broken = apply_refusal_loop_breaker(&mut result, streak);
     let effective_silent = if !ok || loop_broken || state_unchanged {
         false
     } else {
@@ -654,15 +634,30 @@ async fn ensure_external_foreground(app: &AppHandle) {
     }
 }
 
+async fn run_field_input(app: &AppHandle, request: &uia::FillRequest) -> serde_json::Value {
+    let owner = app.clone();
+    let request = request.clone();
+    let task = tokio::task::spawn_blocking(move || {
+        uia::fill_field(&owner.state::<super::LiveManager>(), &request)
+    });
+    let error = match tokio::time::timeout(Duration::from_secs(6), task).await {
+        Ok(Ok(Ok(result))) => return result,
+        Ok(Ok(Err(error))) => error,
+        Ok(Err(_)) => "field_worker_failed".to_string(),
+        Err(_) => "field_timeout".to_string(),
+    };
+    if matches!(error.as_str(), "user_moved_mouse" | "user_pressed_key" | "escape_pressed") {
+        let _ = app.state::<super::LiveManager>().pause();
+        let _ = app.emit("live://takeover", serde_json::json!({"ok":false,"error":"user_took_control","reason":error}));
+    }
+    serde_json::json!({"ok":false,"verified":false,"error":error,"hint":"Inspect os_ui_tree(query='input') and use id:<AutomationId> for a unique field. Do not retry unverified input blindly."})
+}
+
 struct LocatedTarget {
     x: i32,
     y: i32,
-    w: i32,
-    h: i32,
     phys: Option<(i32, i32)>,
     source: &'static str,
-    uia_focused: bool,
-    has_keyboard_focus: bool,
     activated_via_uia: bool,
 }
 
@@ -691,7 +686,7 @@ pub(crate) async fn handle_incoming_tool_calls(
     for call in function_calls {
         let is_webview_tool = TEMPO_WEBVIEW_TOOL_NAMES.contains(&call.name.as_str())
             || extra_tools.read().unwrap().contains_key(&call.name);
-        if !is_webview_tool {
+        if !is_webview_tool && call.name != "live_stay_silent" {
             let _ = app.emit(
                 "live://tool",
                 serde_json::json!({
@@ -945,6 +940,53 @@ pub(crate) async fn handle_incoming_tool_calls(
                 .unwrap_or_else(|_| serde_json::json!({ "ok": false, "error": "cli_discover_panicked" }));
                 respond_tool(&out_tx, &app_h, &c_id, &c_name, res).await;
             })
+            .await;
+            continue;
+        }
+        if name == "live_stay_silent" {
+            let raw_reason = args
+                .get("reason")
+                .and_then(|v| v.as_str())
+                .unwrap_or("side_talk");
+            let category = super::ambient_filter::FilterCategory::parse_reason(raw_reason);
+            if let Some(mgr) = app.try_state::<super::manager::LiveManager>() {
+                if let Some(sess) = mgr.inner.lock().await.as_ref() {
+                    sess.playback.flush();
+                    sess.playback.set_playing_flag(false);
+                }
+                mgr.telemetry.inc_ambient_filtered();
+                mgr.telemetry.emit(app, false);
+            }
+            let _ = app.emit(
+                "live://ambient-filtered",
+                serde_json::json!({
+                    "category": category,
+                    "reason": raw_reason,
+                    "label": category.label_ru(),
+                }),
+            );
+            emit_action_log(
+                app,
+                "filtered",
+                "Фильтр смыслов",
+                category.label_ru(),
+                "ambient_filter",
+                0,
+                true,
+            );
+            respond_tool_rich(
+                outbound_tx,
+                app,
+                &call_id,
+                &name,
+                serde_json::json!({
+                    "ok": true,
+                    "staySilent": true,
+                    "category": category,
+                }),
+                None,
+                true,
+            )
             .await;
             continue;
         }
@@ -1238,20 +1280,14 @@ pub(crate) async fn handle_incoming_tool_calls(
                 spawn_tool_worker(workers, &call_id, &group_id, cancel, async move {
                     let started = Instant::now();
                     ensure_external_foreground(&app_h).await;
+                    if is_own_process_foreground() {
+                        respond_tool(&out_tx, &app_h, &c_id, &c_name, serde_json::json!({"ok":false,"error":"external_focus_unavailable"})).await;
+                        return;
+                    }
                     let mon = *mon_ref.read().unwrap();
                     let res = tokio::task::spawn_blocking(move || {
-                        let mut snap = uia::inspect_foreground_uia(mon, Some(250))?;
-                        if let Some(q) = query {
-                            let q_lower = q.to_lowercase();
-                            snap.controls.retain(|c| {
-                                c.name.to_lowercase().contains(&q_lower)
-                                    || c.labeled_by.to_lowercase().contains(&q_lower)
-                                    || c.help_text.to_lowercase().contains(&q_lower)
-                                    || c.control_type.to_lowercase().contains(&q_lower)
-                                    || c.automation_id.to_lowercase().contains(&q_lower)
-                            });
-                            snap.count = snap.controls.len();
-                        }
+                        let mut snap = uia::inspect_foreground_uia(mon, None)?;
+                        uia::filter_tree(&mut snap, query.as_deref(), 250);
                         let table = uia::format_element_table(&snap, 120);
                         Ok::<_, String>((snap, table))
                     })
@@ -2203,12 +2239,6 @@ pub(crate) async fn handle_incoming_tool_calls(
                 continue;
             }
 
-            // `os_fill_field` & `os_click_element`: Freefall-grade accessibility-first form &
-            // control interaction. Uses deep cached Windows UIA (`SetFocus` + `<label>` pairing +
-            // `os_fill_field` / `os_click_element` (and `os_type_text` when given a `target`):
-            // 3-tier hybrid grounding cascade (deep cached Windows UIA `SetFocus` with post-scroll
-            // rect + `HasKeyboardFocus` check → WinRT OCR → Vision Executor) followed by conditional
-            // safe-entry click (skipped when native keyboard focus is confirmed) + chunked typing.
             let has_type_target = name == "os_type_text"
                 && args
                     .get("target")
@@ -2312,43 +2342,49 @@ pub(crate) async fn handle_incoming_tool_calls(
                 spawn_tool_worker(workers, &call_id, &group_id, cancel, async move {
                     let started = Instant::now();
                     ensure_external_foreground(&app_h).await;
+                    let mut opts = build_execute_options(&settings_snap, target_mon, &epoch_arc);
+                    opts.expected_epoch = batch_epoch;
+                    let hwnd = os::get_foreground_window_info().map(|fg| fg.hwnd).unwrap_or_default();
+                    if hwnd == 0 || is_own_process_foreground() || epoch_arc.load(Ordering::SeqCst) != batch_epoch {
+                        respond_tool(&out_tx, &app_h, &c_id, &c_name, serde_json::json!({"ok":false,"error":"focus_changed"})).await;
+                        return;
+                    }
+                    let _esc = EscapeHookGuard::arm(&app_h, settings_snap.global_escape_stop, Arc::clone(&epoch_arc));
+                    let mut request = uia::FillRequest {
+                        target: target_label.clone(), text: fill_text, clear: clear_first,
+                        enter: press_enter, hwnd, point: None, options: opts,
+                    };
+                    if is_fill {
+                        let result = run_field_input(&app_h, &request).await;
+                        let can_fallback = result["error"] == "field_not_found"
+                            && !target_label.to_ascii_lowercase().starts_with("id:")
+                            && *app_h.state::<super::LiveManager>().vision_mode.read().unwrap() == VisionMode::Continuous
+                            && (settings_snap.ocr_grounding || settings_snap.executor_mode == ExecutorMode::External);
+                        if !can_fallback {
+                            if result["ok"] == true {
+                                app_h.state::<super::LiveManager>().telemetry.inc_uia_hit();
+                            }
+                            emit_action_log(&app_h, "gui", "Ввод в поле", &target_label, "uia", started.elapsed().as_millis() as u64, result["fieldVerified"] == true);
+                            respond_tool(&out_tx, &app_h, &c_id, &c_name, result).await;
+                            return;
+                        }
+                    }
+                    if *app_h.state::<super::LiveManager>().vision_mode.read().unwrap() != VisionMode::Continuous {
+                        respond_tool(&out_tx, &app_h, &c_id, &c_name, serde_json::json!({"ok":false,"error":"vision_not_granted"})).await;
+                        return;
+                    }
                     let frame = match tokio::task::spawn_blocking(move || capture_frame_fresh(target_mon)).await {
-                        Ok(Ok(f)) => f,
+                        Ok(Ok(f)) if epoch_arc.load(Ordering::SeqCst) == batch_epoch => f,
                         _ => {
-                            respond_tool(
-                                &out_tx,
-                                &app_h,
-                                &c_id,
-                                &c_name,
-                                serde_json::json!({ "ok": false, "error": "capture_failed" }),
-                            )
-                            .await;
+                            respond_tool(&out_tx, &app_h, &c_id, &c_name, serde_json::json!({"ok":false,"error":"capture_failed"})).await;
                             return;
                         }
                     };
                     *mon_ref.write().unwrap() = Some(frame.monitor);
-
-                    // 1. Deep cached Windows UIA:
-                    //    - `is_fill`: `SetFocus()` + verified `HasKeyboardFocus` + exact physical pixel
-                    //    - click: NO premature `SetFocus()` (keeps tab strips / scrollbars stable),
-                    //      native `SelectionItemPattern::Select()` for single-left `TabItem` clicks,
-                    //      plus exact physical `GetClickablePoint` pixel bypassing `[0..1000]` grid.
                     let mut located: Option<LocatedTarget> = None;
                     let mut active_mon = frame.monitor;
-                    let uia_res = if is_fill {
-                        uia::focus_control_via_uia(
-                            Some(frame.monitor),
-                            target_label.clone(),
-                            true,
-                        )
-                        .await
-                    } else {
-                        uia::click_target_via_uia(
-                            Some(frame.monitor),
-                            target_label.clone(),
-                            btn == os::Button::Left && count == 1,
-                        )
-                        .await
+                    let uia_res = if is_fill { None } else {
+                        uia::click_target_via_uia(Some(frame.monitor), target_label.clone(), btn == os::Button::Left && count == 1).await
                     };
                     if let Some((node, uia_mon)) = uia_res {
                         active_mon = uia_mon;
@@ -2357,30 +2393,11 @@ pub(crate) async fn handle_incoming_tool_calls(
                             mgr.telemetry.inc_uia_hit();
                             mgr.telemetry.emit(&app_h, false);
                         }
-                        if is_fill && node.is_password {
-                            respond_tool(
-                                &out_tx,
-                                &app_h,
-                                &c_id,
-                                &c_name,
-                                serde_json::json!({
-                                    "ok": false,
-                                    "error": "password_field_protected",
-                                    "hint": "Refusing automated entry into password field."
-                                }),
-                            )
-                            .await;
-                            return;
-                        }
                         located = Some(LocatedTarget {
                             x: node.x,
                             y: node.y,
-                            w: node.w,
-                            h: node.h,
                             phys: Some((node.phys_x, node.phys_y)),
                             source: "uia",
-                            uia_focused: is_fill,
-                            has_keyboard_focus: node.has_keyboard_focus,
                             activated_via_uia: node.activated_via_uia,
                         });
                     }
@@ -2404,12 +2421,8 @@ pub(crate) async fn handle_incoming_tool_calls(
                             located = Some(LocatedTarget {
                                 x: pt.x,
                                 y: click_y,
-                                w: pt.w,
-                                h: pt.h,
                                 phys: None,
                                 source: "winrt_ocr",
-                                uia_focused: false,
-                                has_keyboard_focus: false,
                                 activated_via_uia: false,
                             });
                         }
@@ -2431,12 +2444,8 @@ pub(crate) async fn handle_incoming_tool_calls(
                             located = Some(LocatedTarget {
                                 x: pt.x,
                                 y: pt.y,
-                                w: 0,
-                                h: 0,
                                 phys: None,
                                 source: "executor_model",
-                                uia_focused: false,
-                                has_keyboard_focus: false,
                                 activated_via_uia: false,
                             });
                         }
@@ -2459,61 +2468,16 @@ pub(crate) async fn handle_incoming_tool_calls(
                         return;
                     };
 
-                    let mut steps = Vec::new();
                     if is_fill {
-                        // Skip physical mouse click when UIA SetFocus() confirmed native keyboard
-                        // focus on the element (prevents clicking scrolled coordinates, autofill
-                        // popups, or moving the caret away). Otherwise click the exact UIA
-                        // physical pixel (or safe left-inner grid fallback for OCR/VLM).
-                        if !loc.has_keyboard_focus {
-                            if let Some((px, py)) = loc.phys {
-                                steps.push(os::GuiStep::ClickPhysical {
-                                    px,
-                                    py,
-                                    grid_x: loc.x,
-                                    grid_y: loc.y,
-                                    button: os::Button::Left,
-                                    count: 1,
-                                });
-                            } else {
-                                let (click_x, click_y) = if loc.w > 20 {
-                                    let left = loc.x - loc.w / 2;
-                                    let top = loc.y - loc.h / 2;
-                                    (
-                                        (left + (loc.w / 4).clamp(8, 36)).clamp(0, 1000),
-                                        (top + (loc.h / 2).clamp(6, 22)).clamp(0, 1000),
-                                    )
-                                } else {
-                                    (loc.x, loc.y)
-                                };
-                                steps.push(os::GuiStep::Click {
-                                    x: click_x,
-                                    y: click_y,
-                                    button: os::Button::Left,
-                                    count: 1,
-                                });
-                            }
-                        }
-                        steps.push(os::GuiStep::Wait { ms: 70 });
-                        if clear_first {
-                            steps.push(os::GuiStep::Press {
-                                keys: vec!["CTRL".into(), "A".into()],
-                            });
-                            steps.push(os::GuiStep::Press {
-                                keys: vec!["BACKSPACE".into()],
-                            });
-                        }
-                        if !fill_text.is_empty() {
-                            steps.push(os::GuiStep::Type {
-                                text: fill_text.clone(),
-                            });
-                        }
-                        if press_enter {
-                            steps.push(os::GuiStep::Press {
-                                keys: vec!["ENTER".into()],
-                            });
-                        }
-                    } else if !loc.activated_via_uia {
+                        request.point = Some(os::grid_to_physical_pixel(loc.x, loc.y, &active_mon));
+                        let mut result = run_field_input(&app_h, &request).await;
+                        result["grounding"] = serde_json::json!(loc.source);
+                        emit_action_log(&app_h, "gui", "Ввод в поле", &target_label, loc.source, started.elapsed().as_millis() as u64, result["fieldVerified"] == true);
+                        respond_tool(&out_tx, &app_h, &c_id, &c_name, result).await;
+                        return;
+                    }
+                    let mut steps = Vec::new();
+                    if !loc.activated_via_uia {
                         if let Some((px, py)) = loc.phys {
                             steps.push(os::GuiStep::ClickPhysical {
                                 px,
@@ -2557,12 +2521,7 @@ pub(crate) async fn handle_incoming_tool_calls(
                             .await;
                             return;
                         }
-                        let _esc = EscapeHookGuard::arm(
-                            &app_h,
-                            settings_snap.global_escape_stop,
-                            Arc::clone(&epoch_arc),
-                        );
-                        let opts = build_execute_options(&settings_snap, target_mon, &epoch_arc);
+                        let opts = request.options;
                         let mon = active_mon;
                         let app_bg = app_h.clone();
                         match tokio::task::spawn_blocking(move || {
@@ -2576,38 +2535,7 @@ pub(crate) async fn handle_incoming_tool_calls(
                         }
                     };
                     let ok = exec_res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
-                    let mut field_verify = uia::FieldVerifyResult::default();
-                    if ok && is_fill && !press_enter && !fill_text.is_empty() {
-                        tokio::time::sleep(Duration::from_millis(80)).await;
-                        field_verify = uia::verify_or_set_field_value_via_uia(
-                            Some(active_mon),
-                            target_label.clone(),
-                            fill_text.clone(),
-                            clear_first,
-                        )
-                        .await;
-                    }
-                    let effective_ok = ok && field_verify.verified != Some(false);
-                    emit_action_log(
-                        &app_h,
-                        if is_fill { "gui" } else { loc.source },
-                        if is_fill { "Ввод в поле" } else { "Клик по элементу" },
-                        &format!(
-                            "'{}' @ ({},{}) via {}{}",
-                            target_label,
-                            loc.x,
-                            loc.y,
-                            loc.source,
-                            if field_verify.healed_via_value_pattern {
-                                " + ValuePattern"
-                            } else {
-                                ""
-                            }
-                        ),
-                        loc.source,
-                        started.elapsed().as_millis() as u64,
-                        effective_ok,
-                    );
+                    emit_action_log(&app_h, loc.source, "Клик по элементу", &target_label, loc.source, started.elapsed().as_millis() as u64, ok);
                     let (post_img, after_fp) = if ok {
                         tokio::time::sleep(Duration::from_millis(120)).await;
                         drop_cached_frame();
@@ -2637,37 +2565,14 @@ pub(crate) async fn handle_incoming_tool_calls(
                         after_fp,
                     );
                     let mut payload = serde_json::json!({
-                        "ok": effective_ok,
+                        "ok": ok,
                         "target": target_label,
                         "source": loc.source,
-                        "uiaFocused": loc.uia_focused,
-                        "hasKeyboardFocus": loc.has_keyboard_focus,
                         "x": loc.x,
                         "y": loc.y,
                         "execution": exec_res
                     });
-                    if let Some(verified_val) = field_verify.verified {
-                        payload["fieldVerified"] = serde_json::json!(verified_val);
-                        if let Some(actual) = field_verify.actual_value {
-                            payload["fieldValue"] = serde_json::json!(actual);
-                        }
-                        if field_verify.healed_via_value_pattern {
-                            payload["healedViaValuePattern"] = serde_json::json!(true);
-                        }
-                    }
                     annotate_gui_verification(&mut payload, &before_snap, &after_snap);
-                    if field_verify.verified == Some(true) {
-                        payload["verified"] = serde_json::json!(true);
-                        if let Some(obj) = payload.as_object_mut() {
-                            obj.remove("stateUnchanged");
-                        }
-                    } else if field_verify.verified == Some(false) {
-                        payload["verified"] = serde_json::json!(false);
-                        payload["actionFailed"] = serde_json::json!(true);
-                        payload["hint"] = serde_json::json!(
-                            "Введённый текст не подтверждён в целевом поле (ValuePattern read-back). Вызови os_ui_tree, проверь точное название поля или сфокусируй форму вручную."
-                        );
-                    }
                     respond_tool_rich(&out_tx, &app_h, &c_id, &c_name, payload, post_img, false).await;
                 })
                 .await;
@@ -3803,6 +3708,8 @@ mod tests {
     fn test_pending_os_blocks_gui_tools_only() {
         for name in [
             "os_click",
+            "os_fill_field",
+            "os_click_element",
             "os_move_mouse",
             "os_scroll",
             "os_press_keys",
@@ -3820,20 +3727,21 @@ mod tests {
 
     #[test]
     fn test_refusal_streak_tracker_triggers_at_limit_and_resets_on_success() {
-        let mut tracker = RefusalStreakTracker::new();
-        assert_eq!(tracker.record(false), (1, false));
-        assert_eq!(tracker.record(false), (2, false));
-        assert_eq!(tracker.record(false), (3, true));
-
-        let mut payload = serde_json::json!({ "ok": false, "error": "window_not_found" });
-        assert!(apply_refusal_loop_breaker(&mut payload, 3));
-        assert_eq!(payload["refusedTurnsLimitReached"], serde_json::json!(true));
-        assert_eq!(payload["consecutiveFailures"], serde_json::json!(3));
-        assert!(payload["stopHint"].as_str().is_some_and(|s| s.contains("3 tool calls")));
-
-        // Success resets the streak immediately.
-        assert_eq!(tracker.record(true), (0, false));
-        assert_eq!(tracker.record(false), (1, false));
+        let mut tracker = RefusalStreakTracker::default();
+        let miss = Some("field_not_found");
+        assert_eq!(tracker.record("os_fill_field", miss), 1);
+        assert_eq!(tracker.record("os_ui_tree", miss), 1);
+        assert_eq!(tracker.record("os_fill_field", miss), 1);
+        assert_eq!(tracker.record("os_fill_field", Some("desktop_busy")), 0);
+        assert_eq!(tracker.record("os_fill_field", miss), 2);
+        let mut payload = serde_json::json!({ "ok": false, "error": "field_not_found" });
+        assert!(apply_refusal_loop_breaker(&mut payload, tracker.record("os_fill_field", miss)));
+        assert_eq!(payload["consecutiveFailures"], 3);
+        assert_eq!(tracker.record("os_fill_field", Some("field_disabled")), 1);
+        tracker.reset();
+        assert_eq!(tracker.record("os_fill_field", Some("field_disabled")), 1);
+        assert_eq!(tracker.record("tempo_create_note", None), 0);
+        assert_eq!(tracker.record("os_fill_field", miss), 1);
 
         let mut below_limit = serde_json::json!({ "ok": false, "error": "timeout" });
         assert!(!apply_refusal_loop_breaker(&mut below_limit, 2));

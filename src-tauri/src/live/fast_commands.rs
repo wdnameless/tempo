@@ -25,6 +25,11 @@ pub(super) fn note_body(raw: &str) -> Option<&str> {
     Some(body.strip_prefix([':', ',', '.', '!', '—', '–']).unwrap_or(body).trim_start())
 }
 
+pub(super) fn is_resume_command(raw: &str) -> bool {
+    matches!(raw.trim().trim_end_matches(['.', '!', '?']).trim_end().to_lowercase().as_str(),
+        "продолжай" | "продолжить" | "возобнови" | "сними с паузы" | "resume" | "continue")
+}
+
 pub(super) fn is_stop_command(raw: &str) -> bool {
     let text = raw.trim().trim_end_matches(['.', '!', '?', '…']).trim_end().to_lowercase();
     matches!(text.as_str(), "стоп" | "остановись" | "хватит" | "отмена" | "не туда" | "stop" | "stop now" | "cancel")
@@ -150,9 +155,8 @@ pub fn parse_fast_command(raw: &str) -> Option<OsAction> {
         }
     }
 
-    // 6. Direct type: "type Hello world" / "напечатай Привет"
-    for prefix in ["type ", "напечатай "] {
-        if let Some(rest) = strip_prefix_ci(text, prefix) {
+    for prefix in ["type ", "напечатай ", "вставь текст: ", "введи текст: ", "paste text: "] {
+        if let Some(rest) = strip_prefix_ci(raw.trim(), prefix) {
             if !rest.is_empty() {
                 return Some(OsAction::TypeText {
                     text: rest.to_string(),
@@ -289,6 +293,9 @@ mod tests {
 
     #[test]
     fn stop_and_correction_require_direct_intent() {
+        assert!(is_resume_command("Продолжай!"));
+        assert!(is_resume_command("Resume"));
+        assert!(!is_resume_command("не продолжай"));
         for text in [" Стоп! ", "Не туда.", "STOP NOW", "отмена", "Cancel!"] {
             assert!(is_stop_command(text));
             assert!(!is_correction(text));
@@ -321,6 +328,14 @@ mod tests {
             parse_fast_command("листай вверх!"),
             Some(OsAction::Scroll { dx: 0, dy: 5 })
         );
+    }
+
+    #[test]
+    fn literal_insertion_preserves_punctuation_and_excludes_indirect_requests() {
+        for cmd in ["Напечатай Тест!", "Вставь текст: Тест!", "Paste text: Тест!"] {
+            assert_eq!(parse_fast_command(cmd), Some(OsAction::TypeText { text: "Тест!".into() }));
+        }
+        assert_eq!(parse_fast_command("вставь текст в заметки"), None);
     }
 
     #[test]

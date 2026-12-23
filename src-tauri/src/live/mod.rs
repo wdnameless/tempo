@@ -1,5 +1,6 @@
 //! Gemini Live voice control integration for Tempo.
 
+pub mod ambient_filter;
 pub mod annotate;
 pub mod audio;
 pub mod cdp;
@@ -7,6 +8,7 @@ pub mod checkpoints;
 pub mod commands;
 pub mod context;
 pub mod dispatch;
+mod duplex;
 pub mod escape_hook;
 pub mod executor;
 pub mod fast_commands;
@@ -39,6 +41,7 @@ pub mod uia;
 pub mod vision;
 pub mod web;
 
+pub use ambient_filter::AmbientFilterMode;
 pub use commands::{
     default_tool_declarations, live_agent_level, live_arm_os, live_cancel_job, live_check_key,
     live_clear_annotations, live_confirm, live_get_ambient_context, live_has_executor_key,

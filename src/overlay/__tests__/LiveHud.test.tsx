@@ -22,9 +22,17 @@ describe('LiveHud', () => {
   beforeEach(() => {
     invokeMock.mockReset();
     listeners.clear();
-    invokeMock.mockImplementation(async (cmd: string) => {
+    const modes = { replyMode: 'voice', inputMode: 'micAndText', controlMode: 'drive', revision: 1 };
+    invokeMock.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
       if (cmd === 'live_start') {
         return { state: 'listening' };
+      }
+      if (cmd === 'live_modes_get') {
+        return modes;
+      }
+      if (cmd === 'live_modes_set') {
+        modes.revision += 1;
+        return { ...modes, ...(args ?? {}) };
       }
       if (cmd === 'live_hud_transcripts' || cmd === 'live_tasks_list') {
         return [];
@@ -241,6 +249,44 @@ describe('LiveHud', () => {
       expect(invokeMock).toHaveBeenCalledWith('live_hud_clear_transcripts');
       expect(invokeMock).toHaveBeenLastCalledWith('live_hud_resize', { height: 112 });
     });
+  });
+
+  it('toggles voice replies from the HUD speaker control without touching the microphone', async () => {
+    render(<LiveHud />);
+    await waitFor(() => expect(listeners.has('live://modes')).toBe(true));
+    await waitFor(() => expect(screen.getByTestId('live-hud-reply-mode-btn').getAttribute('aria-pressed')).toBe('true'));
+    act(() => {
+      listeners.get('live://state')?.({ payload: { state: 'listening' } });
+    });
+
+    const speaker = screen.getByTestId('live-hud-reply-mode-btn');
+    fireEvent.click(speaker);
+
+    await waitFor(() => expect(screen.getByTestId('live-hud-reply-mode-btn').getAttribute('aria-pressed')).toBe('false'));
+    expect(invokeMock).toHaveBeenCalledWith('live_modes_set', { replyMode: 'captions' });
+    expect(screen.getByTestId('live-hud-reply-mode-btn').getAttribute('aria-label')).toBe('Озвучка выключена · ответы на экране');
+    expect(invokeMock).not.toHaveBeenCalledWith('live_set_mic_muted', { muted: true });
+
+    // Mic mute remains an independent control in the context menu.
+    fireEvent.contextMenu(screen.getByTestId('live-hud-root'), { clientX: 80, clientY: 60 });
+    fireEvent.click(screen.getByTestId('live-hud-ctx-mute'));
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith('live_set_mic_muted', { muted: true }));
+  });
+
+  it('shows an explicit resume action while paused and reports paused status', async () => {
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === 'live_start') return { state: 'paused' };
+      if (cmd === 'live_hud_transcripts' || cmd === 'live_tasks_list') return [];
+      return { state: 'paused' };
+    });
+    render(<LiveHud />);
+    await waitFor(() => expect(listeners.has('live://state')).toBe(true));
+    act(() => {
+      listeners.get('live://state')?.({ payload: { state: 'paused' } });
+    });
+    expect(screen.getByTestId('live-hud-status-btn').textContent).toBe('Пауза');
+    fireEvent.click(screen.getByTestId('live-hud-resume-btn'));
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith('live_resume'));
   });
 
   it('tracks live background tasks and jobs without losing icon when fast tools finish', async () => {

@@ -25,10 +25,14 @@ import {
   Terminal,
   Timer,
   Trash2,
+  Volume2,
+  VolumeX,
   Wrench,
   X,
 } from 'lucide-react';
 import { pushLiveSettingsToBackend } from '../services/liveSettings';
+import { useLiveModes } from '../services/liveModes';
+import { I18nService } from '../services/i18n';
 
 interface HudStatus {
   state: 'idle' | 'connecting' | 'listening' | 'thinking' | 'speaking' | 'reconnecting' | 'paused' | 'error';
@@ -623,6 +627,14 @@ export const LiveHud: React.FC = () => {
   const [micMuted, setMicMuted] = useState(false);
   const [hudVisible, setHudVisible] = useState(true);
   const [narration, setNarration] = useState<{ active: boolean; topic: string; segment: number } | null>(null);
+  const { replyMode, inputMode, setReplyMode, busy: modesBusy, error: modesError } = useLiveModes();
+  const [modeError, setModeError] = useState<string | null>(null);
+  const keyboardOnly = inputMode === 'keyboard';
+  const isRu = I18nService.getLang() === 'ru';
+  const replyOnLabel = isRu ? 'Озвучка включена' : 'Voice replies on';
+  const replyOffLabel = isRu ? 'Озвучка выключена · ответы на экране' : 'Voice off · replies on screen';
+  const keyboardOnlyLabel = isRu ? 'Только клавиатура' : 'Keyboard only';
+  const captionsSpeakingLabel = isRu ? 'Отвечаю текстом' : 'Replying in text';
 
   // Enforce strictly transparent document canvas so WebView2 never flashes a white frame
   // during resize or session stop transitions.
@@ -926,6 +938,10 @@ export const LiveHud: React.FC = () => {
     }
   };
 
+  const handleResumeSession = async () => {
+    await invoke('live_resume').catch(() => {});
+  };
+
   const handleStopSession = async () => {
     if (isActive) {
       await invoke('live_stop').catch(() => {});
@@ -939,6 +955,16 @@ export const LiveHud: React.FC = () => {
     setMicMuted(next);
     await invoke('live_set_mic_muted', { muted: next }).catch(() => {});
   };
+
+  const handleToggleReplyMode = async () => {
+    setModeError(null);
+    try {
+      await setReplyMode(replyMode === 'voice' ? 'captions' : 'voice');
+    } catch (err) {
+      setModeError(err instanceof Error ? err.message : String(err));
+    }
+  };
+  const modeErrorText = modeError ?? modesError;
 
   const handleFocusMainLive = async () => {
     await invoke('focus_main_window', { tab: 'live', maximize: true }).catch(() => {});
@@ -975,13 +1001,25 @@ export const LiveHud: React.FC = () => {
 
   const statusLabel =
     status.state === 'listening'
-      ? micMuted
-        ? 'Микрофон выкл.'
-        : 'Слушаю…'
+      ? keyboardOnly
+        ? keyboardOnlyLabel
+        : micMuted
+          ? isRu
+            ? 'Микрофон выкл.'
+            : 'Mic off'
+          : isRu
+            ? 'Слушаю…'
+            : 'Listening…'
       : status.state === 'thinking'
-        ? 'Думаю…'
+        ? isRu
+          ? 'Думаю…'
+          : 'Thinking…'
         : status.state === 'speaking'
-          ? 'Говорю…'
+          ? replyMode === 'captions'
+            ? captionsSpeakingLabel
+            : isRu
+              ? 'Говорю…'
+              : 'Speaking…'
           : status.state === 'reconnecting'
             ? 'Переподключение…'
             : status.state === 'paused'
@@ -1104,6 +1142,32 @@ export const LiveHud: React.FC = () => {
       >
         <ArrowUpRight size={12} />
         <span>Полный чат и скриншоты</span>
+      </button>
+      <button
+        type="button"
+        role="menuitem"
+        data-testid="live-hud-ctx-reply"
+        disabled={modesBusy}
+        onClick={() => {
+          setCtxMenu(null);
+          void handleToggleReplyMode();
+        }}
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          gap: 8,
+          padding: '6px 8px',
+          borderRadius: 7,
+          border: 'none',
+          background: 'transparent',
+          color: '#f4f4f5',
+          cursor: modesBusy ? 'default' : 'pointer',
+          textAlign: 'left',
+          opacity: modesBusy ? 0.6 : 1,
+        }}
+      >
+        {replyMode === 'voice' ? <Volume2 size={12} /> : <VolumeX size={12} />}
+        <span>{replyMode === 'voice' ? replyOnLabel : replyOffLabel}</span>
       </button>
       {isActive && (
         <button
@@ -1312,7 +1376,7 @@ export const LiveHud: React.FC = () => {
           style={{
             zIndex: 2,
             maxWidth: '100%',
-            minWidth: 236,
+            minWidth: 268,
             display: 'inline-flex',
             alignItems: 'center',
             gap: 8,
@@ -1379,6 +1443,59 @@ export const LiveHud: React.FC = () => {
                 );
               })}
             </span>
+          )}
+
+          {/* Speaker toggle (voice replies vs on-screen captions) — separate from microphone */}
+          <button
+            type="button"
+            data-no-drag
+            data-testid="live-hud-reply-mode-btn"
+            aria-pressed={replyMode === 'voice'}
+            aria-label={replyMode === 'voice' ? replyOnLabel : replyOffLabel}
+            title={modeErrorText || (replyMode === 'voice' ? replyOnLabel : replyOffLabel)}
+            disabled={modesBusy}
+            onClick={() => void handleToggleReplyMode()}
+            style={{
+              width: 26,
+              height: 26,
+              borderRadius: 9999,
+              border: replyMode === 'voice' ? '1px solid rgba(244, 244, 245, 0.32)' : '1px solid rgba(255, 255, 255, 0.1)',
+              background: replyMode === 'voice' ? 'rgba(244, 244, 245, 0.14)' : 'transparent',
+              color: replyMode === 'voice' ? '#fafafa' : '#a1a1aa',
+              cursor: modesBusy ? 'default' : 'pointer',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              flexShrink: 0,
+              opacity: modesBusy ? 0.6 : 1,
+            }}
+          >
+            {replyMode === 'voice' ? <Volume2 size={12} /> : <VolumeX size={12} />}
+          </button>
+
+          {status.state === 'paused' && (
+            <button
+              type="button"
+              data-no-drag
+              data-testid="live-hud-resume-btn"
+              aria-label={isRu ? 'Продолжить Live' : 'Resume Live'}
+              title={isRu ? 'Продолжить Live' : 'Resume Live'}
+              onClick={() => void handleResumeSession()}
+              style={{
+                height: 26,
+                padding: '0 9px',
+                borderRadius: 9999,
+                border: '1px solid rgba(244, 244, 245, 0.32)',
+                background: '#f4f4f5',
+                color: '#09090b',
+                cursor: 'pointer',
+                fontSize: 11,
+                fontWeight: 700,
+                flexShrink: 0,
+              }}
+            >
+              {isRu ? 'Продолжить' : 'Resume'}
+            </button>
           )}
 
           {/* Dedicated white monochrome Stop / Start button (matching screenshot) */}

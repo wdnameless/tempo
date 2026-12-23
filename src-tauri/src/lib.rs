@@ -1927,6 +1927,7 @@ pub fn run() {
             live::live_set_key,
             live::live_check_key,
             live::models::live_list_models,
+            live::models::live_list_voices,
             live::live_tools_register,
             live::live_tools_unregister,
             live::live_inject_context,

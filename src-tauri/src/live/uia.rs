@@ -1,12 +1,3 @@
-//! Native Windows UI Automation (`IUIAutomation`) deep cached tree reader,
-//! form-label pairing, and direct focus/grounding — inspired by Freefall's
-//! `ElementFromHandleBuildCache` architecture.
-//!
-//! Tier-0 grounding before OCR and Vision LLMs: inspects the foreground window's
-//! accessibility tree up to depth 32 in a single cached COM roundtrip for $0,
-//! locating buttons, tabs, links, AND deeply nested web-form inputs (like
-//! `Address line 1`) via `Name`, `AutomationId`, `HelpText` (placeholder),
-//! `LabeledBy`, and geometric `<label>` -> `<input>` pairing.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -16,8 +7,12 @@ use serde::Serialize;
 use super::grounding::{normalize_target, GroundedPoint};
 use super::vision::MonitorRect;
 
-const MAX_UIA_NODES: usize = 600;
-const MAX_UIA_DEPTH: usize = 32;
+mod fields;
+#[cfg(all(windows, test))]
+mod windows_fixture;
+
+const MAX_UIA_NODES: usize = 2400;
+const MAX_UIA_DEPTH: usize = 80;
 const UIA_BUDGET: Duration = Duration::from_millis(800);
 const MAX_VALUE_CHARS: usize = 120;
 
@@ -122,6 +117,8 @@ pub fn control_type_label(id: i32) -> &'static str {
         50019 => "TabItem",
         50020 => "Text",
         50024 => "TreeItem",
+        50025 => "Custom",
+        50033 => "Pane",
         50029 => "DataItem",
         50030 => "Document",
         50031 => "SplitButton",
@@ -176,7 +173,7 @@ pub fn compute_uia_click_point(
     for_fill: bool,
 ) -> Option<(i32, i32)> {
     let (l, t, r, b) = match clip {
-        Some(bounds) => clip_rect_to_bounds(rect, bounds).unwrap_or(rect),
+        Some(bounds) => clip_rect_to_bounds(rect, bounds)?,
         None => rect,
     };
     if r <= l || b <= t {
@@ -291,6 +288,9 @@ pub fn pair_labels_to_inputs(controls: &mut [UiaControlNode], labels: &[UiaLabel
     }
     for ctrl in controls.iter_mut() {
         if !ctrl.is_editable || !ctrl.labeled_by.is_empty() {
+            continue;
+        }
+        if ctrl.w == 0 || ctrl.h == 0 {
             continue;
         }
         let in_left = ctrl.x - ctrl.w / 2;
@@ -533,6 +533,14 @@ pub fn format_element_table(snap: &UiaTreeSnapshot, limit: usize) -> String {
             c.automation_id.as_str()
         };
         let mut line = format!("#{} {} \"{}\"", idx + 1, c.control_type, primary_label);
+        if !c.automation_id.is_empty() {
+            line.push_str(&format!(" [id:{}]", c.automation_id));
+        }
+        if c.is_password {
+            line.push_str(" (protected)");
+        } else if c.is_editable {
+            line.push_str(" (input)");
+        }
         if !c.labeled_by.is_empty() && c.labeled_by != primary_label {
             line.push_str(&format!(" [label=\"{}\"]", c.labeled_by));
         }
@@ -616,95 +624,40 @@ fn monitor_for_hwnd_or_primary(
     }
 }
 
-/// Returns the active foreground HWND, skipping Tempo's own windows so UIA
-/// never accidentally inspects the floating HUD instead of the user's app.
-#[cfg(windows)]
-fn resolve_target_foreground_hwnd() -> windows_sys::Win32::Foundation::HWND {
-    use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM, RECT};
-    use windows_sys::Win32::UI::WindowsAndMessaging as wam;
-
-    let own_pid = std::process::id();
-    let fg = unsafe { wam::GetForegroundWindow() };
-    if !fg.is_null() {
-        let mut fg_pid: u32 = 0;
-        unsafe { wam::GetWindowThreadProcessId(fg, &mut fg_pid) };
-        if fg_pid != 0 && fg_pid != own_pid {
-            return fg;
-        }
+pub(super) fn filter_tree(snap: &mut UiaTreeSnapshot, query: Option<&str>, limit: usize) {
+    if let Some(q) = query {
+        let lower = q.to_lowercase();
+        snap.controls.retain(|c| {
+            fields::matches_query(c, q)
+                || [&c.name, &c.labeled_by, &c.help_text, &c.control_type, &c.automation_id]
+                    .iter().any(|label| label.to_lowercase().contains(&lower))
+        });
     }
-
-    struct Search {
-        own_pid: u32,
-        found: HWND,
-    }
-    unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
-        unsafe {
-            let search = &mut *(lparam as *mut Search);
-            let mut pid: u32 = 0;
-            wam::GetWindowThreadProcessId(hwnd, &mut pid);
-            if pid == 0 || pid == search.own_pid {
-                return 1;
-            }
-            if wam::IsWindowVisible(hwnd) == 0 || wam::IsIconic(hwnd) != 0 {
-                return 1;
-            }
-            let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
-            if wam::GetWindowRect(hwnd, &mut r) == 0 || (r.right - r.left) < 40 || (r.bottom - r.top) < 40 {
-                return 1;
-            }
-            if wam::GetWindowTextLengthW(hwnd) <= 0 {
-                return 1;
-            }
-            search.found = hwnd;
-            0
-        }
-    }
-    let mut search = Search {
-        own_pid,
-        found: std::ptr::null_mut(),
-    };
-    unsafe {
-        wam::EnumWindows(Some(enum_proc), &mut search as *mut Search as isize);
-    }
-    if !search.found.is_null() {
-        search.found
-    } else {
-        fg
-    }
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct FieldVerifyResult {
-    /// `Some(true)` when read-back confirmed expected text landed in the control;
-    /// `Some(false)` when ValuePattern was readable and does NOT contain expected text;
-    /// `None` when the control does not expose ValuePattern (e.g. custom canvas/rich editor).
-    pub verified: Option<bool>,
-    pub actual_value: Option<String>,
-    pub healed_via_value_pattern: bool,
+    snap.controls.sort_by_key(|c| (!c.is_editable, !c.has_keyboard_focus));
+    snap.truncated |= snap.controls.len() > limit;
+    snap.controls.truncate(limit);
+    snap.count = snap.controls.len();
 }
 
 #[cfg(windows)]
-#[derive(Clone)]
-enum UiaTargetAction {
-    /// Scroll into view + focus editable field (`os_fill_field`) and compute safe inner click point.
-    FocusForFill,
-    /// Click control (`os_click_element`) without disrupting tab/button layout
-    /// via premature `SetFocus()`; optionally uses native `SelectionItemPattern`
-    /// for `TabItem` single left-clicks.
+type FieldHandler<'a> = dyn FnMut(
+    &windows::Win32::UI::Accessibility::IUIAutomation,
+    &windows::Win32::UI::Accessibility::IUIAutomationElement,
+    &mut UiaControlNode,
+    isize,
+) -> Result<(), String> + 'a;
+
+#[cfg(windows)]
+enum UiaTargetAction<'a> {
+    FocusForFill(&'a mut FieldHandler<'a>, Option<(i32, i32)>),
     Click { try_select_tab: bool },
-    /// Read back `ValuePattern::CurrentValue` after typing; if text did not land and
-    /// `allow_set_fallback` is true on a writable control, self-heal via `SetValue`.
-    VerifyOrSetValue {
-        expected: String,
-        allow_set_fallback: bool,
-    },
 }
 
 #[cfg(windows)]
 fn collect_uia_snapshot_with_handles(
     mon_override: Option<MonitorRect>,
     max_nodes: Option<usize>,
-    target_action: Option<(&str, UiaTargetAction)>,
+    target_action: Option<(&str, UiaTargetAction<'_>)>,
 ) -> Result<(UiaTreeSnapshot, Option<UiaControlNode>), String> {
     use windows::Win32::Foundation::{HWND, POINT};
     use windows::Win32::System::Com::{
@@ -712,17 +665,17 @@ fn collect_uia_snapshot_with_handles(
         COINIT_MULTITHREADED,
     };
     use windows::Win32::UI::Accessibility::{
-        CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationScrollItemPattern,
+        CUIAutomation, IUIAutomation, IUIAutomationElement,
         IUIAutomationSelectionItemPattern, IUIAutomationValuePattern, TreeScope_Subtree,
         UIA_AutomationIdPropertyId, UIA_BoundingRectanglePropertyId, UIA_ControlTypePropertyId,
         UIA_HasKeyboardFocusPropertyId, UIA_HelpTextPropertyId, UIA_IsEnabledPropertyId,
         UIA_IsOffscreenPropertyId, UIA_IsPasswordPropertyId, UIA_LabeledByPropertyId,
-        UIA_NamePropertyId, UIA_ScrollItemPatternId, UIA_SelectionItemPatternId,
-        UIA_ValuePatternId,
+        UIA_NamePropertyId, UIA_SelectionItemPatternId,
+        UIA_ValuePatternId, UIA_IsKeyboardFocusablePropertyId, UIA_AriaRolePropertyId,
     };
 
     let started = Instant::now();
-    let fg_raw = resolve_target_foreground_hwnd();
+    let fg_raw = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
     if fg_raw.is_null() {
         return Err("no_foreground_window".into());
     }
@@ -750,7 +703,8 @@ fn collect_uia_snapshot_with_handles(
             mon_bounds
         }
     };
-    let limit = max_nodes.unwrap_or(MAX_UIA_NODES).clamp(10, 1000);
+    let limit = max_nodes.unwrap_or(MAX_UIA_NODES).clamp(1, MAX_UIA_NODES);
+    let filling = matches!(target_action, Some((_, UiaTargetAction::FocusForFill(..))));
 
     unsafe {
         let hr_init = CoInitializeEx(None, COINIT_MULTITHREADED);
@@ -778,11 +732,13 @@ fn collect_uia_snapshot_with_handles(
                 UIA_IsPasswordPropertyId,
                 UIA_IsOffscreenPropertyId,
                 UIA_LabeledByPropertyId,
+                UIA_IsKeyboardFocusablePropertyId,
+                UIA_AriaRolePropertyId,
             ] {
                 let _ = cache_req.AddProperty(prop);
             }
             let _ = cache_req.SetTreeScope(TreeScope_Subtree);
-            if let Ok(cond) = automation.ControlViewCondition() {
+            if let Ok(cond) = automation.RawViewCondition() {
                 let _ = cache_req.SetTreeFilter(&cond);
             }
 
@@ -806,9 +762,10 @@ fn collect_uia_snapshot_with_handles(
             let walker = if use_cached {
                 None
             } else {
-                automation.ControlViewWalker().ok()
+                automation.RawViewWalker().ok()
             };
 
+            let walk_started = Instant::now();
             let mut controls: Vec<UiaControlNode> = Vec::new();
             let mut live_handles: Vec<IUIAutomationElement> = Vec::new();
             let mut labels: Vec<UiaLabelNode> = Vec::new();
@@ -816,7 +773,7 @@ fn collect_uia_snapshot_with_handles(
             let mut stack: Vec<(IUIAutomationElement, usize, bool)> = vec![(root, 0, false)];
 
             while let Some((elem, depth, under_password)) = stack.pop() {
-                if controls.len() >= limit || started.elapsed() >= UIA_BUDGET {
+                if controls.len() >= MAX_UIA_NODES || walk_started.elapsed() >= UIA_BUDGET {
                     truncated = true;
                     break;
                 }
@@ -828,13 +785,13 @@ fn collect_uia_snapshot_with_handles(
                 };
                 let secret_branch = under_password || is_password;
 
-                if depth > 0 {
+                if !under_password {
                     let offscreen = if use_cached {
                         elem.CachedIsOffscreen().map(|b| b.as_bool()).unwrap_or(false)
                     } else {
                         elem.CurrentIsOffscreen().map(|b| b.as_bool()).unwrap_or(false)
                     };
-                    if !offscreen {
+                    if !offscreen || filling {
                         let ct = if use_cached {
                             elem.CachedControlType().map(|c| c.0).unwrap_or(0)
                         } else {
@@ -854,10 +811,29 @@ fn collect_uia_snapshot_with_handles(
 
                         if let Ok(rect) = rect_res {
                             let raw_rect = (rect.left, rect.top, rect.right, rect.bottom);
-                            let clipped = clip_rect_to_bounds(raw_rect, visible_clip);
-                            if let Some((cl, ct_top, cr, cb)) = clipped {
+                            let clipped = clip_rect_to_bounds(raw_rect, visible_clip).filter(|_| !offscreen);
+                            let focusable = if use_cached {
+                                elem.CachedIsKeyboardFocusable()
+                            } else {
+                                elem.CurrentIsKeyboardFocusable()
+                            }.is_ok_and(|b| b.as_bool());
+                            let role = if use_cached { elem.CachedAriaRole() } else { elem.CurrentAriaRole() }
+                                .map(|r| r.to_string()).unwrap_or_default();
+                            let text_role = matches!(role.as_str(), "textbox" | "searchbox" | "combobox");
+                            let candidate = is_editable_control_type(ct) || text_role
+                                || (focusable && matches!(ct, 50020 | 50025 | 50029 | 50033));
+                            if clipped.is_some() || (filling && candidate) {
+                                let (cl, ct_top, cr, cb) = clipped.unwrap_or((mon.x, mon.y, mon.x, mon.y));
                                 let ct_label = control_type_label(ct);
-                                let editable = is_editable_control_type(ct);
+                                let pattern = if candidate && !secret_branch {
+                                    elem.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId).ok()
+                                } else {
+                                    None
+                                };
+                                let editable = !secret_branch && match &pattern {
+                                    Some(vp) => vp.CurrentIsReadOnly().is_ok_and(|b| !b.as_bool()),
+                                    None => ct == 50004 || (focusable && text_role),
+                                };
                                 let (phys_x, phys_y) = compute_uia_click_point(
                                     (cl, ct_top, cr, cb),
                                     Some(visible_clip),
@@ -866,16 +842,9 @@ fn collect_uia_snapshot_with_handles(
                                     editable,
                                 )
                                 .unwrap_or(((cl + cr) / 2, (ct_top + cb) / 2));
-                                let Some(pt) = physical_point_to_monitor_grid(
-                                    phys_x,
-                                    phys_y,
-                                    cr - cl,
-                                    cb - ct_top,
-                                    &mon,
-                                ) else {
-                                    continue;
-                                };
-                                if ct == 50020 && !name_trimmed.is_empty() && labels.len() < 400 {
+                                let pt = rect_to_monitor_grid(cl, ct_top, cr, cb, &mon)
+                                    .unwrap_or(GroundedPoint { x: 0, y: 0, w: 0, h: 0 });
+                                if ct == 50020 && !editable && !secret_branch && clipped.is_some() && !name_trimmed.is_empty() && labels.len() < 400 {
                                     // Collect static Text labels for geometric <label> -> <input> pairing
                                     labels.push(UiaLabelNode {
                                         text: name_trimmed.chars().take(120).collect(),
@@ -884,7 +853,7 @@ fn collect_uia_snapshot_with_handles(
                                         w: pt.w,
                                         h: pt.h,
                                     });
-                                } else if is_interactive_control_type(ct) {
+                                } else if editable || is_interactive_control_type(ct) || text_role {
                                     let auto_id = if use_cached {
                                         elem.CachedAutomationId()
                                             .map(|b| b.to_string())
@@ -938,12 +907,8 @@ fn collect_uia_snapshot_with_handles(
                                         || !help_trimmed.is_empty()
                                         || !labeled_trimmed.is_empty()
                                     {
-                                        let value = if editable && !secret_branch {
-                                            elem.GetCurrentPatternAs::<IUIAutomationValuePattern>(
-                                                UIA_ValuePatternId,
-                                            )
-                                            .ok()
-                                            .and_then(|vp| vp.CurrentValue().ok())
+                                        let value = if !secret_branch && target_action.is_none() && matches!(ct, 50003 | 50004) {
+                                            pattern.as_ref().and_then(|vp| vp.CurrentValue().ok())
                                             .map(|b| b.to_string())
                                             .map(|s| s.trim().chars().take(MAX_VALUE_CHARS).collect::<String>())
                                             .filter(|s| !s.is_empty())
@@ -982,10 +947,18 @@ fn collect_uia_snapshot_with_handles(
                     }
                 }
 
+                if secret_branch {
+                    continue;
+                }
+                if depth == MAX_UIA_DEPTH {
+                    truncated |= !use_cached || elem.GetCachedChildren().and_then(|list| list.Length()).is_ok_and(|n| n > 0);
+                }
                 if depth < MAX_UIA_DEPTH {
                     if use_cached {
                         if let Ok(children) = elem.GetCachedChildren() {
-                            let len = children.Length().unwrap_or(0).min(120);
+                            let total = children.Length().unwrap_or(0);
+                            let len = total.min(MAX_UIA_NODES as i32);
+                            truncated |= total > len;
                             for idx in (0..len).rev() {
                                 if let Ok(child) = children.GetElement(idx) {
                                     stack.push((child, depth + 1, secret_branch));
@@ -999,7 +972,8 @@ fn collect_uia_snapshot_with_handles(
                             loop {
                                 siblings.push(child.clone());
                                 sib_count += 1;
-                                if sib_count >= 80 || started.elapsed() >= UIA_BUDGET {
+                                if sib_count >= MAX_UIA_NODES || walk_started.elapsed() >= UIA_BUDGET {
+                                    truncated = true;
                                     break;
                                 }
                                 match w.GetNextSiblingElement(&child) {
@@ -1018,37 +992,31 @@ fn collect_uia_snapshot_with_handles(
             // Pair nearby static `<label>` text nodes to unlabeled form inputs
             pair_labels_to_inputs(&mut controls, &labels);
 
-            // Resolve matched live COM element:
-            // - For `FocusForFill`: call `SetFocus()` and verify `HasKeyboardFocus`.
-            // - For `Click`: NEVER call premature `SetFocus()` (which shifts tab bars
-            //   and scroll containers); for `TabItem` single left-clicks try native
-            //   `SelectionItemPattern::Select()` first, and always refresh exact
-            //   `GetClickablePoint()` + `CurrentBoundingRectangle()` physical coords!
-            let focused_node = if let Some((target, mode)) = target_action {
-                let prefer_editable = matches!(
-                    mode,
-                    UiaTargetAction::FocusForFill | UiaTargetAction::VerifyOrSetValue { .. }
-                );
-                match_uia_target_with_mode(&controls, target, prefer_editable).map(|matched| {
+            let focused_node = if let Some((target, mut mode)) = target_action {
+                let prefer_editable = matches!(mode, UiaTargetAction::FocusForFill(..));
+                let selected = match &mode {
+                    UiaTargetAction::FocusForFill(_, point) => {
+                        if truncated {
+                            return Err("uia_tree_incomplete".into());
+                        }
+                        Some(match point {
+                            Some((x, y)) => fields::at_point(&controls, *x, *y),
+                            None => fields::select(&controls, target),
+                        }.map_err(str::to_owned)?)
+                    }
+                    UiaTargetAction::Click { .. } => match_uia_target_with_mode(&controls, target, false),
+                };
+                selected.map(|matched| -> Result<UiaControlNode, String> {
                     let mut out = matched.clone();
                     if let Some(idx) = controls.iter().position(|c| std::ptr::eq(c, matched)) {
                         if let Some(live) = live_handles.get(idx) {
-                            match &mode {
-                                UiaTargetAction::FocusForFill => {
-                                    if let Ok(scroll_pat) = live
-                                        .GetCurrentPatternAs::<IUIAutomationScrollItemPattern>(
-                                            UIA_ScrollItemPatternId,
-                                        )
-                                    {
-                                        if scroll_pat.ScrollIntoView().is_ok() {
-                                            std::thread::sleep(Duration::from_millis(30));
-                                        }
-                                    }
-                                    let _ = live.SetFocus();
-                                    std::thread::sleep(Duration::from_millis(25));
-                                    if let Ok(focus_res) = live.CurrentHasKeyboardFocus() {
-                                        out.has_keyboard_focus = focus_res.as_bool();
-                                    }
+                            if windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() != fg_raw {
+                                return Err("focus_changed".into());
+                            }
+                            match &mut mode {
+                                UiaTargetAction::FocusForFill(handler, _) => {
+                                    handler(&automation, live, &mut out, fg_raw as isize)?;
+                                    return Ok(out);
                                 }
                                 UiaTargetAction::Click { try_select_tab } => {
                                     if *try_select_tab && out.control_type == "TabItem" {
@@ -1066,59 +1034,6 @@ fn collect_uia_snapshot_with_handles(
                                                 {
                                                     out.activated_via_uia = true;
                                                 }
-                                            }
-                                        }
-                                    }
-                                }
-                                UiaTargetAction::VerifyOrSetValue {
-                                    expected,
-                                    allow_set_fallback,
-                                } => {
-                                    if !out.is_password {
-                                        if let Ok(vp) = live
-                                            .GetCurrentPatternAs::<IUIAutomationValuePattern>(
-                                                UIA_ValuePatternId,
-                                            )
-                                        {
-                                            let cur = vp
-                                                .CurrentValue()
-                                                .ok()
-                                                .map(|b| b.to_string())
-                                                .unwrap_or_default();
-                                            let needle = expected.trim();
-                                            let already_ok =
-                                                !needle.is_empty() && cur.contains(needle);
-                                            if !already_ok && *allow_set_fallback {
-                                                let is_ro = vp
-                                                    .CurrentIsReadOnly()
-                                                    .map(|b| b.as_bool())
-                                                    .unwrap_or(true);
-                                                if !is_ro {
-                                                    let bstr = windows::core::BSTR::from(expected.as_str());
-                                                    if vp.SetValue(&bstr).is_ok() {
-                                                        std::thread::sleep(Duration::from_millis(30));
-                                                        if let Ok(after) = vp.CurrentValue() {
-                                                            let after_s = after.to_string();
-                                                            if after_s.contains(needle) {
-                                                                out.activated_via_uia = true;
-                                                            }
-                                                            out.value = Some(
-                                                                after_s
-                                                                    .chars()
-                                                                    .take(MAX_VALUE_CHARS)
-                                                                    .collect(),
-                                                            );
-                                                        }
-                                                    }
-                                                } else {
-                                                    out.value = Some(
-                                                        cur.chars().take(MAX_VALUE_CHARS).collect(),
-                                                    );
-                                                }
-                                            } else {
-                                                out.value = Some(
-                                                    cur.chars().take(MAX_VALUE_CHARS).collect(),
-                                                );
                                             }
                                         }
                                     }
@@ -1170,19 +1085,14 @@ fn collect_uia_snapshot_with_handles(
                             }
                         }
                     }
-                    out
-                })
+                    Ok(out)
+                }).transpose()?
             } else {
                 None
             };
 
-            // Filter out completely anonymous non-editable controls after pairing
-            controls.retain(|c| {
-                !c.name.is_empty()
-                    || !c.labeled_by.is_empty()
-                    || !c.help_text.is_empty()
-                    || !c.automation_id.is_empty()
-            });
+            truncated |= controls.len() > limit;
+            controls.truncate(limit);
 
             let snap = UiaTreeSnapshot {
                 window_title,
@@ -1219,33 +1129,10 @@ pub fn inspect_foreground_uia(
     Err("uia_windows_only".into())
 }
 
-/// Locates a named control via deep cached UIA and directly calls `SetFocus()` on it
-/// (for form filling) or resolves its exact physical clickable point (for clicking,
-/// optionally activating `TabItem` via `SelectionItemPattern::Select()`).
 #[cfg(windows)]
-pub async fn focus_control_via_uia(
-    mon_override: Option<MonitorRect>,
-    target: String,
-    prefer_editable: bool,
-) -> Option<(UiaControlNode, MonitorRect)> {
-    let mode = if prefer_editable {
-        UiaTargetAction::FocusForFill
-    } else {
-        UiaTargetAction::Click {
-            try_select_tab: false,
-        }
-    };
-    let task = tokio::task::spawn_blocking(move || {
-        let (snap, focused) =
-            collect_uia_snapshot_with_handles(mon_override, Some(600), Some((&target, mode)))
-                .ok()?;
-        focused.map(|n| (n, snap.monitor))
-    });
-    match tokio::time::timeout(Duration::from_millis(950), task).await {
-        Ok(Ok(pair)) => pair,
-        _ => None,
-    }
-}
+mod input;
+#[cfg(windows)]
+pub(super) use input::{fill_field, FillRequest};
 
 /// Locates a clickable UIA control without premature `SetFocus()`, optionally
 /// activating `TabItem` natively via `SelectionItemPattern::Select()`, and returns
@@ -1268,63 +1155,6 @@ pub async fn click_target_via_uia(
     match tokio::time::timeout(Duration::from_millis(950), task).await {
         Ok(Ok(pair)) => pair,
         _ => None,
-    }
-}
-
-#[cfg(not(windows))]
-pub async fn focus_control_via_uia(
-    _mon_override: Option<MonitorRect>,
-    _target: String,
-    _prefer_editable: bool,
-) -> Option<(UiaControlNode, MonitorRect)> {
-    None
-}
-
-/// Verifies via UIA `ValuePattern::CurrentValue` that `expected_text` landed in
-/// the target editable control after typing. If typing missed and `allow_set_fallback`
-/// is true on a writable control, self-heals via native `ValuePattern::SetValue`.
-#[cfg(windows)]
-pub async fn verify_or_set_field_value_via_uia(
-    mon_override: Option<MonitorRect>,
-    target: String,
-    expected_text: String,
-    allow_set_fallback: bool,
-) -> FieldVerifyResult {
-    let expected_cmp = expected_text.trim().to_string();
-    if expected_cmp.is_empty() {
-        return FieldVerifyResult::default();
-    }
-    let task = tokio::task::spawn_blocking(move || {
-        let (_snap, matched) = collect_uia_snapshot_with_handles(
-            mon_override,
-            Some(600),
-            Some((
-                &target,
-                UiaTargetAction::VerifyOrSetValue {
-                    expected: expected_text,
-                    allow_set_fallback,
-                },
-            )),
-        )
-        .ok()?;
-        matched
-    });
-    let Ok(Ok(Some(node))) = tokio::time::timeout(Duration::from_millis(900), task).await else {
-        return FieldVerifyResult::default();
-    };
-    if node.is_password {
-        return FieldVerifyResult::default();
-    }
-    match node.value {
-        Some(actual) => {
-            let matched = actual.contains(&expected_cmp);
-            FieldVerifyResult {
-                verified: Some(matched),
-                actual_value: Some(actual),
-                healed_via_value_pattern: node.activated_via_uia && matched,
-            }
-        }
-        None => FieldVerifyResult::default(),
     }
 }
 
@@ -1409,16 +1239,6 @@ pub async fn click_target_via_uia(
 }
 
 #[cfg(not(windows))]
-pub async fn verify_or_set_field_value_via_uia(
-    _mon_override: Option<MonitorRect>,
-    _target: String,
-    _expected_text: String,
-    _allow_set_fallback: bool,
-) -> FieldVerifyResult {
-    FieldVerifyResult::default()
-}
-
-#[cfg(not(windows))]
 pub fn inspect_focused_control() -> Option<FocusedControlInfo> {
     None
 }
@@ -1471,6 +1291,24 @@ mod tests {
             has_keyboard_focus: false,
             activated_via_uia: false,
         }
+    }
+
+    #[test]
+    fn field_query_filters_before_limiting_and_keeps_unlabelled_inputs() {
+        let mut controls = vec![mk_node("Action", "Button", "", 0, 0); 300];
+        controls.push(mk_node("", "Edit", "", 250, 300));
+        let mut editor = mk_node("Message", "Document", "composer", 250, 400);
+        editor.is_editable = true;
+        controls.push(editor);
+        let mut snap = UiaTreeSnapshot {
+            window_title: String::new(), count: controls.len(), controls, truncated: false, elapsed_ms: 0,
+            monitor: MonitorRect { x: 0, y: 0, w: 1920, h: 1080, scale: 1.0 },
+        };
+        filter_tree(&mut snap, Some("поле ввода"), 250);
+        assert_eq!(snap.count, 2);
+        assert_eq!(fields::select(&snap.controls, "id:composer").unwrap().y, 400);
+        assert_eq!(fields::select(&snap.controls, "input").unwrap().y, 300);
+        assert!(!snap.truncated);
     }
 
     #[test]
@@ -1642,7 +1480,7 @@ mod tests {
         let table = format_element_table(&snap, 50);
         assert_eq!(
             table,
-            "#1 Edit \"Address line 1\" [placeholder=\"Street and number\"] @420,310 (280x34)"
+            "#1 Edit \"Address line 1\" [id:addr1] (input) [placeholder=\"Street and number\"] @420,310 (280x34)"
         );
     }
 

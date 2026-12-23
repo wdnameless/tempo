@@ -5,6 +5,8 @@ use base64::Engine as _;
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use tokio_tungstenite::connect_async;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use super::duplex;
 
 use crate::live::{LiveError, LiveErrorCode};
 
@@ -23,6 +25,7 @@ pub type WsStream = tokio_tungstenite::WebSocketStream<
 #[derive(Debug, Clone)]
 pub struct SetupAck {
     pub model: String,
+    pub interaction_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -163,9 +166,16 @@ pub fn build_setup_payload(
             }
         },
         "contextWindowCompression": {
-            "slidingWindow": {}
+            "triggerTokens": 96000,
+            "slidingWindow": { "targetTokens": 48000 }
         }
     });
+
+    let language = cfg.language_hint.trim();
+    if matches!(model_full.as_str(), "models/gemini-live-1" | "models/gemini-4-live" | "models/gemini-3.8-live" | "models/gemini-3.8-live-extended-thinking")
+        && !language.is_empty() && language != "auto" {
+        setup_obj["generationConfig"]["speechConfig"]["languageCode"] = serde_json::json!(language);
+    }
 
     if let Some(t) = tools {
         if !t.is_empty() {
@@ -436,16 +446,23 @@ async fn connect_internal(
     tools: Option<Vec<serde_json::Value>>,
     resumption_handle: Option<&str>,
 ) -> Result<(WsStream, SetupAck), LiveError> {
-    let url = format!(
-        "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key={}",
-        percent_encoding::utf8_percent_encode(api_key, percent_encoding::NON_ALPHANUMERIC)
-    );
+    let is_duplex = duplex::selected(&cfg.model);
+    let url = if is_duplex {
+        duplex::WS_URL
+    } else {
+        "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
+    };
+    let mut request = url.into_client_request().map_err(|_| LiveError {
+        code: LiveErrorCode::Protocol, message: "Invalid Live endpoint".into(),
+    })?;
+    let mut key = tokio_tungstenite::tungstenite::http::HeaderValue::from_str(api_key)
+        .map_err(|_| LiveError { code: LiveErrorCode::Auth, message: "Invalid Live API key".into() })?;
+    key.set_sensitive(true);
+    request.headers_mut().insert("x-goog-api-key", key);
 
     // Bound TCP/TLS/WebSocket handshake so dead Wi-Fi / VPN drops never wedge
     // the session in `Connecting...` for the OS socket timeout (60-120s+).
-    // The handshake error can embed the request URI, and the URI carries `?key=`.
-    // Scrub it: `redact_secret` is a no-op on text without a `key=` segment.
-    let (mut ws_stream, _) = tokio::time::timeout(Duration::from_secs(12), connect_async(&url))
+    let (mut ws_stream, _) = tokio::time::timeout(Duration::from_secs(12), connect_async(request))
         .await
         .map_err(|_| LiveError {
             code: LiveErrorCode::Network,
@@ -456,7 +473,14 @@ async fn connect_internal(
             message: format!("WebSocket handshake failed: {}", redact_secret(&e.to_string())),
         })?;
 
-    let setup_payload = build_setup_payload(cfg, tools, resumption_handle);
+    let setup_payload = if is_duplex {
+        match resumption_handle {
+            Some(id) => duplex::connect(id),
+            None => duplex::setup(cfg, tools.as_deref().unwrap_or_default()),
+        }
+    } else {
+        build_setup_payload(cfg, tools, resumption_handle)
+    };
     let setup_msg = serde_json::to_string(&setup_payload).map_err(|e| LiveError {
         code: LiveErrorCode::Protocol,
         message: format!("Failed to serialize setup frame: {e}"),
@@ -528,10 +552,19 @@ async fn connect_internal(
                                     message: redact_secret(&msg),
                                 });
                             }
-                            let events = parse_server_message(&v);
+                            let events = if is_duplex {
+                                duplex::Decoder::default().parse(&v)
+                            } else {
+                                parse_server_message(&v)
+                            };
                             if events.contains(&ServerEvent::SetupComplete) {
+                                let interaction_id = events.into_iter().find_map(|event| match event {
+                                    ServerEvent::SessionResumptionUpdate { new_handle, .. } => new_handle,
+                                    _ => None,
+                                });
                                 return Ok(SetupAck {
                                     model: cfg.model.clone(),
+                                    interaction_id,
                                 });
                             }
                         }
@@ -583,6 +616,21 @@ async fn connect_internal(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compresses_before_live_window_is_exhausted_and_keeps_resume_handle() {
+        let cfg = SessionConfig {
+            model: "gemini-live-1".into(), voice: "Puck".into(), language_hint: "ru-RU".into(),
+            system_instruction: "task".into(), vad_silence_ms: 500,
+        };
+        let payload = build_setup_payload(&cfg, None, Some("resume"));
+        let setup = &payload["setup"];
+        let compression = &setup["contextWindowCompression"];
+        let trigger = compression["triggerTokens"].as_u64().unwrap();
+        let target = compression["slidingWindow"]["targetTokens"].as_u64().unwrap();
+        assert!(target > 0 && target < trigger && trigger < 131_072);
+        assert_eq!(setup["sessionResumption"]["handle"], "resume");
+    }
 
     #[test]
     fn parses_bundled_fields_in_one_message() {

@@ -18,6 +18,7 @@ export interface McpServerConfig {
 export type ExecutorMode = 'same' | 'external';
 export type ExecutorProvider = 'gemini' | 'openai_compatible';
 export type VoiceTransport = 'gemini_live' | 'local_stt';
+export type AmbientFilterMode = 'off' | 'smart' | 'wake_word';
 
 export interface ExecutorPreset {
   id: string;
@@ -149,6 +150,10 @@ export interface LiveSettings {
   cdpPort: number;
   /** Continuous long-form narration mode without early 1-2 sentence truncation. */
   narrationMode: boolean;
+  /** Skydive-style semantic addressing filter ('off' | 'smart' | 'wake_word'). */
+  ambientFilterMode: AmbientFilterMode;
+  /** Comma-separated wake words ("Темпо, Tempo"). */
+  wakeWords: string;
 }
 
 export const DEFAULT_LIVE_SETTINGS: LiveSettings = {
@@ -196,6 +201,8 @@ export const DEFAULT_LIVE_SETTINGS: LiveSettings = {
   mcpServerPort: 47832,
   cdpPort: 9222,
   narrationMode: false,
+  ambientFilterMode: 'smart',
+  wakeWords: 'Темпо, Tempo',
 };
 
 const FIELD_TO_PREF: Record<keyof LiveSettings, string> = {
@@ -243,6 +250,8 @@ const FIELD_TO_PREF: Record<keyof LiveSettings, string> = {
   mcpServerPort: 'tempo_live_mcp_server_port',
   cdpPort: 'tempo_live_cdp_port',
   narrationMode: 'tempo_live_narration_mode',
+  ambientFilterMode: 'tempo_live_ambient_filter_mode',
+  wakeWords: 'tempo_live_wake_words',
 };
 
 /** Full prebuilt voice library for Gemini 2.5/3.x Live models (30 voices).
@@ -362,6 +371,10 @@ function parseVadSilenceMs(val: unknown, fallback: number): number {
 
 function parseVoiceTransport(val: unknown, fallback: VoiceTransport): VoiceTransport {
   return val === 'gemini_live' || val === 'local_stt' ? val : fallback;
+}
+
+function parseAmbientFilterMode(val: unknown, fallback: AmbientFilterMode): AmbientFilterMode {
+  return val === 'off' || val === 'smart' || val === 'wake_word' ? val : fallback;
 }
 
 function parseOptionalString(val: unknown, fallback: string): string {
@@ -545,6 +558,14 @@ export function loadLiveSettings(): LiveSettings {
       getPref(FIELD_TO_PREF.narrationMode, DEFAULT_LIVE_SETTINGS.narrationMode),
       DEFAULT_LIVE_SETTINGS.narrationMode,
     ),
+    ambientFilterMode: parseAmbientFilterMode(
+      getPref(FIELD_TO_PREF.ambientFilterMode, DEFAULT_LIVE_SETTINGS.ambientFilterMode),
+      DEFAULT_LIVE_SETTINGS.ambientFilterMode,
+    ),
+    wakeWords: parseOptionalString(
+      getPref(FIELD_TO_PREF.wakeWords, DEFAULT_LIVE_SETTINGS.wakeWords),
+      DEFAULT_LIVE_SETTINGS.wakeWords,
+    ),
   };
 }
 
@@ -706,6 +727,14 @@ export async function saveLiveSettings(patch: Partial<LiveSettings>): Promise<Li
       patch.narrationMode !== undefined
         ? parseBoolean(patch.narrationMode, current.narrationMode)
         : current.narrationMode,
+    ambientFilterMode:
+      patch.ambientFilterMode !== undefined
+        ? parseAmbientFilterMode(patch.ambientFilterMode, current.ambientFilterMode)
+        : current.ambientFilterMode,
+    wakeWords:
+      patch.wakeWords !== undefined
+        ? parseOptionalString(patch.wakeWords, current.wakeWords)
+        : current.wakeWords,
   };
 
   // Backend owns `volume` (not `agentVolume`) and rejects `mcpServers` while
@@ -752,6 +781,8 @@ export async function saveLiveSettings(patch: Partial<LiveSettings>): Promise<Li
   if (patch.mcpServerPort !== undefined) backendPatch.mcpServerPort = merged.mcpServerPort;
   if (patch.cdpPort !== undefined) backendPatch.cdpPort = merged.cdpPort;
   if (patch.narrationMode !== undefined) backendPatch.narrationMode = merged.narrationMode;
+  if (patch.ambientFilterMode !== undefined) backendPatch.ambientFilterMode = merged.ambientFilterMode;
+  if (patch.wakeWords !== undefined) backendPatch.wakeWords = merged.wakeWords;
 
   let result = merged;
   let invokeFailed = false;
@@ -805,6 +836,8 @@ export async function saveLiveSettings(patch: Partial<LiveSettings>): Promise<Li
           mcpServerPort: parseLocalPort(back.mcpServerPort, merged.mcpServerPort),
           cdpPort: parseLocalPort(back.cdpPort, merged.cdpPort),
           narrationMode: parseBoolean(back.narrationMode, merged.narrationMode),
+          ambientFilterMode: parseAmbientFilterMode(back.ambientFilterMode, merged.ambientFilterMode),
+          wakeWords: parseOptionalString(back.wakeWords, merged.wakeWords),
         };
       }
     } catch (err) {
@@ -859,6 +892,8 @@ export async function saveLiveSettings(patch: Partial<LiveSettings>): Promise<Li
       setPref(FIELD_TO_PREF.mcpServerPort, result.mcpServerPort),
       setPref(FIELD_TO_PREF.cdpPort, result.cdpPort),
       setPref(FIELD_TO_PREF.narrationMode, result.narrationMode),
+      setPref(FIELD_TO_PREF.ambientFilterMode, result.ambientFilterMode),
+      setPref(FIELD_TO_PREF.wakeWords, result.wakeWords),
     ]);
   }
 
@@ -950,6 +985,11 @@ export async function applyBackendLiveSettingsSnapshot(back: Record<string, unkn
     mcpServerPort: parseLocalPort(back.mcpServerPort ?? back.mcp_server_port, current.mcpServerPort),
     cdpPort: parseLocalPort(back.cdpPort ?? back.cdp_port, current.cdpPort),
     narrationMode: parseBoolean(back.narrationMode ?? back.narration_mode, current.narrationMode),
+    ambientFilterMode: parseAmbientFilterMode(
+      back.ambientFilterMode ?? back.ambient_filter_mode,
+      current.ambientFilterMode,
+    ),
+    wakeWords: parseOptionalString(back.wakeWords ?? back.wake_words, current.wakeWords),
   };
 
   await Promise.all([
@@ -993,6 +1033,8 @@ export async function applyBackendLiveSettingsSnapshot(back: Record<string, unkn
     setPref(FIELD_TO_PREF.mcpServerPort, next.mcpServerPort),
     setPref(FIELD_TO_PREF.cdpPort, next.cdpPort),
     setPref(FIELD_TO_PREF.narrationMode, next.narrationMode),
+    setPref(FIELD_TO_PREF.ambientFilterMode, next.ambientFilterMode),
+    setPref(FIELD_TO_PREF.wakeWords, next.wakeWords),
   ]);
 
   return next;
