@@ -905,6 +905,13 @@ pub enum OutboundMsg {
     /// Silent background context: a completed user turn the model must not
     /// answer (`turnComplete: true` + do-not-respond prefix).
     ContextInject(String),
+    /// Seamless WebSocket hot-swap to a new voice without stopping mic/HUD
+    /// or losing the current session's conversation context.
+    HotSwapVoice {
+        voice: String,
+        announce: bool,
+        prev_voice: String,
+    },
 }
 
 impl OutboundMsg {
@@ -1025,6 +1032,7 @@ impl OutboundMsg {
                     "turnComplete": true
                 }
             })),
+            OutboundMsg::HotSwapVoice { .. } => None,
         }
     }
 }

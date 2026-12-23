@@ -358,6 +358,17 @@ export class LiveVoice {
     await invoke('live_set_volume', { volume: v });
   }
 
+  /**
+   * Seamlessly switches the active Live voice without stopping the microphone
+   * or losing conversation context (hot-swaps the WebSocket inside session_loop).
+   */
+  static async switchVoice(voice: string): Promise<void> {
+    if (!isTauri()) return;
+    const v = (voice ?? '').trim();
+    if (!v) return;
+    await invoke('live_switch_voice', { voice: v });
+  }
+
   /** Ключ Google пишется в OS-хранилище, не в prefs и не в стор. */
   static async setKey(key: string): Promise<void> {
     if (!isTauri()) return;

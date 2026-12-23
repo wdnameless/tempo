@@ -53,7 +53,7 @@ pub use commands::{
     live_rules_list, live_rules_remove, live_send_text, live_set_executor_key,
     live_set_hindsight_key, live_set_key, live_set_mic_muted, live_set_vision,
     live_set_vision_target, live_set_volume, live_settings_get, live_settings_set, live_start,
-    live_status, live_stop, live_stop_narration, live_task_approve, live_task_cancel,
+    live_status, live_stop, live_stop_narration, live_switch_voice, live_task_approve, live_task_cancel,
     live_task_create,
     live_task_rollback, live_tasks_clear_finished, live_tasks_list, live_telemetry_get,
     live_toggle_hud, live_tool_result, live_tools_register, live_tools_unregister,

@@ -1914,6 +1914,7 @@ pub fn run() {
             live::live_mic_level,
             live::live_agent_level,
             live::live_set_volume,
+            live::live_switch_voice,
             live::modes::live_modes_get,
             live::modes::live_modes_set,
             live::modes::live_caption_snapshot,

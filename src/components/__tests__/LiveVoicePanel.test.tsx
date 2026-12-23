@@ -76,6 +76,7 @@ vi.mock('../../services/liveVoice', () => ({
     setVision: vi.fn(async () => ({ state: 'listening' })),
     armOs: vi.fn(async (armed: boolean) => ({ state: 'listening', osArmed: armed })),
     setVolume: vi.fn(async () => {}),
+    switchVoice: vi.fn(async () => {}),
     listModels: vi.fn(async () => [
       { id: 'gemini-3.1-flash-live-preview', displayName: 'Gemini 3.1 Flash Live' },
       { id: 'gemini-3.8-live', displayName: 'gemini-3.8-live' },
@@ -813,5 +814,27 @@ describe('LiveVoicePanel', () => {
     render(<LiveVoicePanel />);
     fireEvent.click(screen.getByTestId('live-reply-mode-btn'));
     await waitFor(() => expect(screen.getByTestId('live-modes-error').textContent).toContain('ipc down'));
+  });
+
+  it('hot-swaps voice during an active Live session without calling stop or start', async () => {
+    render(<LiveVoicePanel />);
+    act(() => {
+      emitLiveStatus({
+        state: 'listening',
+        model: 'gemini-3.1-flash-live-preview',
+        vision: 'off',
+        osArmed: false,
+        awaitingArm: false,
+        sinceMs: 100,
+        error: null,
+      });
+    });
+
+    const voiceSelect = screen.getByTestId('live-voice-select') as HTMLSelectElement;
+    fireEvent.change(voiceSelect, { target: { value: 'Kore' } });
+
+    await waitFor(() => expect(LiveVoice.switchVoice).toHaveBeenCalledWith('Kore'));
+    expect(LiveVoice.stop).not.toHaveBeenCalled();
+    expect(LiveVoice.start).not.toHaveBeenCalled();
   });
 });

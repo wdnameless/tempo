@@ -10,6 +10,7 @@ use super::duplex;
 
 use crate::live::{LiveError, LiveErrorCode};
 
+#[derive(Debug, Clone)]
 pub struct SessionConfig {
     pub model: String,
     pub voice: String,

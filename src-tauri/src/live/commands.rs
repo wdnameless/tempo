@@ -434,6 +434,30 @@ fn self_config_tool_declarations() -> Vec<serde_json::Value> {
             }
         },
         {
+            "name": "tempo_voices_list",
+            "description": "Подобрать или посмотреть доступные голоса для текущей Live-модели (по описанию, полу male/female/мужской/женский, языку или имени). Вызывай, когда пользователь просит подобрать голос по характеру или спросил какие голоса доступны.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "query": { "type": "STRING", "description": "Поиск по имени или характеру (например: спокойный, бодрый, мягкий, низкий, строгий, Charon, Kore)" },
+                    "gender": { "type": "STRING", "description": "Фильтр по полу: male/female или мужской/женский" },
+                    "language": { "type": "STRING", "description": "Необязательный префикс языка (например ru, en)" },
+                    "limit": { "type": "INTEGER", "description": "Максимум результатов (1..50, по умолчанию 15)" }
+                }
+            }
+        },
+        {
+            "name": "tempo_switch_voice",
+            "description": "Мгновенно переключить голос Live-агента прямо во время активного разговора БЕЗ потери контекста и без перезапуска микрофона. После вызова агент сразу продолжит разговор новым голосом.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "voice": { "type": "STRING", "description": "ID голоса из каталога текущей модели (например Puck, Kore, Charon, Fenrir, Aoede, Fola и др.)" }
+                },
+                "required": ["voice"]
+            }
+        },
+        {
             "name": "tempo_skill_list",
             "description": "Список установленных локальных скиллов Tempo (SKILL.md в папке skills): id, имя, описание, включён ли, триггеры и путь.",
             "parameters": {
@@ -1619,6 +1643,42 @@ pub async fn live_agent_level(manager: State<'_, LiveManager>) -> Result<f32, St
         .as_ref()
         .map(|s| s.playback.take_level())
         .unwrap_or(0.0))
+}
+
+/// Seamlessly switches the active Live voice without stopping the microphone
+/// or losing conversation context (hot-swaps the WebSocket inside session_loop).
+#[tauri::command]
+pub async fn live_switch_voice(
+    app: AppHandle,
+    voice: String,
+    manager: State<'_, LiveManager>,
+) -> Result<LiveSettings, String> {
+    let requested = voice.trim();
+    if requested.is_empty() || requested.len() > 96 {
+        return Err("invalid_voice".into());
+    }
+    let prev = manager.settings.read().unwrap().clone();
+    let (_, catalog) = super::models::voices_for_model(&prev.model).await;
+    let canonical = super::models::resolve_voice_for_model(&prev.model, requested, &catalog)
+        .map_err(|(err, _)| err)?;
+    let next = {
+        let mut guard = manager.settings.write().unwrap();
+        guard.voice = canonical.clone();
+        guard.clone()
+    };
+    let _ = app.emit("live://config-updated", &next);
+    if canonical != prev.voice && next.voice_transport != VoiceTransport::LocalStt {
+        if let Some(tx) = manager.outbound_tx.lock().await.clone() {
+            let _ = tx
+                .send(OutboundMsg::HotSwapVoice {
+                    voice: canonical,
+                    announce: false,
+                    prev_voice: prev.voice,
+                })
+                .await;
+        }
+    }
+    Ok(next)
 }
 
 /// Sets agent playback gain (0 = mute, 1 = unity, max 1.5). Persists into the

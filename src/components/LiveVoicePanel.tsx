@@ -906,6 +906,23 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
 
   const switchConfig = async (patch: { model?: string; voice?: string }) => {
     const isLive = status.state !== 'idle' && status.state !== 'error';
+    if (
+      isLive &&
+      patch.voice &&
+      !patch.model &&
+      liveCfg.voiceTransport !== 'local_stt' &&
+      typeof LiveVoice.switchVoice === 'function'
+    ) {
+      try {
+        setActionError(null);
+        await LiveVoice.switchVoice(patch.voice);
+        const next = await saveLiveSettings(patch);
+        setLiveCfg(next);
+      } catch (e) {
+        reportAction(e);
+      }
+      return;
+    }
     const next = await saveLiveSettings(patch);
     setLiveCfg(next);
     if (!isLive) return;
