@@ -19,7 +19,7 @@ export type ExecutorMode = 'same' | 'external';
 export type ExecutorProvider = 'gemini' | 'openai_compatible';
 export type VoiceTransport = 'gemini_live' | 'local_stt';
 export type AmbientFilterMode = 'off' | 'smart' | 'wake_word';
-export type MemoryProvider = 'none' | 'hindsight' | 'custom';
+export type MemoryProvider = 'none' | 'hindsight' | 'custom' | 'local_file';
 export type HindsightMode = 'local_external' | 'self_hosted' | 'cloud';
 export type HindsightRecallBudget = 'low' | 'mid' | 'high';
 
@@ -163,6 +163,8 @@ export interface LiveSettings {
   customMemoryRetainPath: string;
   /** Custom HTTP memory health check path. */
   customMemoryHealthPath: string;
+  /** Local markdown/text memory file path (e.g. ~/.hermes/memories/MEMORY.md). */
+  localMemoryFilePath: string;
   /** Bypass speaker echo-gate attenuation when wearing headphones for instant barge-in. */
   headphonesMode: boolean;
   /** B1 Private mode: disables session transcript saving, previous-context injection, and automatic Hindsight recall/retain (explicit note creation still works). */
@@ -235,6 +237,7 @@ export const DEFAULT_LIVE_SETTINGS: LiveSettings = {
   customMemoryRecallPath: '/recall',
   customMemoryRetainPath: '/retain',
   customMemoryHealthPath: '/health',
+  localMemoryFilePath: '',
   headphonesMode: false,
   privateMode: false,
   microJudgeEnabled: false,
@@ -297,6 +300,7 @@ const FIELD_TO_PREF: Record<keyof LiveSettings, string> = {
   customMemoryRecallPath: 'tempo_live_custom_memory_recall_path',
   customMemoryRetainPath: 'tempo_live_custom_memory_retain_path',
   customMemoryHealthPath: 'tempo_live_custom_memory_health_path',
+  localMemoryFilePath: 'tempo_live_local_memory_file_path',
   headphonesMode: 'tempo_live_headphones_mode',
   privateMode: 'tempo_live_private_mode',
   microJudgeEnabled: 'tempo_live_micro_judge_enabled',
@@ -321,7 +325,7 @@ export const LIVE_VOICES: readonly string[] = [
 ];
 
 function parseMemoryProvider(val: unknown, fallback: MemoryProvider): MemoryProvider {
-  if (val === 'hindsight' || val === 'custom' || val === 'none') return val;
+  if (val === 'hindsight' || val === 'custom' || val === 'local_file' || val === 'none') return val;
   return fallback;
 }
 
@@ -666,6 +670,10 @@ export function loadLiveSettings(): LiveSettings {
       getPref(FIELD_TO_PREF.customMemoryHealthPath, DEFAULT_LIVE_SETTINGS.customMemoryHealthPath),
       DEFAULT_LIVE_SETTINGS.customMemoryHealthPath,
     ),
+    localMemoryFilePath: parseOptionalString(
+      getPref(FIELD_TO_PREF.localMemoryFilePath, DEFAULT_LIVE_SETTINGS.localMemoryFilePath),
+      DEFAULT_LIVE_SETTINGS.localMemoryFilePath,
+    ),
     headphonesMode: parseBoolean(
       getPref(FIELD_TO_PREF.headphonesMode, DEFAULT_LIVE_SETTINGS.headphonesMode),
       DEFAULT_LIVE_SETTINGS.headphonesMode,
@@ -895,6 +903,10 @@ export async function saveLiveSettings(patch: Partial<LiveSettings>): Promise<Li
       patch.customMemoryHealthPath !== undefined
         ? parseString(patch.customMemoryHealthPath, current.customMemoryHealthPath)
         : current.customMemoryHealthPath,
+    localMemoryFilePath:
+      patch.localMemoryFilePath !== undefined
+        ? parseOptionalString(patch.localMemoryFilePath, current.localMemoryFilePath)
+        : current.localMemoryFilePath,
     headphonesMode:
       patch.headphonesMode !== undefined
         ? parseBoolean(patch.headphonesMode, current.headphonesMode)
@@ -986,6 +998,7 @@ export async function saveLiveSettings(patch: Partial<LiveSettings>): Promise<Li
   if (patch.customMemoryRecallPath !== undefined) backendPatch.customMemoryRecallPath = merged.customMemoryRecallPath;
   if (patch.customMemoryRetainPath !== undefined) backendPatch.customMemoryRetainPath = merged.customMemoryRetainPath;
   if (patch.customMemoryHealthPath !== undefined) backendPatch.customMemoryHealthPath = merged.customMemoryHealthPath;
+  if (patch.localMemoryFilePath !== undefined) backendPatch.localMemoryFilePath = merged.localMemoryFilePath;
   if (patch.headphonesMode !== undefined) backendPatch.headphonesMode = merged.headphonesMode;
   if (patch.privateMode !== undefined) backendPatch.privateMode = merged.privateMode;
   if (patch.microJudgeEnabled !== undefined) backendPatch.microJudgeEnabled = merged.microJudgeEnabled;
@@ -1057,6 +1070,7 @@ export async function saveLiveSettings(patch: Partial<LiveSettings>): Promise<Li
           customMemoryRecallPath: parseString(back.customMemoryRecallPath, merged.customMemoryRecallPath),
           customMemoryRetainPath: parseString(back.customMemoryRetainPath, merged.customMemoryRetainPath),
           customMemoryHealthPath: parseString(back.customMemoryHealthPath, merged.customMemoryHealthPath),
+          localMemoryFilePath: parseOptionalString(back.localMemoryFilePath, merged.localMemoryFilePath),
           headphonesMode: parseBoolean(back.headphonesMode, merged.headphonesMode),
           privateMode: parseBoolean(back.privateMode, merged.privateMode),
           microJudgeEnabled: parseBoolean(back.microJudgeEnabled, merged.microJudgeEnabled),
@@ -1126,6 +1140,7 @@ export async function saveLiveSettings(patch: Partial<LiveSettings>): Promise<Li
       setPref(FIELD_TO_PREF.customMemoryRecallPath, result.customMemoryRecallPath),
       setPref(FIELD_TO_PREF.customMemoryRetainPath, result.customMemoryRetainPath),
       setPref(FIELD_TO_PREF.customMemoryHealthPath, result.customMemoryHealthPath),
+      setPref(FIELD_TO_PREF.localMemoryFilePath, result.localMemoryFilePath),
       setPref(FIELD_TO_PREF.headphonesMode, result.headphonesMode),
       setPref(FIELD_TO_PREF.privateMode, result.privateMode),
       setPref(FIELD_TO_PREF.microJudgeEnabled, result.microJudgeEnabled),
@@ -1256,6 +1271,10 @@ export async function applyBackendLiveSettingsSnapshot(back: Record<string, unkn
       back.customMemoryHealthPath ?? back.custom_memory_health_path,
       current.customMemoryHealthPath,
     ),
+    localMemoryFilePath: parseOptionalString(
+      back.localMemoryFilePath ?? back.local_memory_file_path,
+      current.localMemoryFilePath,
+    ),
     headphonesMode: parseBoolean(
       back.headphonesMode ?? back.headphones_mode,
       current.headphonesMode,
@@ -1320,6 +1339,7 @@ export async function applyBackendLiveSettingsSnapshot(back: Record<string, unkn
     setPref(FIELD_TO_PREF.customMemoryRecallPath, next.customMemoryRecallPath),
     setPref(FIELD_TO_PREF.customMemoryRetainPath, next.customMemoryRetainPath),
     setPref(FIELD_TO_PREF.customMemoryHealthPath, next.customMemoryHealthPath),
+    setPref(FIELD_TO_PREF.localMemoryFilePath, next.localMemoryFilePath),
     setPref(FIELD_TO_PREF.headphonesMode, next.headphonesMode),
     setPref(FIELD_TO_PREF.privateMode, next.privateMode),
     setPref(FIELD_TO_PREF.microJudgeEnabled, next.microJudgeEnabled),

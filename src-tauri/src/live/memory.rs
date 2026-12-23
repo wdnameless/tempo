@@ -232,7 +232,19 @@ fn build_client(timeout: Duration) -> Result<reqwest::Client, String> {
 
 fn attach_auth(req: reqwest::RequestBuilder, api_key: Option<&str>) -> reqwest::RequestBuilder {
     match api_key.map(str::trim).filter(|k| !k.is_empty()) {
-        Some(k) => req.bearer_auth(k),
+        Some(raw) => {
+            let cleaned = raw
+                .strip_prefix("Bearer ")
+                .or_else(|| raw.strip_prefix("bearer "))
+                .or_else(|| raw.strip_prefix("BEARER "))
+                .unwrap_or(raw)
+                .trim();
+            if cleaned.is_empty() {
+                req
+            } else {
+                req.bearer_auth(cleaned)
+            }
+        }
         None => req,
     }
 }
@@ -311,7 +323,9 @@ pub fn format_memories_for_prompt(items: &[HindsightMemoryItem], max_chars: usiz
     Some(out)
 }
 
-/// Checks connectivity and bank statistics (`GET /v1/default/banks/{bank_id}/stats`).
+/// Checks connectivity and bank statistics (`GET /v1/default/banks/{bank_id}/stats`),
+/// falling back to `/health` or a lightweight recall probe for Hindsight deployments
+/// behind reverse proxies where `/stats` is disabled or mapped differently.
 pub async fn check_stats(
     cfg: &HindsightConfig,
     api_key: Option<&str>,
@@ -330,16 +344,41 @@ pub async fn check_stats(
         })?;
     let status = resp.status();
     let text = resp.text().await.unwrap_or_default();
-    if !status.is_success() {
-        return Err(format!("hindsight_http_{}", status.as_u16()));
+    if status.is_success() {
+        let raw = serde_json::from_str::<Value>(&text).unwrap_or_else(|_| json!({ "raw": text }));
+        return Ok(HindsightStats {
+            ok: true,
+            bank_id: cfg.bank_id.clone(),
+            base_url: cfg.base_url.clone(),
+            raw,
+        });
     }
-    let raw = serde_json::from_str::<Value>(&text).unwrap_or_else(|_| json!({ "raw": text }));
-    Ok(HindsightStats {
-        ok: true,
-        bank_id: cfg.bank_id.clone(),
-        base_url: cfg.base_url.clone(),
-        raw,
-    })
+    if matches!(status.as_u16(), 404 | 405) {
+        if let Ok(health_url) = build_custom_url(&cfg.base_url, "/health") {
+            if let Ok(h_resp) = attach_auth(client.get(&health_url), api_key).send().await {
+                if h_resp.status().is_success() {
+                    let h_text = h_resp.text().await.unwrap_or_default();
+                    let raw = serde_json::from_str::<Value>(&h_text)
+                        .unwrap_or_else(|_| json!({ "health": h_text }));
+                    return Ok(HindsightStats {
+                        ok: true,
+                        bank_id: cfg.bank_id.clone(),
+                        base_url: cfg.base_url.clone(),
+                        raw,
+                    });
+                }
+            }
+        }
+        if let Ok(items) = recall(cfg, api_key, "ping", Some("low")).await {
+            return Ok(HindsightStats {
+                ok: true,
+                bank_id: cfg.bank_id.clone(),
+                base_url: cfg.base_url.clone(),
+                raw: json!({ "probe": "recall", "items": items.len() }),
+            });
+        }
+    }
+    Err(format!("hindsight_http_{}", status.as_u16()))
 }
 
 /// Stores a new memory fact/event into Hindsight (`POST .../memories/retain`),
@@ -654,6 +693,344 @@ pub async fn reflect(
     Ok(bound_text(answer, 2400))
 }
 
+/// Parsed external or local memory configuration imported from Hermes or a config/memory file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportedMemoryConfig {
+    pub provider: String,
+    pub source: String,
+    pub base_url: Option<String>,
+    pub bank_id: Option<String>,
+    pub api_key: Option<String>,
+    pub local_file_path: Option<String>,
+    pub recall_budget: Option<String>,
+}
+
+fn normalize_hindsight_url(raw: &str) -> Option<String> {
+    let trimmed = raw
+        .trim()
+        .trim_matches(|c| c == '"' || c == '\'' || c == ',')
+        .trim_end_matches('/');
+    if !trimmed.starts_with("http://") && !trimmed.starts_with("https://") {
+        return None;
+    }
+    let stripped = trimmed
+        .strip_suffix("/mcp")
+        .or_else(|| trimmed.strip_suffix("/v1"))
+        .unwrap_or(trimmed)
+        .trim_end_matches('/');
+    reqwest::Url::parse(stripped).ok()?;
+    Some(stripped.to_string())
+}
+
+fn strip_quotes(raw: &str) -> String {
+    raw.trim()
+        .trim_matches(|c| c == '"' || c == '\'')
+        .trim()
+        .to_string()
+}
+
+/// Parses Hindsight URL, Bearer key, and bank ID from YAML, TOML, JSON, or `.env` text.
+pub fn parse_hindsight_config_text(content: &str) -> (Option<String>, Option<String>, Option<String>, Option<String>) {
+    let mut url: Option<String> = None;
+    let mut key: Option<String> = None;
+    let mut bank: Option<String> = None;
+    let mut budget: Option<String> = None;
+
+    // 1. JSON support
+    if let Ok(v) = serde_json::from_str::<Value>(content) {
+        let hs = v.get("hindsight").unwrap_or(&v);
+        if let Some(u) = hs
+            .get("api_url")
+            .or_else(|| hs.get("apiUrl"))
+            .or_else(|| hs.get("base_url"))
+            .or_else(|| hs.get("baseUrl"))
+            .or_else(|| hs.get("url"))
+            .and_then(Value::as_str)
+            .and_then(normalize_hindsight_url)
+        {
+            url = Some(u);
+        }
+        if let Some(k) = hs
+            .get("api_key")
+            .or_else(|| hs.get("apiKey"))
+            .or_else(|| hs.get("token"))
+            .and_then(Value::as_str)
+            .map(strip_quotes)
+            .filter(|s| !s.is_empty())
+        {
+            key = Some(k);
+        }
+        if let Some(b) = hs
+            .get("bank_id")
+            .or_else(|| hs.get("bankId"))
+            .and_then(Value::as_str)
+            .and_then(|s| validate_bank_id(s).ok())
+        {
+            bank = Some(b);
+        }
+        if let Some(rb) = hs
+            .get("recall_budget")
+            .or_else(|| hs.get("recallBudget"))
+            .and_then(Value::as_str)
+        {
+            budget = Some(rb.trim().to_ascii_lowercase());
+        }
+        if url.is_some() || key.is_some() || bank.is_some() {
+            return (url, key, bank, budget);
+        }
+    }
+
+    // 2. Line-oriented YAML / TOML / `.env` parser (handles Hermes `mcp_servers.hindsight`
+    //    with `mcp-remote <url>` + `Authorization=Bearer <token>` as well as `HINDSIGHT_*` keys).
+    let mut in_hindsight_block = false;
+    let mut hindsight_indent: usize = 0;
+
+    for raw_line in content.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let indent = raw_line.len() - raw_line.trim_start().len();
+
+        if in_hindsight_block && indent <= hindsight_indent && !trimmed.starts_with('-') {
+            in_hindsight_block = false;
+        }
+        if trimmed == "hindsight:" || trimmed == "[hindsight]" || trimmed.ends_with(".hindsight]") {
+            in_hindsight_block = true;
+            hindsight_indent = indent;
+            continue;
+        }
+
+        // Direct env/key=value or yaml key: value matches
+        let lower = trimmed.to_ascii_lowercase();
+        if let Some(rest) = trimmed
+            .strip_prefix("HINDSIGHT_API_URL=")
+            .or_else(|| trimmed.strip_prefix("HINDSIGHT_BASE_URL="))
+            .or_else(|| trimmed.strip_prefix("HINDSIGHT_URL="))
+        {
+            if let Some(u) = normalize_hindsight_url(rest) {
+                url = Some(u);
+            }
+            continue;
+        }
+        if let Some(rest) = trimmed
+            .strip_prefix("HINDSIGHT_API_KEY=")
+            .or_else(|| trimmed.strip_prefix("HINDSIGHT_TOKEN="))
+        {
+            let k = strip_quotes(rest);
+            if !k.is_empty() {
+                key = Some(k);
+            }
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("HINDSIGHT_BANK_ID=") {
+            if let Ok(b) = validate_bank_id(&strip_quotes(rest)) {
+                bank = Some(b);
+            }
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("HINDSIGHT_RECALL_BUDGET=") {
+            budget = Some(strip_quotes(rest).to_ascii_lowercase());
+            continue;
+        }
+
+        // Inside a `hindsight:` YAML / `[hindsight]` TOML block:
+        if in_hindsight_block {
+            // Hermes `mcp-remote` list item URL: `- https://memory..../mcp`
+            let item = trimmed.trim_start_matches('-').trim();
+            if url.is_none() && (item.starts_with("http://") || item.starts_with("https://")) {
+                if let Some(u) = normalize_hindsight_url(item) {
+                    url = Some(u);
+                }
+                continue;
+            }
+            // Hermes `Authorization=Bearer <token>` or `Authorization: Bearer <token>`
+            if let Some(idx) = item.to_ascii_lowercase().find("bearer ") {
+                let candidate = strip_quotes(&item[idx + 7..]);
+                if !candidate.is_empty() {
+                    key = Some(candidate);
+                }
+                continue;
+            }
+            if let Some((k_part, v_part)) = item.split_once(':').or_else(|| item.split_once('=')) {
+                let k_norm = k_part.trim().to_ascii_lowercase();
+                let v_clean = strip_quotes(v_part);
+                match k_norm.as_str() {
+                    "api_url" | "base_url" | "url" => {
+                        if let Some(u) = normalize_hindsight_url(&v_clean) {
+                            url = Some(u);
+                        }
+                    }
+                    "api_key" | "token" => {
+                        if !v_clean.is_empty() {
+                            key = Some(v_clean);
+                        }
+                    }
+                    "bank_id" | "bank" => {
+                        if let Ok(b) = validate_bank_id(&v_clean) {
+                            bank = Some(b);
+                        }
+                    }
+                    "recall_budget" | "budget" => {
+                        if matches!(v_clean.to_ascii_lowercase().as_str(), "low" | "mid" | "high") {
+                            budget = Some(v_clean.to_ascii_lowercase());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        } else if lower.contains("hindsight") && lower.contains("http") {
+            for word in trimmed.split_whitespace() {
+                if let Some(u) = normalize_hindsight_url(word) {
+                    if url.is_none() {
+                        url = Some(u);
+                    }
+                }
+            }
+        }
+    }
+
+    (url, key, bank, budget)
+}
+
+/// Safely reads a local memory markdown/text file bounded to `max_chars`.
+pub fn read_local_memory_file(path: &str, max_chars: usize) -> Result<String, String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err("empty_memory_file_path".into());
+    }
+    let p = std::path::Path::new(trimmed);
+    let file_name = p
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if file_name == ".env"
+        || file_name.starts_with(".env.")
+        || file_name.ends_with(".key")
+        || file_name.ends_with(".pem")
+    {
+        return Err("refused_secret_file_as_memory".into());
+    }
+    let raw = std::fs::read_to_string(p).map_err(|e| format!("memory_file_read_failed: {e}"))?;
+    let trimmed_body = raw.trim();
+    if trimmed_body.is_empty() {
+        return Err("memory_file_empty".into());
+    }
+    Ok(bound_text(trimmed_body, max_chars.clamp(400, 12_000)))
+}
+
+/// Formats a local memory file (`MEMORY.md` etc.) as a bounded prompt section.
+pub fn format_local_memory_for_prompt(path: &str, content: &str, max_chars: usize) -> Option<String> {
+    let trimmed = content.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let name = std::path::Path::new(path)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("memory");
+    let body = bound_text(trimmed, max_chars.clamp(400, 12_000));
+    Some(format!(
+        "\n\nПодключённая база знаний / файл памяти ({name}; используй как верифицированный контекст):\n{body}\n"
+    ))
+}
+
+/// Imports external Hindsight config from Hermes (`~/.hermes/config.yaml` + `.env`)
+/// or from a user-selected config/memory file path.
+pub fn import_memory_config(path: Option<&str>) -> Result<ImportedMemoryConfig, String> {
+    if let Some(raw_path) = path.map(str::trim).filter(|s| !s.is_empty()) {
+        let p = std::path::Path::new(raw_path);
+        let ext = p
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if matches!(ext.as_str(), "md" | "txt") {
+            let _ = read_local_memory_file(raw_path, 4000)?;
+            return Ok(ImportedMemoryConfig {
+                provider: "local_file".into(),
+                source: raw_path.to_string(),
+                base_url: None,
+                bank_id: None,
+                api_key: None,
+                local_file_path: Some(raw_path.to_string()),
+                recall_budget: None,
+            });
+        }
+        let body = std::fs::read_to_string(p).map_err(|e| format!("config_read_failed: {e}"))?;
+        let (url, key, bank, budget) = parse_hindsight_config_text(&body);
+        if url.is_none() && key.is_none() && bank.is_none() {
+            return Err("no_hindsight_config_found_in_file".into());
+        }
+        return Ok(ImportedMemoryConfig {
+            provider: "hindsight".into(),
+            source: raw_path.to_string(),
+            base_url: url,
+            bank_id: bank.or_else(|| Some("main".into())),
+            api_key: key,
+            local_file_path: None,
+            recall_budget: budget,
+        });
+    }
+
+    // Auto-discover Hermes config on this machine (`~/.hermes/config.yaml`, `~/.hermes/.env`, `~/.hindsight/config.toml`).
+    let home = std::env::var("USERPROFILE")
+        .or_else(|_| std::env::var("HOME"))
+        .map(std::path::PathBuf::from)
+        .map_err(|_| "home_dir_not_found".to_string())?;
+    let candidates = [
+        home.join(".hermes").join("config.yaml"),
+        home.join(".hermes").join(".env"),
+        home.join(".hindsight").join("config.toml"),
+    ];
+    let mut url: Option<String> = None;
+    let mut key: Option<String> = None;
+    let mut bank: Option<String> = None;
+    let mut budget: Option<String> = None;
+    let mut sources: Vec<String> = Vec::new();
+
+    for cand in &candidates {
+        if let Ok(body) = std::fs::read_to_string(cand) {
+            let (u, k, b, rb) = parse_hindsight_config_text(&body);
+            let mut hit = false;
+            if url.is_none() && u.is_some() {
+                url = u;
+                hit = true;
+            }
+            if key.is_none() && k.is_some() {
+                key = k;
+                hit = true;
+            }
+            if bank.is_none() && b.is_some() {
+                bank = b;
+                hit = true;
+            }
+            if budget.is_none() && rb.is_some() {
+                budget = rb;
+                hit = true;
+            }
+            if hit {
+                sources.push(cand.display().to_string());
+            }
+        }
+    }
+
+    if url.is_none() && key.is_none() {
+        return Err("hermes_hindsight_config_not_found".into());
+    }
+
+    Ok(ImportedMemoryConfig {
+        provider: "hindsight".into(),
+        source: sources.join(" + "),
+        base_url: url,
+        bank_id: bank.or_else(|| Some("main".into())),
+        api_key: key,
+        local_file_path: None,
+        recall_budget: budget,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -712,5 +1089,31 @@ mod tests {
             "https://memory.example.com/recall"
         );
         assert!(build_custom_url("ftp://bad.host", "/recall").is_err());
+    }
+
+    #[test]
+    fn parses_hermes_yaml_mcp_hindsight_and_env_configs() {
+        let yaml = r#"
+mcp_servers:
+  hindsight:
+    command: cmd.exe
+    args:
+      - mcp-remote
+      - https://memory.example.test/mcp
+      - --headers
+      - Authorization=Bearer hs_sec_test_token_123
+memory:
+  provider: hindsight
+"#;
+        let (url, key, bank, _) = parse_hindsight_config_text(yaml);
+        assert_eq!(url.as_deref(), Some("https://memory.example.test"));
+        assert_eq!(key.as_deref(), Some("hs_sec_test_token_123"));
+        assert_eq!(bank, None);
+
+        let env_txt = "HINDSIGHT_API_URL=https://hs.local:8888/\nHINDSIGHT_API_KEY=secret42\nHINDSIGHT_BANK_ID=main\n";
+        let (u2, k2, b2, _) = parse_hindsight_config_text(env_txt);
+        assert_eq!(u2.as_deref(), Some("https://hs.local:8888"));
+        assert_eq!(k2.as_deref(), Some("secret42"));
+        assert_eq!(b2.as_deref(), Some("main"));
     }
 }

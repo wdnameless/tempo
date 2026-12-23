@@ -406,6 +406,9 @@ pub struct LiveSettings {
     /// Custom HTTP memory health check path (GET).
     #[serde(default = "default_custom_memory_health_path")]
     pub custom_memory_health_path: String,
+    /// Direct local memory file path (e.g. `MEMORY.md` or vault note) when `memory_provider == "local_file"`.
+    #[serde(default)]
+    pub local_memory_file_path: String,
     /// When true, bypasses speaker echo-gate attenuation so voice barge-in is instant
     /// when the user is wearing headphones.
     #[serde(default)]
@@ -592,6 +595,7 @@ impl Default for LiveSettings {
             custom_memory_recall_path: default_custom_memory_recall_path(),
             custom_memory_retain_path: default_custom_memory_retain_path(),
             custom_memory_health_path: default_custom_memory_health_path(),
+            local_memory_file_path: String::new(),
             headphones_mode: false,
             private_mode: false,
             micro_judge_enabled: false,

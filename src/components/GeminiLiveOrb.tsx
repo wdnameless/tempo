@@ -1,12 +1,8 @@
 // src/components/GeminiLiveOrb.tsx
-// Dynamic Gemini-Live / Her-style fluid voice orb inspired by open-source
-// references (gemini-live-avatar, her-voice-ui, orb-ui).
-//
-// Renders a multi-layer liquid plasma sphere on a single DPR-aware HTML5 canvas
-// with an ambient blurred halo behind it. Reacts organically to real-time mic
-// and agent audio levels, smoothly interpolating colors and motion across
-// idle / connecting / listening / thinking / speaking / paused / error states.
-// Zero external WebGL dependencies; respects `prefers-reduced-motion`.
+// Dynamic Gemini-Live / Her-style fluid voice orb with unmistakable 60fps
+// internal plasma currents, harmonic organic morphing, sonar ripples, and
+// counter-rotating luminous orbital arcs. Zero external WebGL dependencies;
+// respects `prefers-reduced-motion` and paints once at rest when idle.
 
 import React, { useEffect, useRef } from 'react';
 
@@ -35,6 +31,7 @@ export interface GeminiLiveOrbProps {
 }
 
 interface Palette {
+  core: [number, number, number];
   c1: [number, number, number];
   c2: [number, number, number];
   c3: [number, number, number];
@@ -44,52 +41,54 @@ interface Palette {
 function getPalette(state: GeminiOrbState): Palette {
   switch (state) {
     case 'speaking':
-      // Vibrant Gemini iridescent cyan -> azure -> violet glow
       return {
-        c1: [56, 189, 248],   // sky-400
-        c2: [99, 102, 241],   // indigo-500
-        c3: [52, 211, 153],   // emerald-400
-        halo: 'radial-gradient(circle, rgba(56,189,248,0.42) 0%, rgba(99,102,241,0.24) 48%, rgba(0,0,0,0) 74%)',
+        core: [10, 22, 56],
+        c1: [56, 189, 248],   // vivid sky-400
+        c2: [129, 140, 248],  // electric indigo-400
+        c3: [52, 211, 153],   // bright emerald-400
+        halo: 'radial-gradient(circle, rgba(56,189,248,0.48) 0%, rgba(99,102,241,0.26) 48%, rgba(0,0,0,0) 74%)',
       };
     case 'listening':
-      // Crisp Gemini blue-cyan aura responding to user voice
       return {
+        core: [12, 24, 54],
         c1: [59, 130, 246],   // blue-500
-        c2: [34, 211, 238],   // cyan-400
-        c3: [129, 140, 248],  // indigo-400
-        halo: 'radial-gradient(circle, rgba(59,130,246,0.38) 0%, rgba(34,211,238,0.22) 50%, rgba(0,0,0,0) 74%)',
+        c2: [34, 211, 238],   // crisp cyan-400
+        c3: [167, 139, 250],  // violet-400
+        halo: 'radial-gradient(circle, rgba(34,211,238,0.42) 0%, rgba(59,130,246,0.24) 50%, rgba(0,0,0,0) 74%)',
       };
     case 'thinking':
     case 'connecting':
     case 'reconnecting':
-      // Orbiting violet-magenta-blue nebula while reasoning/executing
       return {
-        c1: [168, 85, 247],   // purple-500
+        core: [24, 14, 52],
+        c1: [192, 132, 252],  // purple-400
         c2: [96, 165, 250],   // blue-400
-        c3: [236, 72, 153],   // pink-500
-        halo: 'radial-gradient(circle, rgba(168,85,247,0.36) 0%, rgba(96,165,250,0.2) 50%, rgba(0,0,0,0) 74%)',
+        c3: [244, 114, 182],  // pink-400
+        halo: 'radial-gradient(circle, rgba(168,85,247,0.44) 0%, rgba(236,72,153,0.22) 50%, rgba(0,0,0,0) 74%)',
       };
     case 'paused':
       return {
-        c1: [251, 191, 36],   // amber-400
-        c2: [148, 163, 184],  // slate-400
-        c3: [99, 102, 241],   // indigo-500
+        core: [34, 28, 16],
+        c1: [251, 191, 36],
+        c2: [148, 163, 184],
+        c3: [99, 102, 241],
         halo: 'radial-gradient(circle, rgba(251,191,36,0.24) 0%, rgba(148,163,184,0.12) 50%, rgba(0,0,0,0) 74%)',
       };
     case 'error':
       return {
+        core: [46, 14, 18],
         c1: [248, 113, 113],
         c2: [239, 68, 68],
         c3: [251, 146, 60],
-        halo: 'radial-gradient(circle, rgba(239,68,68,0.34) 0%, rgba(248,113,113,0.14) 50%, rgba(0,0,0,0) 74%)',
+        halo: 'radial-gradient(circle, rgba(239,68,68,0.36) 0%, rgba(248,113,113,0.16) 50%, rgba(0,0,0,0) 74%)',
       };
     default:
-      // Calm dark-glass breathing core
       return {
+        core: [18, 24, 42],
         c1: [100, 116, 139],
         c2: [71, 85, 105],
         c3: [99, 102, 241],
-        halo: 'radial-gradient(circle, rgba(99,102,241,0.16) 0%, rgba(15,23,42,0.06) 55%, rgba(0,0,0,0) 75%)',
+        halo: 'radial-gradient(circle, rgba(99,102,241,0.18) 0%, rgba(15,23,42,0.06) 55%, rgba(0,0,0,0) 75%)',
       };
   }
 }
@@ -104,8 +103,10 @@ export const GeminiLiveOrb: React.FC<GeminiLiveOrbProps> = ({
 }) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const liveRef = useRef({ level, state });
+  const phaseRef = useRef(0);
   const smoothLevelRef = useRef(0);
   const smoothPaletteRef = useRef<{
+    core: [number, number, number];
     c1: [number, number, number];
     c2: [number, number, number];
     c3: [number, number, number];
@@ -145,7 +146,6 @@ export const GeminiLiveOrb: React.FC<GeminiLiveOrbProps> = ({
     ];
 
     let raf = 0;
-    let phase = 0;
 
     const drawFrame = () => {
       const { level: rawLevel, state: st } = liveRef.current;
@@ -154,50 +154,58 @@ export const GeminiLiveOrb: React.FC<GeminiLiveOrbProps> = ({
           ? 0
           : Math.max(0, Math.min(1, rawLevel));
 
-      // Exponential smoothing so voice spikes feel liquid, never jittery
-      smoothLevelRef.current += (targetLvl - smoothLevelRef.current) * 0.22;
+      smoothLevelRef.current += (targetLvl - smoothLevelRef.current) * 0.24;
       const lvl = smoothLevelRef.current;
       const active = st !== 'idle' && st !== 'error' && st !== 'paused';
+
+      // Continuous noticeable motion even during quiet pauses while active
       const speed =
         st === 'speaking'
-          ? 0.068 + lvl * 0.085
+          ? 0.085 + lvl * 0.11
           : st === 'thinking' || st === 'connecting' || st === 'reconnecting'
-            ? 0.058
+            ? 0.078
             : st === 'listening'
-              ? 0.036 + lvl * 0.05
+              ? 0.055 + lvl * 0.075
               : 0.016;
-      phase += speed;
+      phaseRef.current += speed;
+      const phase = phaseRef.current;
 
       const targetPal = getPalette(st);
       smoothPaletteRef.current = {
-        c1: lerpRgb(smoothPaletteRef.current.c1, targetPal.c1, 0.1),
-        c2: lerpRgb(smoothPaletteRef.current.c2, targetPal.c2, 0.1),
-        c3: lerpRgb(smoothPaletteRef.current.c3, targetPal.c3, 0.1),
+        core: lerpRgb(smoothPaletteRef.current.core, targetPal.core, 0.12),
+        c1: lerpRgb(smoothPaletteRef.current.c1, targetPal.c1, 0.12),
+        c2: lerpRgb(smoothPaletteRef.current.c2, targetPal.c2, 0.12),
+        c3: lerpRgb(smoothPaletteRef.current.c3, targetPal.c3, 0.12),
       };
       const pal = {
+        core: smoothPaletteRef.current.core.map(Math.round) as [number, number, number],
         c1: smoothPaletteRef.current.c1.map(Math.round) as [number, number, number],
         c2: smoothPaletteRef.current.c2.map(Math.round) as [number, number, number],
         c3: smoothPaletteRef.current.c3.map(Math.round) as [number, number, number],
       };
+
       const cx = size / 2;
       const cy = size / 2;
-      const baseRadius = size * 0.34;
-      const breath = !reduced ? Math.sin(phase * 1.4) * (size * (active ? 0.02 : 0.011)) : 0;
-      const reactiveBoost = active ? lvl * size * (st === 'speaking' ? 0.1 : 0.07) : 0;
-      const orbR = baseRadius + breath + reactiveBoost;
+      const baseRadius = size * 0.33;
+      const breath = !reduced && active
+        ? Math.sin(phase * 1.45) * (size * 0.026) + Math.cos(phase * 0.8) * (size * 0.012)
+        : 0;
+      const reactiveBoost = active ? lvl * size * (st === 'speaking' ? 0.115 : 0.085) : 0;
+      const orbR = Math.max(4, baseRadius + breath + reactiveBoost);
 
       ctx.clearRect(0, 0, size, size);
 
       // 0. Expanding voice-reactive sonar ripples
-      if (active && !reduced && (st === 'speaking' || st === 'listening')) {
-        const rippleProgress = (phase * 0.22) % 1;
-        const secondProgress = (rippleProgress + 0.5) % 1;
-        for (const p of [rippleProgress, secondProgress]) {
-          const r = orbR + p * size * (0.14 + lvl * 0.08);
-          const alpha = (1 - p) * (0.28 + lvl * 0.32);
+      if (active && !reduced) {
+        const rippleSpeed = st === 'speaking' ? 0.28 : st === 'listening' ? 0.2 : 0.24;
+        const p1 = (phase * rippleSpeed) % 1;
+        const p2 = (p1 + 0.5) % 1;
+        for (const p of [p1, p2]) {
+          const r = orbR + p * size * (0.17 + lvl * 0.08);
+          const alpha = (1 - p) * (0.34 + lvl * 0.36);
           ctx.save?.();
-          ctx.strokeStyle = `rgba(${pal.c1[0]},${pal.c1[1]},${pal.c1[2]},${alpha.toFixed(3)})`;
-          ctx.lineWidth = Math.max(1, size * 0.018 * (1 - p * 0.5));
+          ctx.strokeStyle = `rgba(${pal.c2[0]},${pal.c2[1]},${pal.c2[2]},${alpha.toFixed(3)})`;
+          ctx.lineWidth = Math.max(1, size * 0.022 * (1 - p * 0.45));
           ctx.beginPath();
           ctx.arc(cx, cy, r, 0, Math.PI * 2);
           ctx.stroke();
@@ -206,34 +214,33 @@ export const GeminiLiveOrb: React.FC<GeminiLiveOrbProps> = ({
       }
 
       // 1. Soft outer Gemini aura
-      const auraR = orbR * (1.42 + (active ? lvl * 0.22 : 0));
+      const auraR = orbR * (1.46 + (active ? 0.08 + lvl * 0.22 : 0));
       const auraGrad = ctx.createRadialGradient(cx, cy, orbR * 0.35, cx, cy, auraR);
-      auraGrad.addColorStop(0, `rgba(${pal.c1[0]},${pal.c1[1]},${pal.c1[2]},${active ? 0.42 : 0.16})`);
-      auraGrad.addColorStop(0.55, `rgba(${pal.c2[0]},${pal.c2[1]},${pal.c2[2]},${active ? 0.18 : 0.06})`);
+      auraGrad.addColorStop(0, `rgba(${pal.c1[0]},${pal.c1[1]},${pal.c1[2]},${active ? 0.48 : 0.16})`);
+      auraGrad.addColorStop(0.55, `rgba(${pal.c2[0]},${pal.c2[1]},${pal.c2[2]},${active ? 0.22 : 0.06})`);
       auraGrad.addColorStop(1, 'rgba(0,0,0,0)');
       ctx.fillStyle = auraGrad;
       ctx.beginPath();
       ctx.arc(cx, cy, auraR, 0, Math.PI * 2);
       ctx.fill();
 
-      // 2. Clipped fluid plasma sphere (3 orbiting luminous lobes)
+      // 2. Clipped fluid plasma sphere with high-contrast dark obsidian core + luminous currents
       ctx.save?.();
       ctx.beginPath();
       if (active && !reduced) {
-        // Organic morphing boundary (Her / orb-ui harmonic contour)
-        const steps = 48;
+        const steps = 56;
         const deformAmp =
           st === 'speaking'
-            ? size * (0.014 + lvl * 0.042)
+            ? size * (0.024 + lvl * 0.055)
             : st === 'listening'
-              ? size * (0.008 + lvl * 0.026)
-              : size * 0.012;
+              ? size * (0.016 + lvl * 0.038)
+              : size * 0.02;
         for (let i = 0; i <= steps; i += 1) {
           const theta = (i / steps) * Math.PI * 2;
           const wave =
-            Math.sin(theta * 3 + phase * 1.8) * 0.55 +
-            Math.cos(theta * 5 - phase * 1.3) * 0.3 +
-            Math.sin(theta * 2 + phase * 0.9) * 0.15;
+            Math.sin(theta * 3 + phase * 2.1) * 0.52 +
+            Math.cos(theta * 5 - phase * 1.55) * 0.3 +
+            Math.sin(theta * 2 + phase * 1.1) * 0.18;
           const r = orbR + wave * deformAmp;
           const px = cx + Math.cos(theta) * r;
           const py = cy + Math.sin(theta) * r;
@@ -245,49 +252,50 @@ export const GeminiLiveOrb: React.FC<GeminiLiveOrbProps> = ({
         ctx.arc(cx, cy, orbR, 0, Math.PI * 2);
       }
 
-      // Base translucent core fill
+      // Deep dark-sapphire glass base so internal orbiting plasma ribbons pop with crisp contrast
       const coreGrad = ctx.createRadialGradient(
-        cx - orbR * 0.28,
-        cy - orbR * 0.28,
-        orbR * 0.08,
+        cx - orbR * 0.22,
+        cy - orbR * 0.22,
+        orbR * 0.06,
         cx,
         cy,
-        orbR * 1.15,
+        orbR * 1.12,
       );
-      coreGrad.addColorStop(0, `rgba(${pal.c2[0]},${pal.c2[1]},${pal.c2[2]},0.95)`);
-      coreGrad.addColorStop(0.55, `rgba(${pal.c1[0]},${pal.c1[1]},${pal.c1[2]},0.88)`);
-      coreGrad.addColorStop(1, `rgba(${pal.c3[0]},${pal.c3[1]},${pal.c3[2]},0.85)`);
+      coreGrad.addColorStop(0, `rgba(${pal.c1[0]},${pal.c1[1]},${pal.c1[2]},0.78)`);
+      coreGrad.addColorStop(0.45, `rgba(${pal.core[0]},${pal.core[1]},${pal.core[2]},0.95)`);
+      coreGrad.addColorStop(1, `rgba(${pal.c3[0]},${pal.c3[1]},${pal.c3[2]},0.82)`);
       ctx.fillStyle = coreGrad;
       ctx.fill();
       ctx.clip?.();
 
-      // Orbiting fluid plasma blobs blended with screen/lighter
       try {
         ctx.globalCompositeOperation = 'lighter';
       } catch {
         // Minimal test canvas mock without setter
       }
+
+      // 3 distinct orbiting luminous plasma blobs with wider orbital radius for clear motion
       const lobes: Array<{ color: [number, number, number]; ox: number; oy: number; r: number; a: number }> = [
         {
           color: pal.c1,
-          ox: Math.cos(phase * 1.1) * orbR * 0.34,
-          oy: Math.sin(phase * 1.3) * orbR * 0.34,
-          r: orbR * (0.78 + lvl * 0.2),
-          a: active ? 0.65 : 0.3,
+          ox: Math.cos(phase * 1.35) * orbR * 0.46,
+          oy: Math.sin(phase * 1.6) * orbR * 0.44,
+          r: orbR * (0.64 + lvl * 0.22),
+          a: active ? 0.85 : 0.35,
         },
         {
           color: pal.c2,
-          ox: Math.cos(-phase * 0.9 + 2.1) * orbR * 0.38,
-          oy: Math.sin(-phase * 1.1 + 1.4) * orbR * 0.32,
-          r: orbR * (0.72 + lvl * 0.18),
-          a: active ? 0.62 : 0.28,
+          ox: Math.cos(-phase * 1.15 + 2.1) * orbR * 0.48,
+          oy: Math.sin(-phase * 1.35 + 1.3) * orbR * 0.42,
+          r: orbR * (0.58 + lvl * 0.2),
+          a: active ? 0.82 : 0.3,
         },
         {
           color: pal.c3,
-          ox: Math.cos(phase * 0.7 + 4.2) * orbR * 0.3,
-          oy: Math.sin(phase * 1.5 + 3.1) * orbR * 0.36,
-          r: orbR * (0.68 + lvl * 0.22),
-          a: active ? 0.55 : 0.22,
+          ox: Math.cos(phase * 0.95 + 4.2) * orbR * 0.42,
+          oy: Math.sin(phase * 1.75 + 3.0) * orbR * 0.46,
+          r: orbR * (0.54 + lvl * 0.24),
+          a: active ? 0.78 : 0.26,
         },
       ];
       for (const lobe of lobes) {
@@ -300,11 +308,27 @@ export const GeminiLiveOrb: React.FC<GeminiLiveOrbProps> = ({
           lobe.r,
         );
         lg.addColorStop(0, `rgba(${lobe.color[0]},${lobe.color[1]},${lobe.color[2]},${lobe.a})`);
+        lg.addColorStop(0.6, `rgba(${lobe.color[0]},${lobe.color[1]},${lobe.color[2]},${(lobe.a * 0.35).toFixed(2)})`);
         lg.addColorStop(1, 'rgba(0,0,0,0)');
         ctx.fillStyle = lg;
         ctx.beginPath();
         ctx.arc(cx + lobe.ox, cy + lobe.oy, lobe.r, 0, Math.PI * 2);
         ctx.fill();
+      }
+
+      // Sweeping internal luminous plasma ribbons (makes rotation unmistakable even on small orbs)
+      if (active && !reduced) {
+        for (let rIdx = 0; rIdx < 2; rIdx += 1) {
+          const dir = rIdx === 0 ? 1 : -1;
+          const a0 = phase * (1.45 + rIdx * 0.45) * dir + rIdx * 2.2;
+          const col = rIdx === 0 ? pal.c2 : pal.c3;
+          ctx.strokeStyle = `rgba(${col[0]},${col[1]},${col[2]},${(0.55 + lvl * 0.35).toFixed(2)})`;
+          ctx.lineWidth = Math.max(1.5, orbR * (0.14 + lvl * 0.08));
+          ctx.lineCap = 'round';
+          ctx.beginPath();
+          ctx.arc(cx, cy, orbR * (0.58 - rIdx * 0.16), a0, a0 + Math.PI * (0.75 + lvl * 0.35));
+          ctx.stroke();
+        }
       }
 
       // Specular glass highlight on upper-left quadrant
@@ -319,10 +343,10 @@ export const GeminiLiveOrb: React.FC<GeminiLiveOrbProps> = ({
         0,
         cx - orbR * 0.22,
         cy - orbR * 0.22,
-        orbR * 0.68,
+        orbR * 0.65,
       );
-      specGrad.addColorStop(0, 'rgba(255,255,255,0.58)');
-      specGrad.addColorStop(0.45, 'rgba(255,255,255,0.12)');
+      specGrad.addColorStop(0, 'rgba(255,255,255,0.68)');
+      specGrad.addColorStop(0.42, 'rgba(255,255,255,0.14)');
       specGrad.addColorStop(1, 'rgba(255,255,255,0)');
       ctx.fillStyle = specGrad;
       ctx.beginPath();
@@ -330,33 +354,36 @@ export const GeminiLiveOrb: React.FC<GeminiLiveOrbProps> = ({
       ctx.fill();
       ctx.restore?.();
 
-      // 3. Harmonic luminous rim rings + orbiting thinking particles
+      // 3. Harmonic luminous rim rings + orbiting particles
       if (active) {
         ctx.save?.();
-        ctx.strokeStyle = `rgba(255,255,255,${0.26 + lvl * 0.48})`;
-        ctx.lineWidth = Math.max(1, size * 0.028);
+        ctx.strokeStyle = `rgba(255,255,255,${0.38 + lvl * 0.5})`;
+        ctx.lineWidth = Math.max(1.2, size * 0.028);
+        ctx.lineCap = 'round';
         ctx.beginPath();
-        const ringR = orbR + size * 0.045 + lvl * size * 0.032;
-        ctx.arc(cx, cy, ringR, phase * 0.85, phase * 0.85 + Math.PI * (1.25 + lvl * 0.75));
+        const ringR = orbR + size * 0.048 + lvl * size * 0.032;
+        ctx.arc(cx, cy, ringR, phase * 1.15, phase * 1.15 + Math.PI * (1.15 + lvl * 0.65));
         ctx.stroke();
 
         // Counter-rotating secondary arc
-        ctx.strokeStyle = `rgba(${pal.c2[0]},${pal.c2[1]},${pal.c2[2]},${0.32 + lvl * 0.35})`;
-        ctx.lineWidth = Math.max(1, size * 0.018);
+        ctx.strokeStyle = `rgba(${pal.c2[0]},${pal.c2[1]},${pal.c2[2]},${0.45 + lvl * 0.4})`;
+        ctx.lineWidth = Math.max(1, size * 0.02);
         ctx.beginPath();
-        ctx.arc(cx, cy, ringR + size * 0.028, -phase * 1.1, -phase * 1.1 + Math.PI * 0.85);
+        ctx.arc(cx, cy, ringR + size * 0.032, -phase * 1.4, -phase * 1.4 + Math.PI * 0.9);
         ctx.stroke();
 
-        // Orbiting luminous sparks while thinking / connecting
-        if ((st === 'thinking' || st === 'connecting' || st === 'reconnecting') && !reduced) {
-          for (let i = 0; i < 3; i += 1) {
-            const a = phase * 1.65 + (i * Math.PI * 2) / 3;
-            const sr = orbR + size * 0.085;
+        // Orbiting luminous sparks during active states (3 sparks for thinking/connecting, 2 for speaking)
+        if (!reduced && (st === 'thinking' || st === 'connecting' || st === 'reconnecting' || st === 'speaking')) {
+          const count = st === 'speaking' ? 2 : 3;
+          for (let i = 0; i < count; i += 1) {
+            const a = phase * 1.9 + (i * Math.PI * 2) / count;
+            const sr = orbR + size * 0.088;
             const sx = cx + Math.cos(a) * sr;
             const sy = cy + Math.sin(a) * sr;
-            ctx.fillStyle = i === 0 ? 'rgba(255,255,255,0.92)' : `rgba(${pal.c3[0]},${pal.c3[1]},${pal.c3[2]},0.85)`;
+            ctx.fillStyle =
+              i === 0 ? 'rgba(255,255,255,0.95)' : `rgba(${pal.c3[0]},${pal.c3[1]},${pal.c3[2]},0.9)`;
             ctx.beginPath();
-            ctx.arc(sx, sy, Math.max(1.4, size * 0.026), 0, Math.PI * 2);
+            ctx.arc(sx, sy, Math.max(1.6, size * 0.028), 0, Math.PI * 2);
             ctx.fill();
           }
         }

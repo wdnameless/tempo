@@ -46,6 +46,9 @@ pub fn is_reserved_tool_name(name: &str) -> bool {
         || name.starts_with("live_")
         || name.starts_with("session_")
         || name.starts_with("cli_")
+        || name.starts_with("obsidian_")
+        || name.starts_with("desktop_")
+        || name.starts_with("smart_")
 }
 
 /// Validates webview-hosted tool declarations: each needs a string `name`
@@ -75,7 +78,7 @@ pub async fn push_tool_update(manager: &LiveManager) {
     let Some(tx) = manager.outbound_tx.lock().await.as_ref().cloned() else {
         return;
     };
-    let tools = merged_tool_declarations(manager);
+    let tools = active_session_tool_declarations(manager);
     let _ = tx.send(OutboundMsg::ToolsUpdate(tools)).await;
 }
 
@@ -458,6 +461,21 @@ fn self_config_tool_declarations() -> Vec<serde_json::Value> {
             }
         },
         {
+            "name": "tempo_set_vision",
+            "description": "Включить или выключить трансляцию экрана пользователя по его явной голосовой или текстовой просьбе («включи экран», «включи трансляцию экрана», «посмотри на экран», «выключи экран»). Никогда не проси пользователя нажимать кнопку вручную — вызывай этот инструмент сам.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "mode": {
+                        "type": "STRING",
+                        "enum": ["continuous", "off"],
+                        "description": "continuous — включить трансляцию экрана; off — выключить трансляцию экрана"
+                    }
+                },
+                "required": ["mode"]
+            }
+        },
+        {
             "name": "tempo_skill_list",
             "description": "Список установленных локальных скиллов Tempo (SKILL.md в папке skills): id, имя, описание, включён ли, триггеры и путь.",
             "parameters": {
@@ -651,6 +669,55 @@ fn extensions_tool_declarations() -> Vec<serde_json::Value> {
 
 fn fs_and_git_tool_declarations() -> Vec<serde_json::Value> {
     serde_json::json!([
+        {
+            "name": "desktop_act",
+            "description": "Главный универсальный инструмент управления ПК (как в Skydive/Freefall): выполняет 1–12 команд по порядку. Используй семантические цели `@\"описание элемента\"` вместо пикселей — система сама найдёт элемент через Windows UI Automation / OCR / Vision. Примеры строк: `open \"chrome\"`, `open \"downloads\"`, `open \"obsidian\"`, `click @\"Поиск\"`, `double @\"Файл\"`, `right @\"Элемент\"`, `type \"текст\"`, `press primary+l`, `press enter`, `scroll 0 -5`, `wait 300`.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "lines": {
+                        "type": "ARRAY",
+                        "items": { "type": "STRING" },
+                        "description": "Массив команд (1–12), например [\"click @\\\"Поиск\\\"\", \"type \\\"привет\\\"\", \"press enter\"]"
+                    }
+                },
+                "required": ["lines"]
+            }
+        },
+        {
+            "name": "smart_agent_run",
+            "description": "Передать сложную многошаговую задачу на ПК сильному итеративному планировщику (Two-Brain Planner Loop: до 8 шагов с доступом к Obsidian Vault, файлам, PowerShell, MCP-серверам и desktop_act). Вызывай, когда нужно выполнить цепочку шагов (прочитать/найти -> обработать -> записать в Obsidian или файл -> проверить результат).",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "goal": { "type": "STRING", "description": "Чёткая цель задачи на русском или английском" },
+                    "context": { "type": "STRING", "description": "Необязательный дополнительный контекст от пользователя" }
+                },
+                "required": ["goal"]
+            }
+        },
+        {
+            "name": "obsidian_vault",
+            "description": "Прямая работа с реальным Obsidian Vault пользователя (D:\\OBSIDIAN SPACE и др.) — мгновенно и без ошибок путей. Используй ВСЕГДА, когда пользователь просит записать, дополнить, найти, прочитать или просмотреть заметки/папки в Obsidian (Обсидиан/волт), если mcp__obsidian__* недоступен. Путь `path` всегда задавай ОТНОСИТЕЛЬНО корня vault (например `1. Projects/Идея.md` или `Journal/2026-12-23.md`), расширение .md добавляется автоматически.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "action": {
+                        "type": "STRING",
+                        "enum": ["info", "list", "search", "read", "write", "append", "patch"],
+                        "description": "info — путь и папки vault; list — список папок/заметок; search — поиск по имени и тексту; read — прочитать заметку; write — создать/перезаписать; append — дописать в конец; patch — точечная замена target->replacement"
+                    },
+                    "path": { "type": "STRING", "description": "Относительный путь заметки или папки внутри Obsidian vault (например `Journal/2026-12-23.md` или `1. Projects/Tempo.md`)" },
+                    "folder": { "type": "STRING", "description": "Подпапка для action=list (пусто = корень vault)" },
+                    "query": { "type": "STRING", "description": "Поисковый запрос для action=search" },
+                    "content": { "type": "STRING", "description": "Markdown-текст для action=write или append" },
+                    "target": { "type": "STRING", "description": "Точный фрагмент для замены в action=patch" },
+                    "replacement": { "type": "STRING", "description": "Новый текст для action=patch" },
+                    "vault": { "type": "STRING", "description": "Необязательное имя/путь vault, если их несколько" }
+                },
+                "required": ["action"]
+            }
+        },
         {
             "name": "fs_read_file",
             "description": "Прочитать текстовый файл с нумерацией строк (поддерживает диапазон start_line..end_line). Используй для анализа кода, конфигов и логов.",
@@ -1574,6 +1641,109 @@ pub fn merged_tool_declarations(manager: &LiveManager) -> Vec<serde_json::Value>
     tools
 }
 
+/// Context-aware tool pruning for an active Gemini Live session.
+///
+/// Dumping 100+ overlapping tool schemas into a real-time voice model degrades
+/// tool selection accuracy and wastes ~15k tokens on turn 0. This filter keeps
+/// every active MCP tool (`mcp__*`), `obsidian_vault`, and all high-signal core
+/// tools while hiding redundant wrappers and inactive subsystems (raw pixel GUI
+/// tools while `vision == Off`, memory tools when no memory provider is active,
+/// MCP resource tools when no MCP server is configured).
+pub fn active_session_tool_declarations(manager: &LiveManager) -> Vec<serde_json::Value> {
+    let all = merged_tool_declarations(manager);
+    let settings = manager.settings.read().unwrap().clone();
+    let vision_on = *manager.vision_mode.read().unwrap() == VisionMode::Continuous;
+    let control_mode = manager.modes.read().unwrap().control_mode;
+    let has_memory = !settings.private_mode
+        && (settings.memory_provider.eq_ignore_ascii_case("hindsight")
+            || settings.memory_provider.eq_ignore_ascii_case("custom")
+            || (settings.memory_provider.eq_ignore_ascii_case("none") && settings.hindsight_enabled));
+    let has_mcp = !settings.mcp_servers.is_empty();
+    let external_exec = settings.executor_mode == super::types::ExecutorMode::External;
+    let is_guide = control_mode == super::modes::ControlMode::Guide;
+
+    filter_session_tools(all, vision_on, has_memory, has_mcp, external_exec, is_guide)
+}
+
+pub(crate) fn filter_session_tools(
+    all: Vec<serde_json::Value>,
+    vision_on: bool,
+    has_memory: bool,
+    has_mcp: bool,
+    external_exec: bool,
+    is_guide: bool,
+) -> Vec<serde_json::Value> {
+    all.into_iter()
+        .filter(|decl| {
+            let Some(name) = decl.get("name").and_then(|v| v.as_str()) else {
+                return false;
+            };
+            // Always keep user's discovered MCP tools, plugins, and webview extras.
+            if name.starts_with("mcp__") || name.starts_with("plugin__") {
+                return true;
+            }
+            // Drop redundant legacy/fragmented wrappers so the voice model focuses
+            // on ~25 crisp super-tools (`desktop_act`, `smart_agent_run`, `obsidian_vault`,
+            // `fs_*`, `os_shell`, `web_*`, `tempo_*`, + all connected `mcp__*`).
+            // Every legacy backend handler stays intact for direct/test calls.
+            if matches!(
+                name,
+                "hermes_dispatch"
+                    | "tempo_command"
+                    | "os_list_clis"
+                    | "cli_anything_discover"
+                    | "webhook_send"
+                    | "tempo_task_plan"
+                    | "tempo_task_list"
+                    | "os_copy_region"
+                    | "os_lock_screen"
+                    | "tempo_skill_toggle"
+                    | "tempo_skill_delete"
+                    | "tempo_mcp_remove"
+                    | "tempo_recordings"
+                    | "tempo_stats"
+                    | "git_show"
+                    | "git_branches"
+                    | "git_clone"
+                    | "os_move_mouse"
+                    | "os_scroll"
+                    | "os_type_text"
+                    | "os_press_keys"
+                    | "os_click_element"
+                    | "os_fill_field"
+                    | "os_gui_batch"
+                    | "os_find_element"
+                    | "os_list_apps"
+                    | "os_window_action"
+            ) {
+                return false;
+            }
+            if name == "os_delegate_gui" && !external_exec {
+                return false;
+            }
+            if name == "os_annotate" && !is_guide && !vision_on {
+                return false;
+            }
+            // Hide raw screen/pixel tools until screen sharing is active
+            if !vision_on
+                && matches!(
+                    name,
+                    "os_click" | "os_click_mark" | "os_look_marked" | "os_look_at_screen"
+                )
+            {
+                return false;
+            }
+            if !has_memory && matches!(name, "memory_recall" | "memory_retain" | "memory_reflect") {
+                return false;
+            }
+            if !has_mcp && matches!(name, "mcp_list_resources" | "mcp_read_resource") {
+                return false;
+            }
+            true
+        })
+        .collect()
+}
+
 // ---------------------------------------------------------------------------
 // Tauri Commands
 // ---------------------------------------------------------------------------
@@ -1730,6 +1900,21 @@ pub async fn live_send_text(
     manager.vision_wake.notify_one();
     // Restore previous external window focus if the user typed into the floating HUD
     let _ = manager.focus_tracker.restore_previous();
+
+    if let Some(requested_vision) = super::session_loop::detect_explicit_vision_command(&text) {
+        let cur = *manager.vision_mode.read().unwrap();
+        if cur != requested_vision {
+            manager.gui_epoch.fetch_add(1, Ordering::SeqCst);
+            *manager.vision_mode.write().unwrap() = requested_vision;
+            if requested_vision == VisionMode::Off {
+                *manager.last_monitor.write().unwrap() = None;
+                super::vision::drop_cached_frame();
+            } else {
+                manager.vision_wake.notify_one();
+            }
+            manager.emit_state();
+        }
+    }
 
     // Zero-LLM fast path: execute unambiguous short local desktop commands
     // (scroll, click, open app, press shortcut, type, label, screenshot)
@@ -1920,6 +2105,9 @@ pub async fn live_set_vision(
         }
     }
 
+    if matches!(parsed_mode, VisionMode::Continuous | VisionMode::Off) {
+        push_tool_update(&manager).await;
+    }
     manager.emit_state();
     Ok(manager.status())
 }
@@ -2312,6 +2500,7 @@ pub async fn live_settings_set(
         let norm = match mp.trim().to_ascii_lowercase().as_str() {
             "hindsight" => "hindsight",
             "custom" => "custom",
+            "local_file" | "local-file" | "file" => "local_file",
             _ => "none",
         };
         current.memory_provider = norm.to_string();
@@ -2406,6 +2595,13 @@ pub async fn live_settings_set(
         .and_then(|v| v.as_str())
     {
         current.custom_memory_health_path = s.trim().chars().take(120).collect();
+    }
+    if let Some(s) = patch
+        .get("localMemoryFilePath")
+        .or_else(|| patch.get("local_memory_file_path"))
+        .and_then(|v| v.as_str())
+    {
+        current.local_memory_file_path = s.trim().chars().take(500).collect();
     }
     if let Some(b) = read_bool("hindsightAutoRecall", "hindsight_auto_recall") {
         current.hindsight_auto_recall = b;
@@ -2516,7 +2712,14 @@ pub async fn live_settings_set(
 /// Stores the optional Hindsight API key in the OS credential store.
 #[tauri::command]
 pub async fn live_set_hindsight_key(key: String) -> Result<(), String> {
-    crate::credentials::set_live_hindsight(&key)
+    let trimmed = key.trim();
+    let cleaned = trimmed
+        .strip_prefix("Bearer ")
+        .or_else(|| trimmed.strip_prefix("bearer "))
+        .or_else(|| trimmed.strip_prefix("BEARER "))
+        .unwrap_or(trimmed)
+        .trim();
+    crate::credentials::set_live_hindsight(cleaned)
 }
 
 /// Returns whether a Hindsight API key is currently stored in the OS keyring.
@@ -2541,6 +2744,455 @@ pub async fn live_hindsight_test(
     }
     let key = crate::credentials::get_live_hindsight();
     memory::check_stats(&cfg, key.as_deref()).await
+}
+
+/// Opens a native file dialog to pick a memory file (`MEMORY.md`) or config file (`.yaml`, `.toml`, `.env`, `.json`).
+#[tauri::command]
+pub async fn live_pick_memory_file(app: AppHandle) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.dialog()
+        .file()
+        .add_filter("Memory & Config", &["md", "txt", "yaml", "yml", "toml", "json", "env"])
+        .pick_file(move |file| {
+            let res = file.map(|f| f.to_string());
+            let _ = tx.send(res);
+        });
+    rx.await.map_err(|e| format!("dialog_cancelled: {e}"))
+}
+
+/// Auto-imports external memory config from Hermes (`~/.hermes/config.yaml` / `.env`)
+/// or a user-selected file path, saves any extracted Bearer token securely to OS Keyring,
+/// updates LiveSettings, and runs an automatic connection/readability verification test.
+#[tauri::command]
+pub async fn live_memory_import_and_test(
+    path: Option<String>,
+    app: AppHandle,
+    manager: State<'_, LiveManager>,
+) -> Result<serde_json::Value, String> {
+    let imported = memory::import_memory_config(path.as_deref())?;
+    let mut key_imported = false;
+    if let Some(ref token) = imported.api_key {
+        crate::credentials::set_live_hindsight(token)?;
+        key_imported = true;
+    }
+
+    let next_settings = {
+        let mut guard = manager.settings.write().unwrap();
+        guard.memory_provider = imported.provider.clone();
+        guard.hindsight_enabled = imported.provider == "hindsight";
+        if let Some(ref u) = imported.base_url {
+            guard.hindsight_base_url = u.clone();
+        }
+        if let Some(ref b) = imported.bank_id {
+            guard.hindsight_bank_id = b.clone();
+        }
+        if let Some(ref rb) = imported.recall_budget {
+            guard.hindsight_recall_budget = rb.clone();
+        }
+        if let Some(ref lp) = imported.local_file_path {
+            guard.local_memory_file_path = lp.clone();
+        }
+        guard.clone()
+    };
+    let _ = app.emit("live://config-updated", &next_settings);
+
+    if imported.provider == "local_file" {
+        let path_str = next_settings.local_memory_file_path.clone();
+        let body = memory::read_local_memory_file(&path_str, next_settings.memory_budget as usize)?;
+        return Ok(serde_json::json!({
+            "ok": true,
+            "verified": true,
+            "provider": "local_file",
+            "source": imported.source,
+            "localFilePath": path_str,
+            "charsLoaded": body.chars().count(),
+            "keyImported": false,
+            "detail": format!("Файл памяти подключён ({} симв.)", body.chars().count()),
+        }));
+    }
+
+    let cfg = HindsightConfig::from_settings(&next_settings);
+    let key = crate::credentials::get_live_hindsight();
+    match memory::check_stats(&cfg, key.as_deref()).await {
+        Ok(stats) => Ok(serde_json::json!({
+            "ok": true,
+            "verified": true,
+            "provider": "hindsight",
+            "source": imported.source,
+            "baseUrl": stats.base_url,
+            "bankId": stats.bank_id,
+            "keyImported": key_imported,
+            "hasKey": key.is_some(),
+            "detail": format!("Подключено и проверено: банк «{}» ({})", stats.bank_id, stats.base_url),
+        })),
+        Err(err) => Ok(serde_json::json!({
+            "ok": false,
+            "verified": false,
+            "provider": "hindsight",
+            "source": imported.source,
+            "baseUrl": cfg.base_url,
+            "bankId": cfg.bank_id,
+            "keyImported": key_imported,
+            "hasKey": key.is_some(),
+            "error": err,
+            "detail": format!("Конфиг импортирован ({}), но тест соединения вернул: {err}", cfg.base_url),
+        })),
+    }
+}
+
+/// Imports enabled MCP servers from `~/.hermes/config.yaml` (skipping `hindsight`
+/// unless explicitly listed, since Hindsight is wired natively in Memory & Context),
+/// updates LiveSettings + McpSupervisor, hot-discovers tools, and returns verified results.
+#[tauri::command]
+pub async fn live_import_hermes_mcp(
+    names: Option<Vec<String>>,
+    app: AppHandle,
+    manager: State<'_, LiveManager>,
+) -> Result<serde_json::Value, String> {
+    let (source, all_specs) = super::mcp::load_hermes_mcp_servers()?;
+    let selected: Vec<super::mcp::McpServerSpec> = match names {
+        Some(filter) if !filter.is_empty() => all_specs
+            .into_iter()
+            .filter(|s| filter.iter().any(|f| f.eq_ignore_ascii_case(&s.name)))
+            .collect(),
+        _ => all_specs
+            .into_iter()
+            .filter(|s| !s.name.eq_ignore_ascii_case("hindsight"))
+            .collect(),
+    };
+    if selected.is_empty() {
+        return Err("no_enabled_mcp_servers_in_hermes".into());
+    }
+
+    let next_settings = {
+        let mut guard = manager.settings.write().unwrap();
+        for spec in &selected {
+            if let Some(existing) = guard
+                .mcp_servers
+                .iter_mut()
+                .find(|s| s.name.eq_ignore_ascii_case(&spec.name))
+            {
+                *existing = spec.clone();
+            } else {
+                guard.mcp_servers.push(spec.clone());
+            }
+        }
+        guard.clone()
+    };
+
+    {
+        let mut sup = manager.mcp.lock().unwrap();
+        for spec in &selected {
+            sup.upsert_server(spec.clone());
+        }
+    }
+    let _ = app.emit("live://config-updated", &next_settings);
+
+    // Probe each imported server concurrently (25s cap) to report real tool counts.
+    let probe_futs = selected.iter().map(|spec| {
+        let spec_clone = spec.clone();
+        async move {
+            let started = std::time::Instant::now();
+            let res = tokio::time::timeout(
+                Duration::from_secs(25),
+                tokio::task::spawn_blocking(move || {
+                    let mut client =
+                        super::mcp::McpClient::spawn_spec(&spec_clone, Duration::from_secs(24))?;
+                    let tools = client.list_tools()?;
+                    client.close();
+                    Ok::<_, super::mcp::McpError>(tools)
+                }),
+            )
+            .await;
+            let latency_ms = started.elapsed().as_millis() as u64;
+            match res {
+                Ok(Ok(Ok(tools))) => (spec.name.clone(), Ok((latency_ms, tools))),
+                Ok(Ok(Err(e))) => (spec.name.clone(), Err(e.to_string())),
+                Ok(Err(_)) => (spec.name.clone(), Err("probe_panicked".to_string())),
+                Err(_) => (spec.name.clone(), Err("timeout_25s".to_string())),
+            }
+        }
+    });
+    let probed = futures_util::future::join_all(probe_futs).await;
+
+    let mut report = Vec::new();
+    let mut ready_count = 0usize;
+    for (srv_name, outcome) in probed {
+        match outcome {
+            Ok((latency_ms, tools)) => {
+                ready_count += 1;
+                manager
+                    .mcp
+                    .lock()
+                    .unwrap()
+                    .record_discovered_tools(&srv_name, &tools);
+                let mut wire_names = Vec::new();
+                {
+                    let mut map = manager.mcp_tools.write().unwrap();
+                    let prefix = format!("mcp__{srv_name}__");
+                    map.retain(|k, _| !k.starts_with(&prefix));
+                    for tool in &tools {
+                        let decl = super::mcp::mcp_tool_declaration(&srv_name, tool);
+                        if let Some(w) = decl.get("name").and_then(|v| v.as_str()) {
+                            wire_names.push(w.to_string());
+                            map.insert(w.to_string(), decl);
+                        }
+                    }
+                }
+                manager
+                    .mcp_status
+                    .write()
+                    .unwrap()
+                    .insert(srv_name.clone(), Ok(wire_names.clone()));
+                report.push(serde_json::json!({
+                    "name": srv_name,
+                    "ok": true,
+                    "latencyMs": latency_ms,
+                    "toolCount": wire_names.len(),
+                    "tools": wire_names,
+                }));
+            }
+            Err(err) => {
+                manager
+                    .mcp_status
+                    .write()
+                    .unwrap()
+                    .insert(srv_name.clone(), Err(err.clone()));
+                report.push(serde_json::json!({
+                    "name": srv_name,
+                    "ok": false,
+                    "error": err,
+                }));
+            }
+        }
+    }
+    push_tool_update(&manager).await;
+
+    Ok(serde_json::json!({
+        "ok": ready_count > 0,
+        "source": source,
+        "importedCount": selected.len(),
+        "readyCount": ready_count,
+        "servers": report,
+    }))
+}
+
+/// Tests a single configured MCP server by name and returns its discovered tools or exact error.
+#[tauri::command]
+pub async fn live_test_mcp_server(
+    name: String,
+    manager: State<'_, LiveManager>,
+) -> Result<serde_json::Value, String> {
+    let target = name.trim();
+    let spec = manager
+        .settings
+        .read()
+        .unwrap()
+        .mcp_servers
+        .iter()
+        .find(|s| s.name == target)
+        .cloned()
+        .ok_or_else(|| format!("mcp_server_not_found: {target}"))?;
+    let started = std::time::Instant::now();
+    let spec_clone = spec.clone();
+    let res = tokio::time::timeout(
+        Duration::from_secs(25),
+        tokio::task::spawn_blocking(move || {
+            let mut client =
+                super::mcp::McpClient::spawn_spec(&spec_clone, Duration::from_secs(24))?;
+            let tools = client.list_tools()?;
+            client.close();
+            Ok::<_, super::mcp::McpError>(tools)
+        }),
+    )
+    .await;
+    let latency_ms = started.elapsed().as_millis() as u64;
+    match res {
+        Ok(Ok(Ok(tools))) => {
+            let names: Vec<String> = tools
+                .iter()
+                .map(|t| format!("mcp__{}__{}", spec.name, t.name))
+                .collect();
+            Ok(serde_json::json!({
+                "ok": true,
+                "name": spec.name,
+                "latencyMs": latency_ms,
+                "toolCount": names.len(),
+                "tools": names,
+            }))
+        }
+        Ok(Ok(Err(e))) => Ok(serde_json::json!({
+            "ok": false,
+            "name": spec.name,
+            "latencyMs": latency_ms,
+            "error": e.to_string(),
+        })),
+        Ok(Err(_)) => Ok(serde_json::json!({
+            "ok": false,
+            "name": spec.name,
+            "error": "probe_panicked",
+        })),
+        Err(_) => Ok(serde_json::json!({
+            "ok": false,
+            "name": spec.name,
+            "error": "timeout_25s",
+        })),
+    }
+}
+
+/// Comprehensive Live Agent readiness & diagnostics report (Freefall `doctor` parity).
+/// Never exposes secret values — only boolean presence, paths, latency, and actionable hints.
+#[tauri::command]
+pub async fn live_doctor(manager: State<'_, LiveManager>) -> Result<serde_json::Value, String> {
+    let cfg = manager.settings.read().unwrap().clone();
+    let mut checks: Vec<serde_json::Value> = Vec::new();
+
+    // 1. Google Live API key
+    let has_google_key = crate::credentials::get_live()
+        .is_some_and(|k| !k.trim().is_empty());
+    checks.push(serde_json::json!({
+        "id": "google_key",
+        "label": "Google Gemini Live API Key",
+        "ok": has_google_key,
+        "detail": if has_google_key { "Ключ сохранён в системном хранилище" } else { "Нет ключа Google API — добавьте в Настройки → Голос" },
+    }));
+
+    // 2. Microphone availability
+    let has_mic = tokio::task::spawn_blocking(|| {
+        use cpal::traits::HostTrait;
+        cpal::default_host().default_input_device().is_some()
+            || crate::stt::capture::input_devices()
+                .map(|d| !d.is_empty())
+                .unwrap_or(false)
+    })
+    .await
+    .unwrap_or(false);
+    checks.push(serde_json::json!({
+        "id": "microphone",
+        "label": "Микрофон",
+        "ok": has_mic,
+        "detail": if has_mic { "Аудиовход доступен" } else { "Микрофон не найден" },
+    }));
+
+    // 3. Obsidian Vault discovery
+    let vaults = super::obsidian::discover_vaults();
+    let primary_vault = vaults.first().cloned();
+    checks.push(serde_json::json!({
+        "id": "obsidian_vault",
+        "label": "Obsidian Vault (нативный доступ)",
+        "ok": primary_vault.is_some(),
+        "detail": match &primary_vault {
+            Some(v) => format!("Найден «{}» ({}) · папок: {}", v.name, v.path, v.folders.len()),
+            None => "Obsidian vault не найден в obsidian.json".to_string(),
+        },
+    }));
+
+    // 4. Smart Planner / Executor key
+    let planner_ok = super::executor::resolve_executor_key(
+        cfg.executor_provider,
+        &cfg.executor_base_url,
+    )
+    .is_ok();
+    checks.push(serde_json::json!({
+        "id": "smart_planner",
+        "label": "Умный планировщик (Two-Brain)",
+        "ok": planner_ok,
+        "detail": if planner_ok {
+            format!("Готов ({})", if cfg.executor_model.trim().is_empty() { "gemini-2.5-flash" } else { cfg.executor_model.trim() })
+        } else {
+            "Нет API-ключа для планировщика".to_string()
+        },
+    }));
+
+    // 5. External Memory (Hindsight / local_file / custom)
+    let mem_provider = cfg.memory_provider.trim().to_ascii_lowercase();
+    let (mem_ok, mem_detail) = match mem_provider.as_str() {
+        "local_file" => {
+            let p = cfg.local_memory_file_path.trim();
+            if !p.is_empty() && std::path::Path::new(p).is_file() {
+                (true, format!("Локальный файл подключён: {p}"))
+            } else {
+                (false, "Файл памяти не найден — выберите MEMORY.md в Память и контекст".into())
+            }
+        }
+        "hindsight" => {
+            let h_cfg = HindsightConfig::from_settings(&cfg);
+            let h_key = crate::credentials::get_live_hindsight();
+            match memory::check_stats(&h_cfg, h_key.as_deref()).await {
+                Ok(st) => (true, format!("Hindsight доступен: банк «{}» ({})", st.bank_id, st.base_url)),
+                Err(e) => (false, format!("Hindsight недоступен ({e}) — нажмите «Авто-импорт из Hermes»")),
+            }
+        }
+        "custom" => {
+            let c_cfg = memory::CustomMemoryConfig::from_settings(&cfg);
+            let h_key = crate::credentials::get_live_hindsight();
+            match memory::custom_check_health(&c_cfg, h_key.as_deref()).await {
+                Ok(st) => (true, format!("Кастомная память доступна ({})", st.base_url)),
+                Err(e) => (false, format!("Кастомная память недоступна: {e}")),
+            }
+        }
+        _ => (true, "Используется встроенная память Tempo (можно подключить Hindsight)".into()),
+    };
+    checks.push(serde_json::json!({
+        "id": "memory",
+        "label": "Память и контекст",
+        "ok": mem_ok,
+        "detail": mem_detail,
+    }));
+
+    // 6. MCP fleet & Hermes importable hint
+    let hermes_mcp_count = super::mcp::load_hermes_mcp_servers()
+        .map(|(_, v)| v.iter().filter(|s| !s.name.eq_ignore_ascii_case("hindsight")).count())
+        .unwrap_or(0);
+    let mcp_status = manager.mcp_status.read().unwrap().clone();
+    let mcp_total = cfg.mcp_servers.len();
+    let mcp_ok_cnt = mcp_status.values().filter(|r| r.is_ok()).count();
+    let mcp_failed: Vec<String> = mcp_status
+        .iter()
+        .filter_map(|(k, v)| v.as_ref().err().map(|e| format!("{k}: {e}")))
+        .collect();
+    checks.push(serde_json::json!({
+        "id": "mcp",
+        "label": "MCP-серверы",
+        "ok": mcp_failed.is_empty(),
+        "detail": if mcp_total == 0 {
+            if hermes_mcp_count > 0 {
+                format!("Не настроены (в Hermes найдено {hermes_mcp_count} серверов — можно импортировать в 1 клик)")
+            } else {
+                "Нет настроенных MCP-серверов".into()
+            }
+        } else if !mcp_failed.is_empty() {
+            format!("Настроено {mcp_total}, ошибки: {}", mcp_failed.join("; "))
+        } else {
+            format!("Настроено {mcp_total} (активно проверено: {mcp_ok_cnt})")
+        },
+        "hermesAvailable": hermes_mcp_count,
+    }));
+
+    // 7. VAD silence sanity
+    let vad_ok = cfg.vad_silence_ms >= 600;
+    checks.push(serde_json::json!({
+        "id": "vad",
+        "label": "Пауза речи (VAD)",
+        "ok": vad_ok,
+        "detail": if vad_ok {
+            format!("{} мс (комфортно для живой речи)", cfg.vad_silence_ms)
+        } else {
+            format!("{} мс — слишком короткая пауза, агент может перебивать на полуслове (рекомендуется 900–1100 мс)", cfg.vad_silence_ms)
+        },
+    }));
+
+    let problems = checks
+        .iter()
+        .filter(|c| c["ok"].as_bool() == Some(false))
+        .count();
+
+    Ok(serde_json::json!({
+        "ok": problems == 0,
+        "problems": problems,
+        "checks": checks,
+    }))
 }
 
 /// Tests connectivity to the configured Custom HTTP memory provider.
@@ -3053,5 +3705,50 @@ mod tests {
                 "TEMPO webview tool '{tool_name}' must be reserved"
             );
         }
+    }
+
+    #[test]
+    fn test_filter_session_tools_prunes_bloat_and_preserves_obsidian_and_mcp() {
+        let mut extra = std::collections::HashMap::new();
+        let mut mcp = std::collections::HashMap::new();
+        mcp.insert(
+            "mcp__obsidian__create_note".into(),
+            serde_json::json!({"name": "mcp__obsidian__create_note", "description": "obs"}),
+        );
+        extra.insert(
+            "custom_ext".into(),
+            serde_json::json!({"name": "custom_ext", "description": "ext"}),
+        );
+        let all = merge_tool_declarations(&extra, &mcp);
+        let pruned_no_vision = filter_session_tools(all.clone(), false, false, true, false, false);
+        let names_no_vis: Vec<&str> = pruned_no_vision
+            .iter()
+            .filter_map(|t| t["name"].as_str())
+            .collect();
+
+        // Must drastically reduce tool bloat compared to full 100+ catalog
+        assert!(pruned_no_vision.len() < all.len() - 30);
+        // Must always preserve super-tools, Obsidian native tool, MCP tools, and custom extensions
+        assert!(names_no_vis.contains(&"desktop_act"));
+        assert!(names_no_vis.contains(&"smart_agent_run"));
+        assert!(names_no_vis.contains(&"obsidian_vault"));
+        assert!(names_no_vis.contains(&"mcp__obsidian__create_note"));
+        assert!(names_no_vis.contains(&"custom_ext"));
+        // Redundant legacy wrappers and inactive screen/memory tools are hidden
+        assert!(!names_no_vis.contains(&"hermes_dispatch"));
+        assert!(!names_no_vis.contains(&"tempo_command"));
+        assert!(!names_no_vis.contains(&"os_click"));
+        assert!(!names_no_vis.contains(&"os_fill_field"));
+        assert!(!names_no_vis.contains(&"memory_recall"));
+
+        // Enabling vision brings back screen interaction tools
+        let pruned_with_vision = filter_session_tools(all, true, true, true, false, false);
+        let names_vis: Vec<&str> = pruned_with_vision
+            .iter()
+            .filter_map(|t| t["name"].as_str())
+            .collect();
+        assert!(names_vis.contains(&"os_click"));
+        assert!(names_vis.contains(&"os_look_at_screen"));
+        assert!(names_vis.contains(&"memory_recall"));
     }
 }

@@ -150,6 +150,52 @@ export interface HindsightStats {
   raw: Record<string, unknown>;
 }
 
+export interface MemoryImportResult {
+  ok: boolean;
+  verified: boolean;
+  provider: 'hindsight' | 'local_file' | 'custom' | 'none';
+  source: string;
+  baseUrl?: string;
+  bankId?: string;
+  localFilePath?: string;
+  charsLoaded?: number;
+  keyImported?: boolean;
+  hasKey?: boolean;
+  error?: string;
+  detail: string;
+}
+
+export interface McpServerProbeResult {
+  ok: boolean;
+  name: string;
+  latencyMs?: number;
+  toolCount?: number;
+  tools?: string[];
+  error?: string;
+}
+
+export interface HermesMcpImportResult {
+  ok: boolean;
+  source: string;
+  importedCount: number;
+  readyCount: number;
+  servers: McpServerProbeResult[];
+}
+
+export interface LiveDoctorCheck {
+  id: string;
+  label: string;
+  ok: boolean;
+  detail: string;
+  hermesAvailable?: number;
+}
+
+export interface LiveDoctorReport {
+  ok: boolean;
+  problems: number;
+  checks: LiveDoctorCheck[];
+}
+
 export interface AmbientContextSnapshot {
   foregroundTitle?: string | null;
   foregroundProcess?: string | null;
@@ -546,6 +592,59 @@ export class LiveVoice {
       return { ok: false, bankId: 'custom', baseUrl: baseUrl ?? '', raw: {} };
     }
     return invoke<HindsightStats>('live_custom_memory_test', { baseUrl, healthPath });
+  }
+
+  /** Opens a native file dialog to pick a memory file (MEMORY.md) or config file (.yaml/.toml/.env/.json). */
+  static async pickMemoryFile(): Promise<string | null> {
+    if (!isTauri()) return null;
+    const picked = await invoke<string | null>('live_pick_memory_file');
+    return typeof picked === 'string' && picked.trim().length > 0 ? picked : null;
+  }
+
+  /**
+   * Auto-imports external memory config from Hermes (`~/.hermes/config.yaml` / `.env`)
+   * or a user-selected file path, saves any extracted Bearer token securely to OS Keyring,
+   * updates LiveSettings, and runs an automatic verification test.
+   */
+  static async memoryImportAndTest(path?: string): Promise<MemoryImportResult> {
+    if (!isTauri()) {
+      return {
+        ok: false,
+        verified: false,
+        provider: 'none',
+        source: path ?? 'hermes',
+        detail: 'Desktop runtime required',
+      };
+    }
+    return invoke<MemoryImportResult>('live_memory_import_and_test', {
+      path: path && path.trim().length > 0 ? path.trim() : null,
+    });
+  }
+
+  /** Imports enabled MCP servers (e.g. Obsidian) from `~/.hermes/config.yaml` and probes them. */
+  static async importHermesMcp(names?: string[]): Promise<HermesMcpImportResult> {
+    if (!isTauri()) {
+      return { ok: false, source: 'hermes', importedCount: 0, readyCount: 0, servers: [] };
+    }
+    return invoke<HermesMcpImportResult>('live_import_hermes_mcp', {
+      names: names && names.length > 0 ? names : null,
+    });
+  }
+
+  /** Probes a single configured MCP server by name and returns its live tool list or exact error. */
+  static async testMcpServer(name: string): Promise<McpServerProbeResult> {
+    if (!isTauri()) {
+      return { ok: false, name, error: 'Desktop runtime required' };
+    }
+    return invoke<McpServerProbeResult>('live_test_mcp_server', { name });
+  }
+
+  /** Runs a comprehensive Live Agent readiness diagnostic (API key, mic, Obsidian, Planner, Memory, MCP, VAD). */
+  static async doctor(): Promise<LiveDoctorReport> {
+    if (!isTauri()) {
+      return { ok: false, problems: 1, checks: [] };
+    }
+    return invoke<LiveDoctorReport>('live_doctor');
   }
 
   /** Reads the saved global Live Agent invoke hotkey from the OS backend. */

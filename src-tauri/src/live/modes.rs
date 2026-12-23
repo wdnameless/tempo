@@ -108,8 +108,8 @@ pub fn position_captions(app: &AppHandle, target: Option<u32>) -> Result<(), Str
     .ok_or("Нет доступного монитора")?;
     let area = display.work_area();
     let scale = display.scale_factor();
-    let width = ((760.0 * scale) as u32).min(area.size.width.saturating_sub(24).max(1));
-    let height = (146.0 * scale) as u32;
+    let width = ((480.0 * scale) as u32).min(area.size.width.saturating_sub(24).max(1));
+    let height = (88.0 * scale) as u32;
     let x = area.position.x + (area.size.width.saturating_sub(width) / 2) as i32;
     let y = area.position.y
         + area
@@ -124,6 +124,13 @@ pub fn position_captions(app: &AppHandle, target: Option<u32>) -> Result<(), Str
 
 pub fn show_captions(manager: &LiveManager) -> Result<(), String> {
     let app = &manager.app;
+    // Never duplicate subtitles when the floating Live HUD is already visible.
+    if let Some(hud_win) = app.get_webview_window(super::hud::HUD_WINDOW_LABEL) {
+        if crate::is_overlay_visible_native(&hud_win) {
+            hide_captions(app);
+            return Ok(());
+        }
+    }
     let win = match app.get_webview_window(WINDOW) {
         Some(win) => win,
         None => tauri::WebviewWindowBuilder::new(
@@ -242,6 +249,12 @@ pub fn live_caption_rendered(manager: State<'_, LiveManager>, seq: u64) {
             drop(buffer);
             manager.telemetry.emit(&manager.app, manager.is_active());
         }
+    }
+}
+
+pub fn hide_captions(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window(WINDOW) {
+        crate::hide_overlay_no_activate(&win);
     }
 }
 

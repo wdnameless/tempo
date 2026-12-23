@@ -105,6 +105,7 @@ pub fn show_hud_passive(app: &AppHandle) -> Result<bool, String> {
         let _ = win.set_position(tauri::PhysicalPosition::new(x, y));
     }
     crate::configure_overlay_window_win32(&win);
+    super::modes::hide_captions(app);
     let _ = crate::show_overlay_no_activate(&win);
     let _ = app.emit("live://hud-visibility", serde_json::json!({ "visible": true }));
     Ok(true)
@@ -177,6 +178,7 @@ pub fn toggle_hud(
                 let _ = win.set_position(tauri::PhysicalPosition::new(x, y));
             }
             crate::configure_overlay_window_win32(&win);
+            super::modes::hide_captions(app);
             let _ = crate::show_overlay_no_activate(&win);
             let _ = app.emit("live://hud-visibility", serde_json::json!({ "visible": true }));
             Ok(true)
@@ -184,6 +186,13 @@ pub fn toggle_hud(
             crate::hide_overlay_no_activate(&win);
             let _ = focus_tracker.restore_previous();
             let _ = app.emit("live://hud-visibility", serde_json::json!({ "visible": false }));
+            if let Some(mgr) = app.try_state::<super::LiveManager>() {
+                if mgr.is_active()
+                    && mgr.modes.read().unwrap().reply_mode == super::modes::ReplyMode::Captions
+                {
+                    let _ = super::modes::show_captions(&mgr);
+                }
+            }
             Ok(false)
         }
     } else {
@@ -193,6 +202,7 @@ pub fn toggle_hud(
         focus_tracker.capture_if_external();
         let win = build_hud_window(app)?;
         crate::configure_overlay_window_win32(&win);
+        super::modes::hide_captions(app);
         let _ = crate::show_overlay_no_activate(&win);
         let _ = app.emit("live://hud-visibility", serde_json::json!({ "visible": true }));
         Ok(true)

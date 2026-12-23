@@ -32,7 +32,7 @@ use super::types::{
 };
 
 const MAX_SNAPSHOTS: usize = 30;
-const MCP_PROBE_TIMEOUT: Duration = Duration::from_secs(12);
+const MCP_PROBE_TIMEOUT: Duration = Duration::from_secs(25);
 
 pub fn is_self_config_tool(name: &str) -> bool {
     matches!(
@@ -41,6 +41,7 @@ pub fn is_self_config_tool(name: &str) -> bool {
             | "tempo_config_update"
             | "tempo_voices_list"
             | "tempo_switch_voice"
+            | "tempo_set_vision"
             | "tempo_skill_list"
             | "tempo_skill_install"
             | "tempo_skill_toggle"
@@ -644,6 +645,66 @@ pub async fn execute_self_config_tool(
             }))
         }
 
+        "tempo_set_vision" => {
+            use base64::Engine as _;
+            let raw_mode = args
+                .get("mode")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("continuous");
+            let mode = match raw_mode.to_ascii_lowercase().as_str() {
+                "off" | "false" | "disable" | "stop" => super::vision::VisionMode::Off,
+                _ => super::vision::VisionMode::Continuous,
+            };
+            let mgr = app
+                .try_state::<LiveManager>()
+                .ok_or_else(|| "live_manager_unavailable".to_string())?;
+            let epoch = mgr
+                .gui_epoch
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+                .saturating_add(1);
+            {
+                let mut vm = mgr.vision_mode.write().unwrap();
+                *vm = mode;
+            }
+            if mode == super::vision::VisionMode::Off {
+                *mgr.last_monitor.write().unwrap() = None;
+                super::vision::drop_cached_frame();
+            } else {
+                mgr.vision_wake.notify_one();
+            }
+            mgr.emit_state();
+            push_tool_update(&mgr).await;
+
+            let mut frame_attached = false;
+            if mode == super::vision::VisionMode::Continuous {
+                let target_mon = *mgr.vision_target.read().unwrap();
+                if let Ok(Ok(frame)) = tokio::task::spawn_blocking(move || {
+                    super::vision::capture_frame_fresh(target_mon)
+                })
+                .await
+                {
+                    let b64 = base64::engine::general_purpose::STANDARD.encode(&frame.jpeg);
+                    *mgr.last_monitor.write().unwrap() = Some(frame.monitor);
+                    if outbound_tx
+                        .send(OutboundMsg::OneShotVideo(b64, epoch))
+                        .await
+                        .is_ok()
+                    {
+                        frame_attached = true;
+                    }
+                }
+            }
+
+            Ok(json!({
+                "ok": true,
+                "verified": true,
+                "mode": if mode == super::vision::VisionMode::Continuous { "continuous" } else { "off" },
+                "screenStreaming": mode == super::vision::VisionMode::Continuous,
+                "frameAttached": frame_attached,
+            }))
+        }
+
         "tempo_voices_list" => {
             let current = settings.read().unwrap().clone();
             let query = args.get("query").and_then(Value::as_str);
@@ -796,6 +857,7 @@ pub async fn execute_self_config_tool(
                         sess.playback.set_volume(next_settings.volume);
                     }
                     mgr.emit_state();
+            push_tool_update(&mgr).await;
                 }
             }
             let _ = app.emit("live://config-updated", &next_settings);
@@ -1038,18 +1100,30 @@ pub async fn execute_self_config_tool(
 
         "tempo_mcp_list" => {
             let servers = redact_mcp_servers(&settings.read().unwrap().mcp_servers);
-            let discovered: Vec<String> = app
+            let (discovered, status_map): (Vec<String>, serde_json::Map<String, Value>) = app
                 .try_state::<LiveManager>()
                 .map(|mgr| {
                     let mut names: Vec<String> = mgr.mcp_tools.read().unwrap().keys().cloned().collect();
                     names.sort();
-                    names
+                    let mut st = serde_json::Map::new();
+                    for (srv, res) in mgr.mcp_status.read().unwrap().iter() {
+                        match res {
+                            Ok(tools) => {
+                                st.insert(srv.clone(), json!({ "ok": true, "toolCount": tools.len(), "tools": tools }));
+                            }
+                            Err(err) => {
+                                st.insert(srv.clone(), json!({ "ok": false, "error": err }));
+                            }
+                        }
+                    }
+                    (names, st)
                 })
                 .unwrap_or_default();
             Ok(json!({
                 "ok": true,
                 "servers": servers,
                 "discoveredTools": discovered,
+                "mcpStatus": status_map,
             }))
         }
 

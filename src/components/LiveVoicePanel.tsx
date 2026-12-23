@@ -62,6 +62,7 @@ import {
   getActiveLiveSessionId,
 } from '../services/liveSessions';
 import { AgentPresence } from './AgentPresence';
+import { GeminiLiveOrb } from './GeminiLiveOrb';
 import { LiveAudioVisualizer } from './LiveAudioVisualizer';
 import { useLiveModes } from '../services/liveModes';
 import { LiveModelPicker } from './LiveModelPicker';
@@ -1547,9 +1548,9 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
                         ? 'Введите команду или запустите Live без микрофона'
                         : 'Type a request or start Live without a microphone'
                     : live
-                      ? replyMode === 'captions'
+                      ? status.state === 'listening' && replyMode === 'captions'
                         ? captionsSpeakingLabel
-                        : t.liveStateListening
+                        : getStateLabel()
                       : t.liveEmptyHint}
                 </p>
                 {replyMode === 'captions' && (
@@ -1606,6 +1607,57 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
             </div>
           ) : (
             <div className="space-y-3.5 pb-4">
+              {/* Persistent animated voice orb stage visible throughout active dialogue */}
+              {live && (
+                <div
+                  data-testid="live-dialogue-orb-stage"
+                  className="sticky top-0 z-10 -mx-1 px-4 py-2.5 rounded-2xl border border-[var(--border)]/70 bg-[var(--bg)]/88 backdrop-blur-md flex items-center justify-center gap-5 shadow-sm"
+                >
+                  <LiveAudioVisualizer
+                    level={status.state === 'speaking' ? agentLevel : keyboardOnly ? 0 : micLevel}
+                    state={keyboardOnly ? 'idle' : status.state}
+                    barCount={7}
+                    height={22}
+                  />
+                  <div className="relative flex items-center justify-center shrink-0">
+                    <span
+                      aria-hidden="true"
+                      className={`pointer-events-none absolute -inset-2 rounded-full border transition-all duration-300 ${
+                        status.state === 'speaking'
+                          ? 'border-sky-400/45 animate-pulse'
+                          : status.state === 'thinking' || status.state === 'connecting'
+                            ? 'border-violet-400/45 animate-pulse'
+                            : 'border-sky-400/25'
+                      }`}
+                    />
+                    <GeminiLiveOrb
+                      testId="live-dialogue-orb"
+                      level={
+                        !keyboardOnly
+                          ? status.state === 'speaking'
+                            ? agentLevel
+                            : Math.max(micLevel, agentLevel * 0.6)
+                          : 0
+                      }
+                      state={keyboardOnly ? 'idle' : status.state}
+                      size={58}
+                      onClick={() => void handleToggleMute()}
+                      ariaLabel={`dialogue agent ${status.state}`}
+                    />
+                  </div>
+                  <div className="flex flex-col items-start min-w-[104px]">
+                    <span className="text-xs font-semibold text-[var(--text)] tracking-tight">
+                      {getStateLabel()}
+                    </span>
+                    <LiveAudioVisualizer
+                      level={status.state === 'speaking' ? agentLevel : keyboardOnly ? 0 : micLevel}
+                      state={keyboardOnly ? 'idle' : status.state}
+                      barCount={7}
+                      height={16}
+                    />
+                  </div>
+                </div>
+              )}
               {timelineItems.map((entry) => {
                 if (entry.kind === 'tool') {
                   const item = entry.tool;

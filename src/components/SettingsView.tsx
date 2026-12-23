@@ -466,6 +466,16 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
   );
   const [mcpError, setMcpError] = useState<string | null>(null);
   const [mcpSaved, setMcpSaved] = useState(false);
+  const [mcpImportingHermes, setMcpImportingHermes] = useState(false);
+  const [mcpImportSummary, setMcpImportSummary] = useState<string | null>(null);
+  const [mcpTestingName, setMcpTestingName] = useState<string | null>(null);
+  const [mcpTestStatus, setMcpTestStatus] = useState<Record<string, { ok: boolean; text: string }>>({});
+  const [doctorRunning, setDoctorRunning] = useState(false);
+  const [doctorReport, setDoctorReport] = useState<{
+    ok: boolean;
+    problems: number;
+    checks: Array<{ id: string; label: string; ok: boolean; detail: string }>;
+  } | null>(null);
   const mcpSyncedSigRef = useRef<string>('');
 
   useEffect(() => {
@@ -530,6 +540,79 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
       setMcpError(
         t.settingsVoiceMcpError.replace('{error}', err instanceof Error ? err.message : String(err)),
       );
+    }
+  };
+
+  const handleImportHermesMcp = async () => {
+    if (mcpImportingHermes || typeof LiveVoice.importHermesMcp !== 'function') return;
+    setMcpImportingHermes(true);
+    setMcpError(null);
+    setMcpImportSummary(null);
+    try {
+      const res = await LiveVoice.importHermesMcp();
+      const nextStatus: Record<string, { ok: boolean; text: string }> = {};
+      for (const s of res.servers) {
+        nextStatus[s.name] = s.ok
+          ? { ok: true, text: `OK (${s.toolCount ?? 0} тулов, ${s.latencyMs ?? 0} мс)` }
+          : { ok: false, text: s.error ?? 'error' };
+      }
+      setMcpTestStatus((prev) => ({ ...prev, ...nextStatus }));
+      setMcpImportSummary(
+        `Импортировано из Hermes: ${res.importedCount} (готово к работе: ${res.readyCount})`,
+      );
+      setLiveSettings(loadLiveSettings());
+    } catch (err: unknown) {
+      setMcpError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setMcpImportingHermes(false);
+    }
+  };
+
+  const handleTestMcpServer = async (name: string) => {
+    const trimmed = name.trim();
+    if (!trimmed || mcpTestingName || typeof LiveVoice.testMcpServer !== 'function') return;
+    setMcpTestingName(trimmed);
+    setMcpError(null);
+    try {
+      await handleSaveMcpServers();
+      const res = await LiveVoice.testMcpServer(trimmed);
+      setMcpTestStatus((prev) => ({
+        ...prev,
+        [trimmed]: res.ok
+          ? { ok: true, text: `OK (${res.toolCount ?? 0} тулов, ${res.latencyMs ?? 0} мс)` }
+          : { ok: false, text: res.error ?? 'failed' },
+      }));
+    } catch (err: unknown) {
+      setMcpTestStatus((prev) => ({
+        ...prev,
+        [trimmed]: { ok: false, text: err instanceof Error ? err.message : String(err) },
+      }));
+    } finally {
+      setMcpTestingName(null);
+    }
+  };
+
+  const handleRunLiveDoctor = async () => {
+    if (doctorRunning || typeof LiveVoice.doctor !== 'function') return;
+    setDoctorRunning(true);
+    try {
+      const report = await LiveVoice.doctor();
+      setDoctorReport(report);
+    } catch (err: unknown) {
+      setDoctorReport({
+        ok: false,
+        problems: 1,
+        checks: [
+          {
+            id: 'doctor',
+            label: 'Live Doctor',
+            ok: false,
+            detail: err instanceof Error ? err.message : String(err),
+          },
+        ],
+      });
+    } finally {
+      setDoctorRunning(false);
     }
   };
 
@@ -2748,6 +2831,16 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
                     />
                     <button
                       type="button"
+                      data-testid={`voice-mcp-test-${i}`}
+                      disabled={!row.name.trim() || mcpTestingName === row.name.trim()}
+                      onClick={() => void handleTestMcpServer(row.name)}
+                      className="px-2 py-1.5 rounded-md border text-[11px] font-medium cursor-pointer shrink-0 disabled:opacity-45"
+                      style={{ borderColor: 'var(--border)', color: 'var(--text)' }}
+                    >
+                      {mcpTestingName === row.name.trim() ? '…' : 'Тест'}
+                    </button>
+                    <button
+                      type="button"
                       data-testid={`voice-mcp-remove-${i}`}
                       aria-label={t.settingsVoiceMcpRemove}
                       title={t.settingsVoiceMcpRemove}
@@ -2760,9 +2853,18 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
                     >
                       <X className="w-3.5 h-3.5" />
                     </button>
+                    {row.name.trim() && mcpTestStatus[row.name.trim()] && (
+                      <div
+                        className={`w-full text-[11px] font-mono ${
+                          mcpTestStatus[row.name.trim()].ok ? 'text-emerald-400' : 'text-[var(--danger)]'
+                        }`}
+                      >
+                        {row.name.trim()}: {mcpTestStatus[row.name.trim()].text}
+                      </div>
+                    )}
                   </div>
                 ))}
-                <div className="flex items-center gap-2 pt-1">
+                <div className="flex flex-wrap items-center gap-2 pt-1">
                     <button
                       type="button"
                       data-testid="voice-mcp-add"
@@ -2775,6 +2877,15 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
                   >
                     <Plus className="w-3.5 h-3.5" />
                     {t.settingsVoiceMcpAdd}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="voice-mcp-import-hermes"
+                    disabled={mcpImportingHermes}
+                    onClick={() => void handleImportHermesMcp()}
+                    className="px-3 py-1.5 rounded-md border border-indigo-500/40 bg-indigo-500/15 text-indigo-300 hover:bg-indigo-500/25 text-xs font-medium transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    {mcpImportingHermes ? 'Импорт и проверка…' : 'Импортировать MCP из Hermes'}
                   </button>
                   <button
                     type="button"
@@ -2791,10 +2902,63 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
                     </span>
                   )}
                 </div>
+                {mcpImportSummary && (
+                  <p data-testid="voice-mcp-import-summary" className="text-xs font-mono text-emerald-400">
+                    {mcpImportSummary}
+                  </p>
+                )}
                 {mcpError && (
                   <p data-testid="voice-mcp-error" role="alert" className="text-xs font-medium" style={{ color: 'var(--danger)' }}>
                     {mcpError}
                   </p>
+                )}
+              </div>
+
+              {/* Live Agent Self-Diagnostics (Freefall Doctor parity) */}
+              <div
+                data-testid="voice-doctor-card"
+                className="space-y-2.5 pt-3 border-t border-[var(--border)]"
+              >
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <div className="text-xs font-semibold" style={{ color: 'var(--text)' }}>
+                      Диагностика Live-агента (Doctor)
+                    </div>
+                    <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                      Проверяет API-ключ, микрофон, Obsidian Vault, умный планировщик, память, MCP-серверы и паузу VAD.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="voice-doctor-btn"
+                    disabled={doctorRunning}
+                    onClick={() => void handleRunLiveDoctor()}
+                    className="px-3 py-1.5 rounded-md border border-[var(--border)] bg-[var(--elevated)] text-xs font-medium hover:border-[var(--accent)] cursor-pointer disabled:opacity-50 shrink-0"
+                  >
+                    {doctorRunning ? 'Проверка…' : 'Проверить всё'}
+                  </button>
+                </div>
+                {doctorReport && (
+                  <div
+                    data-testid="voice-doctor-report"
+                    className="rounded-lg border p-2.5 space-y-1.5 text-xs"
+                    style={{ backgroundColor: 'var(--elevated)', borderColor: 'var(--border)' }}
+                  >
+                    {doctorReport.checks.map((chk) => (
+                      <div key={chk.id} className="flex items-start justify-between gap-2">
+                        <span className="font-medium shrink-0" style={{ color: 'var(--text)' }}>
+                          {chk.ok ? '✓' : '⚠'} {chk.label}
+                        </span>
+                        <span
+                          className={`text-right font-mono text-[11px] ${
+                            chk.ok ? 'text-emerald-400' : 'text-amber-400'
+                          }`}
+                        >
+                          {chk.detail}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
                 )}
               </div>
             </div>

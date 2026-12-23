@@ -169,6 +169,34 @@ impl FrameFingerprint {
         max_tile >= 18 || self.mean_abs_diff(other) >= 2.5
     }
 
+    /// Checks whether the local 3x3 tile neighborhood (~240..360px patch) around
+    /// a clicked `[0..1000]` coordinate `(gx, gy)` visibly changed (Opensky patch-diff parity).
+    pub fn patch_changed_around_grid(&self, other: &Self, gx: i32, gy: i32) -> (bool, u8) {
+        const GW: i32 = 16;
+        const GH: i32 = 9;
+        let cx = ((gx.clamp(0, 999) * GW) / 1000).clamp(0, GW - 1);
+        let cy = ((gy.clamp(0, 999) * GH) / 1000).clamp(0, GH - 1);
+        let mut max_delta: u8 = 0;
+        for dy in -1..=1 {
+            let ny = cy + dy;
+            if !(0..GH).contains(&ny) {
+                continue;
+            }
+            for dx in -1..=1 {
+                let nx = cx + dx;
+                if !(0..GW).contains(&nx) {
+                    continue;
+                }
+                let idx = (ny * GW + nx) as usize;
+                let d = (self.samples[idx] as i32 - other.samples[idx] as i32).unsigned_abs() as u8;
+                if d > max_delta {
+                    max_delta = d;
+                }
+            }
+        }
+        (max_delta >= 12, max_delta)
+    }
+
     /// Computes a fast per-tile diff report (< 1 us on CPU) including the changed
     /// bounding region in `[0..1000]` monitor grid coordinates for targeted ROI zoom.
     pub fn diff_report(&self, other: &Self, tile_threshold: u8) -> TileDiffReport {

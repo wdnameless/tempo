@@ -1,36 +1,36 @@
 // src/components/LiveAudioVisualizer.tsx
-// Bar audio visualizer in the shape LiveKit's Agents UI uses (AgentAudioVisualizerBar):
-// bars scale with the live microphone level and settle while the agent thinks or is silent.
-//
-// Deliberately not the LiveKit package. Its visualizer requires `@livekit/components-react`
-// plus a real Room/AgentSession from WebRTC — a transport we do not run — and would pull a
-// second design system into an app that already has one. The animation itself is the part
-// worth copying, and it is ~60 lines.
+// Bar audio visualizer that flows organically across connecting, thinking,
+// listening, and speaking states — reacting sharply to live mic/agent audio
+// while keeping a subtle liquid pulse between words so the bar never looks dead.
 
 import React, { useEffect, useMemo, useState } from 'react';
 
-export type VisualizerState = 'idle' | 'connecting' | 'listening' | 'thinking' | 'speaking' | 'reconnecting' | 'paused' | 'error';
+export type VisualizerState =
+  | 'idle'
+  | 'connecting'
+  | 'listening'
+  | 'thinking'
+  | 'speaking'
+  | 'reconnecting'
+  | 'paused'
+  | 'error';
 
 export interface LiveAudioVisualizerProps {
-  /** Microphone level 0..1, sampled by the caller. `null` while unknown. */
+  /** Microphone/agent level 0..1, sampled by the caller. `null` while unknown. */
   level: number | null;
   state: VisualizerState;
-  /** Bars to draw. LiveKit's default is 5; 7 reads better at this panel width. */
+  /** Bars to draw. */
   barCount?: number;
   /** CSS height of the tallest bar, in pixels. */
   height?: number;
 }
 
-/**
- * Per-bar weights so the shape has a centre peak instead of a flat wall.
- * Symmetric on purpose: an asymmetric profile looks like a bug at rest.
- */
 function barWeights(count: number): number[] {
   const weights: number[] = [];
   const mid = (count - 1) / 2;
   for (let i = 0; i < count; i += 1) {
     const distance = mid === 0 ? 0 : Math.abs(i - mid) / mid;
-    weights.push(1 - 0.55 * distance);
+    weights.push(1 - 0.52 * distance);
   }
   return weights;
 }
@@ -44,19 +44,17 @@ export const LiveAudioVisualizer: React.FC<LiveAudioVisualizerProps> = ({
   const [phase, setPhase] = useState(0);
   const weights = useMemo(() => barWeights(barCount), [barCount]);
 
-  // `thinking` and `connecting` have no audio to follow, but a still panel looks
-  // dead. A slow travelling wave says "working" without faking a voice signal.
-  useEffect(() => {
-    const animated = state === 'thinking' || state === 'connecting' || state === 'reconnecting';
-    if (!animated) return;
-    const id = window.setInterval(() => setPhase((p) => (p + 1) % 24), 90);
-    return () => window.clearInterval(id);
-  }, [state]);
-
   const isSpeaking = state === 'speaking';
   const isListening = state === 'listening';
-  const animated = state === 'thinking' || state === 'connecting' || state === 'reconnecting';
-  const silenceFloor = isListening ? 0.14 : 0.08;
+  const isThinkingLike = state === 'thinking' || state === 'connecting' || state === 'reconnecting';
+  const isActive = isSpeaking || isListening || isThinkingLike;
+
+  useEffect(() => {
+    if (!isActive) return;
+    const stepMs = isSpeaking ? 65 : isThinkingLike ? 80 : 105;
+    const id = window.setInterval(() => setPhase((p) => (p + 1) % 36), stepMs);
+    return () => window.clearInterval(id);
+  }, [isActive, isSpeaking, isThinkingLike]);
 
   return (
     <div
@@ -67,15 +65,18 @@ export const LiveAudioVisualizer: React.FC<LiveAudioVisualizerProps> = ({
       aria-hidden="true"
     >
       {weights.map((weight, i) => {
+        const wave = Math.sin((phase / 36) * Math.PI * 2 + i * 0.85);
+        const normWave = (wave + 1) * 0.5;
         let scale: number;
-        if (animated) {
-          // Travelling wave; the 0.35 floor keeps every bar visible at the trough.
-          const wave = Math.sin((phase / 24) * Math.PI * 2 + i * 0.9);
-          scale = 0.35 + 0.3 * (wave + 1) * 0.5;
+        if (isThinkingLike) {
+          scale = 0.3 + 0.42 * normWave * weight;
+        } else if (isSpeaking || isListening) {
+          const audio = Math.max(0, Math.min(1, level ?? 0));
+          const ambient = (isSpeaking ? 0.22 : 0.14) + (isSpeaking ? 0.24 : 0.14) * normWave * weight;
+          const driven = (isSpeaking ? audio * 1.45 : audio * 1.85) * weight;
+          scale = ambient + driven;
         } else {
-          const audio = level ?? 0;
-          const driven = isSpeaking ? audio * 1.25 : audio;
-          scale = silenceFloor + driven * 1.9 * weight;
+          scale = 0.1;
         }
         const clamped = Math.max(0.08, Math.min(1, scale));
         return (
@@ -85,9 +86,14 @@ export const LiveAudioVisualizer: React.FC<LiveAudioVisualizerProps> = ({
             style={{
               width: 3,
               height: `${clamped * 100}%`,
-              backgroundColor:
-                isSpeaking ? 'var(--accent)' : isListening ? 'var(--accent)' : 'var(--text-muted)',
-              opacity: animated ? 0.85 : isSpeaking || isListening ? 1 : 0.45,
+              backgroundColor: isSpeaking
+                ? '#38bdf8'
+                : isThinkingLike
+                  ? '#a855f7'
+                  : isListening
+                    ? 'var(--accent)'
+                    : 'var(--text-muted)',
+              opacity: isActive ? 0.95 : 0.4,
             }}
           />
         );

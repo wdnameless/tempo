@@ -10,7 +10,10 @@ use super::types::{
     bound_text, emit_job, route_tool_call, AccessLevel, LiveJobEvent, LiveJobKind, LiveJobRecord,
     LiveJobStatus, OutboundMsg,
 };
-use super::{dispatch, fs_tools, git_tools, hermes, mcp, os, paseo, self_config, LiveManager};
+use super::{
+    desktop_act, dispatch, fs_tools, git_tools, hermes, mcp, obsidian, os, paseo, planner,
+    self_config, LiveManager,
+};
 use serde_json::{json, Value};
 use std::sync::{atomic::AtomicBool, Arc};
 use std::time::Duration;
@@ -19,7 +22,9 @@ use tokio::sync::mpsc;
 
 pub(super) fn kind(name: &str) -> Option<Kind> {
     Some(match name {
-        "os_shell" => Kind::Shell,
+        "os_shell" | "desktop_act" => Kind::Shell,
+        "obsidian_vault" => Kind::Fs,
+        "smart_agent_run" => Kind::Hermes,
         _ if name.starts_with("fs_") => Kind::Fs,
         _ if name.starts_with("git_") => Kind::Git,
         _ if name.starts_with("hermes_") => Kind::Hermes,
@@ -28,6 +33,15 @@ pub(super) fn kind(name: &str) -> Option<Kind> {
         _ if self_config::is_self_config_tool(name) => Kind::SelfConfig,
         _ => return None,
     })
+}
+
+fn is_obsidian_read_action(args: &Value) -> bool {
+    let action = args
+        .get("action")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_else(|| "info".into());
+    matches!(action.as_str(), "info" | "list" | "search" | "read")
 }
 
 fn needs_approval(name: &str) -> bool {
@@ -50,13 +64,29 @@ fn needs_approval(name: &str) -> bool {
             | "tempo_config_get"
             | "tempo_voices_list"
             | "tempo_switch_voice"
+            | "tempo_set_vision"
             | "tempo_skill_list"
             | "tempo_mcp_list"
     )
 }
 
-fn allowed(manager: &LiveManager, name: &str) -> bool {
-    !needs_approval(name) || manager.settings.read().unwrap().access_level != AccessLevel::Apps
+fn needs_approval_for_call(manager: Option<&LiveManager>, call: &FunctionCall) -> bool {
+    if call.name == "obsidian_vault" && is_obsidian_read_action(&call.args) {
+        return false;
+    }
+    if let Some(wire) = call.name.strip_prefix("mcp__") {
+        if let (Some(mgr), Some((server, tool))) = (manager, wire.split_once("__")) {
+            if mgr.mcp.lock().unwrap().is_tool_read_only(server, tool) {
+                return false;
+            }
+        }
+    }
+    needs_approval(&call.name)
+}
+
+fn allowed(manager: &LiveManager, call: &FunctionCall) -> bool {
+    !needs_approval_for_call(Some(manager), call)
+        || manager.settings.read().unwrap().access_level != AccessLevel::Apps
 }
 
 /// Full access means the user trusts the agent with the machine: tools run
@@ -81,10 +111,10 @@ fn task_input(call: &FunctionCall) -> Result<NewTaskInput, String> {
     }
     depends_on.sort();
     depends_on.dedup();
-    let confirm = needs_approval(name);
+    let confirm = needs_approval_for_call(None, call);
     let arg = |key: &str| call.args.get(key).and_then(Value::as_str);
     let label = match kind {
-        Kind::Fs => arg("path").or_else(|| arg("root")),
+        Kind::Fs => arg("path").or_else(|| arg("root")).or_else(|| arg("query")),
         Kind::Git => arg("repo_path").or_else(|| arg("dest_path")),
         Kind::SelfConfig => arg("id").or_else(|| arg("name")),
         Kind::Paseo => arg("title"),
@@ -152,11 +182,16 @@ pub(super) async fn schedule(
 ) -> Result<AgentTaskRecord, String> {
     let epoch = manager.gui_epoch.load(std::sync::atomic::Ordering::SeqCst);
     let mut input = task_input(call)?;
+    if !needs_approval_for_call(Some(manager), call) {
+        input.requires_approval = false;
+        input.confirm_id = None;
+        input.initial_status = Status::Running;
+    }
     apply_full_access(
         &mut input,
         manager.settings.read().unwrap().access_level,
     );
-    if !allowed(manager, &call.name) {
+    if !allowed(manager, call) {
         return Err("access_denied_apps_only".into());
     }
     let task = {
@@ -267,16 +302,34 @@ pub(super) async fn schedule(
         }
         let app = active.app.clone();
         active.finish();
-        if result["error"] == "response_already_claimed"
-            || result["_skipToolResponse"].as_bool() == Some(true)
-        {
+        if result["error"] == "response_already_claimed" {
+            return;
+        }
+        if result["_skipToolResponse"].as_bool() == Some(true) {
+            let _ = app.emit(
+                "live://tool-done",
+                json!({ "id": id, "name": request.name, "ok": ok }),
+            );
             return;
         }
         if let Some(tx) = reply {
+            let inline_img = result
+                .as_object_mut()
+                .and_then(|obj| obj.remove("_inlineImageB64"))
+                .and_then(|v| v.as_str().map(str::to_string));
             if let Some(obj) = result.as_object_mut() {
                 obj.insert("taskId".into(), json!(id));
             }
-            dispatch::respond_tool(&tx, &app, id, &request.name, result).await;
+            dispatch::respond_tool_rich(
+                &tx,
+                &app,
+                id,
+                &request.name,
+                result,
+                inline_img.map(|img| (img, epoch)),
+                false,
+            )
+            .await;
         }
     })
     .await;
@@ -300,8 +353,41 @@ async fn run(
     let app = &mgr.app;
     let mutating = checkpointed(name);
     mgr.check_desktop(epoch)?;
-    if !allowed(mgr, name) {
+    if !allowed(mgr, call) {
         return Err("access_denied_apps_only".into());
+    }
+    if name == "obsidian_vault" {
+        let c_args = (*args).clone();
+        let res = tokio::task::spawn_blocking(move || obsidian::execute_obsidian_tool(&c_args))
+            .await
+            .map_err(|_| "obsidian_task_panicked")??;
+        return finish(mgr, call, res, None);
+    }
+    if name == "desktop_act" {
+        let lines: Vec<String> = args
+            .get("lines")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let (mut res, inline_b64) = desktop_act::execute_desktop_act(mgr, &lines, epoch).await?;
+        if let (Some(img), Some(obj)) = (inline_b64, res.as_object_mut()) {
+            obj.insert("_inlineImageB64".into(), json!(img));
+        }
+        return finish(mgr, call, res, None);
+    }
+    if name == "smart_agent_run" {
+        let goal = args
+            .get("goal")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let context = args.get("context").and_then(Value::as_str).map(str::to_string);
+        let res = planner::run_smart_agent(mgr, &goal, context.as_deref(), epoch, id).await?;
+        return finish(mgr, call, res, None);
     }
     if self_config::is_self_config_tool(name) {
         let channel = match tx {

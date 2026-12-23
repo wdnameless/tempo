@@ -1088,6 +1088,90 @@ async fn call_executor_raw(
     }
 }
 
+/// Calls the configured reasoning/executor LLM (Gemini REST or OpenAI-compatible
+/// such as AI Gateway, OpenRouter, Ollama, LM Studio) expecting a JSON response.
+/// Used by the Two-Brain Smart Planner Loop (`planner.rs`).
+pub async fn call_planner_json(
+    settings: &LiveSettings,
+    system_prompt: &str,
+    user_prompt: &str,
+) -> Result<String, String> {
+    let model = if settings.executor_model.trim().is_empty() {
+        "gemini-2.5-flash"
+    } else {
+        settings.executor_model.trim()
+    };
+    let key = resolve_executor_key(settings.executor_provider, &settings.executor_base_url)?;
+    let client = executor_client()?;
+
+    match settings.executor_provider {
+        ExecutorProvider::Gemini => {
+            let base = if settings.executor_base_url.trim().is_empty() {
+                "https://generativelanguage.googleapis.com/v1beta"
+            } else {
+                settings.executor_base_url.trim().trim_end_matches('/')
+            };
+            let clean_model = model.trim_start_matches("models/");
+            let url = format!("{base}/models/{clean_model}:generateContent");
+            let mut body = build_gemini_text_body(system_prompt, user_prompt);
+            body["generationConfig"]["maxOutputTokens"] = json!(1400);
+            let resp = client
+                .post(&url)
+                .header("x-goog-api-key", key.trim())
+                .header("Content-Type", "application/json")
+                .json(&body)
+                .send()
+                .await
+                .map_err(map_transport_error)?;
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            if !status.is_success() {
+                return Err(format!("planner_http_{}", status.as_u16()));
+            }
+            let parsed: Value =
+                serde_json::from_str(&text).map_err(|_| "planner_response_parse_failed")?;
+            let content = gemini_content_text(&parsed).trim().to_string();
+            if content.is_empty() {
+                return Err("planner_empty_response".into());
+            }
+            Ok(content)
+        }
+        ExecutorProvider::OpenaiCompatible => {
+            let base = settings.executor_base_url.trim().trim_end_matches('/');
+            if base.is_empty() {
+                return Err("planner_base_url_empty".into());
+            }
+            let url = if base.ends_with("/chat/completions") {
+                base.to_string()
+            } else {
+                format!("{base}/chat/completions")
+            };
+            let mut body = build_openai_text_body(model, system_prompt, user_prompt);
+            body["max_tokens"] = json!(1400);
+            let mut req = client
+                .post(&url)
+                .header("Content-Type", "application/json")
+                .header("X-Title", "Tempo Live Planner");
+            if !key.trim().is_empty() {
+                req = req.bearer_auth(key.trim());
+            }
+            let resp = req.json(&body).send().await.map_err(map_transport_error)?;
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            if !status.is_success() {
+                return Err(format!("planner_http_{}", status.as_u16()));
+            }
+            let parsed: Value =
+                serde_json::from_str(&text).map_err(|_| "planner_response_parse_failed")?;
+            let content = openai_content_text(&parsed).trim().to_string();
+            if content.is_empty() {
+                return Err("planner_empty_response".into());
+            }
+            Ok(content)
+        }
+    }
+}
+
 /// Builds the prompt for one bounded re-observation + replan after a safe
 /// precondition failure, explicitly rejecting a repeated identical plan.
 pub fn build_replan_prompt(base_prompt: &str, previous_steps: &[GuiStep], reason: &str) -> String {

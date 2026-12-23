@@ -124,6 +124,15 @@ pub fn build_setup_payload(
     tools: Option<Vec<serde_json::Value>>,
     resumption_handle: Option<&str>,
 ) -> serde_json::Value {
+    build_setup_payload_with_thinking(cfg, tools, resumption_handle, true)
+}
+
+pub fn build_setup_payload_with_thinking(
+    cfg: &SessionConfig,
+    tools: Option<Vec<serde_json::Value>>,
+    resumption_handle: Option<&str>,
+    include_thinking: bool,
+) -> serde_json::Value {
     let model_full = if cfg.model.starts_with("models/") {
         cfg.model.clone()
     } else {
@@ -178,8 +187,36 @@ pub fn build_setup_payload(
         setup_obj["generationConfig"]["speechConfig"]["languageCode"] = serde_json::json!(language);
     }
 
-    if let Some(t) = tools {
+    let supports_thinking = matches!(
+        model_full.as_str(),
+        "models/gemini-live-1"
+            | "models/gemini-4-live"
+            | "models/gemini-3.8-live"
+            | "models/gemini-3.8-live-extended-thinking"
+    ) || model_full.contains("gemini-3.");
+
+    // Enable lightweight internal reasoning (`thinkingLevel: "LOW"`) on Gemini 3+
+    // / Live-1 models so tool selection, path resolution, and multi-step planning
+    // stop hallucinating without adding noticeable voice latency.
+    if include_thinking && supports_thinking {
+        setup_obj["generationConfig"]["thinkingConfig"] = serde_json::json!({
+            "thinkingLevel": "LOW"
+        });
+    }
+
+    if let Some(mut t) = tools {
         if !t.is_empty() {
+            // Opensky `gemini-wire.js` & Google Live API parity: mark tools NON_BLOCKING
+            // on Gemini 3+/Live-1 models so audio stays responsive while tools execute
+            // and `thinkingLevel` is accepted without stalling.
+            if include_thinking && supports_thinking {
+                for decl in &mut t {
+                    if let Some(obj) = decl.as_object_mut() {
+                        obj.entry("behavior".to_string())
+                            .or_insert_with(|| serde_json::json!("NON_BLOCKING"));
+                    }
+                }
+            }
             setup_obj["tools"] = serde_json::json!([
                 {
                     "functionDeclarations": t
@@ -447,6 +484,26 @@ async fn connect_internal(
     tools: Option<Vec<serde_json::Value>>,
     resumption_handle: Option<&str>,
 ) -> Result<(WsStream, SetupAck), LiveError> {
+    match connect_once(api_key, cfg, tools.clone(), resumption_handle, true).await {
+        Ok(res) => Ok(res),
+        Err(err)
+            if err.code == LiveErrorCode::Protocol
+                && (err.message.to_ascii_lowercase().contains("thinking")
+                    || err.message.to_ascii_lowercase().contains("behavior")) =>
+        {
+            connect_once(api_key, cfg, tools, resumption_handle, false).await
+        }
+        Err(err) => Err(err),
+    }
+}
+
+async fn connect_once(
+    api_key: &str,
+    cfg: &SessionConfig,
+    tools: Option<Vec<serde_json::Value>>,
+    resumption_handle: Option<&str>,
+    include_thinking: bool,
+) -> Result<(WsStream, SetupAck), LiveError> {
     let is_duplex = duplex::selected(&cfg.model);
     let url = if is_duplex {
         duplex::WS_URL
@@ -480,7 +537,7 @@ async fn connect_internal(
             None => duplex::setup(cfg, tools.as_deref().unwrap_or_default()),
         }
     } else {
-        build_setup_payload(cfg, tools, resumption_handle)
+        build_setup_payload_with_thinking(cfg, tools, resumption_handle, include_thinking)
     };
     let setup_msg = serde_json::to_string(&setup_payload).map_err(|e| LiveError {
         code: LiveErrorCode::Protocol,

@@ -787,8 +787,21 @@ describe('SettingsView Component', () => {
     await waitFor(() => expect(loadLiveSettings().autoCleanupDays).toBe(7));
   });
 
-  it('memory tab exposes Hermes-style Memory & Context settings for Hindsight and Custom HTTP', async () => {
+  it('memory tab exposes Hermes-style Memory & Context settings, auto-import, and local_file provider', async () => {
     await saveLiveSettings({ saveSessions: true, injectPreviousContext: true, memoryProvider: 'none', hindsightEnabled: false });
+    const { LiveVoice } = await import('../../services/liveVoice');
+    const importSpy = vi.spyOn(LiveVoice, 'memoryImportAndTest').mockResolvedValue({
+      ok: true,
+      verified: true,
+      provider: 'hindsight',
+      source: 'C:\\Users\\test\\.hermes\\config.yaml',
+      baseUrl: 'https://memory.example.com',
+      bankId: 'hermes-main',
+      keyImported: true,
+      hasKey: true,
+      detail: 'Подключено и проверено: банк «hermes-main» (https://memory.example.com)',
+    });
+
     render(<SettingsView />);
     fireEvent.click(screen.getByRole('tab', { name: t.settingsMemoryTab }));
 
@@ -796,20 +809,43 @@ describe('SettingsView Component', () => {
       expect(screen.getByTestId('settings-memory-section')).toBeTruthy();
     });
     expect(screen.getByTestId('memory-builtin-status-badge').textContent).toBe('On');
+    expect(screen.getByTestId('memory-quick-connect-card')).toBeTruthy();
 
-    const providerSelect = screen.getByTestId('memory-provider-select') as HTMLSelectElement;
-    fireEvent.change(providerSelect, { target: { value: 'hindsight' } });
-    await waitFor(() => expect(screen.getByTestId('memory-hindsight-settings')).toBeTruthy());
+    // 1-click Hermes auto-import & verify
+    fireEvent.click(screen.getByTestId('memory-auto-import-hermes-btn'));
+    await waitFor(() => {
+      expect(importSpy).toHaveBeenCalledWith(undefined);
+      expect(screen.getByTestId('memory-import-result').textContent).toContain('hermes-main');
+      expect(screen.getByTestId('memory-provider-status-badge').textContent).toBe('ready');
+    });
     expect(loadLiveSettings().memoryProvider).toBe('hindsight');
-    expect(loadLiveSettings().hindsightEnabled).toBe(true);
+    expect(loadLiveSettings().hindsightBankId).toBe('hermes-main');
+    expect(loadLiveSettings().hindsightBaseUrl).toBe('https://memory.example.com');
 
+    // Editing bank ID commits cleanly on blur (no per-keystroke focus-stealing IPC spam)
     const bankInput = screen.getByTestId('memory-hindsight-bank-input') as HTMLInputElement;
-    fireEvent.change(bankInput, { target: { value: 'main' } });
-    await waitFor(() => expect(loadLiveSettings().hindsightBankId).toBe('main'));
+    fireEvent.focus(bankInput);
+    fireEvent.change(bankInput, { target: { value: 'work-bank' } });
+    fireEvent.blur(bankInput);
+    await waitFor(() => expect(loadLiveSettings().hindsightBankId).toBe('work-bank'));
+
+    // Switching to local_file provider
+    const providerSelect = screen.getByTestId('memory-provider-select') as HTMLSelectElement;
+    fireEvent.change(providerSelect, { target: { value: 'local_file' } });
+    await waitFor(() => expect(screen.getByTestId('memory-local-file-settings')).toBeTruthy());
+    expect(loadLiveSettings().memoryProvider).toBe('local_file');
+
+    const localInput = screen.getByTestId('memory-local-file-path-input') as HTMLInputElement;
+    fireEvent.focus(localInput);
+    fireEvent.change(localInput, { target: { value: 'D:\\notes\\MEMORY.md' } });
+    fireEvent.blur(localInput);
+    await waitFor(() => expect(loadLiveSettings().localMemoryFilePath).toBe('D:\\notes\\MEMORY.md'));
 
     fireEvent.change(providerSelect, { target: { value: 'custom' } });
     await waitFor(() => expect(screen.getByTestId('memory-custom-settings')).toBeTruthy());
     expect(loadLiveSettings().memoryProvider).toBe('custom');
+
+    importSpy.mockRestore();
   });
 
   it('shortcuts tab lets the user bind a global Live Agent invoke hotkey', async () => {
