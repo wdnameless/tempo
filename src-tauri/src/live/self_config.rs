@@ -39,6 +39,8 @@ pub fn is_self_config_tool(name: &str) -> bool {
         name,
         "tempo_config_get"
             | "tempo_config_update"
+            | "tempo_voices_list"
+            | "tempo_switch_voice"
             | "tempo_skill_list"
             | "tempo_skill_install"
             | "tempo_skill_toggle"
@@ -642,6 +644,117 @@ pub async fn execute_self_config_tool(
             }))
         }
 
+        "tempo_voices_list" => {
+            let current = settings.read().unwrap().clone();
+            let query = args.get("query").and_then(Value::as_str);
+            let gender = args.get("gender").and_then(Value::as_str);
+            let language = args.get("language").and_then(Value::as_str);
+            let limit = args
+                .get("limit")
+                .and_then(Value::as_u64)
+                .map(|n| n as usize)
+                .unwrap_or(15)
+                .clamp(1, 50);
+            let (kind, catalog) = super::models::voices_for_model(&current.model).await;
+            let total_available = catalog.len();
+            let matches = super::models::search_voices(&catalog, query, gender, language, limit);
+            Ok(json!({
+                "ok": true,
+                "model": current.model,
+                "catalogKind": kind.as_str(),
+                "currentVoice": current.voice,
+                "totalAvailable": total_available,
+                "returned": matches.len(),
+                "voices": matches,
+            }))
+        }
+
+        "tempo_switch_voice" => {
+            let requested = args
+                .get("voice")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            if requested.is_empty() {
+                return Err("missing_voice".into());
+            }
+            let settings_before = settings.read().unwrap().clone();
+            let (kind, catalog) = super::models::voices_for_model(&settings_before.model).await;
+            let canonical = match super::models::resolve_voice_for_model(
+                &settings_before.model,
+                requested,
+                &catalog,
+            ) {
+                Ok(v) => v,
+                Err((reason, suggestions)) => {
+                    return Ok(json!({
+                        "ok": false,
+                        "error": reason,
+                        "catalogKind": kind.as_str(),
+                        "suggestions": suggestions,
+                        "hint": "Вызови tempo_voices_list, чтобы подобрать доступный голос для текущей модели.",
+                    }));
+                }
+            };
+            if canonical == settings_before.voice {
+                return Ok(json!({
+                    "ok": true,
+                    "voice": canonical,
+                    "unchanged": true,
+                    "message": "Этот голос уже активен.",
+                }));
+            }
+            let before = serde_json::to_value(&settings_before).unwrap_or(Value::Null);
+            let snapshot_id = write_snapshot(
+                &checkpoints_dir_for(app),
+                "config",
+                "tempo_switch_voice",
+                before,
+            )
+            .ok()
+            .map(|s| s.id);
+            let mut next_settings = settings_before.clone();
+            next_settings.voice = canonical.clone();
+            {
+                let mut guard = settings.write().unwrap();
+                ensure_current(&guard, &settings_before)?;
+                *guard = next_settings.clone();
+            }
+            let checkpoint_id = save_checkpoint(
+                app,
+                task_id,
+                name,
+                CheckpointPayload::LiveConfig {
+                    settings_before: Box::new(settings_before.clone()),
+                },
+                serde_json::to_value(&next_settings).map_err(|e| e.to_string())?,
+            )?;
+            let _ = app.emit("live://config-updated", &next_settings);
+
+            let mut hot_swapped = false;
+            if next_settings.voice_transport != VoiceTransport::LocalStt
+                && outbound_tx
+                    .send(OutboundMsg::HotSwapVoice {
+                        voice: canonical.clone(),
+                        announce: true,
+                        prev_voice: settings_before.voice.clone(),
+                    })
+                    .await
+                    .is_ok()
+            {
+                hot_swapped = true;
+            }
+            Ok(json!({
+                "ok": true,
+                "voice": canonical,
+                "previousVoice": settings_before.voice,
+                "hotSwapped": hot_swapped,
+                "snapshotId": snapshot_id,
+                "checkpointId": checkpoint_id,
+                "_skipToolResponse": hot_swapped,
+            }))
+        }
+
         "tempo_config_update" => {
             let settings_before = settings.read().unwrap().clone();
             let before = serde_json::to_value(&settings_before).unwrap_or(Value::Null);
@@ -655,12 +768,26 @@ pub async fn execute_self_config_tool(
             .map(|s| s.id);
             let mut next_settings = settings_before.clone();
             let updated_fields = apply_config_patch(&mut next_settings, args)?;
+            let voice_changed = updated_fields.iter().any(|f| f == "voice")
+                && next_settings.voice != settings_before.voice;
+            let model_changed = updated_fields.iter().any(|f| f == "model")
+                && next_settings.model != settings_before.model;
+            if voice_changed && !model_changed {
+                let (_, catalog) = super::models::voices_for_model(&next_settings.model).await;
+                if let Ok(canonical) = super::models::resolve_voice_for_model(
+                    &next_settings.model,
+                    &next_settings.voice,
+                    &catalog,
+                ) {
+                    next_settings.voice = canonical;
+                }
+            }
             {
                 let mut guard = settings.write().unwrap();
                 ensure_current(&guard, &settings_before)?;
                 *guard = next_settings.clone();
             }
-            let checkpoint_id = save_checkpoint(app,task_id,name,CheckpointPayload::LiveConfig { settings_before },serde_json::to_value(&next_settings).map_err(|e|e.to_string())?)?;
+            let checkpoint_id = save_checkpoint(app,task_id,name,CheckpointPayload::LiveConfig { settings_before: Box::new(settings_before.clone()) },serde_json::to_value(&next_settings).map_err(|e|e.to_string())?)?;
 
             // Apply live volume immediately when a session is active.
             if updated_fields.iter().any(|f| f == "volume") {
@@ -672,12 +799,30 @@ pub async fn execute_self_config_tool(
                 }
             }
             let _ = app.emit("live://config-updated", &next_settings);
+
+            let mut hot_swapped = false;
+            if voice_changed
+                && !model_changed
+                && next_settings.voice_transport != VoiceTransport::LocalStt
+                && outbound_tx
+                    .send(OutboundMsg::HotSwapVoice {
+                        voice: next_settings.voice.clone(),
+                        announce: true,
+                        prev_voice: settings_before.voice.clone(),
+                    })
+                    .await
+                    .is_ok()
+            {
+                hot_swapped = true;
+            }
             Ok(json!({
                 "ok": true,
                 "updatedFields": updated_fields,
                 "settings": next_settings,
+                "hotSwappedVoice": hot_swapped,
                 "snapshotId": snapshot_id,
                 "checkpointId": checkpoint_id,
+                "_skipToolResponse": hot_swapped,
             }))
         }
 
@@ -982,7 +1127,7 @@ pub async fn execute_self_config_tool(
                 let was_existing = upsert_mcp_in_settings(&mut guard, spec.clone());
                 (was_existing, guard.clone())
             };
-            let checkpoint_id = save_checkpoint(app,task_id,name,CheckpointPayload::LiveConfig { settings_before },serde_json::to_value(&next_settings).map_err(|e|e.to_string())?)?;
+            let checkpoint_id = save_checkpoint(app,task_id,name,CheckpointPayload::LiveConfig { settings_before: Box::new(settings_before) },serde_json::to_value(&next_settings).map_err(|e|e.to_string())?)?;
 
             // Hot-register in supervisor without disturbing sibling servers.
             {
@@ -1054,7 +1199,7 @@ pub async fn execute_self_config_tool(
                 return Err(format!("mcp_server_not_found: {target}"));
             }
 
-            let checkpoint_id = save_checkpoint(app,task_id,name,CheckpointPayload::LiveConfig { settings_before },serde_json::to_value(&next_settings).map_err(|e|e.to_string())?)?;
+            let checkpoint_id = save_checkpoint(app,task_id,name,CheckpointPayload::LiveConfig { settings_before: Box::new(settings_before) },serde_json::to_value(&next_settings).map_err(|e|e.to_string())?)?;
             mcp.lock().unwrap().remove_server(target);
             if let Some(mgr) = app.try_state::<LiveManager>() {
                 let prefix = format!("mcp__{target}__");

@@ -48,6 +48,8 @@ fn needs_approval(name: &str) -> bool {
             | "dev_list_sessions"
             | "dev_inspect_session"
             | "tempo_config_get"
+            | "tempo_voices_list"
+            | "tempo_switch_voice"
             | "tempo_skill_list"
             | "tempo_mcp_list"
     )
@@ -265,7 +267,9 @@ pub(super) async fn schedule(
         }
         let app = active.app.clone();
         active.finish();
-        if result["error"] == "response_already_claimed" {
+        if result["error"] == "response_already_claimed"
+            || result["_skipToolResponse"].as_bool() == Some(true)
+        {
             return;
         }
         if let Some(tx) = reply {

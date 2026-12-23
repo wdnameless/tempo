@@ -492,7 +492,7 @@ function CompanionCloudOrb({
         flexShrink: 0,
       }}
     >
-      {/* Dual audio-reactive monochrome ripple rings (borderless) */}
+      {/* Dual staggered audio-reactive ripple rings */}
       {showPulseRing && (
         <>
           <span
@@ -501,12 +501,14 @@ function CompanionCloudOrb({
               position: 'absolute',
               inset: 2,
               borderRadius: 9999,
-              background: `radial-gradient(circle, rgba(255, 255, 255, ${haloOpacity.toFixed(2)}) 0%, rgba(255, 255, 255, 0) 72%)`,
+              background: activeTool
+                ? `radial-gradient(circle, rgba(129, 140, 248, ${(haloOpacity + 0.14).toFixed(2)}) 0%, rgba(56, 189, 248, 0) 74%)`
+                : `radial-gradient(circle, rgba(255, 255, 255, ${haloOpacity.toFixed(2)}) 0%, rgba(255, 255, 255, 0) 72%)`,
               transform: `scale(${ringScale.toFixed(3)})`,
               transition: 'transform 90ms ease-out',
               animation: isSpeaking
-                ? 'tempo-orb-pulse 1.15s ease-in-out infinite'
-                : 'tempo-orb-pulse 1.85s ease-in-out infinite',
+                ? 'tempo-orb-pulse 1.05s ease-in-out infinite'
+                : 'tempo-orb-pulse 1.75s ease-in-out infinite',
               pointerEvents: 'none',
             }}
           />
@@ -516,31 +518,61 @@ function CompanionCloudOrb({
               position: 'absolute',
               inset: 0,
               borderRadius: 9999,
-              border: '1px solid rgba(255, 255, 255, 0.18)',
+              border: activeTool
+                ? '1px solid rgba(129, 140, 248, 0.42)'
+                : '1px solid rgba(255, 255, 255, 0.22)',
               animation: isSpeaking
-                ? 'tempo-orb-ripple 1.25s cubic-bezier(0.16, 1, 0.3, 1) infinite'
-                : 'tempo-orb-ripple 2.1s cubic-bezier(0.16, 1, 0.3, 1) infinite',
+                ? 'tempo-orb-ripple 1.2s cubic-bezier(0.16, 1, 0.3, 1) infinite'
+                : 'tempo-orb-ripple 2.0s cubic-bezier(0.16, 1, 0.3, 1) infinite',
+              pointerEvents: 'none',
+            }}
+          />
+          <span
+            aria-hidden="true"
+            style={{
+              position: 'absolute',
+              inset: 0,
+              borderRadius: 9999,
+              border: '1px solid rgba(255, 255, 255, 0.14)',
+              animation: isSpeaking
+                ? 'tempo-orb-ripple 1.2s cubic-bezier(0.16, 1, 0.3, 1) 0.55s infinite'
+                : 'tempo-orb-ripple 2.0s cubic-bezier(0.16, 1, 0.3, 1) 0.9s infinite',
               pointerEvents: 'none',
             }}
           />
         </>
       )}
 
-      {/* Rotating monochrome activity arc during thinking / tool execution */}
+      {/* Dual counter-rotating orbital arcs during thinking / tool execution */}
       {showSpinner && (
-        <span
-          aria-hidden="true"
-          style={{
-            position: 'absolute',
-            inset: 1,
-            borderRadius: 9999,
-            border: '1.5px solid rgba(255, 255, 255, 0.10)',
-            borderTopColor: 'rgba(255, 255, 255, 0.90)',
-            borderRightColor: 'rgba(255, 255, 255, 0.42)',
-            animation: 'tempo-orb-spin 0.95s linear infinite',
-            pointerEvents: 'none',
-          }}
-        />
+        <>
+          <span
+            aria-hidden="true"
+            style={{
+              position: 'absolute',
+              inset: 0,
+              borderRadius: 9999,
+              border: '1.5px solid rgba(255, 255, 255, 0.08)',
+              borderTopColor: activeTool ? 'rgba(129, 140, 248, 0.95)' : 'rgba(255, 255, 255, 0.92)',
+              borderRightColor: activeTool ? 'rgba(56, 189, 248, 0.55)' : 'rgba(255, 255, 255, 0.45)',
+              animation: 'tempo-orb-spin 0.85s linear infinite',
+              pointerEvents: 'none',
+            }}
+          />
+          <span
+            aria-hidden="true"
+            style={{
+              position: 'absolute',
+              inset: 4,
+              borderRadius: 9999,
+              border: '1px solid transparent',
+              borderBottomColor: 'rgba(255, 255, 255, 0.55)',
+              borderLeftColor: 'rgba(255, 255, 255, 0.25)',
+              animation: 'tempo-orb-spin 1.35s linear infinite reverse',
+              pointerEvents: 'none',
+            }}
+          />
+        </>
       )}
 
       {/* Organic 6-petal monochrome obsidian orb with continuous fluid rotation & morph */}
@@ -1338,6 +1370,10 @@ export const LiveHud: React.FC = () => {
           0% { opacity: 0; transform: translateY(6px) scale(0.985); }
           100% { opacity: 1; transform: translateY(0) scale(1); }
         }
+        @keyframes tempo-pill-shimmer {
+          0% { transform: translateX(-100%); }
+          100% { transform: translateX(220%); }
+        }
       `}</style>
 
       {/* =================================================================== */}
@@ -1374,6 +1410,8 @@ export const LiveHud: React.FC = () => {
         <div
           data-testid="live-hud-pill"
           style={{
+            position: 'relative',
+            overflow: 'hidden',
             zIndex: 2,
             maxWidth: '100%',
             minWidth: 268,
@@ -1384,10 +1422,28 @@ export const LiveHud: React.FC = () => {
             borderRadius: 9999,
             background: 'rgba(10, 10, 13, 0.94)',
             border: 'none',
-            boxShadow: '0 14px 34px rgba(0, 0, 0, 0.65)',
+            boxShadow: activeTool
+              ? '0 14px 36px rgba(99, 102, 241, 0.28), 0 12px 30px rgba(0, 0, 0, 0.7)'
+              : '0 14px 34px rgba(0, 0, 0, 0.65)',
             backdropFilter: 'blur(24px)',
+            transition: 'box-shadow 220ms ease',
           }}
         >
+          {(activeTool || status.state === 'thinking' || status.state === 'connecting') && (
+            <span
+              aria-hidden="true"
+              style={{
+                position: 'absolute',
+                left: 0,
+                bottom: 0,
+                width: '45%',
+                height: 2,
+                background: 'linear-gradient(90deg, transparent, rgba(129, 140, 248, 0.9), rgba(56, 189, 248, 0.9), transparent)',
+                animation: 'tempo-pill-shimmer 1.35s ease-in-out infinite',
+                pointerEvents: 'none',
+              }}
+            />
+          )}
           <span
             data-testid="live-hud-status-btn"
             style={{

@@ -105,6 +105,11 @@ export const GeminiLiveOrb: React.FC<GeminiLiveOrbProps> = ({
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const liveRef = useRef({ level, state });
   const smoothLevelRef = useRef(0);
+  const smoothPaletteRef = useRef<{
+    c1: [number, number, number];
+    c2: [number, number, number];
+    c3: [number, number, number];
+  }>(getPalette(state));
 
   useEffect(() => {
     liveRef.current = { level, state };
@@ -129,6 +134,16 @@ export const GeminiLiveOrb: React.FC<GeminiLiveOrbProps> = ({
       typeof window !== 'undefined' &&
       Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
 
+    const lerpRgb = (
+      cur: [number, number, number],
+      target: [number, number, number],
+      t: number,
+    ): [number, number, number] => [
+      cur[0] + (target[0] - cur[0]) * t,
+      cur[1] + (target[1] - cur[1]) * t,
+      cur[2] + (target[2] - cur[2]) * t,
+    ];
+
     let raf = 0;
     let phase = 0;
 
@@ -145,23 +160,50 @@ export const GeminiLiveOrb: React.FC<GeminiLiveOrbProps> = ({
       const active = st !== 'idle' && st !== 'error' && st !== 'paused';
       const speed =
         st === 'speaking'
-          ? 0.065 + lvl * 0.08
+          ? 0.068 + lvl * 0.085
           : st === 'thinking' || st === 'connecting' || st === 'reconnecting'
-            ? 0.055
+            ? 0.058
             : st === 'listening'
-              ? 0.032 + lvl * 0.045
-              : 0.012;
+              ? 0.036 + lvl * 0.05
+              : 0.016;
       phase += speed;
 
-      const pal = getPalette(st);
+      const targetPal = getPalette(st);
+      smoothPaletteRef.current = {
+        c1: lerpRgb(smoothPaletteRef.current.c1, targetPal.c1, 0.1),
+        c2: lerpRgb(smoothPaletteRef.current.c2, targetPal.c2, 0.1),
+        c3: lerpRgb(smoothPaletteRef.current.c3, targetPal.c3, 0.1),
+      };
+      const pal = {
+        c1: smoothPaletteRef.current.c1.map(Math.round) as [number, number, number],
+        c2: smoothPaletteRef.current.c2.map(Math.round) as [number, number, number],
+        c3: smoothPaletteRef.current.c3.map(Math.round) as [number, number, number],
+      };
       const cx = size / 2;
       const cy = size / 2;
       const baseRadius = size * 0.34;
-      const breath = active ? Math.sin(phase * 1.4) * (size * 0.018) : 0;
-      const reactiveBoost = active ? lvl * size * (st === 'speaking' ? 0.095 : 0.065) : 0;
+      const breath = !reduced ? Math.sin(phase * 1.4) * (size * (active ? 0.02 : 0.011)) : 0;
+      const reactiveBoost = active ? lvl * size * (st === 'speaking' ? 0.1 : 0.07) : 0;
       const orbR = baseRadius + breath + reactiveBoost;
 
       ctx.clearRect(0, 0, size, size);
+
+      // 0. Expanding voice-reactive sonar ripples
+      if (active && !reduced && (st === 'speaking' || st === 'listening')) {
+        const rippleProgress = (phase * 0.22) % 1;
+        const secondProgress = (rippleProgress + 0.5) % 1;
+        for (const p of [rippleProgress, secondProgress]) {
+          const r = orbR + p * size * (0.14 + lvl * 0.08);
+          const alpha = (1 - p) * (0.28 + lvl * 0.32);
+          ctx.save?.();
+          ctx.strokeStyle = `rgba(${pal.c1[0]},${pal.c1[1]},${pal.c1[2]},${alpha.toFixed(3)})`;
+          ctx.lineWidth = Math.max(1, size * 0.018 * (1 - p * 0.5));
+          ctx.beginPath();
+          ctx.arc(cx, cy, r, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore?.();
+        }
+      }
 
       // 1. Soft outer Gemini aura
       const auraR = orbR * (1.42 + (active ? lvl * 0.22 : 0));
@@ -288,15 +330,36 @@ export const GeminiLiveOrb: React.FC<GeminiLiveOrbProps> = ({
       ctx.fill();
       ctx.restore?.();
 
-      // 3. Harmonic luminous rim ring (Her voice contour)
+      // 3. Harmonic luminous rim rings + orbiting thinking particles
       if (active) {
         ctx.save?.();
-        ctx.strokeStyle = `rgba(255,255,255,${0.22 + lvl * 0.45})`;
+        ctx.strokeStyle = `rgba(255,255,255,${0.26 + lvl * 0.48})`;
         ctx.lineWidth = Math.max(1, size * 0.028);
         ctx.beginPath();
-        const ringR = orbR + size * 0.045 + lvl * size * 0.03;
-        ctx.arc(cx, cy, ringR, phase * 0.8, phase * 0.8 + Math.PI * (1.2 + lvl * 0.8));
+        const ringR = orbR + size * 0.045 + lvl * size * 0.032;
+        ctx.arc(cx, cy, ringR, phase * 0.85, phase * 0.85 + Math.PI * (1.25 + lvl * 0.75));
         ctx.stroke();
+
+        // Counter-rotating secondary arc
+        ctx.strokeStyle = `rgba(${pal.c2[0]},${pal.c2[1]},${pal.c2[2]},${0.32 + lvl * 0.35})`;
+        ctx.lineWidth = Math.max(1, size * 0.018);
+        ctx.beginPath();
+        ctx.arc(cx, cy, ringR + size * 0.028, -phase * 1.1, -phase * 1.1 + Math.PI * 0.85);
+        ctx.stroke();
+
+        // Orbiting luminous sparks while thinking / connecting
+        if ((st === 'thinking' || st === 'connecting' || st === 'reconnecting') && !reduced) {
+          for (let i = 0; i < 3; i += 1) {
+            const a = phase * 1.65 + (i * Math.PI * 2) / 3;
+            const sr = orbR + size * 0.085;
+            const sx = cx + Math.cos(a) * sr;
+            const sy = cy + Math.sin(a) * sr;
+            ctx.fillStyle = i === 0 ? 'rgba(255,255,255,0.92)' : `rgba(${pal.c3[0]},${pal.c3[1]},${pal.c3[2]},0.85)`;
+            ctx.beginPath();
+            ctx.arc(sx, sy, Math.max(1.4, size * 0.026), 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
         ctx.restore?.();
       }
     };

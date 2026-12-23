@@ -13,6 +13,7 @@
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::HashSet;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 const SUPPORTED_METHOD: &str = "bidiGenerateContent";
@@ -319,6 +320,305 @@ pub async fn fetch_supported_voices(key: &str) -> Result<Vec<LiveVoiceOption>, S
     Err("pagination_limit".to_string())
 }
 
+/// Official 30 Gemini Live standard prebuilt voices with documented gender &
+/// tone descriptors so voice search works offline for standard models too.
+const STANDARD_VOICES: &[(&str, &str, &str)] = &[
+    ("Achernar", "female", "Soft"),
+    ("Achird", "male", "Friendly"),
+    ("Algenib", "male", "Gravelly"),
+    ("Algieba", "male", "Smooth"),
+    ("Alnilam", "male", "Firm"),
+    ("Aoede", "female", "Breezy"),
+    ("Autonoe", "female", "Bright"),
+    ("Callirrhoe", "female", "Easy-going"),
+    ("Charon", "male", "Informative"),
+    ("Despina", "female", "Smooth"),
+    ("Enceladus", "male", "Breathy"),
+    ("Erinome", "female", "Clear"),
+    ("Fenrir", "male", "Excitable"),
+    ("Gacrux", "female", "Mature"),
+    ("Iapetus", "male", "Clear"),
+    ("Kore", "female", "Firm"),
+    ("Laomedeia", "female", "Upbeat"),
+    ("Leda", "female", "Youthful"),
+    ("Orus", "male", "Firm"),
+    ("Puck", "male", "Upbeat"),
+    ("Pulcherrima", "female", "Forward"),
+    ("Rasalgethi", "male", "Informative"),
+    ("Sadachbia", "male", "Lively"),
+    ("Sadaltager", "male", "Knowledgeable"),
+    ("Schedar", "male", "Even"),
+    ("Sulafat", "female", "Warm"),
+    ("Umbriel", "male", "Easy-going"),
+    ("Vindemiatrix", "female", "Gentle"),
+    ("Zephyr", "female", "Bright"),
+    ("Zubenelgenubi", "male", "Casual"),
+];
+
+static VOICES_CACHE: OnceLock<tokio::sync::RwLock<Option<Vec<LiveVoiceOption>>>> = OnceLock::new();
+
+fn voices_cache() -> &'static tokio::sync::RwLock<Option<Vec<LiveVoiceOption>>> {
+    VOICES_CACHE.get_or_init(|| tokio::sync::RwLock::new(None))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VoiceCatalogKind {
+    Standard,
+    Extended,
+    Duplex,
+}
+
+impl VoiceCatalogKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Standard => "standard",
+            Self::Extended => "extended",
+            Self::Duplex => "duplex",
+        }
+    }
+}
+
+/// Mirrors `voiceCatalogKindForModel` on the frontend.
+pub fn voice_catalog_kind_for_model(model: &str) -> VoiceCatalogKind {
+    let id = model.trim().trim_start_matches("models/").to_ascii_lowercase();
+    if id.is_empty() {
+        return VoiceCatalogKind::Standard;
+    }
+    if id.contains("duplex") {
+        return VoiceCatalogKind::Duplex;
+    }
+    let is_live_n = id
+        .strip_prefix("gemini-live-")
+        .and_then(|rest| rest.chars().next())
+        .is_some_and(|c| c.is_ascii_digit());
+    let is_g4_live = id == "gemini-4-live" || id.starts_with("gemini-4-live-");
+    if is_live_n || is_g4_live {
+        VoiceCatalogKind::Extended
+    } else {
+        VoiceCatalogKind::Standard
+    }
+}
+
+/// Returns the authoritative 30 official prebuilt voices with gender & tone descriptors.
+pub fn standard_voices() -> Vec<LiveVoiceOption> {
+    STANDARD_VOICES
+        .iter()
+        .map(|(id, gender, desc)| LiveVoiceOption {
+            id: (*id).to_string(),
+            display_name: (*id).to_string(),
+            description: Some((*desc).to_string()),
+            language_code: None,
+            accent: None,
+            gender: Some((*gender).to_string()),
+        })
+        .collect()
+}
+
+/// Returns the available voice catalog for `model` (uses cached `/v1beta/voices`
+/// for extended/duplex models, fetching once if needed and falling back safely).
+pub async fn voices_for_model(model: &str) -> (VoiceCatalogKind, Vec<LiveVoiceOption>) {
+    let kind = voice_catalog_kind_for_model(model);
+    if kind == VoiceCatalogKind::Standard {
+        return (kind, standard_voices());
+    }
+    if let Some(cached) = voices_cache().read().await.clone() {
+        if !cached.is_empty() {
+            return (kind, cached);
+        }
+    }
+    if let Some(key) = crate::credentials::get_live().filter(|k| !k.trim().is_empty()) {
+        if let Ok(fetched) = fetch_supported_voices(&key).await {
+            if !fetched.is_empty() {
+                *voices_cache().write().await = Some(fetched.clone());
+                return (kind, fetched);
+            }
+        }
+    }
+    let fallback = if kind == VoiceCatalogKind::Duplex {
+        vec![LiveVoiceOption {
+            id: "Fola".to_string(),
+            display_name: "Fola".to_string(),
+            description: Some("Default Duplex voice".to_string()),
+            language_code: None,
+            accent: None,
+            gender: None,
+        }]
+    } else {
+        standard_voices()
+    };
+    (kind, fallback)
+}
+
+fn normalize_gender_filter(raw: &str) -> Option<&'static str> {
+    let g = raw.trim().to_lowercase();
+    if g.is_empty() {
+        return None;
+    }
+    if g.starts_with("male")
+        || g.starts_with("man")
+        || g.starts_with("муж")
+        || g == "m"
+        || g == "м"
+    {
+        return Some("male");
+    }
+    if g.starts_with("female")
+        || g.starts_with("woman")
+        || g.starts_with("жен")
+        || g.starts_with("девуш")
+        || g == "f"
+        || g == "ж"
+    {
+        return Some("female");
+    }
+    None
+}
+
+fn query_synonyms(token: &str) -> &'static [&'static str] {
+    if token.starts_with("муж") || token == "male" || token == "man" {
+        &["male"]
+    } else if token.starts_with("жен") || token.starts_with("девуш") || token == "female" || token == "woman" {
+        &["female"]
+    } else if token.starts_with("спокойн") || token.starts_with("тих") || token == "calm" {
+        &["calm", "soft", "gentle", "smooth", "even", "easy-going"]
+    } else if token.starts_with("бодр") || token.starts_with("весел") || token.starts_with("энерг") || token.starts_with("жив") {
+        &["upbeat", "bright", "lively", "excitable", "breezy"]
+    } else if token.starts_with("мягк") || token.starts_with("нежн") || token.starts_with("бархат") {
+        &["soft", "gentle", "warm", "smooth", "breathy"]
+    } else if token.starts_with("тёпл") || token.starts_with("тепл") || token.starts_with("дружелюб") {
+        &["warm", "friendly", "easy-going", "casual"]
+    } else if token.starts_with("строг") || token.starts_with("твёрд") || token.starts_with("тверд") || token.starts_with("уверен") {
+        &["firm", "clear", "mature", "forward"]
+    } else if token.starts_with("информатив") || token.starts_with("диктор") || token.starts_with("делов") || token.starts_with("четк") || token.starts_with("чётк") {
+        &["informative", "clear", "knowledgeable", "even"]
+    } else if token.starts_with("низк") || token.starts_with("хрип") || token.starts_with("глубок") {
+        &["gravelly", "mature", "firm", "smooth"]
+    } else if token.starts_with("молод") || token.starts_with("звонк") {
+        &["youthful", "bright", "breezy", "upbeat"]
+    } else {
+        &[]
+    }
+}
+
+/// Filters and ranks voices by optional RU/EN query, gender, and language code.
+pub fn search_voices(
+    voices: &[LiveVoiceOption],
+    query: Option<&str>,
+    gender: Option<&str>,
+    language: Option<&str>,
+    limit: usize,
+) -> Vec<LiveVoiceOption> {
+    let gender_want = gender.and_then(normalize_gender_filter);
+    let lang_want = language
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
+    let tokens: Vec<String> = query
+        .unwrap_or("")
+        .split(|c: char| !c.is_alphanumeric() && c != '-' && c != '_')
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| s.chars().count() >= 2)
+        .collect();
+
+    let mut scored: Vec<(i32, &LiveVoiceOption)> = Vec::new();
+    for v in voices {
+        let v_gender = v.gender.as_deref().unwrap_or("").to_ascii_lowercase();
+        if let Some(want) = gender_want {
+            if v_gender != want {
+                continue;
+            }
+        }
+        if let Some(ref want_lang) = lang_want {
+            let v_lang = v.language_code.as_deref().unwrap_or("").to_ascii_lowercase();
+            let id_l = v.id.to_ascii_lowercase();
+            let matches_lang = (!v_lang.is_empty() && v_lang.starts_with(want_lang))
+                || id_l.starts_with(&format!("{want_lang}-"));
+            if !matches_lang {
+                continue;
+            }
+        }
+        if tokens.is_empty() {
+            scored.push((0, v));
+            continue;
+        }
+        let haystack = format!(
+            "{} {} {} {} {} {}",
+            v.id,
+            v.display_name,
+            v.description.as_deref().unwrap_or(""),
+            v_gender,
+            v.accent.as_deref().unwrap_or(""),
+            v.language_code.as_deref().unwrap_or("")
+        )
+        .to_lowercase();
+        let id_lower = v.id.to_lowercase();
+        let mut score = 0i32;
+        let mut matched_all = true;
+        for tok in &tokens {
+            if let Some(tok_gender) = normalize_gender_filter(tok) {
+                if v_gender == tok_gender {
+                    score += 8;
+                    continue;
+                }
+                matched_all = false;
+                break;
+            }
+            if id_lower == *tok {
+                score += 20;
+                continue;
+            }
+            if haystack.contains(tok.as_str()) {
+                score += 8;
+                continue;
+            }
+            let syns = query_synonyms(tok);
+            if !syns.is_empty() && syns.iter().any(|s| haystack.contains(s)) {
+                score += 5;
+                continue;
+            }
+            matched_all = false;
+            break;
+        }
+        if matched_all {
+            scored.push((score, v));
+        }
+    }
+
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.id.cmp(&b.1.id)));
+    scored
+        .into_iter()
+        .take(limit.clamp(1, 50))
+        .map(|(_, v)| v.clone())
+        .collect()
+}
+
+/// Validates and canonicalizes a requested voice name against `catalog` for `model`.
+/// Standard models enforce the official 30 voices; extended/duplex models canonicalize
+/// known IDs case-insensitively and still allow valid custom/newer IDs.
+pub fn resolve_voice_for_model(
+    model: &str,
+    requested: &str,
+    catalog: &[LiveVoiceOption],
+) -> Result<String, (String, Vec<String>)> {
+    let trimmed = requested.trim();
+    if trimmed.is_empty() || trimmed.len() > 96 {
+        return Err(("invalid_voice".to_string(), Vec::new()));
+    }
+    if let Some(exact) = catalog.iter().find(|v| v.id == trimmed) {
+        return Ok(exact.id.clone());
+    }
+    if let Some(ci) = catalog
+        .iter()
+        .find(|v| v.id.eq_ignore_ascii_case(trimmed) || v.display_name.eq_ignore_ascii_case(trimmed))
+    {
+        return Ok(ci.id.clone());
+    }
+    if voice_catalog_kind_for_model(model) == VoiceCatalogKind::Standard {
+        let suggestions: Vec<String> = catalog.iter().take(10).map(|v| v.id.clone()).collect();
+        return Err((format!("unknown_standard_voice: {trimmed}"), suggestions));
+    }
+    Ok(trimmed.to_string())
+}
+
 #[tauri::command]
 pub async fn live_list_models() -> Result<Vec<LiveModelOption>, String> {
     let key = match crate::credentials::get_live() {
@@ -334,7 +634,11 @@ pub async fn live_list_voices() -> Result<Vec<LiveVoiceOption>, String> {
         Some(k) if !k.trim().is_empty() => k,
         _ => return Err("no_key".to_string()),
     };
-    fetch_supported_voices(&key).await
+    let voices = fetch_supported_voices(&key).await?;
+    if !voices.is_empty() {
+        *voices_cache().write().await = Some(voices.clone());
+    }
+    Ok(voices)
 }
 
 #[cfg(test)]
@@ -555,6 +859,57 @@ mod tests {
     fn empty_voice_pages_yield_no_voices() {
         let voices = absorb_voices(&[json!({"voices": []}), json!({})]).expect("pages absorb");
         assert!(voices.is_empty());
+    }
+
+    #[test]
+    fn standard_voices_search_supports_ru_and_en_queries_and_gender() {
+        let voices = standard_voices();
+        assert_eq!(voices.len(), 30);
+
+        let calm_female = search_voices(&voices, Some("спокойный"), Some("женский"), None, 10);
+        assert!(!calm_female.is_empty());
+        assert!(calm_female
+            .iter()
+            .all(|v| v.gender.as_deref() == Some("female")));
+        assert!(calm_female.iter().any(|v| v.id == "Achernar" || v.id == "Vindemiatrix"));
+
+        let upbeat_male = search_voices(&voices, Some("бодрый мужской"), None, None, 10);
+        assert!(upbeat_male.iter().any(|v| v.id == "Puck"));
+        assert!(upbeat_male
+            .iter()
+            .all(|v| v.gender.as_deref() == Some("male")));
+
+        let exact = search_voices(&voices, Some("charon"), None, None, 5);
+        assert_eq!(exact.first().map(|v| v.id.as_str()), Some("Charon"));
+    }
+
+    #[test]
+    fn resolve_voice_for_model_canonicalizes_and_validates_standard_catalog() {
+        let std_voices = standard_voices();
+        assert_eq!(
+            resolve_voice_for_model("gemini-3.1-flash-live-preview", "kore", &std_voices),
+            Ok("Kore".to_string())
+        );
+        let err = resolve_voice_for_model("gemini-3.1-flash-live-preview", "NoSuchVoice", &std_voices);
+        assert!(err.is_err());
+
+        let ext = vec![LiveVoiceOption {
+            id: "puck".into(),
+            display_name: "Puck".into(),
+            description: Some("Upbeat".into()),
+            language_code: Some("en-US".into()),
+            accent: None,
+            gender: Some("male".into()),
+        }];
+        assert_eq!(
+            resolve_voice_for_model("gemini-4-live", "Puck", &ext),
+            Ok("puck".to_string())
+        );
+        // Extended models allow explicit newer IDs even if not in fallback cache.
+        assert_eq!(
+            resolve_voice_for_model("gemini-4-live", "ru-ru-assistant-1", &ext),
+            Ok("ru-ru-assistant-1".to_string())
+        );
     }
 
     /// Opt-in real catalog probe: prints only supported model IDs, opens no

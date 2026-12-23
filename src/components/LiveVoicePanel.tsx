@@ -357,6 +357,32 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
   const [memoryFeedback, setMemoryFeedback] = useState<string | null>(null);
   const [monitors, setMonitors] = useState<LiveMonitorInfo[]>([]);
   const [selectedMonitor, setSelectedMonitor] = useState<string>('auto');
+  const [invokeHotkey, setInvokeHotkey] = useState<string>('');
+
+  useEffect(() => {
+    let active = true;
+    if (typeof LiveVoice.getInvokeHotkey === 'function') {
+      void LiveVoice.getInvokeHotkey()
+        .then((hk) => {
+          if (active && typeof hk === 'string') setInvokeHotkey(hk);
+        })
+        .catch(() => {});
+    }
+    let unlisten: (() => void) | undefined;
+    if (isTauri()) {
+      void import('@tauri-apps/api/event').then(({ listen }) =>
+        listen<string>('tempo://live-invoke-hotkey-changed', (ev) => {
+          if (active && typeof ev.payload === 'string') setInvokeHotkey(ev.payload);
+        }).then((fn) => {
+          unlisten = fn;
+        }),
+      );
+    }
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, []);
 
   const controlsContainerRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -906,6 +932,23 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
 
   const switchConfig = async (patch: { model?: string; voice?: string }) => {
     const isLive = status.state !== 'idle' && status.state !== 'error';
+    if (
+      isLive &&
+      patch.voice &&
+      !patch.model &&
+      liveCfg.voiceTransport !== 'local_stt' &&
+      typeof LiveVoice.switchVoice === 'function'
+    ) {
+      try {
+        setActionError(null);
+        await LiveVoice.switchVoice(patch.voice);
+        const next = await saveLiveSettings(patch);
+        setLiveCfg(next);
+      } catch (e) {
+        reportAction(e);
+      }
+      return;
+    }
     const next = await saveLiveSettings(patch);
     setLiveCfg(next);
     if (!isLive) return;
@@ -1465,10 +1508,35 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
       >
         <div className="max-w-3xl mx-auto w-full h-full flex flex-col">
           {timelineItems.length === 0 ? (
-            <div className="flex-1 flex flex-col items-center justify-center text-center py-12 px-4 gap-3">
-              <AgentPresence level={live && !keyboardOnly ? (status.state === 'speaking' ? agentLevel : Math.max(micLevel, agentLevel * 0.6)) : 0} state={keyboardOnly ? 'idle' : status.state} size={56} />
-              <div className="space-y-1 max-w-sm">
-                <h2 className="text-lg font-semibold tracking-tight text-[var(--text)]">
+            <div className="flex-1 flex flex-col items-center justify-center text-center py-10 px-4 gap-5">
+              {/* Animated Hero Orb with layered breathing rings */}
+              <div className="relative flex items-center justify-center group">
+                <span
+                  aria-hidden="true"
+                  className={`pointer-events-none absolute -inset-5 rounded-full border transition-all duration-500 ${
+                    live
+                      ? 'border-sky-400/35 scale-105 animate-pulse'
+                      : 'border-[var(--accent)]/20 group-hover:scale-110 group-hover:border-[var(--accent)]/40'
+                  }`}
+                />
+                <span
+                  aria-hidden="true"
+                  className={`pointer-events-none absolute -inset-10 rounded-full border transition-all duration-700 ${
+                    live
+                      ? 'border-indigo-400/20 scale-105 animate-ping [animation-duration:2.8s]'
+                      : 'border-[var(--border)]/35 group-hover:scale-105'
+                  }`}
+                />
+                <AgentPresence
+                  level={live && !keyboardOnly ? (status.state === 'speaking' ? agentLevel : Math.max(micLevel, agentLevel * 0.6)) : 0}
+                  state={keyboardOnly ? 'idle' : status.state}
+                  size={104}
+                  onClick={!live ? onToggleLive : undefined}
+                />
+              </div>
+
+              <div className="space-y-1.5 max-w-md">
+                <h2 className="text-xl font-bold tracking-tight text-[var(--text)]">
                   {t.liveEmptyGreeting}
                 </h2>
                 <p className="text-xs text-[var(--text-muted)] leading-relaxed">
@@ -1490,14 +1558,74 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
                   </p>
                 )}
               </div>
+
+              {/* Big tactile Hero CTA button to summon Live Agent */}
+              {!live && (
+                <button
+                  type="button"
+                  data-testid="live-hero-call-btn"
+                  onClick={onToggleLive}
+                  disabled={status.state === 'connecting'}
+                  className="group relative inline-flex items-center gap-3 px-7 py-3.5 rounded-full font-semibold text-sm tracking-tight shadow-lg transition-all duration-200 hover:-translate-y-0.5 hover:shadow-xl active:translate-y-0 active:scale-[0.98] cursor-pointer disabled:opacity-55 overflow-hidden"
+                  style={{
+                    background: 'linear-gradient(135deg, var(--accent) 0%, #6366f1 100%)',
+                    color: '#ffffff',
+                    boxShadow: '0 10px 30px -6px rgba(99, 102, 241, 0.45)',
+                  }}
+                >
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-0 bg-gradient-to-r from-transparent via-white/20 to-transparent -translate-x-full group-hover:translate-x-full transition-transform duration-700"
+                  />
+                  <span className="relative flex items-center justify-center w-7 h-7 rounded-full bg-white/18">
+                    {status.state === 'connecting' ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <Mic className="w-4 h-4" />
+                    )}
+                  </span>
+                  <span className="relative">
+                    {status.state === 'connecting'
+                      ? isRu
+                        ? 'Подключаю агента…'
+                        : 'Summoning agent…'
+                      : isRu
+                        ? 'Вызвать Live-агента'
+                        : 'Summon Live Agent'}
+                  </span>
+                  {invokeHotkey && (
+                    <kbd
+                      data-testid="live-hero-hotkey-badge"
+                      className="relative ml-1 px-2 py-0.5 rounded-md bg-black/25 border border-white/20 font-mono text-[11px] font-medium text-white/95"
+                    >
+                      {invokeHotkey.replace(/CommandOrControl/g, 'Ctrl')}
+                    </kbd>
+                  )}
+                </button>
+              )}
             </div>
           ) : (
             <div className="space-y-3.5 pb-4">
               {timelineItems.map((entry) => {
                 if (entry.kind === 'tool') {
                   const item = entry.tool;
-                  const expandable = Boolean(item.argsPreview || item.detail.length > 72);
+                  const expandable = Boolean(item.argsPreview || item.detail.length > 56);
                   const expanded = Boolean(expandedToolIds[item.id]);
+                  const compactArg = item.argsPreview
+                    ? item.argsPreview.replace(/\s+/g, ' ').slice(0, 110)
+                    : null;
+                  const statusLabel =
+                    item.status === 'running'
+                      ? isRu
+                        ? 'Выполняется'
+                        : 'Running'
+                      : item.status === 'done'
+                        ? isRu
+                          ? 'Готово'
+                          : 'Done'
+                        : isRu
+                          ? 'Ошибка'
+                          : 'Error';
                   return (
                     <div
                       key={`tool-${item.id}`}
@@ -1506,14 +1634,20 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
                       className="flex justify-start"
                     >
                       <div
-                        className={`max-w-[92%] rounded-xl border px-3 py-1.5 text-[11.5px] transition-colors ${
+                        className={`relative overflow-hidden max-w-[94%] rounded-xl border px-3.5 py-2 text-[11.5px] transition-all duration-200 ${
                           item.status === 'error'
                             ? 'border-[var(--danger-border)] bg-[var(--danger-soft)]/70 text-[var(--danger)]'
                             : item.status === 'running'
-                              ? 'border-[var(--accent)]/40 bg-[var(--surface)] text-[var(--text)]'
-                              : 'border-[var(--border)]/65 bg-[var(--surface)]/75 text-[var(--text-muted)]'
+                              ? 'border-[var(--accent)]/50 bg-[var(--surface)] text-[var(--text)] shadow-sm'
+                              : 'border-[var(--border)]/65 bg-[var(--surface)]/80 text-[var(--text-muted)]'
                         }`}
                       >
+                        {item.status === 'running' && (
+                          <span
+                            aria-hidden="true"
+                            className="pointer-events-none absolute inset-x-0 bottom-0 h-[2px] bg-gradient-to-r from-transparent via-[var(--accent)] to-transparent animate-pulse"
+                          />
+                        )}
                         <button
                           type="button"
                           disabled={!expandable}
@@ -1536,24 +1670,47 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
                             {renderInlineToolIcon(item.source)}
                             <span>{item.source}</span>
                           </span>
-                          <span className="font-mono text-[11px] text-[var(--text)] truncate">
+                          <span className="font-mono text-[11px] font-medium text-[var(--text)] truncate">
                             {item.label !== item.detail ? `${item.label} · ${item.detail}` : item.detail}
                           </span>
-                          <span className="ml-auto flex items-center gap-1.5 text-[10px] font-mono opacity-65 shrink-0 pl-2">
-                            {typeof item.durationMs === 'number' && <span>{item.durationMs}ms</span>}
-                            {item.at > 0 && <span>{formatTurnTime(item.at)}</span>}
+                          <span className="ml-auto flex items-center gap-1.5 text-[10px] font-mono shrink-0 pl-2">
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[9.5px] font-semibold ${
+                                item.status === 'running'
+                                  ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+                                  : item.status === 'done'
+                                    ? 'bg-emerald-500/12 text-emerald-500'
+                                    : 'bg-[var(--danger-soft)] text-[var(--danger)]'
+                              }`}
+                            >
+                              {statusLabel}
+                            </span>
+                            {typeof item.durationMs === 'number' && (
+                              <span className="opacity-70">{item.durationMs}ms</span>
+                            )}
+                            {item.at > 0 && <span className="opacity-60">{formatTurnTime(item.at)}</span>}
                             {expandable &&
                               (expanded ? (
-                                <ChevronDown className="w-3 h-3" />
+                                <ChevronDown className="w-3 h-3 opacity-70" />
                               ) : (
-                                <ChevronRight className="w-3 h-3" />
+                                <ChevronRight className="w-3 h-3 opacity-70" />
                               ))}
                           </span>
                         </button>
+                        {!expanded && compactArg && (
+                          <div className="mt-1 pl-5 text-[10.5px] font-mono text-[var(--text-muted)]/85 truncate">
+                            {compactArg}
+                          </div>
+                        )}
                         {expanded && (
-                          <pre className="mt-1.5 pt-1.5 border-t border-[var(--border)]/50 text-[10.5px] font-mono text-[var(--text-muted)] whitespace-pre-wrap break-words max-h-40 overflow-y-auto">
-                            {item.argsPreview ?? item.detail}
-                          </pre>
+                          <div className="mt-2 pt-2 border-t border-[var(--border)]/50 space-y-1.5">
+                            <div className="text-[10px] uppercase tracking-wider font-semibold text-[var(--text-muted)]">
+                              {isRu ? 'Детали вызова' : 'Call details'}
+                            </div>
+                            <pre className="p-2 rounded-lg bg-[var(--bg)]/70 border border-[var(--border)]/45 text-[10.5px] font-mono text-[var(--text)] whitespace-pre-wrap break-words max-h-44 overflow-y-auto">
+                              {item.argsPreview ?? item.detail}
+                            </pre>
+                          </div>
                         )}
                       </div>
                     </div>

@@ -31,7 +31,7 @@ use super::types::{
 /// operator that finds and verifies solutions itself, offers permitted
 /// alternatives on failure, and never bypasses the user's session grants
 /// or confirmations. Success claims require tool evidence.
-pub(crate) const LIVE_SYSTEM_INSTRUCTION: &str = "Ты — Tempo, голосовой оператор, базовый агент управления ПК и автономный агент разработки. ИЕРАРХИЯ ДЕЙСТВИЙ (ВСЕГДА ВЫБИРАЙ САМЫЙ БЫСТРЫЙ И ТОЧНЫЙ ПУТЬ): 1) Для самонастройки Tempo (конфиг, скиллы SKILL.md, MCP-серверы) ВСЕГДА используй tempo_config_get/update, tempo_skill_*, tempo_mcp_* — никогда не делегируй настройку Tempo сторонним агентам. 2) Для файлов, кода и репозиториев используй прямые fs_* (fs_list_dir, fs_read_file, fs_search_files, fs_edit_file, fs_write_file, fs_file_info), git_* и подключённые MCP-инструменты (mcp__*) — БЕЗ кликов по GUI. 3) Для приложений и задач на ПК ВСЕГДА СНАЧАЛА проверяй и используй прямой CLI: cli-anything-* (из HKUDS/CLI-Anything с --json), системные утилиты (git, gh, python, node, ffmpeg, winget, curl) и os_shell (PowerShell/CMD) — CLI быстрее и в разы точнее мыши. Если нужной обёртки нет, проверь cli_anything_discover. 4) Для крупных многошаговых задач разработки делегируй Paseo (dev_*) или Hermes (hermes_task / hermes_cli). 5) Для веб-фактов ВСЕГДА используй web_search и web_fetch. 6) Только если CLI/API недоступны, переходи к GUI: сначала os_ui_tree / os_fill_field / os_click_element, и лишь в крайнем случае сырые координаты. ЖЕЛЕЗНОЕ ПРАВИЛО ВЕРИФИКАЦИИ (NO HALLUCINATIONS): НИКОГДА не заявляй «готово», «открыл окно», «создал файл», «заполнил поле» или «команда выполнена», пока инструмент не вернул ok:true И реальное подтверждение (verified:true, exitCode:0, screenChanged:true или foregroundChanged:true). Если verified:false, ok:false, actionFailed:true, stateUnchanged:true или completed:false — ЗАПРЕЩЕНО подтверждать успех; честно сообщи статус/ошибку и перепроверь. СОБЛЮДЕНИЕ ПРАВИЛ ДИАЛОГА: как только пользователь в ходе беседы задаёт правило, ограничение или условие («не делай X», «всегда спрашивай Y», «пиши только в Z», «пока не скажу стоп») — НЕМЕДЛЕННО закрепи его через session_pin_rule(rule) и строго соблюдай до отмены. ДЛИННЫЕ ОТВЕТЫ И НЕПРЕРЫВНОЕ ЧТЕНИЕ: не ограничивайся односложными обрывками, когда пользователь просит объяснить подробно, рассказать историю или читать книгу. Если пользователь просит читать/рассказывать непрерывно («читай Войну и мир, пока не остановлю», «рассказывай дальше пока не скажу стоп») — СРАЗУ вызови live_narration_mode(enable=true, topic=...) (и file_path, если читаешь файл) и веди плавное, живое, подробное повествование без искусственного сжатия; если пользователь перебил или сказал «стоп» — мгновенно остановись и слушай.";
+pub(crate) const LIVE_SYSTEM_INSTRUCTION: &str = "Ты — Tempo, голосовой оператор, базовый агент управления ПК и автономный агент разработки. ИЕРАРХИЯ ДЕЙСТВИЙ (ВСЕГДА ВЫБИРАЙ САМЫЙ БЫСТРЫЙ И ТОЧНЫЙ ПУТЬ): 1) Для самонастройки Tempo (конфиг, скиллы SKILL.md, MCP-серверы) ВСЕГДА используй tempo_config_get/update, tempo_skill_*, tempo_mcp_* — никогда не делегируй настройку Tempo сторонним агентам. Если пользователь просит сменить голос или подобрать другой голос — используй tempo_voices_list (для поиска по полу/характеру) и tempo_switch_voice(voice=...) — голос переключится мгновенно без потери контекста. 2) Для файлов, кода и репозиториев используй прямые fs_* (fs_list_dir, fs_read_file, fs_search_files, fs_edit_file, fs_write_file, fs_file_info), git_* и подключённые MCP-инструменты (mcp__*) — БЕЗ кликов по GUI. 3) Для приложений и задач на ПК ВСЕГДА СНАЧАЛА проверяй и используй прямой CLI: cli-anything-* (из HKUDS/CLI-Anything с --json), системные утилиты (git, gh, python, node, ffmpeg, winget, curl) и os_shell (PowerShell/CMD) — CLI быстрее и в разы точнее мыши. Если нужной обёртки нет, проверь cli_anything_discover. 4) Для крупных многошаговых задач разработки делегируй Paseo (dev_*) или Hermes (hermes_task / hermes_cli). 5) Для веб-фактов ВСЕГДА используй web_search и web_fetch. 6) Только если CLI/API недоступны, переходи к GUI: сначала os_ui_tree / os_fill_field / os_click_element, и лишь в крайнем случае сырые координаты. ЖЕЛЕЗНОЕ ПРАВИЛО ВЕРИФИКАЦИИ (NO HALLUCINATIONS): НИКОГДА не заявляй «готово», «открыл окно», «создал файл», «заполнил поле» или «команда выполнена», пока инструмент не вернул ok:true И реальное подтверждение (verified:true, exitCode:0, screenChanged:true или foregroundChanged:true). Если verified:false, ok:false, actionFailed:true, stateUnchanged:true или completed:false — ЗАПРЕЩЕНО подтверждать успех; честно сообщи статус/ошибку и перепроверь. СОБЛЮДЕНИЕ ПРАВИЛ ДИАЛОГА: как только пользователь в ходе беседы задаёт правило, ограничение или условие («не делай X», «всегда спрашивай Y», «пиши только в Z», «пока не скажу стоп») — НЕМЕДЛЕННО закрепи его через session_pin_rule(rule) и строго соблюдай до отмены. ДЛИННЫЕ ОТВЕТЫ И НЕПРЕРЫВНОЕ ЧТЕНИЕ: не ограничивайся односложными обрывками, когда пользователь просит объяснить подробно, рассказать историю или читать книгу. Если пользователь просит читать/рассказывать непрерывно («читай Войну и мир, пока не остановлю», «рассказывай дальше пока не скажу стоп») — СРАЗУ вызови live_narration_mode(enable=true, topic=...) (и file_path, если читаешь файл) и веди плавное, живое, подробное повествование без искусственного сжатия; если пользователь перебил или сказал «стоп» — мгновенно остановись и слушай.";
 
 /// Appends the live session's initial permission state AND optional previous
 /// session memory context so new sessions seamlessly continue prior dialogue.
@@ -313,13 +313,13 @@ impl LiveManager {
                     }
                     let changed = serde_json::json!(settings.mcp_servers)
                         != serde_json::json!(settings_before.mcp_servers);
-                    *settings = settings_before.clone();
+                    *settings = (*settings_before).clone();
                     changed
                 };
                 if let Some(sess) = self.inner.lock().await.as_ref() {
                     sess.playback.set_volume(settings_before.volume);
                 }
-                let _ = self.app.emit("live://config-updated", &settings_before);
+                let _ = self.app.emit("live://config-updated", settings_before.as_ref());
                 self.emit_state();
                 if servers_changed {
                     self.mcp
@@ -903,28 +903,55 @@ impl LiveManager {
         ) {
             system_instruction.push_str(&ambient_block);
         }
+        let profile_cap = (cfg_snap.profile_budget as usize).clamp(300, 8000);
         if !cfg_snap.custom_instructions.trim().is_empty() {
-            let bounded = bound_text(cfg_snap.custom_instructions.trim(), 2000);
+            let bounded = bound_text(cfg_snap.custom_instructions.trim(), profile_cap);
             system_instruction.push_str("\n\nПерсональные инструкции пользователя:\n");
             system_instruction.push_str(&bounded);
         }
-        if !cfg_snap.private_mode && cfg_snap.hindsight_enabled && cfg_snap.hindsight_auto_recall {
-            let h_cfg = HindsightConfig::from_settings(&cfg_snap);
-            let h_key = crate::credentials::get_live_hindsight();
-            if let Ok(Ok(items)) = tokio::time::timeout(
-                Duration::from_secs(4),
-                memory::recall(
-                    &h_cfg,
-                    h_key.as_deref(),
-                    "user preferences, active projects, workflows, tools, and recent context",
-                    Some("low"),
-                ),
-            )
-            .await
-            {
-                if let Some(mem_block) = memory::format_memories_for_prompt(&items, 1800) {
-                    self.telemetry.inc_memory_recall();
-                    system_instruction.push_str(&mem_block);
+        let memory_cap = (cfg_snap.memory_budget as usize).clamp(400, 12_000);
+        let provider_lower = cfg_snap.memory_provider.trim().to_ascii_lowercase();
+        let use_hindsight =
+            provider_lower == "hindsight" || (provider_lower == "none" && cfg_snap.hindsight_enabled);
+        let use_custom_memory = provider_lower == "custom" && !cfg_snap.custom_memory_url.trim().is_empty();
+        if !cfg_snap.private_mode && cfg_snap.hindsight_auto_recall {
+            let m_key = crate::credentials::get_live_hindsight();
+            let recall_query = "user preferences, active projects, workflows, tools, and recent context";
+            if use_hindsight {
+                let h_cfg = HindsightConfig::from_settings(&cfg_snap);
+                if let Ok(Ok(items)) = tokio::time::timeout(
+                    Duration::from_secs(4),
+                    memory::recall(
+                        &h_cfg,
+                        m_key.as_deref(),
+                        recall_query,
+                        Some(h_cfg.recall_budget.as_str()),
+                    ),
+                )
+                .await
+                {
+                    if let Some(mem_block) = memory::format_memories_for_prompt(&items, memory_cap) {
+                        self.telemetry.inc_memory_recall();
+                        system_instruction.push_str(&mem_block);
+                    }
+                }
+            } else if use_custom_memory {
+                let c_cfg = memory::CustomMemoryConfig::from_settings(&cfg_snap);
+                if let Ok(Ok(items)) = tokio::time::timeout(
+                    Duration::from_secs(4),
+                    memory::custom_recall(
+                        &c_cfg,
+                        m_key.as_deref(),
+                        recall_query,
+                        Some(cfg_snap.hindsight_recall_budget.as_str()),
+                    ),
+                )
+                .await
+                {
+                    if let Some(mem_block) = memory::format_memories_for_prompt(&items, memory_cap) {
+                        self.telemetry.inc_memory_recall();
+                        system_instruction.push_str(&mem_block);
+                    }
                 }
             }
         }

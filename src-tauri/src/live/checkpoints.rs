@@ -142,7 +142,7 @@ pub enum CheckpointPayload {
         sealed: bool,
     },
     LiveConfig {
-        settings_before: LiveSettings,
+        settings_before: Box<LiveSettings>,
     },
     Skill {
         skill_id: String,

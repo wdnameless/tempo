@@ -194,6 +194,7 @@ pub(super) fn outbound(msg: &OutboundMsg) -> Result<Vec<Value>, String> {
         OutboundMsg::ContextInject(_) => {
             Err("gemini-live-duplex-1 does not accept mid-session text turns".into())
         }
+        OutboundMsg::HotSwapVoice { .. } => Ok(Vec::new()),
     }
 }
 

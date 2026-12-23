@@ -452,6 +452,28 @@ function MainShell() {
     return () => window.removeEventListener(LIVE_TASK_CONFIRM_SETTLED_EVENT, settle);
   }, []);
 
+  // Global Live Agent invoke hotkey (`tempo://live-invoke`): starts or toggles
+  // Live cleanly through the shared LiveVoice service when pressed from any app.
+  useEffect(() => {
+    if (!isTauri()) return;
+    let unlisten: (() => void) | undefined;
+    void listen('tempo://live-invoke', () => {
+      const st = LiveVoice.status()?.state ?? 'idle';
+      if (st === 'idle' || st === 'error') {
+        void LiveVoice.start().catch(() => {});
+      } else if (st === 'paused') {
+        void LiveVoice.resume().catch(() => {});
+      } else {
+        void LiveVoice.stop().catch(() => {});
+      }
+    }).then((fn) => {
+      unlisten = fn;
+    });
+    return () => {
+      unlisten?.();
+    };
+  }, []);
+
   // Real expiry timer for the queue head, armed from its original arrival:
   // a request that waited in line expires unapproved 120 s after arrival
   // (matching ConfirmOsCard), not 120 s after reaching the head.

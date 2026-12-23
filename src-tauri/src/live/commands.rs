@@ -434,6 +434,30 @@ fn self_config_tool_declarations() -> Vec<serde_json::Value> {
             }
         },
         {
+            "name": "tempo_voices_list",
+            "description": "Подобрать или посмотреть доступные голоса для текущей Live-модели (по описанию, полу male/female/мужской/женский, языку или имени). Вызывай, когда пользователь просит подобрать голос по характеру или спросил какие голоса доступны.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "query": { "type": "STRING", "description": "Поиск по имени или характеру (например: спокойный, бодрый, мягкий, низкий, строгий, Charon, Kore)" },
+                    "gender": { "type": "STRING", "description": "Фильтр по полу: male/female или мужской/женский" },
+                    "language": { "type": "STRING", "description": "Необязательный префикс языка (например ru, en)" },
+                    "limit": { "type": "INTEGER", "description": "Максимум результатов (1..50, по умолчанию 15)" }
+                }
+            }
+        },
+        {
+            "name": "tempo_switch_voice",
+            "description": "Мгновенно переключить голос Live-агента прямо во время активного разговора БЕЗ потери контекста и без перезапуска микрофона. После вызова агент сразу продолжит разговор новым голосом.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "voice": { "type": "STRING", "description": "ID голоса из каталога текущей модели (например Puck, Kore, Charon, Fenrir, Aoede, Fola и др.)" }
+                },
+                "required": ["voice"]
+            }
+        },
+        {
             "name": "tempo_skill_list",
             "description": "Список установленных локальных скиллов Tempo (SKILL.md в папке skills): id, имя, описание, включён ли, триггеры и путь.",
             "parameters": {
@@ -1621,6 +1645,42 @@ pub async fn live_agent_level(manager: State<'_, LiveManager>) -> Result<f32, St
         .unwrap_or(0.0))
 }
 
+/// Seamlessly switches the active Live voice without stopping the microphone
+/// or losing conversation context (hot-swaps the WebSocket inside session_loop).
+#[tauri::command]
+pub async fn live_switch_voice(
+    app: AppHandle,
+    voice: String,
+    manager: State<'_, LiveManager>,
+) -> Result<LiveSettings, String> {
+    let requested = voice.trim();
+    if requested.is_empty() || requested.len() > 96 {
+        return Err("invalid_voice".into());
+    }
+    let prev = manager.settings.read().unwrap().clone();
+    let (_, catalog) = super::models::voices_for_model(&prev.model).await;
+    let canonical = super::models::resolve_voice_for_model(&prev.model, requested, &catalog)
+        .map_err(|(err, _)| err)?;
+    let next = {
+        let mut guard = manager.settings.write().unwrap();
+        guard.voice = canonical.clone();
+        guard.clone()
+    };
+    let _ = app.emit("live://config-updated", &next);
+    if canonical != prev.voice && next.voice_transport != VoiceTransport::LocalStt {
+        if let Some(tx) = manager.outbound_tx.lock().await.clone() {
+            let _ = tx
+                .send(OutboundMsg::HotSwapVoice {
+                    voice: canonical,
+                    announce: false,
+                    prev_voice: prev.voice,
+                })
+                .await;
+        }
+    }
+    Ok(next)
+}
+
 /// Sets agent playback gain (0 = mute, 1 = unity, max 1.5). Persists into the
 /// in-memory settings and applies to the live sink at once.
 #[tauri::command]
@@ -2238,6 +2298,114 @@ pub async fn live_settings_set(
     }
     if let Some(b) = read_bool("hindsightEnabled", "hindsight_enabled") {
         current.hindsight_enabled = b;
+        if b && current.memory_provider == "none" {
+            current.memory_provider = "hindsight".into();
+        } else if !b && current.memory_provider == "hindsight" {
+            current.memory_provider = "none".into();
+        }
+    }
+    if let Some(mp) = patch
+        .get("memoryProvider")
+        .or_else(|| patch.get("memory_provider"))
+        .and_then(|v| v.as_str())
+    {
+        let norm = match mp.trim().to_ascii_lowercase().as_str() {
+            "hindsight" => "hindsight",
+            "custom" => "custom",
+            _ => "none",
+        };
+        current.memory_provider = norm.to_string();
+        current.hindsight_enabled = norm == "hindsight";
+    }
+    if let Some(n) = patch
+        .get("memoryBudget")
+        .or_else(|| patch.get("memory_budget"))
+        .and_then(|v| v.as_u64())
+    {
+        current.memory_budget = n.clamp(400, 12_000) as u32;
+    }
+    if let Some(n) = patch
+        .get("profileBudget")
+        .or_else(|| patch.get("profile_budget"))
+        .and_then(|v| v.as_u64())
+    {
+        current.profile_budget = n.clamp(300, 8_000) as u32;
+    }
+    if let Some(hm) = patch
+        .get("hindsightMode")
+        .or_else(|| patch.get("hindsight_mode"))
+        .and_then(|v| v.as_str())
+    {
+        current.hindsight_mode = match hm.trim().to_ascii_lowercase().as_str() {
+            "cloud" => "cloud",
+            "self_hosted" | "self-hosted" => "self_hosted",
+            _ => "local_external",
+        }
+        .to_string();
+    }
+    if let Some(b) = read_bool("hindsightMirrorToOwnBank", "hindsight_mirror_to_own_bank") {
+        current.hindsight_mirror_to_own_bank = b;
+    }
+    if let Some(s) = patch
+        .get("hindsightAdditionalBanks")
+        .or_else(|| patch.get("hindsight_additional_banks"))
+        .and_then(|v| v.as_str())
+    {
+        current.hindsight_additional_banks = s.trim().chars().take(400).collect();
+    }
+    if let Some(s) = patch
+        .get("hindsightRecallOnlyBanks")
+        .or_else(|| patch.get("hindsight_recall_only_banks"))
+        .and_then(|v| v.as_str())
+    {
+        current.hindsight_recall_only_banks = s.trim().chars().take(400).collect();
+    }
+    if let Some(s) = patch
+        .get("hindsightTrustedProjectFolders")
+        .or_else(|| patch.get("hindsight_trusted_project_folders"))
+        .and_then(|v| v.as_str())
+    {
+        current.hindsight_trusted_project_folders = s.trim().chars().take(600).collect();
+    }
+    if let Some(rb) = patch
+        .get("hindsightRecallBudget")
+        .or_else(|| patch.get("hindsight_recall_budget"))
+        .and_then(|v| v.as_str())
+    {
+        current.hindsight_recall_budget = match rb.trim().to_ascii_lowercase().as_str() {
+            "low" => "low",
+            "high" => "high",
+            _ => "mid",
+        }
+        .to_string();
+    }
+    if let Some(s) = patch
+        .get("customMemoryUrl")
+        .or_else(|| patch.get("custom_memory_url"))
+        .and_then(|v| v.as_str())
+    {
+        current.custom_memory_url = s.trim().chars().take(400).collect();
+    }
+    if let Some(s) = patch
+        .get("customMemoryRecallPath")
+        .or_else(|| patch.get("custom_memory_recall_path"))
+        .and_then(|v| v.as_str())
+    {
+        current.custom_memory_recall_path = s.trim().chars().take(120).collect();
+    }
+    if let Some(s) = patch
+        .get("customMemoryRetainPath")
+        .or_else(|| patch.get("custom_memory_retain_path"))
+        .and_then(|v| v.as_str())
+    {
+        current.custom_memory_retain_path = s.trim().chars().take(120).collect();
+    }
+    if let Some(s) = patch
+        .get("customMemoryHealthPath")
+        .or_else(|| patch.get("custom_memory_health_path"))
+        .and_then(|v| v.as_str())
+    {
+        current.custom_memory_health_path = s.trim().chars().take(120).collect();
     }
     if let Some(b) = read_bool("hindsightAutoRecall", "hindsight_auto_recall") {
         current.hindsight_auto_recall = b;
@@ -2373,6 +2541,24 @@ pub async fn live_hindsight_test(
     }
     let key = crate::credentials::get_live_hindsight();
     memory::check_stats(&cfg, key.as_deref()).await
+}
+
+/// Tests connectivity to the configured Custom HTTP memory provider.
+#[tauri::command]
+pub async fn live_custom_memory_test(
+    base_url: Option<String>,
+    health_path: Option<String>,
+    manager: State<'_, LiveManager>,
+) -> Result<memory::HindsightStats, String> {
+    let mut cfg = memory::CustomMemoryConfig::from_settings(&manager.settings.read().unwrap());
+    if let Some(u) = base_url.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+        cfg.base_url = u;
+    }
+    if let Some(p) = health_path.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+        cfg.health_path = p;
+    }
+    let key = crate::credentials::get_live_hindsight();
+    memory::custom_check_health(&cfg, key.as_deref()).await
 }
 
 /// Recalls persistent memories from Hindsight for UI drawer or agent inspection.

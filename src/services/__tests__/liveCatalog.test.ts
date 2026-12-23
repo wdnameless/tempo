@@ -261,7 +261,7 @@ describe('useLiveVoices', () => {
 
     mockCatalog.listVoices.mockResolvedValueOnce([liveVoice('LiveCatalogVoice')]);
     act(() => result.current.refresh());
-    await waitFor(() => expect(result.current.loading).toBe(false));
+    await waitFor(() => expect(result.current.refreshing).toBe(false));
     expect(mockCatalog.listVoices).toHaveBeenLastCalledWith(true);
     expect(result.current.error).toBeNull();
     expect(result.current.source).toBe('live');

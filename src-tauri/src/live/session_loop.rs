@@ -20,11 +20,71 @@ use crate::live::session::{self, ServerEvent, SessionConfig};
 use crate::live::takeover::ActionDeduplicator;
 use crate::live::telemetry::LiveTelemetry;
 use crate::live::types::{
-    bound_text, emit_job, is_narration_stop_phrase, InterruptionMode, LiveError,
-    LiveErrorCode, LiveJobEvent, LiveJobKind, LiveJobStatus, LiveJobs, LiveSession, LiveSettings,
-    LiveState, LiveStatus, NarrationState, OutboundMsg, PendingOsAction, PendingTool, WorkerHandle,
+    bound_text, emit_job, format_pinned_rules_block, is_narration_stop_phrase, InterruptionMode,
+    LiveError, LiveErrorCode, LiveJobEvent, LiveJobKind, LiveJobStatus, LiveJobs, LiveSession,
+    LiveSettings, LiveState, LiveStatus, NarrationState, OutboundMsg, PendingOsAction, PendingTool,
+    PinnedRule, WorkerHandle,
 };
 use crate::live::vision::{capture_frame_throttled, FrameFingerprint, MonitorRect, VisionMode};
+
+/// Maximum recent conversation turns carried over across a mid-session voice hot-swap.
+const HOTSWAP_MAX_TURNS: usize = 40;
+/// Maximum total characters carried over across a mid-session voice hot-swap.
+const HOTSWAP_MAX_CHARS: usize = 24_000;
+
+/// Records a finalized turn in the in-memory hot-swap history ring, deduplicating
+/// exact consecutive repeats and bounding total turns and character length.
+pub(crate) fn push_history_turn(history: &mut Vec<(String, String)>, role: &str, text: &str) {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    if let Some((last_role, last_text)) = history.last() {
+        if last_role == role && last_text == trimmed {
+            return;
+        }
+    }
+    history.push((role.to_string(), trimmed.to_string()));
+    if history.len() > HOTSWAP_MAX_TURNS {
+        let drop = history.len() - HOTSWAP_MAX_TURNS;
+        history.drain(0..drop);
+    }
+    let mut total: usize = history.iter().map(|(_, t)| t.chars().count()).sum();
+    while total > HOTSWAP_MAX_CHARS && history.len() > 2 {
+        let (_, removed) = history.remove(0);
+        total = total.saturating_sub(removed.chars().count());
+    }
+}
+
+/// Builds a fresh system instruction for a seamless voice hot-swap starting from
+/// `base` (never stacking previous carry-over blocks), including active pinned
+/// rules and the recent in-session dialogue transcript.
+pub(crate) fn build_hotswap_system_instruction(
+    base: &str,
+    pinned_rules: &[PinnedRule],
+    history: &[(String, String)],
+    new_voice: &str,
+) -> String {
+    let mut out = base.to_string();
+    if let Some(rules_block) = format_pinned_rules_block(pinned_rules) {
+        out.push_str(&rules_block);
+    }
+    if !history.is_empty() {
+        out.push_str("\n\n[КОНТЕКСТ ТЕКУЩЕЙ СЕССИИ ПЕРЕД СМЕНОЙ ГОЛОСА — НЕ НАЧИНАЙ РАЗГОВОР ЗАНОВО]\n");
+        out.push_str(&format!(
+            "Твой голос только что переключён на «{new_voice}» по ходу активного диалога. Полностью сохраняй контекст ниже и продолжай разговор естественно, без повторного приветствия:\n"
+        ));
+        for (role, text) in history {
+            let label = if role == "user" { "Пользователь" } else { "Ты (Tempo)" };
+            out.push_str(label);
+            out.push_str(": ");
+            out.push_str(text);
+            out.push('\n');
+        }
+        out.push_str("[КОНЕЦ КОНТЕКСТА ТЕКУЩЕЙ СЕССИИ]");
+    }
+    out
+}
 
 /// Pure seal decision for the TurnComplete watchdog: seal unless this
 /// generation already sealed (stale timer) or the buffer holds nothing.
@@ -73,7 +133,7 @@ async fn cancellable_backoff(
 pub(crate) fn spawn_session_loop(
     app: AppHandle,
     api_key: String,
-    session_cfg: SessionConfig,
+    mut session_cfg: SessionConfig,
     ws_stream: session::WsStream,
     audio_queue: Arc<AudioOutboundQueue>,
     mut out_rx: mpsc::Receiver<OutboundMsg>,
@@ -110,6 +170,8 @@ pub(crate) fn spawn_session_loop(
     tauri::async_runtime::spawn(async move {
         let (mut ws_sink, mut ws_src) = ws_stream.split();
         let duplex = super::duplex::selected(&session_cfg.model);
+        let base_system_instruction = session_cfg.system_instruction.clone();
+        let mut conversation_history: Vec<(String, String)> = Vec::new();
         let mut decoder = super::duplex::Decoder::default();
         let manager = app.state::<super::LiveManager>();
         let audio_paused = Arc::clone(&paused);
@@ -724,11 +786,13 @@ pub(crate) fn spawn_session_loop(
             model_turn_seq: &mut u64,
             seal_generation: u64,
             sealed_generation: &mut u64,
+            conversation_history: &mut Vec<(String, String)>,
         ) {
             if !should_seal_turn(seal_generation, *sealed_generation, model_turn_text) {
                 return;
             }
             *sealed_generation = seal_generation;
+            push_history_turn(conversation_history, "model", model_turn_text);
             let now_ms = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap()
@@ -807,12 +871,128 @@ pub(crate) fn spawn_session_loop(
                     let mode = *vision_mode.read().unwrap();
                     let epoch = gui_epoch.load(Ordering::SeqCst);
                     let msg = match msg {
+                        OutboundMsg::HotSwapVoice { voice, announce, prev_voice } => {
+                            if generation.load(Ordering::SeqCst) != my_generation {
+                                break 'read;
+                            }
+                            // Preserve any partial in-flight utterances before swapping socket.
+                            if !user_turn_text.trim().is_empty() {
+                                push_history_turn(&mut conversation_history, "user", &user_turn_text);
+                                user_turn_text.clear();
+                                user_turn_seq = 0;
+                                user_turn_id = uuid::Uuid::new_v4().to_string();
+                            }
+                            if !model_turn_text.trim().is_empty() {
+                                push_history_turn(&mut conversation_history, "model", &model_turn_text);
+                                model_turn_text.clear();
+                                model_turn_seq = 0;
+                                model_turn_id = uuid::Uuid::new_v4().to_string();
+                            }
+                            seal_at = None;
+                            audio_queue.clear();
+                            while media_rx.try_recv().is_ok() {}
+                            if let Some(sess) = inner.lock().await.as_ref() {
+                                sess.playback.flush();
+                                sess.playback.set_playing_flag(false);
+                            }
+
+                            let pinned_rules = manager.session_rules.lock().unwrap().clone();
+                            let mut next_cfg = session_cfg.clone();
+                            next_cfg.voice = voice.clone();
+                            next_cfg.system_instruction = build_hotswap_system_instruction(
+                                &base_system_instruction,
+                                &pinned_rules,
+                                &conversation_history,
+                                &voice,
+                            );
+                            let tools = crate::live::commands::merged_tool_declarations(&manager);
+
+                            // Fresh handshake (without old resumption handle) guarantees the
+                            // server honors the updated `speechConfig.voiceName`.
+                            match session::connect(&api_key, &next_cfg, tools.clone()).await {
+                                Ok((stream, ack)) => {
+                                    let (new_sink, new_src) = stream.split();
+                                    ws_sink = new_sink;
+                                    ws_src = new_src;
+                                    session_cfg = next_cfg;
+                                    decoder = super::duplex::Decoder::default();
+                                    last_resumption_handle = ack.interaction_id;
+                                    last_rx_at = std::time::Instant::now();
+                                    turn_generation_done = false;
+                                    playback_tail_until = None;
+                                    silent_turn_suppressed = false;
+                                    audio_queue.clear();
+                                    while media_rx.try_recv().is_ok() {}
+                                    manager.refusals.lock().unwrap().reset();
+                                    if let Some(sess) = inner.lock().await.as_mut() {
+                                        sess.playback.end_turn();
+                                        sess.resumption_handle = last_resumption_handle.clone();
+                                    }
+                                    let next_state = if paused.load(Ordering::SeqCst) {
+                                        LiveState::Paused
+                                    } else {
+                                        LiveState::Listening
+                                    };
+                                    *state.write().unwrap() = next_state;
+                                    let _ = app.emit("live://state", manager.status());
+                                    let _ = app.emit(
+                                        "live://voice-switched",
+                                        serde_json::json!({
+                                            "ok": true,
+                                            "voice": voice,
+                                            "previousVoice": prev_voice,
+                                        }),
+                                    );
+                                    if announce && !duplex && !paused.load(Ordering::SeqCst) {
+                                        let prompt = format!(
+                                            "[Система] Голос переключён на «{voice}». Коротко подтверди смену уже новым голосом и продолжай текущий разговор."
+                                        );
+                                        let _ = send_message(&mut ws_sink, OutboundMsg::Text(prompt), duplex).await;
+                                    }
+                                }
+                                Err(err) => {
+                                    // Roll back settings to `prev_voice` so the session stays alive.
+                                    let restored = {
+                                        let mut guard = settings.write().unwrap();
+                                        guard.voice = prev_voice.clone();
+                                        guard.clone()
+                                    };
+                                    let _ = app.emit("live://config-updated", &restored);
+                                    let _ = app.emit(
+                                        "live://voice-switched",
+                                        serde_json::json!({
+                                            "ok": false,
+                                            "voice": prev_voice,
+                                            "requestedVoice": voice,
+                                            "error": session::redact_secret(&err.message),
+                                        }),
+                                    );
+                                    if !duplex && !paused.load(Ordering::SeqCst) {
+                                        let notice = format!(
+                                            "[Система] Не удалось переключить голос на «{voice}» ({}). Остался прежний голос «{prev_voice}». Коротко сообщи пользователю.",
+                                            session::redact_secret(&err.message)
+                                        );
+                                        let _ = send_message(&mut ws_sink, OutboundMsg::Text(notice), duplex).await;
+                                    }
+                                }
+                            }
+                            continue 'read;
+                        }
                         OutboundMsg::Audio(_) if on_pause || manager.mic_muted.load(Ordering::SeqCst) => {
                             if !duplex { continue 'read; }
                             OutboundMsg::Audio(base64::engine::general_purpose::STANDARD.encode([0u8; 6400]))
                         }
                         other => {
                             let Some(authorized) = other.authorized(epoch, mode, on_pause) else { continue 'read };
+                            match &authorized {
+                                OutboundMsg::Text(t) if !t.trim_start().starts_with("[Система]") => {
+                                    push_history_turn(&mut conversation_history, "user", t);
+                                }
+                                OutboundMsg::TextWithImage { text, .. } => {
+                                    push_history_turn(&mut conversation_history, "user", text);
+                                }
+                                _ => {}
+                            }
                             authorized
                         }
                     };
@@ -867,6 +1047,7 @@ pub(crate) fn spawn_session_loop(
                         &mut model_turn_seq,
                         seal_generation,
                         &mut sealed_generation,
+                        &mut conversation_history,
                     );
                     continue 'read;
                 }
@@ -1185,6 +1366,7 @@ pub(crate) fn spawn_session_loop(
                                             &mut model_turn_seq,
                                             seal_generation,
                                             &mut sealed_generation,
+                                            &mut conversation_history,
                                         );
                                     }
                                 }
@@ -1240,6 +1422,7 @@ pub(crate) fn spawn_session_loop(
                                                     model_turn_text.clear();
                                                     seal_at = None;
                                                 }
+                                                push_history_turn(&mut conversation_history, "user", &sealed_text);
                                                 crate::live::hud::emit_transcript(
                                                     &app,
                                                     serde_json::json!({
@@ -1314,6 +1497,7 @@ pub(crate) fn spawn_session_loop(
                                         user_turn_id = uuid::Uuid::new_v4().to_string();
                                         user_turn_text.clear();
                                         user_turn_seq = 0;
+                                        push_history_turn(&mut conversation_history, "user", &sealed_user);
                                         crate::live::hud::emit_transcript(
                                             &app,
                                             serde_json::json!({
@@ -1368,6 +1552,7 @@ pub(crate) fn spawn_session_loop(
                                         }),
                                     );
                                     if is_final {
+                                        push_history_turn(&mut conversation_history, "model", &model_turn_text);
                                         model_turn_text.clear();
                                     }
                                 }
@@ -1728,5 +1913,53 @@ mod tests {
             Ok(OutboundMsg::ToolResponse { ref id, .. }) if id == "call-1"
         ));
         assert!(media_rx.try_recv().is_ok());
+    }
+
+    #[test]
+    fn test_push_history_turn_dedupes_and_bounds() {
+        let mut hist = Vec::new();
+        push_history_turn(&mut hist, "user", "  Привет  ");
+        push_history_turn(&mut hist, "user", "Привет"); // consecutive exact dup ignored
+        push_history_turn(&mut hist, "user", "   "); // empty ignored
+        push_history_turn(&mut hist, "model", "Привет! Чем помочь?");
+        assert_eq!(hist.len(), 2);
+        assert_eq!(hist[0], ("user".into(), "Привет".into()));
+        assert_eq!(hist[1], ("model".into(), "Привет! Чем помочь?".into()));
+
+        for i in 0..60 {
+            push_history_turn(&mut hist, "user", &format!("turn-{i}"));
+        }
+        assert!(hist.len() <= HOTSWAP_MAX_TURNS);
+        assert_eq!(hist.last().unwrap().1, "turn-59");
+    }
+
+    #[test]
+    fn test_build_hotswap_system_instruction_preserves_context_without_stacking() {
+        let base = "Base system prompt.";
+        let rules = vec![PinnedRule {
+            id: "r1".into(),
+            text: "Отвечай кратко".into(),
+            created_at_ms: 1,
+        }];
+        let hist = vec![
+            ("user".into(), "Обсуждаем архитектуру API".into()),
+            ("model".into(), "Предлагаю начать с контракта".into()),
+        ];
+
+        let first = build_hotswap_system_instruction(base, &rules, &hist, "Kore");
+        assert!(first.starts_with(base));
+        assert!(first.contains("Отвечай кратко"));
+        assert!(first.contains("«Kore»"));
+        assert!(first.contains("Обсуждаем архитектуру API"));
+        assert!(first.contains("Предлагаю начать с контракта"));
+
+        // Second swap built from `base` must not duplicate the carry-over header.
+        let second = build_hotswap_system_instruction(base, &rules, &hist, "Charon");
+        assert_eq!(
+            second.matches("[КОНТЕКСТ ТЕКУЩЕЙ СЕССИИ ПЕРЕД СМЕНОЙ ГОЛОСА").count(),
+            1
+        );
+        assert!(second.contains("«Charon»"));
+        assert!(!second.contains("«Kore»"));
     }
 }

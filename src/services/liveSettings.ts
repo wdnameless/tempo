@@ -19,6 +19,9 @@ export type ExecutorMode = 'same' | 'external';
 export type ExecutorProvider = 'gemini' | 'openai_compatible';
 export type VoiceTransport = 'gemini_live' | 'local_stt';
 export type AmbientFilterMode = 'off' | 'smart' | 'wake_word';
+export type MemoryProvider = 'none' | 'hindsight' | 'custom';
+export type HindsightMode = 'local_external' | 'self_hosted' | 'cloud';
+export type HindsightRecallBudget = 'low' | 'mid' | 'high';
 
 export interface ExecutorPreset {
   id: string;
@@ -126,14 +129,40 @@ export interface LiveSettings {
   customInstructions: string;
   /** Enable Hindsight persistent memory integration. */
   hindsightEnabled: boolean;
+  /** External memory provider plugin: 'none' | 'hindsight' | 'custom'. */
+  memoryProvider: MemoryProvider;
+  /** Character budget for external memory injected into system context. */
+  memoryBudget: number;
+  /** Character budget for built-in user profile / instructions context. */
+  profileBudget: number;
+  /** Hindsight connection mode. */
+  hindsightMode: HindsightMode;
   /** Hindsight HTTP server base URL (e.g. http://127.0.0.1:8888). */
   hindsightBaseUrl: string;
   /** Hindsight memory bank ID. */
   hindsightBankId: string;
+  /** When scoped to a workspace/project bank, also mirror writes to own bank_id. */
+  hindsightMirrorToOwnBank: boolean;
+  /** Extra Hindsight banks to write to and recall from (comma-separated). */
+  hindsightAdditionalBanks: string;
+  /** Extra Hindsight banks to recall from only (comma-separated). */
+  hindsightRecallOnlyBanks: string;
+  /** Folders whose git repos may override bank via .hindsight/config.toml (comma-separated). */
+  hindsightTrustedProjectFolders: string;
+  /** Hindsight recall depth budget ('low' | 'mid' | 'high'). */
+  hindsightRecallBudget: HindsightRecallBudget;
   /** Automatically recall Hindsight memories at session start / turns. */
   hindsightAutoRecall: boolean;
   /** Automatically retain key session context into Hindsight. */
   hindsightAutoRetain: boolean;
+  /** Custom HTTP memory provider base URL. */
+  customMemoryUrl: string;
+  /** Custom HTTP memory recall endpoint path. */
+  customMemoryRecallPath: string;
+  /** Custom HTTP memory retain endpoint path. */
+  customMemoryRetainPath: string;
+  /** Custom HTTP memory health check path. */
+  customMemoryHealthPath: string;
   /** Bypass speaker echo-gate attenuation when wearing headphones for instant barge-in. */
   headphonesMode: boolean;
   /** B1 Private mode: disables session transcript saving, previous-context injection, and automatic Hindsight recall/retain (explicit note creation still works). */
@@ -189,10 +218,23 @@ export const DEFAULT_LIVE_SETTINGS: LiveSettings = {
   autoOpenHud: true,
   customInstructions: '',
   hindsightEnabled: false,
+  memoryProvider: 'none',
+  memoryBudget: 2200,
+  profileBudget: 1375,
+  hindsightMode: 'local_external',
   hindsightBaseUrl: 'http://127.0.0.1:8888',
-  hindsightBankId: 'tempo-user',
+  hindsightBankId: 'main',
+  hindsightMirrorToOwnBank: false,
+  hindsightAdditionalBanks: '',
+  hindsightRecallOnlyBanks: '',
+  hindsightTrustedProjectFolders: '',
+  hindsightRecallBudget: 'mid',
   hindsightAutoRecall: true,
   hindsightAutoRetain: true,
+  customMemoryUrl: '',
+  customMemoryRecallPath: '/recall',
+  customMemoryRetainPath: '/retain',
+  customMemoryHealthPath: '/health',
   headphonesMode: false,
   privateMode: false,
   microJudgeEnabled: false,
@@ -238,10 +280,23 @@ const FIELD_TO_PREF: Record<keyof LiveSettings, string> = {
   autoOpenHud: 'tempo_live_auto_open_hud',
   customInstructions: 'tempo_live_custom_instructions',
   hindsightEnabled: 'tempo_live_hindsight_enabled',
+  memoryProvider: 'tempo_live_memory_provider',
+  memoryBudget: 'tempo_live_memory_budget',
+  profileBudget: 'tempo_live_profile_budget',
+  hindsightMode: 'tempo_live_hindsight_mode',
   hindsightBaseUrl: 'tempo_live_hindsight_base_url',
   hindsightBankId: 'tempo_live_hindsight_bank_id',
+  hindsightMirrorToOwnBank: 'tempo_live_hindsight_mirror_to_own_bank',
+  hindsightAdditionalBanks: 'tempo_live_hindsight_additional_banks',
+  hindsightRecallOnlyBanks: 'tempo_live_hindsight_recall_only_banks',
+  hindsightTrustedProjectFolders: 'tempo_live_hindsight_trusted_project_folders',
+  hindsightRecallBudget: 'tempo_live_hindsight_recall_budget',
   hindsightAutoRecall: 'tempo_live_hindsight_auto_recall',
   hindsightAutoRetain: 'tempo_live_hindsight_auto_retain',
+  customMemoryUrl: 'tempo_live_custom_memory_url',
+  customMemoryRecallPath: 'tempo_live_custom_memory_recall_path',
+  customMemoryRetainPath: 'tempo_live_custom_memory_retain_path',
+  customMemoryHealthPath: 'tempo_live_custom_memory_health_path',
   headphonesMode: 'tempo_live_headphones_mode',
   privateMode: 'tempo_live_private_mode',
   microJudgeEnabled: 'tempo_live_micro_judge_enabled',
@@ -264,6 +319,26 @@ export const LIVE_VOICES: readonly string[] = [
   'Orus', 'Puck', 'Pulcherrima', 'Rasalgethi', 'Sadachbia', 'Sadaltager',
   'Schedar', 'Sulafat', 'Umbriel', 'Vindemiatrix', 'Zephyr', 'Zubenelgenubi',
 ];
+
+function parseMemoryProvider(val: unknown, fallback: MemoryProvider): MemoryProvider {
+  if (val === 'hindsight' || val === 'custom' || val === 'none') return val;
+  return fallback;
+}
+
+function parseHindsightMode(val: unknown, fallback: HindsightMode): HindsightMode {
+  if (val === 'local_external' || val === 'self_hosted' || val === 'cloud') return val;
+  return fallback;
+}
+
+function parseRecallBudget(val: unknown, fallback: HindsightRecallBudget): HindsightRecallBudget {
+  if (val === 'low' || val === 'mid' || val === 'high') return val;
+  return fallback;
+}
+
+function parseBoundedInt(val: unknown, fallback: number, min: number, max: number): number {
+  const n = typeof val === 'number' ? val : typeof val === 'string' ? Number(val) : NaN;
+  return Number.isFinite(n) ? Math.max(min, Math.min(max, Math.round(n))) : fallback;
+}
 
 function parseVolume(val: unknown, fallback: number): number {
   const n = typeof val === 'number' ? val : typeof val === 'string' ? Number(val) : NaN;
@@ -510,6 +585,35 @@ export function loadLiveSettings(): LiveSettings {
       getPref(FIELD_TO_PREF.hindsightEnabled, DEFAULT_LIVE_SETTINGS.hindsightEnabled),
       DEFAULT_LIVE_SETTINGS.hindsightEnabled,
     ),
+    memoryProvider: (() => {
+      const saved = parseMemoryProvider(
+        getPref(FIELD_TO_PREF.memoryProvider, DEFAULT_LIVE_SETTINGS.memoryProvider),
+        DEFAULT_LIVE_SETTINGS.memoryProvider,
+      );
+      if (
+        saved === 'none' &&
+        parseBoolean(getPref(FIELD_TO_PREF.hindsightEnabled, false), false)
+      ) {
+        return 'hindsight' as const;
+      }
+      return saved;
+    })(),
+    memoryBudget: parseBoundedInt(
+      getPref(FIELD_TO_PREF.memoryBudget, DEFAULT_LIVE_SETTINGS.memoryBudget),
+      DEFAULT_LIVE_SETTINGS.memoryBudget,
+      400,
+      12000,
+    ),
+    profileBudget: parseBoundedInt(
+      getPref(FIELD_TO_PREF.profileBudget, DEFAULT_LIVE_SETTINGS.profileBudget),
+      DEFAULT_LIVE_SETTINGS.profileBudget,
+      300,
+      8000,
+    ),
+    hindsightMode: parseHindsightMode(
+      getPref(FIELD_TO_PREF.hindsightMode, DEFAULT_LIVE_SETTINGS.hindsightMode),
+      DEFAULT_LIVE_SETTINGS.hindsightMode,
+    ),
     hindsightBaseUrl: parseString(
       getPref(FIELD_TO_PREF.hindsightBaseUrl, DEFAULT_LIVE_SETTINGS.hindsightBaseUrl),
       DEFAULT_LIVE_SETTINGS.hindsightBaseUrl,
@@ -518,6 +622,26 @@ export function loadLiveSettings(): LiveSettings {
       getPref(FIELD_TO_PREF.hindsightBankId, DEFAULT_LIVE_SETTINGS.hindsightBankId),
       DEFAULT_LIVE_SETTINGS.hindsightBankId,
     ),
+    hindsightMirrorToOwnBank: parseBoolean(
+      getPref(FIELD_TO_PREF.hindsightMirrorToOwnBank, DEFAULT_LIVE_SETTINGS.hindsightMirrorToOwnBank),
+      DEFAULT_LIVE_SETTINGS.hindsightMirrorToOwnBank,
+    ),
+    hindsightAdditionalBanks: parseOptionalString(
+      getPref(FIELD_TO_PREF.hindsightAdditionalBanks, DEFAULT_LIVE_SETTINGS.hindsightAdditionalBanks),
+      DEFAULT_LIVE_SETTINGS.hindsightAdditionalBanks,
+    ),
+    hindsightRecallOnlyBanks: parseOptionalString(
+      getPref(FIELD_TO_PREF.hindsightRecallOnlyBanks, DEFAULT_LIVE_SETTINGS.hindsightRecallOnlyBanks),
+      DEFAULT_LIVE_SETTINGS.hindsightRecallOnlyBanks,
+    ),
+    hindsightTrustedProjectFolders: parseOptionalString(
+      getPref(FIELD_TO_PREF.hindsightTrustedProjectFolders, DEFAULT_LIVE_SETTINGS.hindsightTrustedProjectFolders),
+      DEFAULT_LIVE_SETTINGS.hindsightTrustedProjectFolders,
+    ),
+    hindsightRecallBudget: parseRecallBudget(
+      getPref(FIELD_TO_PREF.hindsightRecallBudget, DEFAULT_LIVE_SETTINGS.hindsightRecallBudget),
+      DEFAULT_LIVE_SETTINGS.hindsightRecallBudget,
+    ),
     hindsightAutoRecall: parseBoolean(
       getPref(FIELD_TO_PREF.hindsightAutoRecall, DEFAULT_LIVE_SETTINGS.hindsightAutoRecall),
       DEFAULT_LIVE_SETTINGS.hindsightAutoRecall,
@@ -525,6 +649,22 @@ export function loadLiveSettings(): LiveSettings {
     hindsightAutoRetain: parseBoolean(
       getPref(FIELD_TO_PREF.hindsightAutoRetain, DEFAULT_LIVE_SETTINGS.hindsightAutoRetain),
       DEFAULT_LIVE_SETTINGS.hindsightAutoRetain,
+    ),
+    customMemoryUrl: parseOptionalString(
+      getPref(FIELD_TO_PREF.customMemoryUrl, DEFAULT_LIVE_SETTINGS.customMemoryUrl),
+      DEFAULT_LIVE_SETTINGS.customMemoryUrl,
+    ),
+    customMemoryRecallPath: parseString(
+      getPref(FIELD_TO_PREF.customMemoryRecallPath, DEFAULT_LIVE_SETTINGS.customMemoryRecallPath),
+      DEFAULT_LIVE_SETTINGS.customMemoryRecallPath,
+    ),
+    customMemoryRetainPath: parseString(
+      getPref(FIELD_TO_PREF.customMemoryRetainPath, DEFAULT_LIVE_SETTINGS.customMemoryRetainPath),
+      DEFAULT_LIVE_SETTINGS.customMemoryRetainPath,
+    ),
+    customMemoryHealthPath: parseString(
+      getPref(FIELD_TO_PREF.customMemoryHealthPath, DEFAULT_LIVE_SETTINGS.customMemoryHealthPath),
+      DEFAULT_LIVE_SETTINGS.customMemoryHealthPath,
     ),
     headphonesMode: parseBoolean(
       getPref(FIELD_TO_PREF.headphonesMode, DEFAULT_LIVE_SETTINGS.headphonesMode),
@@ -676,9 +816,33 @@ export async function saveLiveSettings(patch: Partial<LiveSettings>): Promise<Li
         ? parseOptionalString(patch.customInstructions, current.customInstructions)
         : current.customInstructions,
     hindsightEnabled:
-      patch.hindsightEnabled !== undefined
-        ? parseBoolean(patch.hindsightEnabled, current.hindsightEnabled)
-        : current.hindsightEnabled,
+      patch.memoryProvider !== undefined
+        ? patch.memoryProvider === 'hindsight'
+        : patch.hindsightEnabled !== undefined
+          ? parseBoolean(patch.hindsightEnabled, current.hindsightEnabled)
+          : current.hindsightEnabled,
+    memoryProvider:
+      patch.memoryProvider !== undefined
+        ? parseMemoryProvider(patch.memoryProvider, current.memoryProvider)
+        : patch.hindsightEnabled !== undefined
+          ? parseBoolean(patch.hindsightEnabled, current.hindsightEnabled)
+            ? 'hindsight'
+            : current.memoryProvider === 'hindsight'
+              ? 'none'
+              : current.memoryProvider
+          : current.memoryProvider,
+    memoryBudget:
+      patch.memoryBudget !== undefined
+        ? parseBoundedInt(patch.memoryBudget, current.memoryBudget, 400, 12000)
+        : current.memoryBudget,
+    profileBudget:
+      patch.profileBudget !== undefined
+        ? parseBoundedInt(patch.profileBudget, current.profileBudget, 300, 8000)
+        : current.profileBudget,
+    hindsightMode:
+      patch.hindsightMode !== undefined
+        ? parseHindsightMode(patch.hindsightMode, current.hindsightMode)
+        : current.hindsightMode,
     hindsightBaseUrl:
       patch.hindsightBaseUrl !== undefined
         ? parseString(patch.hindsightBaseUrl, current.hindsightBaseUrl)
@@ -687,6 +851,26 @@ export async function saveLiveSettings(patch: Partial<LiveSettings>): Promise<Li
       patch.hindsightBankId !== undefined
         ? parseString(patch.hindsightBankId, current.hindsightBankId)
         : current.hindsightBankId,
+    hindsightMirrorToOwnBank:
+      patch.hindsightMirrorToOwnBank !== undefined
+        ? parseBoolean(patch.hindsightMirrorToOwnBank, current.hindsightMirrorToOwnBank)
+        : current.hindsightMirrorToOwnBank,
+    hindsightAdditionalBanks:
+      patch.hindsightAdditionalBanks !== undefined
+        ? parseOptionalString(patch.hindsightAdditionalBanks, current.hindsightAdditionalBanks)
+        : current.hindsightAdditionalBanks,
+    hindsightRecallOnlyBanks:
+      patch.hindsightRecallOnlyBanks !== undefined
+        ? parseOptionalString(patch.hindsightRecallOnlyBanks, current.hindsightRecallOnlyBanks)
+        : current.hindsightRecallOnlyBanks,
+    hindsightTrustedProjectFolders:
+      patch.hindsightTrustedProjectFolders !== undefined
+        ? parseOptionalString(patch.hindsightTrustedProjectFolders, current.hindsightTrustedProjectFolders)
+        : current.hindsightTrustedProjectFolders,
+    hindsightRecallBudget:
+      patch.hindsightRecallBudget !== undefined
+        ? parseRecallBudget(patch.hindsightRecallBudget, current.hindsightRecallBudget)
+        : current.hindsightRecallBudget,
     hindsightAutoRecall:
       patch.hindsightAutoRecall !== undefined
         ? parseBoolean(patch.hindsightAutoRecall, current.hindsightAutoRecall)
@@ -695,6 +879,22 @@ export async function saveLiveSettings(patch: Partial<LiveSettings>): Promise<Li
       patch.hindsightAutoRetain !== undefined
         ? parseBoolean(patch.hindsightAutoRetain, current.hindsightAutoRetain)
         : current.hindsightAutoRetain,
+    customMemoryUrl:
+      patch.customMemoryUrl !== undefined
+        ? parseOptionalString(patch.customMemoryUrl, current.customMemoryUrl)
+        : current.customMemoryUrl,
+    customMemoryRecallPath:
+      patch.customMemoryRecallPath !== undefined
+        ? parseString(patch.customMemoryRecallPath, current.customMemoryRecallPath)
+        : current.customMemoryRecallPath,
+    customMemoryRetainPath:
+      patch.customMemoryRetainPath !== undefined
+        ? parseString(patch.customMemoryRetainPath, current.customMemoryRetainPath)
+        : current.customMemoryRetainPath,
+    customMemoryHealthPath:
+      patch.customMemoryHealthPath !== undefined
+        ? parseString(patch.customMemoryHealthPath, current.customMemoryHealthPath)
+        : current.customMemoryHealthPath,
     headphonesMode:
       patch.headphonesMode !== undefined
         ? parseBoolean(patch.headphonesMode, current.headphonesMode)
@@ -769,10 +969,23 @@ export async function saveLiveSettings(patch: Partial<LiveSettings>): Promise<Li
   if (patch.autoOpenHud !== undefined) backendPatch.autoOpenHud = merged.autoOpenHud;
   if (patch.customInstructions !== undefined) backendPatch.customInstructions = merged.customInstructions;
   if (patch.hindsightEnabled !== undefined) backendPatch.hindsightEnabled = merged.hindsightEnabled;
+  if (patch.memoryProvider !== undefined) backendPatch.memoryProvider = merged.memoryProvider;
+  if (patch.memoryBudget !== undefined) backendPatch.memoryBudget = merged.memoryBudget;
+  if (patch.profileBudget !== undefined) backendPatch.profileBudget = merged.profileBudget;
+  if (patch.hindsightMode !== undefined) backendPatch.hindsightMode = merged.hindsightMode;
   if (patch.hindsightBaseUrl !== undefined) backendPatch.hindsightBaseUrl = merged.hindsightBaseUrl;
   if (patch.hindsightBankId !== undefined) backendPatch.hindsightBankId = merged.hindsightBankId;
+  if (patch.hindsightMirrorToOwnBank !== undefined) backendPatch.hindsightMirrorToOwnBank = merged.hindsightMirrorToOwnBank;
+  if (patch.hindsightAdditionalBanks !== undefined) backendPatch.hindsightAdditionalBanks = merged.hindsightAdditionalBanks;
+  if (patch.hindsightRecallOnlyBanks !== undefined) backendPatch.hindsightRecallOnlyBanks = merged.hindsightRecallOnlyBanks;
+  if (patch.hindsightTrustedProjectFolders !== undefined) backendPatch.hindsightTrustedProjectFolders = merged.hindsightTrustedProjectFolders;
+  if (patch.hindsightRecallBudget !== undefined) backendPatch.hindsightRecallBudget = merged.hindsightRecallBudget;
   if (patch.hindsightAutoRecall !== undefined) backendPatch.hindsightAutoRecall = merged.hindsightAutoRecall;
   if (patch.hindsightAutoRetain !== undefined) backendPatch.hindsightAutoRetain = merged.hindsightAutoRetain;
+  if (patch.customMemoryUrl !== undefined) backendPatch.customMemoryUrl = merged.customMemoryUrl;
+  if (patch.customMemoryRecallPath !== undefined) backendPatch.customMemoryRecallPath = merged.customMemoryRecallPath;
+  if (patch.customMemoryRetainPath !== undefined) backendPatch.customMemoryRetainPath = merged.customMemoryRetainPath;
+  if (patch.customMemoryHealthPath !== undefined) backendPatch.customMemoryHealthPath = merged.customMemoryHealthPath;
   if (patch.headphonesMode !== undefined) backendPatch.headphonesMode = merged.headphonesMode;
   if (patch.privateMode !== undefined) backendPatch.privateMode = merged.privateMode;
   if (patch.microJudgeEnabled !== undefined) backendPatch.microJudgeEnabled = merged.microJudgeEnabled;
@@ -824,10 +1037,26 @@ export async function saveLiveSettings(patch: Partial<LiveSettings>): Promise<Li
           autoOpenHud: parseBoolean(back.autoOpenHud, merged.autoOpenHud),
           customInstructions: parseOptionalString(back.customInstructions, merged.customInstructions),
           hindsightEnabled: parseBoolean(back.hindsightEnabled, merged.hindsightEnabled),
+          memoryProvider: parseMemoryProvider(back.memoryProvider, merged.memoryProvider),
+          memoryBudget: parseBoundedInt(back.memoryBudget, merged.memoryBudget, 400, 12000),
+          profileBudget: parseBoundedInt(back.profileBudget, merged.profileBudget, 300, 8000),
+          hindsightMode: parseHindsightMode(back.hindsightMode, merged.hindsightMode),
           hindsightBaseUrl: parseString(back.hindsightBaseUrl, merged.hindsightBaseUrl),
           hindsightBankId: parseString(back.hindsightBankId, merged.hindsightBankId),
+          hindsightMirrorToOwnBank: parseBoolean(back.hindsightMirrorToOwnBank, merged.hindsightMirrorToOwnBank),
+          hindsightAdditionalBanks: parseOptionalString(back.hindsightAdditionalBanks, merged.hindsightAdditionalBanks),
+          hindsightRecallOnlyBanks: parseOptionalString(back.hindsightRecallOnlyBanks, merged.hindsightRecallOnlyBanks),
+          hindsightTrustedProjectFolders: parseOptionalString(
+            back.hindsightTrustedProjectFolders,
+            merged.hindsightTrustedProjectFolders,
+          ),
+          hindsightRecallBudget: parseRecallBudget(back.hindsightRecallBudget, merged.hindsightRecallBudget),
           hindsightAutoRecall: parseBoolean(back.hindsightAutoRecall, merged.hindsightAutoRecall),
           hindsightAutoRetain: parseBoolean(back.hindsightAutoRetain, merged.hindsightAutoRetain),
+          customMemoryUrl: parseOptionalString(back.customMemoryUrl, merged.customMemoryUrl),
+          customMemoryRecallPath: parseString(back.customMemoryRecallPath, merged.customMemoryRecallPath),
+          customMemoryRetainPath: parseString(back.customMemoryRetainPath, merged.customMemoryRetainPath),
+          customMemoryHealthPath: parseString(back.customMemoryHealthPath, merged.customMemoryHealthPath),
           headphonesMode: parseBoolean(back.headphonesMode, merged.headphonesMode),
           privateMode: parseBoolean(back.privateMode, merged.privateMode),
           microJudgeEnabled: parseBoolean(back.microJudgeEnabled, merged.microJudgeEnabled),
@@ -880,10 +1109,23 @@ export async function saveLiveSettings(patch: Partial<LiveSettings>): Promise<Li
       setPref(FIELD_TO_PREF.autoOpenHud, result.autoOpenHud),
       setPref(FIELD_TO_PREF.customInstructions, result.customInstructions),
       setPref(FIELD_TO_PREF.hindsightEnabled, result.hindsightEnabled),
+      setPref(FIELD_TO_PREF.memoryProvider, result.memoryProvider),
+      setPref(FIELD_TO_PREF.memoryBudget, result.memoryBudget),
+      setPref(FIELD_TO_PREF.profileBudget, result.profileBudget),
+      setPref(FIELD_TO_PREF.hindsightMode, result.hindsightMode),
       setPref(FIELD_TO_PREF.hindsightBaseUrl, result.hindsightBaseUrl),
       setPref(FIELD_TO_PREF.hindsightBankId, result.hindsightBankId),
+      setPref(FIELD_TO_PREF.hindsightMirrorToOwnBank, result.hindsightMirrorToOwnBank),
+      setPref(FIELD_TO_PREF.hindsightAdditionalBanks, result.hindsightAdditionalBanks),
+      setPref(FIELD_TO_PREF.hindsightRecallOnlyBanks, result.hindsightRecallOnlyBanks),
+      setPref(FIELD_TO_PREF.hindsightTrustedProjectFolders, result.hindsightTrustedProjectFolders),
+      setPref(FIELD_TO_PREF.hindsightRecallBudget, result.hindsightRecallBudget),
       setPref(FIELD_TO_PREF.hindsightAutoRecall, result.hindsightAutoRecall),
       setPref(FIELD_TO_PREF.hindsightAutoRetain, result.hindsightAutoRetain),
+      setPref(FIELD_TO_PREF.customMemoryUrl, result.customMemoryUrl),
+      setPref(FIELD_TO_PREF.customMemoryRecallPath, result.customMemoryRecallPath),
+      setPref(FIELD_TO_PREF.customMemoryRetainPath, result.customMemoryRetainPath),
+      setPref(FIELD_TO_PREF.customMemoryHealthPath, result.customMemoryHealthPath),
       setPref(FIELD_TO_PREF.headphonesMode, result.headphonesMode),
       setPref(FIELD_TO_PREF.privateMode, result.privateMode),
       setPref(FIELD_TO_PREF.microJudgeEnabled, result.microJudgeEnabled),
@@ -964,8 +1206,32 @@ export async function applyBackendLiveSettingsSnapshot(back: Record<string, unkn
       current.customInstructions,
     ),
     hindsightEnabled: parseBoolean(back.hindsightEnabled ?? back.hindsight_enabled, current.hindsightEnabled),
+    memoryProvider: parseMemoryProvider(back.memoryProvider ?? back.memory_provider, current.memoryProvider),
+    memoryBudget: parseBoundedInt(back.memoryBudget ?? back.memory_budget, current.memoryBudget, 400, 12000),
+    profileBudget: parseBoundedInt(back.profileBudget ?? back.profile_budget, current.profileBudget, 300, 8000),
+    hindsightMode: parseHindsightMode(back.hindsightMode ?? back.hindsight_mode, current.hindsightMode),
     hindsightBaseUrl: parseString(back.hindsightBaseUrl ?? back.hindsight_base_url, current.hindsightBaseUrl),
     hindsightBankId: parseString(back.hindsightBankId ?? back.hindsight_bank_id, current.hindsightBankId),
+    hindsightMirrorToOwnBank: parseBoolean(
+      back.hindsightMirrorToOwnBank ?? back.hindsight_mirror_to_own_bank,
+      current.hindsightMirrorToOwnBank,
+    ),
+    hindsightAdditionalBanks: parseOptionalString(
+      back.hindsightAdditionalBanks ?? back.hindsight_additional_banks,
+      current.hindsightAdditionalBanks,
+    ),
+    hindsightRecallOnlyBanks: parseOptionalString(
+      back.hindsightRecallOnlyBanks ?? back.hindsight_recall_only_banks,
+      current.hindsightRecallOnlyBanks,
+    ),
+    hindsightTrustedProjectFolders: parseOptionalString(
+      back.hindsightTrustedProjectFolders ?? back.hindsight_trusted_project_folders,
+      current.hindsightTrustedProjectFolders,
+    ),
+    hindsightRecallBudget: parseRecallBudget(
+      back.hindsightRecallBudget ?? back.hindsight_recall_budget,
+      current.hindsightRecallBudget,
+    ),
     hindsightAutoRecall: parseBoolean(
       back.hindsightAutoRecall ?? back.hindsight_auto_recall,
       current.hindsightAutoRecall,
@@ -973,6 +1239,22 @@ export async function applyBackendLiveSettingsSnapshot(back: Record<string, unkn
     hindsightAutoRetain: parseBoolean(
       back.hindsightAutoRetain ?? back.hindsight_auto_retain,
       current.hindsightAutoRetain,
+    ),
+    customMemoryUrl: parseOptionalString(
+      back.customMemoryUrl ?? back.custom_memory_url,
+      current.customMemoryUrl,
+    ),
+    customMemoryRecallPath: parseString(
+      back.customMemoryRecallPath ?? back.custom_memory_recall_path,
+      current.customMemoryRecallPath,
+    ),
+    customMemoryRetainPath: parseString(
+      back.customMemoryRetainPath ?? back.custom_memory_retain_path,
+      current.customMemoryRetainPath,
+    ),
+    customMemoryHealthPath: parseString(
+      back.customMemoryHealthPath ?? back.custom_memory_health_path,
+      current.customMemoryHealthPath,
     ),
     headphonesMode: parseBoolean(
       back.headphonesMode ?? back.headphones_mode,
@@ -1021,10 +1303,23 @@ export async function applyBackendLiveSettingsSnapshot(back: Record<string, unkn
     setPref(FIELD_TO_PREF.autoOpenHud, next.autoOpenHud),
     setPref(FIELD_TO_PREF.customInstructions, next.customInstructions),
     setPref(FIELD_TO_PREF.hindsightEnabled, next.hindsightEnabled),
+    setPref(FIELD_TO_PREF.memoryProvider, next.memoryProvider),
+    setPref(FIELD_TO_PREF.memoryBudget, next.memoryBudget),
+    setPref(FIELD_TO_PREF.profileBudget, next.profileBudget),
+    setPref(FIELD_TO_PREF.hindsightMode, next.hindsightMode),
     setPref(FIELD_TO_PREF.hindsightBaseUrl, next.hindsightBaseUrl),
     setPref(FIELD_TO_PREF.hindsightBankId, next.hindsightBankId),
+    setPref(FIELD_TO_PREF.hindsightMirrorToOwnBank, next.hindsightMirrorToOwnBank),
+    setPref(FIELD_TO_PREF.hindsightAdditionalBanks, next.hindsightAdditionalBanks),
+    setPref(FIELD_TO_PREF.hindsightRecallOnlyBanks, next.hindsightRecallOnlyBanks),
+    setPref(FIELD_TO_PREF.hindsightTrustedProjectFolders, next.hindsightTrustedProjectFolders),
+    setPref(FIELD_TO_PREF.hindsightRecallBudget, next.hindsightRecallBudget),
     setPref(FIELD_TO_PREF.hindsightAutoRecall, next.hindsightAutoRecall),
     setPref(FIELD_TO_PREF.hindsightAutoRetain, next.hindsightAutoRetain),
+    setPref(FIELD_TO_PREF.customMemoryUrl, next.customMemoryUrl),
+    setPref(FIELD_TO_PREF.customMemoryRecallPath, next.customMemoryRecallPath),
+    setPref(FIELD_TO_PREF.customMemoryRetainPath, next.customMemoryRetainPath),
+    setPref(FIELD_TO_PREF.customMemoryHealthPath, next.customMemoryHealthPath),
     setPref(FIELD_TO_PREF.headphonesMode, next.headphonesMode),
     setPref(FIELD_TO_PREF.privateMode, next.privateMode),
     setPref(FIELD_TO_PREF.microJudgeEnabled, next.microJudgeEnabled),
