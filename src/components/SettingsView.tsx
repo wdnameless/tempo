@@ -77,9 +77,12 @@ import {
   setSyncTransport,
   setSyncMedia,
   syncNow,
+  loadBackgroundSyncConfig,
+  saveBackgroundSyncConfig,
   SyncError,
   type SyncStatus,
   type SyncOutcome,
+  type BackgroundSyncConfig,
 } from '../services/sync';
 
 import {
@@ -544,6 +547,7 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
   const [syncOutcome, setSyncOutcome] = useState<SyncOutcome | null>(null);
   const [syncError, setSyncError] = useState<string | null>(null);
   const [showMediaConfirm, setShowMediaConfirm] = useState<boolean>(false);
+  const [bgSync, setBgSync] = useState<BackgroundSyncConfig>(() => loadBackgroundSyncConfig());
   // Migration & initial loads
   useEffect(() => {
     // Run 0.3 -> 0.13 preferences migration once on mount
@@ -737,6 +741,12 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
     } catch (err: unknown) {
       setSyncError(err instanceof SyncError ? err.message : String(err));
     }
+  };
+
+  const handleUpdateBgSync = async (patch: Partial<BackgroundSyncConfig>) => {
+    const next = await saveBackgroundSyncConfig(patch);
+    setBgSync(next);
+    notifySaved();
   };
 
   const handleSyncNow = async () => {
@@ -1907,6 +1917,10 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
                     ['fastLocalCommands', t.settingsVoiceFastLocal, t.settingsVoiceFastLocalHint, 'voice-fast-local-toggle'],
                     ['speechGatedVision', t.settingsVoiceSpeechGated, t.settingsVoiceSpeechGatedHint, 'voice-speech-gated-toggle'],
                     ['globalEscapeStop', t.settingsVoiceGlobalEsc, t.settingsVoiceGlobalEscHint, 'voice-global-esc-toggle'],
+                    ['privateMode', t.settingsVoicePrivateMode, t.settingsVoicePrivateModeHint, 'voice-private-mode-toggle'],
+                    ['narrationMode', t.settingsVoiceNarrationMode, t.settingsVoiceNarrationModeHint, 'voice-narration-mode-toggle'],
+                    ['microJudgeEnabled', t.settingsVoiceMicroJudge, t.settingsVoiceMicroJudgeHint, 'voice-micro-judge-toggle'],
+                    ['mcpServerEnabled', t.settingsVoiceLocalMcpServer, t.settingsVoiceLocalMcpServerHint, 'voice-mcp-server-toggle'],
                   ] as const
                 ).map(([field, label, hint, testId]) => (
                   <label key={field} className="flex items-start justify-between gap-3 cursor-pointer">
@@ -1927,6 +1941,48 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
                     />
                   </label>
                 ))}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-2 border-t border-[var(--border)]">
+                  <label className="space-y-1">
+                    <span className="block text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
+                      {t.settingsVoiceMicroJudgeModel}
+                    </span>
+                    <input
+                      data-testid="voice-micro-judge-model-input"
+                      type="text"
+                      value={liveSettings.microJudgeModel}
+                      onChange={(e) => void handleLivePatch({ microJudgeModel: e.target.value })}
+                      className="w-full px-2 py-1 rounded border text-xs bg-[var(--surface)] border-[var(--border)] text-[var(--text)]"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="block text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
+                      {t.settingsVoiceCdpPort}
+                    </span>
+                    <input
+                      data-testid="voice-cdp-port-input"
+                      type="number"
+                      min={1024}
+                      max={65535}
+                      value={liveSettings.cdpPort}
+                      onChange={(e) => void handleLivePatch({ cdpPort: Number(e.target.value) })}
+                      className="w-full px-2 py-1 rounded border text-xs bg-[var(--surface)] border-[var(--border)] text-[var(--text)]"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="block text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
+                      {t.settingsVoiceLocalMcpPort}
+                    </span>
+                    <input
+                      data-testid="voice-mcp-server-port-input"
+                      type="number"
+                      min={1024}
+                      max={65535}
+                      value={liveSettings.mcpServerPort}
+                      onChange={(e) => void handleLivePatch({ mcpServerPort: Number(e.target.value) })}
+                      className="w-full px-2 py-1 rounded border text-xs bg-[var(--surface)] border-[var(--border)] text-[var(--text)]"
+                    />
+                  </label>
+                </div>
               </div>
 
               {/* Coding Subagent Role & Custom Operator Instructions */}
@@ -3101,6 +3157,48 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
                       <span className="font-semibold">{t.syncError}</span>
                       <div>{syncError}</div>
                     </div>
+                  </div>
+                )}
+
+                {/* Background Sync (opt-in) */}
+                {syncStatus && syncStatus.transport === 'folder' && (
+                  <div className="pt-2 border-t space-y-2" style={{ borderColor: 'var(--border)' }}>
+                    <div className="flex items-center justify-between gap-3">
+                      <div>
+                        <div className="text-xs font-medium">{t.syncBackgroundTitle}</div>
+                        <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                          {t.syncBackgroundDescription}
+                        </div>
+                      </div>
+                      <input
+                        type="checkbox"
+                        checked={bgSync.enabled}
+                        onChange={(e) => void handleUpdateBgSync({ enabled: e.target.checked })}
+                        className="w-4 h-4 rounded cursor-pointer"
+                      />
+                    </div>
+                    {bgSync.enabled && (
+                      <div className="flex items-center justify-between gap-2 pt-1">
+                        <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                          {t.syncBackgroundInterval}
+                        </span>
+                        <select
+                          value={bgSync.intervalSec}
+                          onChange={(e) => void handleUpdateBgSync({ intervalSec: Number(e.target.value) })}
+                          className="px-2 py-1 rounded border text-xs outline-none"
+                          style={{
+                            backgroundColor: 'var(--surface)',
+                            borderColor: 'var(--border)',
+                            color: 'var(--text)',
+                          }}
+                        >
+                          <option value={30}>30s</option>
+                          <option value={60}>1m</option>
+                          <option value={300}>5m</option>
+                          <option value={900}>15m</option>
+                        </select>
+                      </div>
+                    )}
                   </div>
                 )}
 

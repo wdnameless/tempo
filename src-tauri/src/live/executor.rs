@@ -7,9 +7,11 @@
 //!    inspects a single fresh screenshot on demand and returns validated `[0..1000]`
 //!    coordinates or a bounded `GuiStep` batch (1..=8 steps).
 
+use std::sync::LazyLock;
 use std::time::Duration;
 
 use base64::Engine as _;
+use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -17,6 +19,26 @@ use super::os::{validate_gui_batch, Button, GuiStep};
 use super::types::{ExecutorProvider, LiveSettings};
 
 const EXECUTOR_TIMEOUT: Duration = Duration::from_secs(45);
+
+static EXECUTOR_CLIENT: LazyLock<Result<reqwest::Client, String>> = LazyLock::new(|| {
+    reqwest::Client::builder()
+        .timeout(EXECUTOR_TIMEOUT)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|e| format!("executor_client_error: {e}"))
+});
+
+fn executor_client() -> Result<&'static reqwest::Client, String> {
+    EXECUTOR_CLIENT.as_ref().map_err(|e| e.clone())
+}
+
+fn map_transport_error(e: reqwest::Error) -> String {
+    if e.is_timeout() {
+        "executor_timeout".to_string()
+    } else {
+        "executor_network_error".to_string()
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -56,6 +78,11 @@ const POINT_SYSTEM_PROMPT: &str = "You are a precise UI element localizer. \
 Find the exact center of the requested UI element in the screenshot. \
 Return ONLY valid JSON: {\"x\": integer 0..1000, \"y\": integer 0..1000} (origin top-left), \
 or {\"notFound\": true} if the control is not visible. No markdown or prose.";
+
+const TEXT_SYSTEM_PROMPT: &str = "You are a helpful desktop assistant answering in text without access to the screen. \
+No screenshot is attached; do not assume anything about visible UI. \
+Return ONLY valid JSON matching {\"answer\": \"short Russian summary\", \"steps\": []}. \
+Never emit GUI steps because there is no screenshot to ground coordinates.";
 
 /// Returns true when the URL targets loopback (`127.0.0.1`, `localhost`, `::1`),
 /// where local servers like Ollama / LM Studio do not require an API key.
@@ -256,6 +283,128 @@ pub fn parse_gui_step(v: &Value) -> Result<GuiStep, String> {
     }
 }
 
+/// Incremental per-line NDJSON event emitted while an executor streams GUI steps.
+#[derive(Debug, Clone, PartialEq)]
+pub enum StreamedActionEvent {
+    Answer(String),
+    Step(GuiStep),
+    Rejected { reason: String },
+}
+
+const MAX_STREAMED_STEPS: usize = 12;
+
+/// Parses newline-delimited JSON action lines (`{"action":"click",...}`, `{"step":{...}}`,
+/// or `{"answer":"..."}`) incrementally as SSE chunks arrive, validating every step
+/// through `parse_gui_step` + `validate_gui_batch` before yielding it for immediate execution.
+#[derive(Default)]
+pub struct NdjsonStepDecoder {
+    buf: String,
+    yielded_steps: usize,
+}
+
+impl NdjsonStepDecoder {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn push_chunk(&mut self, delta: &str) -> Vec<StreamedActionEvent> {
+        self.buf.push_str(delta);
+        let mut events = Vec::new();
+        while let Some(pos) = self.buf.find('\n') {
+            let line = self.buf[..pos].trim().to_string();
+            self.buf.drain(..=pos);
+            if let Some(ev) = self.decode_line(&line) {
+                events.push(ev);
+            }
+        }
+        events
+    }
+
+    pub fn finish(&mut self) -> Vec<StreamedActionEvent> {
+        let rem = std::mem::take(&mut self.buf);
+        let trimmed = rem.trim();
+        if trimmed.is_empty() {
+            return Vec::new();
+        }
+        self.decode_line(trimmed).into_iter().collect()
+    }
+
+    fn decode_line(&mut self, line: &str) -> Option<StreamedActionEvent> {
+        if line.is_empty() || line.starts_with("```") {
+            return None;
+        }
+        let val: Value = match serde_json::from_str(line) {
+            Ok(v) => v,
+            Err(_) => return None,
+        };
+        if let Some(ans) = val
+            .get("answer")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Some(StreamedActionEvent::Answer(ans.to_string()));
+        }
+        let step_val = val.get("step").unwrap_or(&val);
+        step_val.get("action")?;
+        if self.yielded_steps >= MAX_STREAMED_STEPS {
+            return Some(StreamedActionEvent::Rejected {
+                reason: "max_streamed_steps_exceeded".into(),
+            });
+        }
+        match parse_gui_step(step_val) {
+            Ok(step) => {
+                if let Err(err) = validate_gui_batch(std::slice::from_ref(&step)) {
+                    return Some(StreamedActionEvent::Rejected { reason: err });
+                }
+                self.yielded_steps += 1;
+                Some(StreamedActionEvent::Step(step))
+            }
+            Err(err) => Some(StreamedActionEvent::Rejected { reason: err }),
+        }
+    }
+}
+
+/// Compact Two-Brain micro-judge verdict returned by a cheap/local model for binary
+/// screen state checks ("did the dialog open?", "is the submit button visible?").
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MicroJudgeVerdict {
+    pub satisfied: bool,
+    pub confidence: f32,
+    pub reason: String,
+}
+
+/// Parses a micro-judge JSON response (`{"satisfied":true,"confidence":0.9,"reason":"..."}`).
+pub fn parse_micro_judge_response(raw: &str) -> Result<MicroJudgeVerdict, String> {
+    let cleaned = strip_json_fences(raw);
+    let val: Value = serde_json::from_str(cleaned)
+        .map_err(|e| format!("micro_judge_invalid_json: {e}"))?;
+    let satisfied = val
+        .get("satisfied")
+        .or_else(|| val.get("ok"))
+        .and_then(|v| v.as_bool())
+        .ok_or_else(|| "micro_judge_missing_satisfied".to_string())?;
+    let confidence = val
+        .get("confidence")
+        .and_then(|v| v.as_f64())
+        .unwrap_or(if satisfied { 0.8 } else { 0.2 })
+        .clamp(0.0, 1.0) as f32;
+    let reason = val
+        .get("reason")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .chars()
+        .take(200)
+        .collect();
+    Ok(MicroJudgeVerdict {
+        satisfied,
+        confidence,
+        reason,
+    })
+}
+
 /// Parses and validates an `ExecutorPlan` JSON response from any Vision model.
 pub fn parse_executor_plan(raw: &str) -> Result<ExecutorPlan, String> {
     let cleaned = strip_json_fences(raw);
@@ -277,6 +426,24 @@ pub fn parse_executor_plan(raw: &str) -> Result<ExecutorPlan, String> {
         validate_gui_batch(&steps)?;
     }
     Ok(ExecutorPlan { answer, steps })
+}
+
+/// Parses a text-only executor response. Any GUI steps proposed by the model are
+/// discarded: without a screenshot coordinates cannot be grounded.
+pub fn parse_text_plan(raw: &str) -> Result<ExecutorPlan, String> {
+    let cleaned = strip_json_fences(raw);
+    let val: Value =
+        serde_json::from_str(cleaned).map_err(|e| format!("executor_invalid_json: {e}"))?;
+    let answer = val
+        .get("answer")
+        .and_then(|a| a.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    Ok(ExecutorPlan {
+        answer,
+        steps: Vec::new(),
+    })
 }
 
 /// Parses a `[0..1000]` point response from a Vision model.
@@ -362,6 +529,484 @@ pub fn build_openai_vision_body(
     })
 }
 
+/// Builds the Google Gemini REST `generateContent` body without any image.
+pub fn build_gemini_text_body(system_prompt: &str, user_prompt: &str) -> Value {
+    json!({
+        "systemInstruction": {
+            "parts": [{ "text": system_prompt }]
+        },
+        "contents": [{
+            "role": "user",
+            "parts": [{ "text": user_prompt }]
+        }],
+        "generationConfig": {
+            "temperature": 0.0,
+            "maxOutputTokens": 512,
+            "responseMimeType": "application/json"
+        }
+    })
+}
+
+/// Builds an OpenAI-compatible text-only `chat/completions` body (no image_url).
+pub fn build_openai_text_body(model: &str, system_prompt: &str, user_prompt: &str) -> Value {
+    json!({
+        "model": model,
+        "temperature": 0.0,
+        "max_tokens": 512,
+        "messages": [
+            { "role": "system", "content": system_prompt },
+            { "role": "user", "content": user_prompt }
+        ]
+    })
+}
+
+pub fn build_openai_text_stream_body(
+    model: &str,
+    system_prompt: &str,
+    user_prompt: &str,
+) -> Value {
+    let mut body = build_openai_text_body(model, system_prompt, user_prompt);
+    if let Some(obj) = body.as_object_mut() {
+        obj.insert("stream".into(), Value::Bool(true));
+    }
+    body
+}
+
+fn content_value_text(v: &Value) -> Option<String> {
+    match v {
+        Value::String(s) if !s.is_empty() => Some(s.clone()),
+        Value::Array(items) => {
+            let mut out = String::new();
+            for item in items {
+                if let Some(s) = item.as_str() {
+                    out.push_str(s);
+                } else if let Some(s) = item.get("text").and_then(|t| t.as_str()) {
+                    out.push_str(s);
+                }
+            }
+            if out.is_empty() { None } else { Some(out) }
+        }
+        _ => None,
+    }
+}
+
+fn openai_content_text(value: &Value) -> String {
+    value
+        .pointer("/choices/0/message/content")
+        .and_then(content_value_text)
+        .unwrap_or_default()
+}
+
+fn gemini_content_text(value: &Value) -> String {
+    let Some(parts) = value
+        .pointer("/candidates/0/content/parts")
+        .and_then(|p| p.as_array())
+    else {
+        return String::new();
+    };
+    let mut out = String::new();
+    for part in parts {
+        if part.get("thought").and_then(|t| t.as_bool()) == Some(true) {
+            continue;
+        }
+        if let Some(text) = part.get("text").and_then(|t| t.as_str()) {
+            out.push_str(text);
+        }
+    }
+    out
+}
+
+fn parse_nonstream_executor_text(
+    provider: ExecutorProvider,
+    text: &str,
+) -> Result<String, String> {
+    let parsed: Value =
+        serde_json::from_str(text).map_err(|_| "executor_response_parse_failed")?;
+    if parsed.get("error").is_some() {
+        return Err("executor_stream_error".into());
+    }
+    let content = match provider {
+        ExecutorProvider::Gemini => gemini_content_text(&parsed),
+        ExecutorProvider::OpenaiCompatible => openai_content_text(&parsed),
+    };
+    let trimmed = content.trim();
+    if trimmed.is_empty() {
+        return Err("executor_empty_response".into());
+    }
+    Ok(trimmed.to_string())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StreamChunk {
+    Text(String),
+    Done,
+    Ignore,
+}
+
+fn sse_data(line: &str) -> Option<&str> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() || trimmed.starts_with(':') {
+        return None;
+    }
+    let data = trimmed.strip_prefix("data:")?.trim();
+    if data.is_empty() { None } else { Some(data) }
+}
+
+pub fn parse_openai_sse_line(line: &str) -> Result<StreamChunk, String> {
+    let Some(data) = sse_data(line) else {
+        return Ok(StreamChunk::Ignore);
+    };
+    if data == "[DONE]" {
+        return Ok(StreamChunk::Done);
+    }
+    if !data.starts_with('{') {
+        return Ok(StreamChunk::Ignore);
+    }
+    let value: Value =
+        serde_json::from_str(data).map_err(|_| "executor_response_parse_failed")?;
+    if value.get("error").is_some() {
+        return Err("executor_stream_error".into());
+    }
+    let text = [
+        "/choices/0/delta/content",
+        "/choices/0/message/content",
+        "/choices/0/text",
+    ]
+    .iter()
+    .find_map(|ptr| value.pointer(ptr).and_then(content_value_text));
+    Ok(match text {
+        Some(text) => StreamChunk::Text(text),
+        None => StreamChunk::Ignore,
+    })
+}
+
+pub fn parse_gemini_sse_line(line: &str) -> Result<StreamChunk, String> {
+    let Some(data) = sse_data(line) else {
+        return Ok(StreamChunk::Ignore);
+    };
+    if data == "[DONE]" {
+        return Ok(StreamChunk::Done);
+    }
+    if !data.starts_with('{') {
+        return Ok(StreamChunk::Ignore);
+    }
+    let value: Value =
+        serde_json::from_str(data).map_err(|_| "executor_response_parse_failed")?;
+    if value.get("error").is_some() {
+        return Err("executor_stream_error".into());
+    }
+    let text = gemini_content_text(&value);
+    Ok(if text.is_empty() {
+        StreamChunk::Ignore
+    } else {
+        StreamChunk::Text(text)
+    })
+}
+
+fn decode_json_string_prefix(s: &str) -> (String, bool) {
+    let mut out = String::new();
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i < s.len() {
+        let ch = s[i..].chars().next().unwrap();
+        if ch == '"' {
+            return (out, true);
+        }
+        if ch != '\\' {
+            out.push(ch);
+            i += ch.len_utf8();
+            continue;
+        }
+        i += 1;
+        if i >= s.len() {
+            break;
+        }
+        let esc = s[i..].chars().next().unwrap();
+        i += esc.len_utf8();
+        match esc {
+            '"' => out.push('"'),
+            '\\' => out.push('\\'),
+            '/' => out.push('/'),
+            'b' => out.push('\u{0008}'),
+            'f' => out.push('\u{000C}'),
+            'n' => out.push('\n'),
+            'r' => out.push('\r'),
+            't' => out.push('\t'),
+            'u' => {
+                if i + 4 > s.len() {
+                    break;
+                }
+                let hex_bytes = &bytes[i..i + 4];
+                if !hex_bytes.iter().all(|b| b.is_ascii_hexdigit()) {
+                    break;
+                }
+                let hex = std::str::from_utf8(hex_bytes).unwrap();
+                let Ok(code) = u16::from_str_radix(hex, 16) else {
+                    break;
+                };
+                i += 4;
+                if (0xd800..=0xdbff).contains(&code) {
+                    if i + 6 > s.len() || bytes[i] != b'\\' || bytes[i + 1] != b'u' {
+                        break;
+                    }
+                    let low_bytes = &bytes[i + 2..i + 6];
+                    if !low_bytes.iter().all(|b| b.is_ascii_hexdigit()) {
+                        break;
+                    }
+                    let low_hex = std::str::from_utf8(low_bytes).unwrap();
+                    let Ok(low) = u16::from_str_radix(low_hex, 16) else {
+                        break;
+                    };
+                    if !(0xdc00..=0xdfff).contains(&low) {
+                        out.push('\u{FFFD}');
+                        i += 6;
+                        continue;
+                    }
+                    i += 6;
+                    let cp = 0x10000u32
+                        + ((code as u32 - 0xd800) << 10)
+                        + (low as u32 - 0xdc00);
+                    if let Some(c) = char::from_u32(cp) {
+                        out.push(c);
+                    }
+                } else if (0xdc00..=0xdfff).contains(&code) {
+                    out.push('\u{FFFD}');
+                } else if let Some(c) = char::from_u32(code as u32) {
+                    out.push(c);
+                }
+            }
+            other => out.push(other),
+        }
+    }
+    (out, false)
+}
+
+pub fn extract_partial_answer_text(raw: &str) -> Option<String> {
+    let key = "\"answer\"";
+    let bytes = raw.as_bytes();
+    let mut from = 0;
+    while let Some(rel) = raw[from..].find(key) {
+        let start = from + rel;
+        let escaped = bytes[..start]
+            .iter()
+            .rev()
+            .take_while(|&&b| b == b'\\')
+            .count()
+            % 2
+            == 1;
+        let mut i = start + key.len();
+        if escaped {
+            from = i;
+            continue;
+        }
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if bytes.get(i) != Some(&b':') {
+            from = i.max(start + key.len());
+            continue;
+        }
+        i += 1;
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        return match bytes.get(i) {
+            Some(b'"') => Some(decode_json_string_prefix(&raw[i + 1..]).0),
+            _ => Some(String::new()),
+        };
+    }
+    None
+}
+
+pub fn plain_partial_text(raw: &str) -> String {
+    if let Some(answer) = extract_partial_answer_text(raw) {
+        return answer;
+    }
+    let trimmed = raw.trim_start();
+    if trimmed.is_empty()
+        || trimmed.starts_with('{')
+        || trimmed.starts_with('[')
+        || trimmed.starts_with("```")
+    {
+        return String::new();
+    }
+    raw.trim().to_string()
+}
+
+pub fn parse_stream_text_plan(raw: &str) -> Result<ExecutorPlan, String> {
+    match parse_text_plan(raw) {
+        Ok(plan) => Ok(plan),
+        Err(err) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return Err("executor_empty_response".into());
+            }
+            let cleaned = strip_json_fences(trimmed);
+            if cleaned.starts_with('{') || cleaned.starts_with('[') {
+                return Err(err);
+            }
+            Ok(ExecutorPlan {
+                answer: trimmed.to_string(),
+                steps: Vec::new(),
+            })
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StreamLineMode {
+    Sse,
+    JsonBody,
+}
+
+fn feed_sse_line<F>(
+    line: &str,
+    provider: ExecutorProvider,
+    raw_all: &mut String,
+    last_partial: &mut String,
+    on_partial: &mut F,
+) -> Result<bool, String>
+where
+    F: FnMut(&str) -> Result<(), String>,
+{
+    let chunk = match provider {
+        ExecutorProvider::Gemini => parse_gemini_sse_line(line)?,
+        ExecutorProvider::OpenaiCompatible => parse_openai_sse_line(line)?,
+    };
+    match chunk {
+        StreamChunk::Ignore => Ok(false),
+        StreamChunk::Done => Ok(true),
+        StreamChunk::Text(delta) => {
+            raw_all.push_str(&delta);
+            let plain = plain_partial_text(raw_all);
+            if !plain.is_empty() && plain != *last_partial {
+                on_partial(&plain)?;
+                *last_partial = plain;
+            }
+            Ok(false)
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn handle_stream_line<F>(
+    mode: &mut Option<StreamLineMode>,
+    line: &str,
+    provider: ExecutorProvider,
+    raw_all: &mut String,
+    last_partial: &mut String,
+    json_body: &mut String,
+    on_partial: &mut F,
+) -> Result<bool, String>
+where
+    F: FnMut(&str) -> Result<(), String>,
+{
+    let trimmed = line.trim();
+    if mode.is_none() {
+        if trimmed.is_empty() {
+            return Ok(false);
+        }
+        if trimmed.starts_with("data:")
+            || trimmed.starts_with(':')
+            || trimmed.starts_with("event:")
+            || trimmed.starts_with("id:")
+            || trimmed.starts_with("retry:")
+        {
+            *mode = Some(StreamLineMode::Sse);
+        } else if trimmed.starts_with('{') || trimmed.starts_with('[') {
+            *mode = Some(StreamLineMode::JsonBody);
+        } else {
+            *mode = Some(StreamLineMode::Sse);
+        }
+    }
+    match *mode {
+        Some(StreamLineMode::Sse) => {
+            feed_sse_line(line, provider, raw_all, last_partial, on_partial)
+        }
+        Some(StreamLineMode::JsonBody) => {
+            json_body.push_str(line);
+            json_body.push('\n');
+            Ok(false)
+        }
+        None => Ok(false),
+    }
+}
+
+async fn consume_text_stream<F>(
+    resp: reqwest::Response,
+    provider: ExecutorProvider,
+    on_partial: &mut F,
+) -> Result<String, String>
+where
+    F: FnMut(&str) -> Result<(), String>,
+{
+    let content_type = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if content_type.contains("application/json") && !content_type.contains("text/event-stream") {
+        let text = resp.text().await.map_err(map_transport_error)?;
+        return parse_nonstream_executor_text(provider, &text);
+    }
+    let mut stream = resp.bytes_stream();
+    let mut pending: Vec<u8> = Vec::new();
+    let mut mode: Option<StreamLineMode> = None;
+    let mut raw_all = String::new();
+    let mut last_partial = String::new();
+    let mut json_body = String::new();
+    let mut done = false;
+    while !done {
+        let Some(chunk) = stream.next().await else {
+            break;
+        };
+        let bytes = chunk.map_err(map_transport_error)?;
+        pending.extend_from_slice(&bytes);
+        let mut start = 0;
+        while let Some(pos) = pending[start..].iter().position(|&b| b == b'\n') {
+            let bytes = &pending[start..start + pos];
+            start += pos + 1;
+            let line = std::str::from_utf8(bytes).map_err(|_| "executor_invalid_utf8")?;
+            if handle_stream_line(
+                &mut mode,
+                line.trim_end_matches('\r'),
+                provider,
+                &mut raw_all,
+                &mut last_partial,
+                &mut json_body,
+                on_partial,
+            )? {
+                done = true;
+                break;
+            }
+        }
+        pending.drain(..start);
+        if pending.len() + json_body.len() + raw_all.len() > 2 * 1024 * 1024 {
+            return Err("executor_response_too_large".into());
+        }
+    }
+    if !done && !pending.is_empty() {
+        let line = std::str::from_utf8(&pending).map_err(|_| "executor_invalid_utf8")?;
+        let _ = handle_stream_line(
+            &mut mode,
+            line.trim_end_matches('\r'),
+            provider,
+            &mut raw_all,
+            &mut last_partial,
+            &mut json_body,
+            on_partial,
+        )?;
+    }
+    if matches!(mode, Some(StreamLineMode::JsonBody)) {
+        return parse_nonstream_executor_text(provider, &json_body);
+    }
+    if raw_all.trim().is_empty() {
+        return Err("executor_empty_response".into());
+    }
+    Ok(raw_all)
+}
+
 async fn call_executor_raw(
     settings: &LiveSettings,
     system_prompt: &str,
@@ -375,11 +1020,7 @@ async fn call_executor_raw(
     let key = resolve_executor_key(settings.executor_provider, &settings.executor_base_url)?;
     let jpeg_b64 = base64::engine::general_purpose::STANDARD.encode(jpeg_bytes);
 
-    let client = reqwest::Client::builder()
-        .timeout(EXECUTOR_TIMEOUT)
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|e| format!("executor_client_error: {e}"))?;
+    let client = executor_client()?;
 
     match settings.executor_provider {
         ExecutorProvider::Gemini => {
@@ -398,13 +1039,7 @@ async fn call_executor_raw(
                 .json(&body)
                 .send()
                 .await
-                .map_err(|e| {
-                    if e.is_timeout() {
-                        "executor_timeout".to_string()
-                    } else {
-                        "executor_network_error".to_string()
-                    }
-                })?;
+                .map_err(map_transport_error)?;
             let status = resp.status();
             let text = resp.text().await.unwrap_or_default();
             if !status.is_success() {
@@ -412,12 +1047,7 @@ async fn call_executor_raw(
             }
             let parsed: Value =
                 serde_json::from_str(&text).map_err(|_| "executor_response_parse_failed")?;
-            let content = parsed
-                .pointer("/candidates/0/content/parts/0/text")
-                .and_then(|t| t.as_str())
-                .unwrap_or("")
-                .trim()
-                .to_string();
+            let content = gemini_content_text(&parsed).trim().to_string();
             if content.is_empty() {
                 return Err("executor_empty_response".into());
             }
@@ -441,13 +1071,7 @@ async fn call_executor_raw(
             if !key.trim().is_empty() {
                 req = req.bearer_auth(key.trim());
             }
-            let resp = req.json(&body).send().await.map_err(|e| {
-                if e.is_timeout() {
-                    "executor_timeout".to_string()
-                } else {
-                    "executor_network_error".to_string()
-                }
-            })?;
+            let resp = req.json(&body).send().await.map_err(map_transport_error)?;
             let status = resp.status();
             let text = resp.text().await.unwrap_or_default();
             if !status.is_success() {
@@ -455,18 +1079,22 @@ async fn call_executor_raw(
             }
             let parsed: Value =
                 serde_json::from_str(&text).map_err(|_| "executor_response_parse_failed")?;
-            let content = parsed
-                .pointer("/choices/0/message/content")
-                .and_then(|t| t.as_str())
-                .unwrap_or("")
-                .trim()
-                .to_string();
+            let content = openai_content_text(&parsed).trim().to_string();
             if content.is_empty() {
                 return Err("executor_empty_response".into());
             }
             Ok(content)
         }
     }
+}
+
+/// Builds the prompt for one bounded re-observation + replan after a safe
+/// precondition failure, explicitly rejecting a repeated identical plan.
+pub fn build_replan_prompt(base_prompt: &str, previous_steps: &[GuiStep], reason: &str) -> String {
+    let previous = serde_json::to_string(previous_steps).unwrap_or_else(|_| "[]".to_string());
+    format!(
+        "{base_prompt}\n\nPrevious attempt failed verification ({reason}). Previous steps: {previous}. Re-observe the fresh screenshot and return a corrected plan. Do not repeat the identical plan."
+    )
 }
 
 /// Asks the configured Executor Vision model to plan GUI steps (or answer a visual
@@ -478,6 +1106,76 @@ pub async fn plan_gui_task(
 ) -> Result<ExecutorPlan, String> {
     let raw = call_executor_raw(settings, PLAN_SYSTEM_PROMPT, task, jpeg_bytes).await?;
     parse_executor_plan(&raw)
+}
+
+pub async fn plan_text_task_streaming<F>(
+    settings: &LiveSettings,
+    task: &str,
+    mut on_partial: F,
+) -> Result<ExecutorPlan, String>
+where
+    F: FnMut(&str) -> Result<(), String> + Send,
+{
+    let model = settings.executor_model.trim();
+    if model.is_empty() {
+        return Err("executor_model_empty".into());
+    }
+    let key = resolve_executor_key(settings.executor_provider, &settings.executor_base_url)?;
+    let client = executor_client()?;
+    let resp = match settings.executor_provider {
+        ExecutorProvider::Gemini => {
+            let base = settings.executor_base_url.trim().trim_end_matches('/');
+            let base = if base.is_empty() {
+                "https://generativelanguage.googleapis.com/v1beta"
+            } else {
+                base
+            };
+            let bare_model = model.strip_prefix("models/").unwrap_or(model);
+            let url = format!("{base}/models/{bare_model}:streamGenerateContent?alt=sse");
+            let body = build_gemini_text_body(TEXT_SYSTEM_PROMPT, task);
+            client
+                .post(&url)
+                .header("x-goog-api-key", &key)
+                .header("Accept", "text/event-stream")
+                .json(&body)
+                .send()
+                .await
+                .map_err(map_transport_error)?
+        }
+        ExecutorProvider::OpenaiCompatible => {
+            let base = settings.executor_base_url.trim().trim_end_matches('/');
+            if base.is_empty() {
+                return Err("executor_base_url_empty".into());
+            }
+            let url = if base.ends_with("/chat/completions") {
+                base.to_string()
+            } else {
+                format!("{base}/chat/completions")
+            };
+            let body = build_openai_text_stream_body(model, TEXT_SYSTEM_PROMPT, task);
+            let mut req = client
+                .post(&url)
+                .header("Content-Type", "application/json")
+                .header("Accept", "text/event-stream")
+                .header("X-Title", "Tempo Live");
+            if !key.trim().is_empty() {
+                req = req.bearer_auth(key.trim());
+            }
+            req.json(&body)
+                .send()
+                .await
+                .map_err(map_transport_error)?
+        }
+    };
+    let status = resp.status();
+    if !status.is_success() {
+        return Err(format!("executor_http_{}", status.as_u16()));
+    }
+    let raw = consume_text_stream(resp, settings.executor_provider, &mut on_partial).await?;
+    if raw.trim().is_empty() {
+        return Err("executor_empty_response".into());
+    }
+    parse_stream_text_plan(&raw)
 }
 
 /// Asks the configured Executor Vision model to locate one UI control on the screen.
@@ -589,5 +1287,222 @@ mod tests {
             oai["messages"][1]["content"][0]["image_url"]["url"],
             "data:image/jpeg;base64,QUJD"
         );
+    }
+
+    #[test]
+    fn parse_text_plan_discards_ungrounded_gui_steps() {
+        let raw = r#"{"answer":"Привет","steps":[{"action":"click","x":10,"y":20}]}"#;
+        let plan = parse_text_plan(raw).unwrap();
+        assert_eq!(plan.answer, "Привет");
+        assert!(plan.steps.is_empty());
+    }
+
+    #[test]
+    fn text_payload_builders_omit_screenshots_for_both_providers() {
+        let gem = build_gemini_text_body("sys", "hello");
+        assert_eq!(gem["contents"][0]["parts"].as_array().unwrap().len(), 1);
+        assert_eq!(gem["contents"][0]["parts"][0]["text"], "hello");
+        assert!(!gem.to_string().contains("inlineData"));
+
+        let oai = build_openai_text_body("qwen3-vl:2b-instruct", "sys", "hello");
+        assert_eq!(oai["messages"][1]["content"], "hello");
+        assert!(!oai.to_string().contains("image_url"));
+    }
+
+    #[test]
+    fn openai_stream_body_sets_stream_and_omits_images() {
+        let body = build_openai_text_stream_body("qwen", "sys", "hello");
+        assert_eq!(body["stream"], true);
+        assert_eq!(body["messages"][1]["content"], "hello");
+        assert!(!body.to_string().contains("image_url"));
+    }
+
+    #[test]
+    fn openai_sse_parser_reads_deltas_done_and_message_fallback() {
+        assert_eq!(
+            parse_openai_sse_line(r#"data: {"choices":[{"delta":{"content":"При"}}]}"#).unwrap(),
+            StreamChunk::Text("При".into())
+        );
+        assert_eq!(
+            parse_openai_sse_line(r#"data: {"choices":[{"delta":{"content":"вет"}}]}"#).unwrap(),
+            StreamChunk::Text("вет".into())
+        );
+        assert_eq!(parse_openai_sse_line("data: [DONE]").unwrap(), StreamChunk::Done);
+        assert_eq!(parse_openai_sse_line(": keep-alive").unwrap(), StreamChunk::Ignore);
+        assert_eq!(parse_openai_sse_line("event: message").unwrap(), StreamChunk::Ignore);
+        assert_eq!(
+            parse_openai_sse_line(r#"data: {"choices":[{"message":{"content":"full"}}]}"#).unwrap(),
+            StreamChunk::Text("full".into())
+        );
+    }
+
+    #[test]
+    fn gemini_sse_parser_joins_parts_and_skips_thoughts() {
+        assert_eq!(
+            parse_gemini_sse_line(
+                r#"data: {"candidates":[{"content":{"parts":[{"text":"{\"answer\":"},{"text":"\"ok\"}"}]}}]}"#
+            )
+            .unwrap(),
+            StreamChunk::Text("{\"answer\":\"ok\"}".into())
+        );
+        assert_eq!(
+            parse_gemini_sse_line(
+                r#"data: {"candidates":[{"content":{"parts":[{"text":"скрыто","thought":true}]}}]}"#
+            )
+            .unwrap(),
+            StreamChunk::Ignore
+        );
+    }
+
+    #[test]
+    fn partial_answer_decoder_handles_chunks_escapes_and_surrogates() {
+        assert_eq!(plain_partial_text(r#"{"answer":"При"#), "При");
+        let escaped = "{\"answer\":\"Привет, \\\"мир\\\"\\n";
+        assert_eq!(plain_partial_text(escaped), "Привет, \"мир\"\n");
+        assert_eq!(plain_partial_text("```json\n{\"answer\":\"тест"), "тест");
+        assert_eq!(plain_partial_text("{\"ans"), "");
+        assert_eq!(plain_partial_text("{\"answer\":"), "");
+        assert_eq!(plain_partial_text("{\"answer\":\"\\u041F\\u0440"), "Пр");
+        assert_eq!(plain_partial_text("{\"answer\":\"\\uD83D"), "");
+        assert_eq!(plain_partial_text("{\"answer\":\"\\uD83D\\uDE00"), "😀");
+        assert_eq!(plain_partial_text("просто текст"), "просто текст");
+    }
+
+    #[test]
+    fn stream_text_plan_discards_steps_and_accepts_plain_reply() {
+        let plan = parse_stream_text_plan(
+            r#"{"answer":"Готово","steps":[{"action":"click","x":1,"y":2}]}"#,
+        )
+        .unwrap();
+        assert_eq!(plan.answer, "Готово");
+        assert!(plan.steps.is_empty());
+
+        let plain = parse_stream_text_plan("Просто ответ").unwrap();
+        assert_eq!(plain.answer, "Просто ответ");
+        assert!(plain.steps.is_empty());
+
+        assert!(parse_stream_text_plan("{\"answer\":").is_err());
+    }
+
+    #[tokio::test]
+    async fn streamed_unicode_is_visible_before_the_final_chunk() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (ack, rendered) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0; 1024];
+            assert!(socket.read(&mut request).await.unwrap() > 0);
+            socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n").await.unwrap();
+            let first = "data: {\"choices\":[{\"delta\":{\"content\":\"Привет\"}}]}\r\n\r\n";
+            let split = first.find('П').unwrap() + 1;
+            for part in first.as_bytes().chunks(split) {
+                socket.write_all(format!("{:x}\r\n", part.len()).as_bytes()).await.unwrap();
+                socket.write_all(part).await.unwrap();
+                socket.write_all(b"\r\n").await.unwrap();
+            }
+            tokio::time::timeout(Duration::from_secs(2), rendered).await.unwrap().unwrap();
+            let last = "data: {\"choices\":[{\"delta\":{\"content\":\" мир\"}}]}\n\ndata: [DONE]\n\n";
+            socket.write_all(format!("{:x}\r\n{last}\r\n0\r\n\r\n", last.len()).as_bytes()).await.unwrap();
+        });
+        let response = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(4))
+            .build().unwrap().get(format!("http://{addr}/")).send().await.unwrap();
+        let mut ack = Some(ack);
+        let mut partials = Vec::new();
+        let text = consume_text_stream(response, ExecutorProvider::OpenaiCompatible, &mut |text| {
+            partials.push(text.to_string());
+            if let Some(tx) = ack.take() { tx.send(()).unwrap(); }
+            Ok(())
+        }).await.unwrap();
+        server.await.unwrap();
+        assert_eq!(partials, ["Привет", "Привет мир"]);
+        assert_eq!(text, "Привет мир");
+    }
+
+    #[test]
+    fn feed_sse_line_emits_plain_answer_snapshots() {
+        let mut raw = String::new();
+        let mut last = String::new();
+        let mut snapshots = Vec::new();
+        let mut on_partial = |partial: &str| -> Result<(), String> {
+            snapshots.push(partial.to_string());
+            Ok(())
+        };
+        let lines = [
+            r#"data: {"choices":[{"delta":{"content":"{\"answer\":\""}}]}"#,
+            r#"data: {"choices":[{"delta":{"content":"Пр"}}]}"#,
+            r#"data: {"choices":[{"delta":{"content":"ивет\"}"}}]}"#,
+            "data: [DONE]",
+        ];
+        let mut done = false;
+        for line in lines {
+            done |= feed_sse_line(
+                line,
+                ExecutorProvider::OpenaiCompatible,
+                &mut raw,
+                &mut last,
+                &mut on_partial,
+            )
+            .unwrap();
+        }
+        assert!(done);
+        assert_eq!(snapshots, vec!["Пр".to_string(), "Привет".to_string()]);
+    }
+
+    #[test]
+    fn nonstream_json_fallback_parses_both_providers() {
+        let oai_raw = r#"{"choices":[{"message":{"content":"{\"answer\":\"ok\",\"steps\":[]}"}}]}"#;
+        assert_eq!(
+            parse_nonstream_executor_text(ExecutorProvider::OpenaiCompatible, oai_raw).unwrap(),
+            "{\"answer\":\"ok\",\"steps\":[]}"
+        );
+        let gem_raw =
+            r#"{"candidates":[{"content":{"parts":[{"text":"{\"answer\":"},{"text":"\"ok\"}"}]}}]}"#;
+        assert_eq!(
+            parse_nonstream_executor_text(ExecutorProvider::Gemini, gem_raw).unwrap(),
+            "{\"answer\":\"ok\"}"
+        );
+    }
+
+    #[test]
+    fn replan_prompt_carries_request_failure_and_previous_steps() {
+        let steps = vec![GuiStep::Move { x: 100, y: 200 }];
+        let prompt = build_replan_prompt("User request: click ok", &steps, "focus_changed");
+        assert!(prompt.contains("User request: click ok"));
+        assert!(prompt.contains("focus_changed"));
+        assert!(prompt.contains("\"action\":\"move\""));
+        assert!(prompt.contains("Do not repeat the identical plan"));
+    }
+
+    #[test]
+    fn ndjson_step_decoder_yields_validated_steps_incrementally_and_blocks_denylist() {
+        let mut dec = NdjsonStepDecoder::new();
+        assert!(dec.push_chunk("```ndjson\n{\"action\":\"cli").is_empty());
+        let ev1 = dec.push_chunk("ck\",\"x\":240,\"y\":510}\n");
+        assert_eq!(ev1.len(), 1);
+        assert!(matches!(ev1[0], StreamedActionEvent::Step(GuiStep::Click { x: 240, y: 510, .. })));
+
+        let ev2 = dec.push_chunk(
+            "{\"step\":{\"action\":\"press\",\"keys\":[\"WIN\",\"R\"]}}\n\
+             {\"answer\":\"Готово, нажал кнопку.\"}\n```",
+        );
+        assert_eq!(ev2.len(), 2);
+        assert!(matches!(ev2[0], StreamedActionEvent::Rejected { .. }));
+        assert_eq!(ev2[1], StreamedActionEvent::Answer("Готово, нажал кнопку.".into()));
+        assert!(dec.finish().is_empty());
+    }
+
+    #[test]
+    fn micro_judge_parser_handles_fences_and_clamps_confidence() {
+        let v = parse_micro_judge_response(
+            "```json\n{\"satisfied\": true, \"confidence\": 1.4, \"reason\": \"Modal visible\"}\n```",
+        )
+        .unwrap();
+        assert!(v.satisfied);
+        assert_eq!(v.confidence, 1.0);
+        assert_eq!(v.reason, "Modal visible");
+        assert!(parse_micro_judge_response("{}").is_err());
     }
 }

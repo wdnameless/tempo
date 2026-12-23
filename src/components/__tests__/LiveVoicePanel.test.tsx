@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, act } from '@testing-library/react';
+import { render, screen, fireEvent, act, waitFor } from '@testing-library/react';
 import { LiveVoicePanel } from '../LiveVoicePanel';
 import { LiveVoice, type LiveStatus, type LiveTurn, type LiveJob } from '../../services/liveVoice';
 import { resetSettingsCacheForTesting } from '../../services/settings';
@@ -10,6 +10,26 @@ let emitLiveStatus: (s: LiveStatus) => void = () => {};
 let emitLiveTranscript: (t: LiveTurn) => void = () => {};
 let emitLiveCursor: (c: { x: number; y: number; action: string }) => void = () => {};
 let emitLiveJob: (j: LiveJob) => void = () => {};
+
+const liveModesMock = vi.hoisted(() => ({
+  state: {
+    replyMode: 'voice' as 'voice' | 'captions',
+    inputMode: 'micAndText' as 'micAndText' | 'keyboard',
+    busy: false,
+    error: null as string | null,
+  },
+  setReplyMode: vi.fn(async () => {}),
+  setInputMode: vi.fn(async () => {}),
+}));
+
+vi.mock('../../services/liveModes', () => ({
+  useLiveModes: () => ({
+    ...liveModesMock.state,
+    setReplyMode: liveModesMock.setReplyMode,
+    setInputMode: liveModesMock.setInputMode,
+  }),
+}));
+
 vi.mock('../../services/liveTools', () => ({
   setCurrentScreen: vi.fn(),
 }));
@@ -51,6 +71,8 @@ vi.mock('../../services/liveVoice', () => ({
     })),
     start: vi.fn(async () => ({ state: 'listening' })),
     stop: vi.fn(async () => ({ state: 'idle' })),
+    pause: vi.fn(async () => ({ state: 'paused' })),
+    resume: vi.fn(async () => ({ state: 'listening' })),
     setVision: vi.fn(async () => ({ state: 'listening' })),
     armOs: vi.fn(async (armed: boolean) => ({ state: 'listening', osArmed: armed })),
     setVolume: vi.fn(async () => {}),
@@ -64,6 +86,8 @@ vi.mock('../../services/liveVoice', () => ({
     ]),
     setVisionTarget: vi.fn(async () => {}),
     setMicMuted: vi.fn(async (muted: boolean) => muted),
+    micLevel: vi.fn(async () => 0),
+    agentLevel: vi.fn(async () => 0),
     sendText: vi.fn(async () => {}),
     subscribe: vi.fn((cb: (s: LiveStatus) => void) => {
       emitLiveStatus = cb;
@@ -99,6 +123,14 @@ describe('LiveVoicePanel', () => {
     liveTasksMock.state.tasks = [];
     liveTasksMock.state.mirror = false;
     liveTasksMock.state.error = null;
+    liveModesMock.setReplyMode.mockReset();
+    liveModesMock.setReplyMode.mockResolvedValue(undefined);
+    liveModesMock.setInputMode.mockReset();
+    liveModesMock.setInputMode.mockResolvedValue(undefined);
+    liveModesMock.state.replyMode = 'voice';
+    liveModesMock.state.inputMode = 'micAndText';
+    liveModesMock.state.busy = false;
+    liveModesMock.state.error = null;
 
     resetSettingsCacheForTesting();
     clearAllLiveSessions();
@@ -204,6 +236,64 @@ describe('LiveVoicePanel', () => {
 
     expect(screen.queryByTestId('live-arm-btn')).toBeNull();
     expect(screen.queryByTestId('live-awaiting-arm-prompt')).toBeNull();
+  });
+
+  it('Esc closes an open menu first, then stops the active session', () => {
+    render(<LiveVoicePanel />);
+    act(() => {
+      emitLiveStatus({
+        state: 'listening',
+        model: 'gemini-3.1-flash-live-preview',
+        vision: 'off',
+        osArmed: false,
+        awaitingArm: false,
+        sinceMs: 100,
+        error: null,
+      });
+    });
+    fireEvent.click(screen.getByTestId('live-controls-menu-btn'));
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(vi.mocked(LiveVoice.stop)).not.toHaveBeenCalled();
+    expect(screen.getByTestId('live-controls-popover').getAttribute('aria-hidden')).toBe('true');
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(vi.mocked(LiveVoice.stop)).toHaveBeenCalledTimes(1);
+  });
+
+  it('Esc with idle session does nothing', () => {
+    render(<LiveVoicePanel />);
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(vi.mocked(LiveVoice.stop)).not.toHaveBeenCalled();
+  });
+
+  it('pause button freezes the session and resumes from paused state', () => {
+    render(<LiveVoicePanel />);
+    expect(screen.queryByTestId('live-pause-btn')).toBeNull();
+    act(() => {
+      emitLiveStatus({
+        state: 'listening',
+        model: 'gemini-3.1-flash-live-preview',
+        vision: 'off',
+        osArmed: false,
+        awaitingArm: false,
+        sinceMs: 100,
+        error: null,
+      });
+    });
+    fireEvent.click(screen.getByTestId('live-pause-btn'));
+    expect(vi.mocked(LiveVoice.pause)).toHaveBeenCalledTimes(1);
+    act(() => {
+      emitLiveStatus({
+        state: 'paused',
+        model: 'gemini-3.1-flash-live-preview',
+        vision: 'off',
+        osArmed: false,
+        awaitingArm: false,
+        sinceMs: 100,
+        error: null,
+      });
+    });
+    fireEvent.click(screen.getByTestId('live-pause-btn'));
+    expect(vi.mocked(LiveVoice.resume)).toHaveBeenCalledTimes(1);
   });
 
   it('interim transcript is replaced and not duplicated by final transcript', () => {
@@ -594,5 +684,115 @@ describe('LiveVoicePanel', () => {
     });
     expect(screen.getByTestId('live-jobs')).toBeTruthy();
     expect(screen.queryByTestId('live-tasks-drawer')).toBeNull();
+  });
+
+  it('toggles reply output while idle and mid-session without touching mic mute', async () => {
+    render(<LiveVoicePanel />);
+    const replyBtn = screen.getByTestId('live-reply-mode-btn');
+    expect(replyBtn.getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(replyBtn);
+    expect(liveModesMock.setReplyMode).toHaveBeenCalledWith('captions');
+    expect(vi.mocked(LiveVoice.setMicMuted)).not.toHaveBeenCalled();
+
+    act(() => {
+      emitLiveStatus({
+        state: 'listening',
+        model: 'gemini-3.1-flash-live-preview',
+        vision: 'off',
+        osArmed: false,
+        awaitingArm: false,
+        sinceMs: 100,
+        error: null,
+      });
+    });
+    expect(screen.getByTestId('live-reply-mode-btn').hasAttribute('disabled')).toBe(false);
+    fireEvent.click(screen.getByTestId('live-reply-mode-btn'));
+    expect(liveModesMock.setReplyMode).toHaveBeenCalledTimes(2);
+
+    fireEvent.click(screen.getByTestId('live-mute-btn'));
+    await waitFor(() => expect(LiveVoice.setMicMuted).toHaveBeenCalledWith(true));
+  });
+
+  it('reflects captions mode in the reply control and status text', () => {
+    liveModesMock.state.replyMode = 'captions';
+    render(<LiveVoicePanel />);
+    const replyBtn = screen.getByTestId('live-reply-mode-btn');
+    expect(replyBtn.getAttribute('aria-pressed')).toBe('false');
+    expect(replyBtn.getAttribute('aria-label')).toBe('Озвучка выключена · ответы на экране');
+    expect(screen.getByTestId('live-captions-hint')).toBeTruthy();
+
+    act(() => {
+      emitLiveStatus({
+        state: 'speaking',
+        model: 'gemini-3.1-flash-live-preview',
+        vision: 'off',
+        osArmed: false,
+        awaitingArm: false,
+        sinceMs: 100,
+        error: null,
+      });
+    });
+    expect(screen.getByTestId('live-state-label').textContent).toContain('Отвечаю текстом');
+
+    fireEvent.click(replyBtn);
+    expect(liveModesMock.setReplyMode).toHaveBeenCalledWith('voice');
+  });
+
+  it('allows keyboard-only input only while idle and shows it as keyboard, not listening', () => {
+    render(<LiveVoicePanel />);
+    const inputBtn = screen.getByTestId('live-input-mode-btn');
+    expect(inputBtn.hasAttribute('disabled')).toBe(false);
+    expect(inputBtn.getAttribute('aria-pressed')).toBe('false');
+    fireEvent.click(inputBtn);
+    expect(liveModesMock.setInputMode).toHaveBeenCalledWith('keyboard');
+
+    act(() => {
+      emitLiveStatus({
+        state: 'listening',
+        model: 'gemini-3.1-flash-live-preview',
+        vision: 'off',
+        osArmed: false,
+        awaitingArm: false,
+        sinceMs: 100,
+        error: null,
+      });
+    });
+    const activeBtn = screen.getByTestId('live-input-mode-btn');
+    expect(activeBtn.hasAttribute('disabled')).toBe(true);
+    fireEvent.click(activeBtn);
+    expect(liveModesMock.setInputMode).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not label keyboard-only listening as listening', () => {
+    liveModesMock.state.inputMode = 'keyboard';
+    render(<LiveVoicePanel />);
+    act(() => {
+      emitLiveStatus({
+        state: 'listening',
+        model: 'gemini-3.1-flash-live-preview',
+        vision: 'off',
+        osArmed: false,
+        awaitingArm: false,
+        sinceMs: 100,
+        error: null,
+      });
+    });
+    expect(screen.getByTestId('live-input-mode-btn').getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByTestId('live-state-label').textContent).toBe('Только клавиатура');
+    expect(screen.queryByText('Слушаю...')).toBeNull();
+    expect(vi.mocked(LiveVoice.micLevel)).not.toHaveBeenCalled();
+  });
+
+  it('shows liveModes errors and rejected mode changes visibly', async () => {
+    liveModesMock.state.error = 'modes save failed';
+    const { unmount } = render(<LiveVoicePanel />);
+    expect(screen.getByTestId('live-modes-error').textContent).toContain('modes save failed');
+    unmount();
+
+    liveModesMock.state.error = null;
+    liveModesMock.setReplyMode.mockRejectedValueOnce(new Error('ipc down'));
+    render(<LiveVoicePanel />);
+    fireEvent.click(screen.getByTestId('live-reply-mode-btn'));
+    await waitFor(() => expect(screen.getByTestId('live-modes-error').textContent).toContain('ipc down'));
   });
 });

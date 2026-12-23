@@ -37,6 +37,12 @@ pub fn cursor_drifted(expected: (i32, i32), actual: (i32, i32), threshold_px: f6
     let dy = (actual.1 - expected.1) as f64;
     dx.hypot(dy) > threshold_px
 }
+/// True when a cancellation epoch differs from the epoch a sequence started at.
+pub fn epoch_stale(epoch: &Option<Arc<AtomicU64>>, expected: u64) -> bool {
+    epoch
+        .as_ref()
+        .is_some_and(|ep| ep.load(Ordering::SeqCst) != expected)
+}
 
 #[cfg(windows)]
 pub fn current_cursor_pos() -> (i32, i32) {
@@ -114,7 +120,7 @@ impl TakeoverGuard {
     /// Pass `check_keys = false` immediately after synthetic keyboard input so our
     /// own keystrokes are never mistaken for user takeover.
     pub fn check(&self, check_keys: bool) -> Result<(), TakeoverReason> {
-        if let Some(ref ep) = self.epoch {
+        if let Some(ep) = &self.epoch {
             if ep.load(Ordering::SeqCst) != self.expected_epoch {
                 return Err(TakeoverReason::Cancelled);
             }
@@ -133,6 +139,20 @@ impl TakeoverGuard {
             return Err(TakeoverReason::KeyPressed);
         }
         Ok(())
+    }
+
+    /// Waits for `duration` while polling stop/epoch/takeover in short slices.
+    pub fn wait(&self, duration: Duration, check_keys: bool) -> Result<(), TakeoverReason> {
+        const POLL: Duration = Duration::from_millis(10);
+        let deadline = Instant::now() + duration;
+        loop {
+            self.check(check_keys)?;
+            let now = Instant::now();
+            if now >= deadline {
+                return Ok(());
+            }
+            std::thread::sleep((deadline - now).min(POLL));
+        }
     }
 }
 
@@ -231,5 +251,37 @@ mod tests {
             dedup.check_and_record("scroll:0,-3", t0 + Duration::from_secs(3)),
             DedupVerdict::Allow
         );
+    }
+
+    #[test]
+    fn wait_aborts_promptly_when_epoch_changes_mid_wait() {
+        let epoch = Arc::new(AtomicU64::new(5));
+        let guard = TakeoverGuard::new(false, Some(Arc::clone(&epoch)), 5);
+        let bump = Arc::clone(&epoch);
+        let handle = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(25));
+            bump.fetch_add(1, Ordering::SeqCst);
+        });
+        let started = Instant::now();
+        let res = guard.wait(Duration::from_secs(2), false);
+        handle.join().unwrap();
+        assert_eq!(res, Err(TakeoverReason::Cancelled));
+        assert!(started.elapsed() < Duration::from_millis(700));
+    }
+
+    #[test]
+    fn wait_does_not_block_on_already_stale_epoch_even_when_disabled() {
+        let epoch = Arc::new(AtomicU64::new(9));
+        let guard = TakeoverGuard::new(false, Some(Arc::clone(&epoch)), 9);
+        epoch.fetch_add(1, Ordering::SeqCst);
+        let started = Instant::now();
+        assert_eq!(
+            guard.wait(Duration::from_secs(2), false),
+            Err(TakeoverReason::Cancelled)
+        );
+        assert!(started.elapsed() < Duration::from_millis(100));
+        assert!(epoch_stale(&Some(Arc::clone(&epoch)), 9));
+        assert!(!epoch_stale(&Some(epoch), 10));
+        assert!(!epoch_stale(&None, 0));
     }
 }

@@ -6,6 +6,39 @@
 
 use super::os::{AnnotateKind, Button, OsAction};
 
+pub(super) fn note_body(raw: &str) -> Option<&str> {
+    let text = raw.trim();
+    let text = strip_prefix_ci(text, "пожалуйста, ").or_else(|| strip_prefix_ci(text, "пожалуйста ")).unwrap_or(text);
+    let body = if let Some(tail) = ["создай заметку", "добавь заметку", "создать заметку", "create a note", "create note"]
+        .iter().find_map(|prefix| strip_prefix_ci(text, prefix)) {
+        tail
+    } else {
+        let tail = ["запиши в ", "записать в ", "добавь в ", "сохрани в ", "save to ", "add to ", "write in ", "write to ", "save in ", "add in "]
+            .iter().find_map(|prefix| strip_prefix_ci(text, prefix))?;
+        ["заметки", "ноутсы", "ноутс", "notes"].iter()
+            .find_map(|name| strip_prefix_ci(tail.trim_start(), name))?
+    };
+    if !body.is_empty() && !body.starts_with(|c: char| c.is_whitespace() || ":,.!—–".contains(c)) {
+        return None;
+    }
+    let body = body.trim_start();
+    Some(body.strip_prefix([':', ',', '.', '!', '—', '–']).unwrap_or(body).trim_start())
+}
+
+pub(super) fn is_stop_command(raw: &str) -> bool {
+    let text = raw.trim().trim_end_matches(['.', '!', '?', '…']).trim_end().to_lowercase();
+    matches!(text.as_str(), "стоп" | "остановись" | "хватит" | "отмена" | "не туда" | "stop" | "stop now" | "cancel")
+}
+
+pub(super) fn is_correction(raw: &str) -> bool {
+    let text = raw.trim().to_lowercase();
+    ["не туда,", "нет,", "нет, лучше", "вместо этого", "actually,", "instead,", "no,"]
+        .iter()
+        .any(|prefix| text.strip_prefix(prefix).is_some_and(|rest| {
+            rest.starts_with(char::is_whitespace) && !rest.trim().is_empty()
+        }))
+}
+
 /// Attempts to parse a short user text command into a direct `OsAction`.
 /// Returns `None` for any natural-language or ambiguous prompt so it flows
 /// normally to the LLM.
@@ -73,9 +106,14 @@ pub fn parse_fast_command(raw: &str) -> Option<OsAction> {
     }
 
     // 4. Open app (single token / known short app name, no extra prose)
+    // Built-in TEMPO screens (notes, alarms, timer, settings, etc.) must NEVER
+    // be hijacked into an external `LaunchApp` (e.g. "open notes" -> notepad).
     for prefix in ["open ", "открой ", "запусти "] {
         if let Some(rest) = strip_prefix_ci(text, prefix) {
             let app = rest.trim();
+            if is_builtin_tempo_screen_target(app) {
+                return None;
+            }
             // Avoid intercepting multi-clause sentences like "open chrome and search for cats"
             let word_count = app.split_whitespace().count();
             if !app.is_empty() && word_count <= 2 && !app.contains(',') {
@@ -174,10 +212,49 @@ fn strip_prefix_ci<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
     }
 }
 
+/// Returns true when the target names a built-in TEMPO screen rather than an
+/// external OS application, so "открой заметки" / "open notes" routes to TEMPO
+/// navigation instead of `LaunchApp`.
+pub(super) fn is_builtin_tempo_screen_target(app: &str) -> bool {
+    matches!(
+        app.trim().to_lowercase().as_str(),
+        "заметки"
+            | "заметку"
+            | "ноутсы"
+            | "ноутс"
+            | "notes"
+            | "будильник"
+            | "будильники"
+            | "alarms"
+            | "таймер"
+            | "помодоро"
+            | "timer"
+            | "pomodoro"
+            | "рисунки"
+            | "доску"
+            | "drawings"
+            | "записи"
+            | "recordings"
+            | "переводчик"
+            | "translator"
+            | "интервью"
+            | "interview"
+            | "статистика"
+            | "статистику"
+            | "stats"
+            | "настройки"
+            | "settings"
+            | "чат"
+            | "chat"
+            | "живой режим"
+            | "live"
+    )
+}
+
 fn normalize_ru_app_alias(app: &str) -> String {
     match app.to_lowercase().as_str() {
         "калькулятор" | "calculator" => "calc".into(),
-        "блокнот" | "notes" | "textedit" => "notepad".into(),
+        "блокнот" | "notepad" | "textedit" => "notepad".into(),
         "проводник" | "файлы" | "files" => "explorer".into(),
         "хром" | "браузер" => "chrome".into(),
         "терминал" => "wt".into(),
@@ -188,6 +265,43 @@ fn normalize_ru_app_alias(app: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn note_dictation_preserves_the_body_and_excludes_other_commands() {
+        for text in ["Запиши в ноутсы: План\n1. Тест!", "Сохрани в Notes План\n1. Тест!", "добавь в заметки — План\n1. Тест!"] {
+            assert_eq!(note_body(text), Some("План\n1. Тест!"));
+        }
+        assert_eq!(note_body("Запиши в заметки."), Some(""));
+        assert_eq!(note_body("Создай заметку: - пункт"), Some("- пункт"));
+        assert_eq!(note_body("Запиши в Notes: -10 градусов"), Some("-10 градусов"));
+        for text in ["открой заметки", "не запиши в заметки текст", "запиши в NotesApp текст", "покажи как записать в ноутсы"] {
+            assert_eq!(note_body(text), None);
+        }
+        // Built-in TEMPO screens must NEVER launch external apps like Notepad.
+        for nav in ["открой заметки", "open notes", "открой ноутсы", "открой будильники", "open settings", "открой таймер"] {
+            assert_eq!(parse_fast_command(nav), None, "{nav} must route to TEMPO navigation");
+        }
+        assert_eq!(
+            parse_fast_command("открой блокнот"),
+            Some(OsAction::LaunchApp { name: "notepad".into(), args: Vec::new() })
+        );
+    }
+
+    #[test]
+    fn stop_and_correction_require_direct_intent() {
+        for text in [" Стоп! ", "Не туда.", "STOP NOW", "отмена", "Cancel!"] {
+            assert!(is_stop_command(text));
+            assert!(!is_correction(text));
+        }
+        for text in ["Нет, лучше открой почту", "не туда, правее", "Instead, open mail"] {
+            assert!(is_correction(text));
+            assert!(!is_stop_command(text));
+        }
+        for text in ["напиши стоп", "«стоп»", "вместо этогофайла", "no,", "stop recording"] {
+            assert!(!is_stop_command(text));
+            assert!(!is_correction(text));
+        }
+    }
 
     #[test]
     fn parses_en_and_ru_scroll_commands() {

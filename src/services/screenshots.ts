@@ -98,14 +98,9 @@ export async function captureSource(id: number, region?: shotRect): Promise<Uint
     };
   }
 
-  try {
-    const res = await invoke<number[] | Uint8Array>('screenshot_capture', payload);
-    if (res instanceof Uint8Array && res.length > 0) return res;
-    if (Array.isArray(res) && res.length > 0) return new Uint8Array(res);
-  } catch {
-    // fallback below
-  }
-  return createFallbackPng(region?.w ?? 800, region?.h ?? 600);
+  const res = await invoke<number[] | Uint8Array>('screenshot_capture', payload);
+  if (!res?.length) throw new Error('Пустой снимок экрана');
+  return res instanceof Uint8Array ? res : new Uint8Array(res);
 }
 
 /**

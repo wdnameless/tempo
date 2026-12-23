@@ -1,5 +1,69 @@
 import { isTauri } from './platform';
 import { invoke } from '@tauri-apps/api/core';
+import { emitDataChanged, type DataTable } from './appEvents';
+import { getPref, setPref, subscribePrefs } from './settings';
+
+const SYNCED_DATA_TABLES: readonly DataTable[] = [
+  'notes',
+  'alarms',
+  'drawings',
+  'recordings',
+];
+
+const PREF_BG_SYNC_ENABLED = 'tempo_sync_bg_enabled';
+const PREF_BG_SYNC_INTERVAL_SEC = 'tempo_sync_bg_interval_sec';
+const MIN_BG_SYNC_INTERVAL_SEC = 15;
+const MAX_BG_SYNC_INTERVAL_SEC = 3600;
+const DEFAULT_BG_SYNC_INTERVAL_SEC = 60;
+const MAX_BACKOFF_MS = 10 * 60 * 1000;
+
+export interface BackgroundSyncConfig {
+  enabled: boolean;
+  intervalSec: number;
+}
+
+export const DEFAULT_BACKGROUND_SYNC_CONFIG: BackgroundSyncConfig = {
+  enabled: false,
+  intervalSec: DEFAULT_BG_SYNC_INTERVAL_SEC,
+};
+
+function clampIntervalSec(val: unknown): number {
+  const n = typeof val === 'number' ? val : typeof val === 'string' ? Number(val) : NaN;
+  if (!Number.isFinite(n)) return DEFAULT_BG_SYNC_INTERVAL_SEC;
+  return Math.max(MIN_BG_SYNC_INTERVAL_SEC, Math.min(MAX_BG_SYNC_INTERVAL_SEC, Math.round(n)));
+}
+
+export function loadBackgroundSyncConfig(): BackgroundSyncConfig {
+  const rawEnabled = getPref<unknown>(PREF_BG_SYNC_ENABLED, false);
+  const rawInterval = getPref<unknown>(PREF_BG_SYNC_INTERVAL_SEC, DEFAULT_BG_SYNC_INTERVAL_SEC);
+  return {
+    enabled: rawEnabled === true,
+    intervalSec: clampIntervalSec(rawInterval),
+  };
+}
+
+export async function saveBackgroundSyncConfig(
+  patch: Partial<BackgroundSyncConfig>,
+): Promise<BackgroundSyncConfig> {
+  const cur = loadBackgroundSyncConfig();
+  const next: BackgroundSyncConfig = {
+    enabled: patch.enabled !== undefined ? Boolean(patch.enabled) : cur.enabled,
+    intervalSec: patch.intervalSec !== undefined ? clampIntervalSec(patch.intervalSec) : cur.intervalSec,
+  };
+  await Promise.all([
+    setPref(PREF_BG_SYNC_ENABLED, next.enabled),
+    setPref(PREF_BG_SYNC_INTERVAL_SEC, next.intervalSec),
+  ]);
+  return next;
+}
+
+export function subscribeBackgroundSyncConfig(cb: (cfg: BackgroundSyncConfig) => void): () => void {
+  return subscribePrefs((key) => {
+    if (key === PREF_BG_SYNC_ENABLED || key === PREF_BG_SYNC_INTERVAL_SEC) {
+      cb(loadBackgroundSyncConfig());
+    }
+  });
+}
 
 export interface SyncTransport {
   kind: 'none' | 'folder';
@@ -137,31 +201,141 @@ export async function setSyncMedia(enabled: boolean): Promise<void> {
   await invoke('sync_set_media', { enabled });
 }
 
+let inFlightSync: Promise<SyncOutcome> | null = null;
+
+export function isSyncInFlight(): boolean {
+  return inFlightSync !== null;
+}
+
 /**
  * Executes a sync cycle against the configured transport immediately.
- * Throws a typed SyncError on failure.
+ * Deduplicates concurrent calls via a single-flight guard and throws SyncError on failure.
  */
 export async function syncNow(): Promise<SyncOutcome> {
-  if (!isTauri()) {
-    if (mockStatus.transport === 'none' || !mockStatus.folder) {
-      throw new SyncError('NoTransport', 'Sync transport is not configured');
-    }
-    mockStatus.last_sync = new Date().toISOString();
-    mockStatus.pending = 0;
-    return {
-      sent: 0,
-      received: 0,
-      applied: 0,
-      conflicts: 0,
-      media_copied: 0,
-    };
+  if (inFlightSync) {
+    return inFlightSync;
   }
 
-  try {
-    return await invoke<SyncOutcome>('sync_now');
-  } catch (err) {
-    throw toSyncError(err);
+  const run = async (): Promise<SyncOutcome> => {
+    if (!isTauri()) {
+      if (mockStatus.transport === 'none' || !mockStatus.folder) {
+        throw new SyncError('NoTransport', 'Sync transport is not configured');
+      }
+      mockStatus.last_sync = new Date().toISOString();
+      mockStatus.pending = 0;
+      return {
+        sent: 0,
+        received: 0,
+        applied: 0,
+        conflicts: 0,
+        media_copied: 0,
+      };
+    }
+
+    try {
+      const outcome = await invoke<SyncOutcome>('sync_now');
+      // C1: Notify open TEMPO views whenever incoming peer entries were applied
+      // so Notes/Alarms/Drawings/Recordings refresh live without restart.
+      if (outcome && outcome.applied > 0) {
+        for (const table of SYNCED_DATA_TABLES) {
+          emitDataChanged(table);
+        }
+      }
+      return outcome;
+    } catch (err) {
+      throw toSyncError(err);
+    }
+  };
+
+  inFlightSync = run().finally(() => {
+    inFlightSync = null;
+  });
+  return inFlightSync;
+}
+
+export interface BackgroundSyncLoopOptions {
+  onOutcome?: (outcome: SyncOutcome) => void;
+  onError?: (err: SyncError) => void;
+}
+
+/**
+ * Starts an opt-in background folder-sync loop.
+ * - Does nothing while `enabled` is false or transport != 'folder' or no folder is set.
+ * - Re-arms immediately when background sync settings change.
+ * - Applies exponential backoff on consecutive errors (capped at 10 min) and resets on success.
+ */
+export function startBackgroundSyncLoop(opts?: BackgroundSyncLoopOptions): () => void {
+  let disposed = false;
+  let timerId: ReturnType<typeof setTimeout> | null = null;
+  let consecutiveErrors = 0;
+
+  const clearTimer = () => {
+    if (timerId !== null) {
+      clearTimeout(timerId);
+      timerId = null;
+    }
+  };
+
+  const scheduleNext = (delayMs: number) => {
+    clearTimer();
+    if (disposed) return;
+    const cfg = loadBackgroundSyncConfig();
+    if (!cfg.enabled) return;
+    timerId = setTimeout(() => {
+      void tick();
+    }, Math.max(1000, delayMs));
+  };
+
+  const tick = async () => {
+    if (disposed) return;
+    const cfg = loadBackgroundSyncConfig();
+    if (!cfg.enabled) return;
+
+    const baseDelayMs = cfg.intervalSec * 1000;
+    if (isSyncInFlight()) {
+      scheduleNext(baseDelayMs);
+      return;
+    }
+
+    try {
+      const status = await getSyncStatus();
+      if (disposed) return;
+      if (status.transport !== 'folder' || !status.folder) {
+        consecutiveErrors = 0;
+        scheduleNext(baseDelayMs);
+        return;
+      }
+      const outcome = await syncNow();
+      consecutiveErrors = 0;
+      opts?.onOutcome?.(outcome);
+      scheduleNext(baseDelayMs);
+    } catch (err) {
+      consecutiveErrors += 1;
+      const syncErr = toSyncError(err);
+      opts?.onError?.(syncErr);
+      const backoffMs = Math.min(MAX_BACKOFF_MS, baseDelayMs * 2 ** Math.min(consecutiveErrors, 4));
+      scheduleNext(backoffMs);
+    }
+  };
+
+  const unsub = subscribeBackgroundSyncConfig((cfg) => {
+    consecutiveErrors = 0;
+    clearTimer();
+    if (cfg.enabled && !disposed) {
+      scheduleNext(cfg.intervalSec * 1000);
+    }
+  });
+
+  const initial = loadBackgroundSyncConfig();
+  if (initial.enabled) {
+    scheduleNext(initial.intervalSec * 1000);
   }
+
+  return () => {
+    disposed = true;
+    clearTimer();
+    unsub();
+  };
 }
 
 /**

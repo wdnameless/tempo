@@ -1,9 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
+import { requestHudSession } from '../services/hudSession';
+import { useLiveModes } from '../services/liveModes';
 
 interface HudStatus {
-  state: 'idle' | 'connecting' | 'listening' | 'thinking' | 'speaking' | 'error';
+  state: 'idle' | 'connecting' | 'listening' | 'thinking' | 'speaking' | 'paused' | 'error';
   model?: string;
   osArmed?: boolean;
 }
@@ -16,6 +18,9 @@ interface HudActionLog {
 }
 
 interface HudTelemetry {
+  frameLatency?: { p50Ms: number; p95Ms: number };
+  captionLatency?: { p50Ms: number; p95Ms: number };
+  executorLatency?: { p50Ms: number; p95Ms: number };
   framesSent: number;
   framesSkippedDedup: number;
   framesSkippedSpeechGate: number;
@@ -47,9 +52,24 @@ export const LiveHud: React.FC = () => {
   const [lastAction, setLastAction] = useState<HudActionLog | null>(null);
   const [telemetry, setTelemetry] = useState<HudTelemetry | null>(null);
   const [micLevel, setMicLevel] = useState(0);
+  const [modeError, setModeError] = useState<string | null>(null);
+  const [coderProvider, setCoderProvider] = useState<string>('auto');
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const {
+    replyMode,
+    inputMode,
+    controlMode,
+    setReplyMode,
+    setInputMode,
+    setControlMode,
+    busy: modesBusy,
+    error: modesError,
+  } = useLiveModes();
 
   const isActive = status.state !== 'idle' && status.state !== 'error';
+  const keyboardOnly = inputMode === 'keyboard';
+  const isGuide = controlMode === 'guide';
+  const modeErrorText = modeError ?? modesError;
 
   useEffect(() => {
     let mounted = true;
@@ -64,6 +84,12 @@ export const LiveHud: React.FC = () => {
     void invoke<HudTelemetry>('live_telemetry_get')
       .then((t) => {
         if (mounted && t && typeof t.estimatedSavedUsd === 'number') setTelemetry(t);
+      })
+      .catch(() => {});
+
+    void invoke<{ coderProvider?: string }>('live_settings_get')
+      .then((s) => {
+        if (mounted && s?.coderProvider) setCoderProvider(s.coderProvider);
       })
       .catch(() => {});
 
@@ -100,7 +126,7 @@ export const LiveHud: React.FC = () => {
 
   // Poll mic level while active to drive the 5-bar morphing waveform
   useEffect(() => {
-    if (!isActive) return;
+    if (!isActive || keyboardOnly) return;
     let alive = true;
     const id = window.setInterval(() => {
       void invoke<number>('live_mic_level')
@@ -113,7 +139,7 @@ export const LiveHud: React.FC = () => {
       alive = false;
       window.clearInterval(id);
     };
-  }, [isActive]);
+  }, [isActive, keyboardOnly]);
 
   // Smoothly resize floating HUD window when reply drawer opens/closes
   useEffect(() => {
@@ -123,18 +149,16 @@ export const LiveHud: React.FC = () => {
 
   const handleSubmit = async () => {
     const trimmed = text.trim();
-    if (!trimmed) {
-      if (isActive) {
-        await invoke('live_stop').catch(() => {});
-      } else {
-        await invoke('live_start').catch(() => {});
-      }
-      return;
-    }
+    if (sending && trimmed) return;
     setSending(true);
-    setText('');
     try {
-      await invoke('live_send_text', { text: trimmed });
+      if (trimmed) {
+        if (keyboardOnly && !isActive) await requestHudSession({ action: 'start' });
+        await requestHudSession({ action: 'send', text: trimmed });
+        setText((current) => current.trim() === trimmed ? '' : current);
+      } else {
+        await requestHudSession({ action: isActive ? 'stop' : 'start' });
+      }
     } catch (err) {
       setLastReply(String(err));
     } finally {
@@ -161,24 +185,65 @@ export const LiveHud: React.FC = () => {
         ? '#fbbf24'
         : status.state === 'speaking'
           ? '#60a5fa'
-          : status.state === 'error'
-            ? '#f87171'
-            : '#64748b';
+          : status.state === 'paused'
+            ? '#fbbf24'
+            : status.state === 'error'
+              ? '#f87171'
+              : '#64748b';
 
   const statusLabel =
     status.state === 'listening'
-      ? 'Слушаю'
+      ? keyboardOnly
+        ? 'Только клавиатура'
+        : 'Слушаю'
       : status.state === 'thinking'
         ? 'Выполняю…'
         : status.state === 'speaking'
-          ? 'Отвечаю'
-          : status.state === 'connecting'
-            ? 'Подключение…'
-            : 'Готов';
+          ? replyMode === 'captions'
+            ? 'Отвечаю текстом'
+            : 'Отвечаю'
+          : status.state === 'paused'
+            ? 'Пауза'
+            : status.state === 'connecting'
+              ? 'Подключение…'
+              : keyboardOnly ? 'Только клавиатура' : 'Готов';
 
   const badge = lastAction ? SOURCE_BADGE[lastAction.source] ?? { label: lastAction.source.toUpperCase(), color: '#94a3b8' } : null;
   const hasText = text.trim().length > 0;
-  const effectiveMicLevel = isActive ? micLevel : 0;
+  const effectiveMicLevel = isActive && !keyboardOnly ? micLevel : 0;
+
+  const handleToggleReplyMode = async () => {
+    setModeError(null);
+    try {
+      await setReplyMode(replyMode === 'voice' ? 'captions' : 'voice');
+    } catch (err) {
+      setModeError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleToggleInputMode = async () => {
+    if (isActive) return;
+    setModeError(null);
+    try {
+      await setInputMode(keyboardOnly ? 'micAndText' : 'keyboard');
+    } catch (err) {
+      setModeError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleToggleControlMode = async () => {
+    setModeError(null);
+    try {
+      await setControlMode(isGuide ? 'drive' : 'guide');
+    } catch (err) {
+      setModeError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleSwitchCoder = async (next: string) => {
+    setCoderProvider(next);
+    await invoke('live_settings_set', { patch: { coderProvider: next } }).catch(() => {});
+  };
   const waveBars = [0.45, 0.85, 1.0, 0.78, 0.42].map((weight, i) => {
     const h = Math.max(4, Math.min(18, Math.round(4 + (effectiveMicLevel * 18 + (i % 2) * 2) * weight)));
     return h;
@@ -263,20 +328,30 @@ export const LiveHud: React.FC = () => {
                 <path d="m5 12 7-7 7 7" />
               </svg>
             ) : isActive ? (
-              <div style={{ display: 'flex', alignItems: 'center', gap: 2.5, height: 18 }}>
-                {waveBars.map((h, idx) => (
-                  <span
-                    key={idx}
-                    style={{
-                      width: 2.5,
-                      height: h,
-                      borderRadius: 99,
-                      background: '#ffffff',
-                      transition: 'height 80ms linear',
-                    }}
-                  />
-                ))}
-              </div>
+              keyboardOnly ? (
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
+                  <rect x="6" y="6" width="12" height="12" rx="2" />
+                </svg>
+              ) : (
+                <div style={{ display: 'flex', alignItems: 'center', gap: 2.5, height: 18 }}>
+                  {waveBars.map((h, idx) => (
+                    <span
+                      key={idx}
+                      style={{
+                        width: 2.5,
+                        height: h,
+                        borderRadius: 99,
+                        background: '#ffffff',
+                        transition: 'height 80ms linear',
+                      }}
+                    />
+                  ))}
+                </div>
+              )
+            ) : keyboardOnly ? (
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <path d="M6 4v16l14-8z" />
+              </svg>
             ) : (
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                 <rect x="9" y="2" width="6" height="11" rx="3" />
@@ -297,7 +372,7 @@ export const LiveHud: React.FC = () => {
                 void handleSubmit();
               }
             }}
-            placeholder="Скажите или введите команду ПК… (Enter — выполнить, Esc — стоп)"
+            placeholder={keyboardOnly ? 'Введите команду…' : 'Скажите или введите команду…'}
             style={{
               flex: 1,
               background: 'transparent',
@@ -326,6 +401,131 @@ export const LiveHud: React.FC = () => {
               }}
             >
               Стоп (Esc)
+            </button>
+          )}
+
+          <button
+            type="button"
+            data-testid="live-hud-control-mode-btn"
+            aria-pressed={isGuide}
+            aria-label={isGuide ? 'Режим Guide (только подсказки и подсветка)' : 'Режим Drive (полное управление ПК)'}
+            title={isGuide ? 'Guide: только подсветка, без кликов' : 'Drive: полное управление ПК'}
+            disabled={modesBusy}
+            onClick={() => void handleToggleControlMode()}
+            style={{
+              height: 26,
+              padding: '0 8px',
+              borderRadius: 8,
+              border: `1px solid ${isGuide ? 'rgba(56, 189, 248, 0.45)' : 'rgba(52, 211, 153, 0.35)'}`,
+              background: isGuide ? 'rgba(56, 189, 248, 0.18)' : 'rgba(16, 185, 129, 0.14)',
+              color: isGuide ? '#bae6fd' : '#a7f3d0',
+              cursor: modesBusy ? 'default' : 'pointer',
+              fontSize: 10,
+              fontWeight: 700,
+              letterSpacing: '0.02em',
+              flexShrink: 0,
+              opacity: modesBusy ? 0.6 : 1,
+            }}
+          >
+            {isGuide ? 'Guide' : 'Drive'}
+          </button>
+
+          <button
+            type="button"
+            data-testid="live-hud-reply-mode-btn"
+            aria-pressed={replyMode === 'voice'}
+            aria-label={replyMode === 'voice' ? 'Озвучка включена' : 'Озвучка выключена · ответы на экране'}
+            title={replyMode === 'voice' ? 'Озвучка включена' : 'Озвучка выключена · ответы на экране'}
+            disabled={modesBusy}
+            onClick={() => void handleToggleReplyMode()}
+            style={{
+              width: 26,
+              height: 26,
+              borderRadius: 8,
+              border: '1px solid rgba(148, 163, 184, 0.25)',
+              background: replyMode === 'voice' ? 'rgba(59, 130, 246, 0.22)' : 'rgba(255,255,255,0.06)',
+              color: replyMode === 'voice' ? '#bfdbfe' : '#94a3b8',
+              cursor: modesBusy ? 'default' : 'pointer',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              flexShrink: 0,
+              opacity: modesBusy ? 0.6 : 1,
+            }}
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M11 5 6 9H2v6h4l5 4V5z" />
+              {replyMode === 'voice' ? (
+                <>
+                  <path d="M15.5 8.5a5 5 0 0 1 0 7" />
+                  <path d="M19 5a9 9 0 0 1 0 14" />
+                </>
+              ) : (
+                <>
+                  <line x1="22" y1="9" x2="16" y2="15" />
+                  <line x1="16" y1="9" x2="22" y2="15" />
+                </>
+              )}
+            </svg>
+          </button>
+
+          <button
+            type="button"
+            data-testid="live-hud-input-mode-btn"
+            aria-pressed={keyboardOnly}
+            aria-label={keyboardOnly ? 'Ввод: только клавиатура' : 'Ввод: микрофон и клавиатура'}
+            title={
+              isActive
+                ? 'Остановите сессию, чтобы изменить ввод'
+                : keyboardOnly
+                  ? 'Ввод: только клавиатура'
+                  : 'Ввод: микрофон и клавиатура'
+            }
+            disabled={isActive || modesBusy}
+            onClick={() => void handleToggleInputMode()}
+            style={{
+              width: 26,
+              height: 26,
+              borderRadius: 8,
+              border: '1px solid rgba(148, 163, 184, 0.25)',
+              background: keyboardOnly ? 'rgba(16, 185, 129, 0.2)' : 'rgba(255,255,255,0.06)',
+              color: keyboardOnly ? '#a7f3d0' : '#94a3b8',
+              cursor: isActive || modesBusy ? 'not-allowed' : 'pointer',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              flexShrink: 0,
+              opacity: isActive || modesBusy ? 0.45 : 1,
+            }}
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <rect x="2" y="6" width="20" height="12" rx="2" />
+              <path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M8 14h8" />
+            </svg>
+          </button>
+
+          {isActive && (
+            <button
+              type="button"
+              data-testid="live-hud-pause-btn"
+              aria-label={status.state === 'paused' ? 'Продолжить' : 'Пауза'}
+              title={status.state === 'paused' ? 'Продолжить' : 'Пауза'}
+              onClick={() => void invoke(status.state === 'paused' ? 'live_resume' : 'live_pause').catch((err) => setLastReply(String(err)))}
+              style={{
+                width: 26,
+                height: 26,
+                borderRadius: 8,
+                border: '1px solid rgba(148, 163, 184, 0.25)',
+                background: status.state === 'paused' ? 'rgba(59, 130, 246, 0.25)' : 'rgba(255,255,255,0.06)',
+                color: status.state === 'paused' ? '#bfdbfe' : '#94a3b8',
+                cursor: 'pointer',
+                fontSize: 12,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}
+            >
+              {status.state === 'paused' ? '▶' : '⏸'}
             </button>
           )}
 
@@ -377,6 +577,47 @@ export const LiveHud: React.FC = () => {
               }}
             />
             <span style={{ color: '#e2e8f0', fontWeight: 600 }}>{statusLabel}</span>
+            <select
+              aria-label="Активный агент для делегирования"
+              data-testid="live-hud-agent-select"
+              value={coderProvider}
+              onChange={(e) => void handleSwitchCoder(e.target.value)}
+              style={{
+                background: 'rgba(30, 41, 59, 0.7)',
+                border: '1px solid rgba(148, 163, 184, 0.22)',
+                borderRadius: 6,
+                color: '#cbd5e1',
+                fontSize: 10,
+                padding: '1px 5px',
+                outline: 'none',
+                cursor: 'pointer',
+                maxWidth: 96,
+              }}
+            >
+              <option value="auto">Auto</option>
+              <option value="claude">Claude</option>
+              <option value="codex">Codex</option>
+              <option value="opencode">OpenCode</option>
+              <option value="hermes">Hermes</option>
+            </select>
+            {modeErrorText && (
+              <span
+                role="alert"
+                data-testid="live-hud-mode-error"
+                title={modeErrorText}
+                style={{
+                  color: '#fca5a5',
+                  fontSize: 10,
+                  fontWeight: 600,
+                  maxWidth: 180,
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                {modeErrorText}
+              </span>
+            )}
             {status.osArmed && (
               <span
                 style={{
@@ -421,7 +662,11 @@ export const LiveHud: React.FC = () => {
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
             {telemetry && (
-              <span title="Сэкономлено за счёт UIA/OCR/Fast/Speech-Gate">
+              <span title={[
+                'Сэкономлено за счёт UIA/OCR/Fast/Speech-Gate',
+                ...([['Кадр', telemetry.frameLatency], ['Субтитры', telemetry.captionLatency], ['Executor', telemetry.executorLatency]] as const)
+                  .flatMap(([label, sample]) => sample ? [`${label}: p50 ${sample.p50Ms} мс · p95 ${sample.p95Ms} мс`] : []),
+              ].join('\n')}>
                 ⚡{(telemetry.fastCommandsHit ?? 0) + (telemetry.uiaHits ?? 0) + (telemetry.ocrHits ?? 0)} ·{' '}
                 <span style={{ color: '#34d399' }}>
                   −${(telemetry.estimatedSavedUsd ?? 0).toFixed(3)}

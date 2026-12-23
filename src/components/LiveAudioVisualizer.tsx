@@ -9,7 +9,7 @@
 
 import React, { useEffect, useMemo, useState } from 'react';
 
-export type VisualizerState = 'idle' | 'connecting' | 'listening' | 'thinking' | 'speaking' | 'reconnecting' | 'error';
+export type VisualizerState = 'idle' | 'connecting' | 'listening' | 'thinking' | 'speaking' | 'reconnecting' | 'paused' | 'error';
 
 export interface LiveAudioVisualizerProps {
   /** Microphone level 0..1, sampled by the caller. `null` while unknown. */

@@ -78,6 +78,7 @@ import { onDataChanged } from './services/appEvents';
 import { listAlarms, toggleAlarm } from './services/alarms';
 import { listTasks } from './services/tasks';
 import { listNotes } from './services/notes';
+import { startBackgroundSyncLoop } from './services/sync';
 import { TimerService } from './services/timer';
 
 interface StoredChatShape {
@@ -527,7 +528,7 @@ function MainShell() {
     });
   }, []);
 
-  // Startup assets pruning, and carrying preferences over from the previous name.
+  // Startup assets pruning, preference migration, and opt-in background folder sync.
   useEffect(() => {
     void pruneOnStartup().catch((err) => {
       console.warn('Startup assets pruning failed:', err);
@@ -536,6 +537,12 @@ function MainShell() {
     // keep two copies of the same setting, one of them under a name we no longer read.
     void migrateLegacyPreferences().catch((err) => {
       console.warn('Preference migration failed:', err);
+    });
+    if (!isTauri()) return;
+    return startBackgroundSyncLoop({
+      onError: (err) => {
+        console.warn('Background sync skipped/failed:', err.kind, err.message);
+      },
     });
   }, []);
 
@@ -742,9 +749,17 @@ function MainShell() {
           {/* Main content area */}
           <main className="flex-1 flex flex-col overflow-hidden bg-[var(--bg)] relative">
             <div className={`flex-1 overflow-y-auto overflow-x-hidden ${['live', 'dashboard', 'drawings', 'stats', 'stt', 'translate', 'interview', 'alarms'].includes(activeTab) ? 'p-0' : 'p-6'}`}>
-              {activeTab === 'live' && (
-                <LiveHubView onOpenSettings={() => setActiveTab('settings')}>
-                  <AIChat
+                <LiveHubView
+                  visible={activeTab === 'live'}
+                  messages={chatMessages}
+                  onOpenSettings={() => setActiveTab('settings')}
+                  onClearChat={(sessionId) => {
+                    chatDirty.current = true;
+                    setChatMessages((prev) => prev.filter((m) => (m.sessionId || 'default') !== sessionId));
+                  }}
+                >
+                  {(session) => <AIChat
+                    {...session}
                     aiSettings={aiSettings}
                     onUpdateAISettings={(settings) => {
                       setAiSettings(settings);
@@ -756,14 +771,9 @@ function MainShell() {
                         ...a, title: a.label, note: a.note ?? undefined, voicePrompt: a.voicePrompt ?? undefined,
                       })));
                     }}
-                    messages={chatMessages}
                     onSendMessage={(msg) => {
                       chatDirty.current = true;
                       setChatMessages((prev) => [...prev, msg]);
-                    }}
-                    onResetChat={(sessionId = 'default') => {
-                      chatDirty.current = true;
-                      setChatMessages((prev) => prev.filter((m) => (m.sessionId || 'default') !== sessionId));
                     }}
                     onSetTimerMinutes={(minutes) => {
                       setTimerMinutes(minutes);
@@ -771,9 +781,8 @@ function MainShell() {
                       setActiveTab('dashboard');
                     }}
                     onNavigateToModule={(mod) => setActiveTab(mod === 'alarms' ? 'alarms' : 'dashboard')}
-                  />
+                  />}
                 </LiveHubView>
-              )}
 
               {activeTab === 'dashboard' && (
                 <DashboardView

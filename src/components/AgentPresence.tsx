@@ -19,6 +19,7 @@ export type AgentPresenceState =
   | 'thinking'
   | 'speaking'
   | 'reconnecting'
+  | 'paused'
   | 'error';
 
 export interface AgentPresenceProps {
@@ -41,6 +42,8 @@ function stateColor(state: AgentPresenceState): [number, number, number] {
     case 'connecting':
     case 'reconnecting':
       return [251, 191, 36];
+    case 'paused':
+      return [148, 163, 184];
     case 'error':
       return [248, 113, 113];
     default:
@@ -77,7 +80,7 @@ export const AgentPresence: React.FC<AgentPresenceProps> = ({ level, state, size
       const { level: lv, state: st } = liveRef.current;
       const lvl = lv == null || Number.isNaN(lv) ? 0 : Math.max(0, Math.min(1, lv));
       const [r, g, b] = stateColor(st);
-      const active = st !== 'idle' && st !== 'error';
+      const active = st !== 'idle' && st !== 'error' && st !== 'paused';
       t += 1;
 
       ctx.clearRect(0, 0, size, size);
@@ -111,7 +114,7 @@ export const AgentPresence: React.FC<AgentPresenceProps> = ({ level, state, size
         const y0 = c + Math.sin(angle) * baseR;
         const x1 = c + Math.cos(angle) * (baseR + len);
         const y1 = c + Math.sin(angle) * (baseR + len);
-        ctx.strokeStyle = `rgba(${r},${g},${b},${st === 'idle' || st === 'error' ? 0.25 : 0.85})`;
+        ctx.strokeStyle = `rgba(${r},${g},${b},${st === 'idle' || st === 'error' || st === 'paused' ? 0.25 : 0.85})`;
         ctx.lineWidth = 2;
         ctx.lineCap = 'round';
         ctx.beginPath();
@@ -125,12 +128,12 @@ export const AgentPresence: React.FC<AgentPresenceProps> = ({ level, state, size
     if (!reduced) {
       const loop = () => {
         const st = liveRef.current.state;
-        if (st === 'idle' || st === 'error') return;
+        if (st === 'idle' || st === 'error' || st === 'paused') return;
         paint();
         raf = requestAnimationFrame(loop);
       };
       const st = liveRef.current.state;
-      if (st !== 'idle' && st !== 'error') raf = requestAnimationFrame(loop);
+      if (st !== 'idle' && st !== 'error' && st !== 'paused') raf = requestAnimationFrame(loop);
     }
     return () => cancelAnimationFrame(raf);
   }, [size, state]);

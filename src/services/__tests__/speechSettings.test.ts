@@ -136,7 +136,47 @@ describe('speechSettings', () => {
     expect(settings.cancelHotkey).toBe('Ctrl+Shift+C');
   });
 
-  it('normalizes empty cancel hotkey on merge and save', async () => {
+  it('defaults P2 text shaping options off with no phrase expansions', () => {
+    const settings = loadSpeechSettings();
+    expect(settings.capitalizeSentences).toBe(false);
+    expect(settings.fixDoubleInitialCapitals).toBe(false);
+    expect(settings.phraseExpansions).toEqual([]);
+    expect(settings.applyInterviewVocabCorrections).toBe(false);
+  });
+
+  it('merges and persists P2 text shaping options', async () => {
+    await saveSpeechSettings({
+      capitalizeSentences: true,
+      fixDoubleInitialCapitals: true,
+      phraseExpansions: [{ trigger: 'omw', replacement: 'on my way' }],
+      applyInterviewVocabCorrections: true,
+    });
+
+    expect(getPref('tempo_speech_capitalize_sentences', undefined)).toBe(true);
+    expect(getPref('tempo_speech_fix_double_initial_capitals', undefined)).toBe(true);
+    expect(getPref('tempo_speech_phrase_expansions', undefined)).toEqual([
+      { trigger: 'omw', replacement: 'on my way' },
+    ]);
+    expect(getPref('tempo_speech_apply_interview_vocab_corrections', undefined)).toBe(true);
+
+    const settings = loadSpeechSettings();
+    expect(settings.capitalizeSentences).toBe(true);
+    expect(settings.fixDoubleInitialCapitals).toBe(true);
+    expect(settings.phraseExpansions).toEqual([{ trigger: 'omw', replacement: 'on my way' }]);
+    expect(settings.applyInterviewVocabCorrections).toBe(true);
+  });
+
+  it('drops malformed phrase expansion entries on merge', () => {
+    const merged = mergeSpeechConfig(DEFAULT_SPEECH_SETTINGS, {
+      phraseExpansions: [
+        { trigger: '  ok  ', replacement: 'fine' },
+        { trigger: '   ', replacement: 'dropped' },
+      ] as SpeechConfig['phraseExpansions'],
+    });
+    expect(merged.phraseExpansions).toEqual([{ trigger: 'ok', replacement: 'fine' }]);
+  });
+
+  it('normalizes empty cancel hotkey on merge and save', async () => { 
     const merged = mergeSpeechConfig(DEFAULT_SPEECH_SETTINGS, { cancelHotkey: '' });
     expect(merged.cancelHotkey).toBe('Escape');
 

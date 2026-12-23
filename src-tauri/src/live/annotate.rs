@@ -123,17 +123,23 @@ pub fn show_annotation(
             ANNOTATE_WINDOW_LABEL,
             tauri::WebviewUrl::App("src/overlay/annotate.html".into()),
         )
-        .title("Tempo Annotate")
+        .title("")
         .decorations(false)
         .transparent(true)
+        .background_color(tauri::window::Color(0, 0, 0, 0))
         .always_on_top(true)
         .skip_taskbar(true)
         .focused(false)
+        .focusable(false)
         .resizable(false)
+        .maximizable(false)
+        .minimizable(false)
+        .closable(false)
         .shadow(false)
         .visible(false)
         .build()
         .map_err(|e| format!("annotate_window_build_failed: {e}"))?;
+        crate::configure_overlay_window_win32(&created);
         let _ = created.set_ignore_cursor_events(true);
         apply_clickthrough_styles(&created);
         created
@@ -159,6 +165,46 @@ pub fn show_annotation(
 
     let _ = app.emit("live://annotate", &payload);
     Ok(())
+}
+
+/// Emits a click-through Action Presence ripple + optional micro-label on `live-annotate`
+/// at `(x, y)` in `[0..1000]` monitor coordinates without ever stealing keyboard focus.
+pub fn emit_cursor_presence(
+    app: &AppHandle,
+    monitor: Option<&MonitorRect>,
+    x: i32,
+    y: i32,
+    action: &str,
+    label: Option<&str>,
+) {
+    if !(0..=1000).contains(&x) || !(0..=1000).contains(&y) {
+        return;
+    }
+    let (mx, my, mw, mh) = if let Some(m) = monitor {
+        (m.x, m.y, m.w.max(100), m.h.max(100))
+    } else if let Ok(Some(primary)) = app.primary_monitor() {
+        let pos = primary.position();
+        let size = primary.size();
+        (pos.x, pos.y, size.width.max(100), size.height.max(100))
+    } else {
+        (0, 0, 1920, 1080)
+    };
+    if let Some(win) = app.get_webview_window(ANNOTATE_WINDOW_LABEL) {
+        let _ = win.set_position(tauri::PhysicalPosition::new(mx, my));
+        let _ = win.set_size(tauri::PhysicalSize::new(mw, mh));
+        let _ = win.set_ignore_cursor_events(true);
+        apply_clickthrough_styles(&win);
+        let _ = crate::show_overlay_no_activate(&win);
+    }
+    let _ = app.emit(
+        "live://cursor",
+        serde_json::json!({
+            "x": x,
+            "y": y,
+            "action": action,
+            "label": label.unwrap_or(""),
+        }),
+    );
 }
 
 /// Clears all active screen annotations and hides the click-through overlay.

@@ -125,6 +125,78 @@ export function isRedZoneKey(key: string): boolean {
   return RED_ZONE_PREFIXES.some((prefix) => key === prefix || key.startsWith(prefix));
 }
 
+const EXPORT_FORBIDDEN_SUBSTRINGS = [
+  'secret',
+  'token',
+  'apikey',
+  'api_key',
+  'api-key',
+  'password',
+  'credential',
+  'private_key',
+  'history',
+  'sessions',
+  'backup',
+  'snapshot',
+  'legacy_import',
+  'mcp_servers',
+] as const;
+
+const EXPORT_ALLOWED_PREFIXES = [
+  'tempo_accent',
+  'tempo_theme',
+  'tempo_font',
+  'tempo_lang',
+  'tempo_sound',
+  'tempo_alarm_',
+  'tempo_pomodoro_',
+  'tempo_stt_',
+  'tempo_default_',
+  'tempo_week_',
+  'tempo_shortcuts_',
+  'tempo_ui_',
+  'tempo_live_',
+  'tempo_sidebar_',
+  'tempo_notes_',
+] as const;
+
+/**
+ * Returns true when a preference key is safe to include in user backups:
+ * explicitly excludes Red Zone keys, secrets/tokens, history, sessions, and backups.
+ */
+export function isExportablePreferenceKey(key: string): boolean {
+  if (!key || typeof key !== 'string') return false;
+  if (isRedZoneKey(key)) return false;
+  const lower = key.toLowerCase();
+  if (EXPORT_FORBIDDEN_SUBSTRINGS.some((bad) => lower.includes(bad))) {
+    return false;
+  }
+  if ((SETTINGS_ALLOW_LIST as readonly string[]).includes(key)) {
+    return true;
+  }
+  return EXPORT_ALLOWED_PREFIXES.some((prefix) => key === prefix || key.startsWith(prefix));
+}
+
+/**
+ * Returns a clean snapshot of all exportable user preferences from the live cache
+ * (excluding secrets, Red Zone keys, histories, and oversized blobs > 32 KB).
+ */
+export function exportAllowedPreferences(): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of prefCache.entries()) {
+    if (!isExportablePreferenceKey(key)) continue;
+    try {
+      const serialized = JSON.stringify(value);
+      if (serialized !== undefined && serialized.length <= 32_768) {
+        out[key] = value;
+      }
+    } catch {
+      // Skip non-serializable entries
+    }
+  }
+  return out;
+}
+
 export function isAllowedSettingKey(key: string): key is AllowedSettingKey {
   return (SETTINGS_ALLOW_LIST as readonly string[]).includes(key);
 }

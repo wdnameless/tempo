@@ -18,6 +18,7 @@ export interface CursorPulse {
   x: number;
   y: number;
   action: string;
+  label?: string;
 }
 
 /** Computes clamped label pill position so markers never clip off screen edges. */
@@ -86,7 +87,7 @@ export const AnnotateOverlay: React.FC = () => {
       else u();
     });
 
-    void listen<{ x: number; y: number; action?: string }>('live://cursor', (ev) => {
+    void listen<{ x: number; y: number; action?: string; label?: string }>('live://cursor', (ev) => {
       if (!active || !ev.payload) return;
       const pulseId = ++seqRef.current;
       const pulse: CursorPulse = {
@@ -94,13 +95,14 @@ export const AnnotateOverlay: React.FC = () => {
         x: ev.payload.x,
         y: ev.payload.y,
         action: ev.payload.action || 'click',
+        label: ev.payload.label?.trim() || undefined,
       };
       setPulses((prev) => [...prev.slice(-3), pulse]);
       window.setTimeout(() => {
         if (active) {
           setPulses((prev) => prev.filter((p) => p.id !== pulseId));
         }
-      }, 650);
+      }, 850);
     }).then((u) => {
       if (active) unsubs.push(u);
       else u();
@@ -136,23 +138,59 @@ export const AnnotateOverlay: React.FC = () => {
       {pulses.map((p) => {
         const cx = (p.x * vw) / 1000;
         const cy = (p.y * vh) / 1000;
-        const ringColor = p.action === 'move' ? '#38bdf8' : '#34d399';
+        const ringColor =
+          p.action === 'move'
+            ? '#38bdf8'
+            : p.action === 'right_click'
+              ? '#a78bfa'
+              : '#34d399';
+        const pillText =
+          p.label ||
+          (p.action === 'double_click'
+            ? 'Двойной клик'
+            : p.action === 'right_click'
+              ? 'ПКМ'
+              : p.action === 'click'
+                ? 'Клик'
+                : '');
         return (
-          <div
-            key={`pulse-${p.id}`}
-            style={{
-              position: 'fixed',
-              left: cx,
-              top: cy,
-              width: 24,
-              height: 24,
-              borderRadius: '9999px',
-              border: `2.5px solid ${ringColor}`,
-              background: p.action === 'move' ? 'rgba(56, 189, 248, 0.14)' : 'rgba(52, 211, 153, 0.22)',
-              boxShadow: `0 0 14px ${ringColor}`,
-              animation: 'tempoRipple 620ms cubic-bezier(0.22, 1, 0.36, 1) forwards',
-            }}
-          />
+          <React.Fragment key={`pulse-${p.id}`}>
+            <div
+              style={{
+                position: 'fixed',
+                left: cx,
+                top: cy,
+                width: 24,
+                height: 24,
+                borderRadius: '9999px',
+                border: `2.5px solid ${ringColor}`,
+                background: p.action === 'move' ? 'rgba(56, 189, 248, 0.14)' : 'rgba(52, 211, 153, 0.22)',
+                boxShadow: `0 0 14px ${ringColor}`,
+                animation: 'tempoRipple 700ms cubic-bezier(0.22, 1, 0.36, 1) forwards',
+              }}
+            />
+            {pillText && (
+              <div
+                style={{
+                  position: 'fixed',
+                  left: Math.min(vw - 140, Math.max(8, cx + 14)),
+                  top: Math.max(8, cy - 26),
+                  padding: '3px 8px',
+                  borderRadius: 999,
+                  background: 'rgba(12, 16, 24, 0.9)',
+                  border: `1px solid ${ringColor}`,
+                  color: '#f8fafc',
+                  fontSize: 11,
+                  fontWeight: 600,
+                  letterSpacing: '0.01em',
+                  whiteSpace: 'nowrap',
+                  boxShadow: '0 4px 12px rgba(0, 0, 0, 0.45)',
+                }}
+              >
+                {pillText}
+              </div>
+            )}
+          </React.Fragment>
         );
       })}
       {markers.map((m) => {

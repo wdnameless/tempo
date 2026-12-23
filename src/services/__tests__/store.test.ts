@@ -585,5 +585,46 @@ describe('StoreService and Row Mappers', () => {
       expect(imported.alarms.some((a) => a.id === 'a3')).toBe(true);
       expect(imported.tasks.some((t) => t.id === 't3')).toBe(true);
     });
+
+    it('exportJson -> clean profile -> importJson round-trips safe preferences and strips secrets/history (C0)', async () => {
+      mockInvoke.mockImplementation((cmd, args) => {
+        if (cmd === 'db_list') return Promise.resolve([]);
+        if (cmd === 'db_insert' || cmd === 'db_update') return Promise.resolve(writtenRow(args));
+        return Promise.resolve(undefined);
+      });
+
+      await StoreService.setPreference('tempo_accent', 'teal');
+      await StoreService.setPreference('tempo_font_size', 16);
+      await StoreService.setPreference('tempo_gcal_token', 'synthetic-gcal-secret');
+      await StoreService.setPreference('tempo_live_sessions_history', [{ id: 's1' }]);
+      await StoreService.setPreference('translate_key_deepl', 'synthetic-deepl-secret');
+
+      const exported = await StoreService.exportJson();
+      const parsed = JSON.parse(exported) as { preferences: Record<string, unknown> };
+      expect(parsed.preferences.tempo_accent).toBe('teal');
+      expect(parsed.preferences.tempo_font_size).toBe(16);
+      expect(parsed.preferences.tempo_gcal_token).toBeUndefined();
+      expect(parsed.preferences.tempo_live_sessions_history).toBeUndefined();
+      expect(parsed.preferences.translate_key_deepl).toBeUndefined();
+
+      // Simulate clean profile restart + import (plus a legacy payload with secret injection attempt)
+      StoreService.resetCache();
+      expect(StoreService.getPreference('tempo_accent', 'white')).toBe('white');
+
+      const withInjectedSecret = JSON.stringify({
+        state: {
+          preferences: {
+            ...parsed.preferences,
+            alarmer_theme_mode: 'dark',
+            tempo_gcal_token: 'evil-injected-token',
+          },
+        },
+      });
+      await StoreService.importJson(withInjectedSecret);
+      expect(StoreService.getPreference('tempo_accent', 'white')).toBe('teal');
+      expect(StoreService.getPreference('tempo_font_size', 14)).toBe(16);
+      expect(StoreService.getPreference('tempo_theme_mode', 'light')).toBe('dark');
+      expect(StoreService.getPreference('tempo_gcal_token', '')).toBe('');
+    });
   });
 });

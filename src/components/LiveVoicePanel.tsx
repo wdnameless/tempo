@@ -10,12 +10,15 @@ import {
   AlertCircle,
   MousePointerClick,
   Volume2,
+  VolumeX,
+  Keyboard,
   Trash2,
   X,
   Loader2,
   Send,
   SlidersHorizontal,
   Play,
+  Pause,
   BookMarked,
   Brain,
   Zap,
@@ -48,6 +51,7 @@ import {
   appendTurnToLiveSession,
   deleteLiveSession,
   getActiveLiveSessionId,
+  type LiveSessionRecord,
 } from '../services/liveSessions';
 import { AgentPresence } from './AgentPresence';
 import { LiveAudioVisualizer } from './LiveAudioVisualizer';
@@ -56,6 +60,7 @@ import { ReasoningModelPicker } from './ReasoningModelPicker';
 import { UserRulesPanel } from './UserRulesPanel';
 import { LiveTasksDrawer } from './LiveTasksDrawer';
 import { useLiveTasks } from '../services/liveTasks';
+import { useLiveModes } from '../services/liveModes';
 
 import { getPref, setPref } from '../services/settings';
 import {
@@ -71,6 +76,10 @@ export interface LiveVoicePanelProps {
   startError?: string | null;
   onRetryStart?: () => void;
   sessionId?: string;
+  conversation?: LiveSessionRecord;
+  onSendLiveText?: (text: string) => Promise<LiveTurn>;
+  onClearConversation?: () => void;
+  sessionLocked?: boolean;
   onEnsureLiveStarted?: () => Promise<boolean>;
   onToggleLive?: () => void;
   pcControlEnabled?: boolean;
@@ -102,15 +111,42 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
   startError,
   onRetryStart,
   sessionId: controlledSessionId,
+  conversation,
+  onSendLiveText,
+  onClearConversation,
+  sessionLocked,
   onEnsureLiveStarted,
   onToggleLive,
   pcControlEnabled,
   onTogglePcControl,
 }) => {
   const t = I18nService.t();
+  const isRu = I18nService.getLang() === 'ru';
   const [status, setStatus] = useState<LiveStatus>(() => LiveVoice.status() ?? DEFAULT_STATUS);
+  const {
+    replyMode,
+    inputMode,
+    setReplyMode,
+    setInputMode,
+    busy: modesBusy,
+    error: modesError,
+  } = useLiveModes();
+  const keyboardOnly = inputMode === 'keyboard';
+  const [modeError, setModeError] = useState<string | null>(null);
+  const modeErrorText = modeError ?? modesError;
+  const replyOnLabel = isRu ? 'Озвучка включена' : 'Voice replies on';
+  const replyOffLabel = isRu ? 'Озвучка выключена · ответы на экране' : 'Voice off · replies on screen';
+  const inputMicLabel = isRu ? 'Ввод: микрофон и клавиатура' : 'Input: mic & keyboard';
+  const inputKeyboardLabel = isRu ? 'Ввод: только клавиатура' : 'Input: keyboard only';
+  const inputLockedLabel = isRu ? 'Остановите сессию, чтобы изменить ввод' : 'Stop the session to change input';
+  const keyboardStateLabel = isRu ? 'Только клавиатура' : 'Keyboard only';
+  const captionsSpeakingLabel = isRu ? 'Отвечаю текстом' : 'Replying in text';
+  const captionsHint = isRu
+    ? 'Ответы показываются на экране (субтитры).'
+    : 'Replies appear on screen (captions).';
 
   const [internalSessionId] = useState<string>(() => {
+    if (controlledSessionId) return controlledSessionId;
     const existing = getActiveLiveSessionId();
     if (existing) return existing;
     const saved = loadLiveSessions();
@@ -124,7 +160,9 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
   }, [activeSessionId]);
 
   const [legacySessionStamp] = useState(() => Date.now());
-  const [transcripts, setTranscripts] = useState<LiveTurn[]>(() => {
+  const managed = Boolean(conversation);
+  const [localTurns, setTranscripts] = useState<LiveTurn[]>(() => {
+    if (managed) return [];
     const sessions = loadLiveSessions();
     const match = sessions.find((s) => s.id === activeSessionId);
     if (match && match.turns.length > 0) {
@@ -132,6 +170,12 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
     }
     return loadLiveHistory().map((e) => ({ id: e.id, role: e.role, text: e.text, final: true, at: e.at }));
   });
+
+  const transcripts = React.useMemo(() => {
+    if (!conversation) return localTurns;
+    const saved = conversation.turns.map((turn) => ({ ...turn, final: true }));
+    return saved.concat(localTurns);
+  }, [conversation, localTurns]);
 
   const prevControlledSessionRef = useRef(controlledSessionId);
   useEffect(() => {
@@ -208,14 +252,9 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
         setControlsMenuOpen(false);
       }
     };
-    const handleEsc = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setControlsMenuOpen(false);
-    };
     document.addEventListener('mousedown', handleOutside);
-    document.addEventListener('keydown', handleEsc);
     return () => {
       document.removeEventListener('mousedown', handleOutside);
-      document.removeEventListener('keydown', handleEsc);
     };
   }, [controlsMenuOpen]);
 
@@ -260,7 +299,7 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
     });
 
     const unsubTranscript = LiveVoice.subscribeTranscript((turn) => {
-      if (turn.final && turn.text.trim()) {
+      if (!managed && turn.final && turn.text.trim()) {
         appendLiveHistory(turn, legacySessionStamp);
         appendTurnToLiveSession(activeSessionIdRef.current, turn);
       }
@@ -273,6 +312,9 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
         let existingIdx = prev.findIndex((item) => item.id === turn.id);
         if (existingIdx < 0 && pfx) {
           existingIdx = prev.findIndex((item) => item.role === turn.role && turnPrefix(item.id) === pfx);
+        }
+        if (managed && turn.final && loadLiveSettings().saveSessions) {
+          return existingIdx < 0 ? prev : prev.filter((_, i) => i !== existingIdx);
         }
         if (existingIdx >= 0) {
           const next = [...prev];
@@ -361,7 +403,7 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
         cursorTimerRef.current = null;
       }
     };
-  }, [activeScreen, legacySessionStamp]);
+  }, [activeScreen, legacySessionStamp, managed]);
 
   useEffect(() => {
     return subscribeLiveSettings((next) => {
@@ -378,6 +420,25 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
   }, []);
 
   const live = status.state !== 'idle' && status.state !== 'error';
+
+  const handleToggleReplyMode = async () => {
+    setModeError(null);
+    try {
+      await setReplyMode(replyMode === 'voice' ? 'captions' : 'voice');
+    } catch (e) {
+      setModeError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const handleToggleInputMode = async () => {
+    if (live) return;
+    setModeError(null);
+    try {
+      await setInputMode(keyboardOnly ? 'micAndText' : 'keyboard');
+    } catch (e) {
+      setModeError(e instanceof Error ? e.message : String(e));
+    }
+  };
   useEffect(() => {
     if (!live) {
       pushedVolumeRef.current = null;
@@ -396,7 +457,10 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
     const timer = window.setInterval(async () => {
       if (!active) return;
       try {
-        const [mic, agent] = await Promise.all([LiveVoice.micLevel(), LiveVoice.agentLevel()]);
+        const [mic, agent] = await Promise.all([
+        keyboardOnly ? Promise.resolve(0) : LiveVoice.micLevel(),
+        LiveVoice.agentLevel(),
+      ]);
         if (active) {
           setMicLevel(mic);
           setAgentLevel(agent);
@@ -413,7 +477,7 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
       active = false;
       window.clearInterval(timer);
     };
-  }, [status.state]);
+  }, [status.state, keyboardOnly]);
 
   useEffect(() => {
     if (scrollRef.current) {
@@ -434,6 +498,41 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
       reportAction(e);
     }
   };
+
+  const handleTogglePause = async () => {
+    try {
+      setActionError(null);
+      if (status.state === 'paused') {
+        await LiveVoice.resume();
+      } else {
+        await LiveVoice.pause();
+      }
+    } catch (e) {
+      reportAction(e);
+    }
+  };
+
+  const liveRef = useRef(live);
+  const stopRef = useRef(handleStop);
+  useEffect(() => {
+    liveRef.current = live;
+    stopRef.current = handleStop;
+  });
+  useEffect(() => {
+    // Esc with an open menu closes the menu; with an active session and no
+    // menu it stops the session (the panel's kill-switch; the global Esc
+    // hook covers GUI execution while the main window is not focused).
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (controlsMenuOpen) {
+        setControlsMenuOpen(false);
+      } else if (liveRef.current) {
+        void stopRef.current();
+      }
+    };
+    document.addEventListener('keydown', handleEsc);
+    return () => document.removeEventListener('keydown', handleEsc);
+  }, [controlsMenuOpen]);
 
   const handleToggleContinuous = async () => {
     try {
@@ -479,6 +578,12 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
       }
       if (!sessionLive) {
         throw new Error('session_not_active');
+      }
+      if (onSendLiveText) {
+        const turn = await onSendLiveText(text);
+        if (!loadLiveSettings().saveSessions) setTranscripts((prev) => [...prev, turn]);
+        setChatInput('');
+        return;
       }
       if (typeof LiveVoice.sendText === 'function') {
         await LiveVoice.sendText(text);
@@ -531,6 +636,10 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
     try {
       setActionError(null);
       await LiveVoice.stop();
+      if (onEnsureLiveStarted) {
+        await onEnsureLiveStarted();
+        return;
+      }
       try {
         await LiveVoice.start();
       } catch (e) {
@@ -549,8 +658,11 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
   };
 
   const handleClearHistory = () => {
-    clearLiveHistory();
-    deleteLiveSession(activeSessionIdRef.current);
+    if (onClearConversation) onClearConversation();
+    else {
+      clearLiveHistory();
+      deleteLiveSession(activeSessionIdRef.current);
+    }
     setTranscripts([]);
     setControlsMenuOpen(false);
   };
@@ -562,11 +674,11 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
       case 'connecting':
         return t.liveStateConnecting;
       case 'listening':
-        return t.liveStateListening;
+        return keyboardOnly ? keyboardStateLabel : t.liveStateListening;
       case 'thinking':
         return t.liveStateThinking;
       case 'speaking':
-        return t.liveStateSpeaking;
+        return replyMode === 'captions' ? captionsSpeakingLabel : t.liveStateSpeaking;
       case 'reconnecting':
         return t.liveStateReconnecting;
       case 'error':
@@ -620,14 +732,16 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
         <div className="max-w-3xl mx-auto w-full flex items-center justify-between gap-2">
           <div data-testid="live-orb-block" className="flex items-center gap-2.5 min-w-0">
             <div className="relative shrink-0">
-              <AgentPresence level={live ? agentLevel : 0} state={status.state} size={28} />
+              <AgentPresence level={live ? (keyboardOnly ? 0 : agentLevel) : 0} state={keyboardOnly ? 'idle' : status.state} size={28} />
               <span
                 data-testid="live-state-dot"
                 className={`absolute -bottom-0.5 -right-0.5 w-2 h-2 rounded-full ring-2 ring-[var(--bg)] ${
                   isError
                     ? 'bg-[var(--danger)] animate-pulse'
                     : status.state === 'listening'
-                      ? 'bg-[var(--accent)] animate-pulse'
+                      ? keyboardOnly
+                        ? 'bg-[var(--text-muted)]/60'
+                        : 'bg-[var(--accent)] animate-pulse'
                       : status.state === 'speaking'
                         ? 'bg-emerald-500 animate-pulse'
                         : status.state === 'thinking' || status.state === 'connecting'
@@ -647,7 +761,7 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
                 {getStateLabel()}
               </span>
               <div className={live ? 'opacity-100 transition-opacity' : 'opacity-35 transition-opacity'}>
-                <LiveAudioVisualizer level={live ? micLevel : 0} state={status.state} barCount={7} height={13} />
+                <LiveAudioVisualizer level={live && !keyboardOnly ? micLevel : 0} state={keyboardOnly ? 'idle' : status.state} barCount={7} height={13} />
               </div>
             </div>
           </div>
@@ -849,7 +963,7 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
         )}
       </div>
 
-      {(startError || actionError || takeoverNotice || (status.awaitingArm && !status.osArmed) || isError) && (
+      {(startError || actionError || modeErrorText || takeoverNotice || (status.awaitingArm && !status.osArmed) || isError) && (
 
         <div className="px-5 pt-3 shrink-0">
           <div className="max-w-3xl mx-auto w-full space-y-2">
@@ -887,6 +1001,24 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
                     {t.liveRetry}
                   </button>
                 )}
+              </div>
+            )}
+
+            {modeErrorText && (
+              <div
+                data-testid="live-modes-error"
+                role="alert"
+                className="p-2.5 rounded-xl border border-[var(--danger-border)] bg-[var(--danger-soft)] text-xs text-[var(--danger)] flex items-center justify-between gap-2"
+              >
+                <p className="font-medium break-words">{modeErrorText}</p>
+                <button
+                  type="button"
+                  onClick={() => setModeError(null)}
+                  className="p-0.5 rounded hover:bg-[var(--danger)]/15 cursor-pointer shrink-0"
+                  aria-label="Close"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
               </div>
             )}
 
@@ -963,14 +1095,21 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
         <div className="max-w-3xl mx-auto w-full h-full flex flex-col">
           {transcripts.length === 0 ? (
             <div className="flex-1 flex flex-col items-center justify-center text-center py-12 px-4 gap-3">
-              <AgentPresence level={live ? agentLevel : 0} state={status.state} size={56} />
+              <AgentPresence level={live ? (keyboardOnly ? 0 : agentLevel) : 0} state={keyboardOnly ? 'idle' : status.state} size={56} />
               <div className="space-y-1 max-w-sm">
                 <h2 className="text-lg font-semibold tracking-tight text-[var(--text)]">
                   {t.liveEmptyGreeting}
                 </h2>
                 <p className="text-xs text-[var(--text-muted)] leading-relaxed">
-                  {live ? t.liveStateListening : t.liveEmptyHint}
+                  {keyboardOnly
+                    ? (live ? keyboardStateLabel : isRu ? 'Введите команду или запустите Live без микрофона' : 'Type a request or start Live without a microphone')
+                    : live ? t.liveStateListening : t.liveEmptyHint}
                 </p>
+                {replyMode === 'captions' && (
+                  <p data-testid="live-captions-hint" className="text-[11px] text-[var(--text-muted)]">
+                    {captionsHint}
+                  </p>
+                )}
               </div>
             </div>
           ) : (
@@ -1073,7 +1212,7 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
                   void handleSendTextMessage();
                 }
               }}
-              placeholder={t.liveChatPlaceholder}
+              placeholder={keyboardOnly ? (isRu ? 'Напишите агенту…' : 'Type a request…') : t.liveChatPlaceholder}
               disabled={isSendingText}
               className="flex-1 min-w-0 bg-transparent text-[13.5px] text-[var(--text)] placeholder:text-[var(--text-muted)]/75 focus:outline-none py-0.5"
             />
@@ -1137,17 +1276,52 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
 
               <button
                 type="button"
+                data-testid="live-reply-mode-btn"
+                onClick={() => void handleToggleReplyMode()}
+                disabled={modesBusy}
+                aria-pressed={replyMode === 'voice'}
+                aria-label={replyMode === 'voice' ? replyOnLabel : replyOffLabel}
+                title={replyMode === 'voice' ? replyOnLabel : replyOffLabel}
+                className={`p-1.5 rounded-lg transition-colors cursor-pointer flex items-center gap-1 text-xs disabled:opacity-50 disabled:cursor-default ${
+                  replyMode === 'voice'
+                    ? 'text-[var(--accent)] bg-[var(--accent-soft)]'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--elevated)]'
+                }`}
+              >
+                {replyMode === 'voice' ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
+              </button>
+
+              <button
+                type="button"
+                data-testid="live-input-mode-btn"
+                onClick={() => void handleToggleInputMode()}
+                disabled={live || modesBusy}
+                aria-pressed={keyboardOnly}
+                aria-label={keyboardOnly ? inputKeyboardLabel : inputMicLabel}
+                title={live ? inputLockedLabel : keyboardOnly ? inputKeyboardLabel : inputMicLabel}
+                className={`p-1.5 rounded-lg transition-colors flex items-center gap-1 text-xs disabled:opacity-40 disabled:cursor-not-allowed ${
+                  keyboardOnly
+                    ? 'text-[var(--accent)] bg-[var(--accent-soft)]'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--elevated)] cursor-pointer'
+                } ${live ? '' : 'cursor-pointer'}`}
+              >
+                <Keyboard className="w-3.5 h-3.5" />
+              </button>
+
+              <button
+                type="button"
                 data-testid="live-mute-btn"
+                disabled={keyboardOnly}
                 onClick={handleToggleMute}
-                title={micMuted ? t.liveMicMutedLabel : t.liveMicLiveLabel}
-                aria-label={micMuted ? t.liveMicMutedLabel : t.liveMicLiveLabel}
+                title={keyboardOnly ? keyboardStateLabel : micMuted ? t.liveMicMutedLabel : t.liveMicLiveLabel}
+                aria-label={keyboardOnly ? keyboardStateLabel : micMuted ? t.liveMicMutedLabel : t.liveMicLiveLabel}
                 className={`p-1.5 rounded-lg transition-colors cursor-pointer flex items-center gap-1 text-xs ${
                   micMuted
                     ? 'text-[var(--danger)] bg-[var(--danger-soft)]'
                     : 'text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--elevated)]'
                 }`}
               >
-                {micMuted ? <MicOff className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
+                {keyboardOnly || micMuted ? <MicOff className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
               </button>
 
               <button
@@ -1217,6 +1391,19 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
                 >
                   {live ? <Square className="w-3 h-3" /> : <Play className="w-3 h-3" />}
                   <span>{live ? t.liveStop : t.liveHubStart}</span>
+                </button>
+              )}
+
+              {live && (
+                <button
+                  type="button"
+                  data-testid="live-pause-btn"
+                  onClick={handleTogglePause}
+                  aria-label={status.state === 'paused' ? t.liveResume : t.livePause}
+                  title={status.state === 'paused' ? t.liveResume : t.livePause}
+                  className="p-1.5 rounded-lg transition-colors cursor-pointer shrink-0 text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--elevated)]"
+                >
+                  {status.state === 'paused' ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
                 </button>
               )}
 
@@ -1348,6 +1535,7 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
                       type="button"
                       data-testid="live-clear-history-btn"
                       onClick={handleClearHistory}
+                      disabled={sessionLocked}
                       className="w-full px-2.5 py-1.5 rounded-lg text-[11px] font-medium text-[var(--text-muted)] hover:text-[var(--danger)] hover:bg-[var(--danger-soft)] transition-colors cursor-pointer flex items-center justify-center gap-1.5"
                     >
                       <Trash2 className="w-3 h-3" />

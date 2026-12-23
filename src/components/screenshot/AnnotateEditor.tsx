@@ -15,14 +15,44 @@ import {
   Download,
   X,
   Check,
+  MousePointer2,
+  Droplets,
+  MessageSquareText,
+  Smile,
+  ScanText,
+  Layers2,
+  ChevronUp,
+  ChevronDown,
+  Trash2,
 } from 'lucide-react';
-import {
-  flattenScene,
-  type Scene,
-  type Stroke,
-  type ToolId,
-} from '../../services/canvas';
+import { flattenScene, paintScene, type Scene, type Stroke, type ToolId } from '../../services/canvas';
 import { copyPng, savePng, toBlobPart } from '../../services/screenshots';
+import { invoke } from '@tauri-apps/api/core';
+import { isTauri } from '../../services/platform';
+import { bounds, hit, move, resize, type Point } from './objects';
+
+type EditorTool = ToolId | 'select' | 'sticker';
+const tools = [
+  ['select', MousePointer2, 'Выбрать и переместить'],
+  ['pen', Pen, 'Карандаш'],
+  ['marker', Highlighter, 'Маркер'],
+  ['line', Minus, 'Линия'],
+  ['arrow', ArrowUpRight, 'Стрелка'],
+  ['rect', Square, 'Прямоугольник'],
+  ['ellipse', Circle, 'Эллипс'],
+  ['text', Type, 'Текст'],
+  ['sticker', Smile, 'Эмодзи'],
+  ['pixelate', Grid, 'Пикселизация'],
+  ['blur', Droplets, 'Размытие'],
+  ['crop', Crop, 'Обрезка'],
+] as const;
+const objectActions = [
+  ['duplicate', Layers2, 'Дублировать (Ctrl+D)'],
+  ['up', ChevronUp, 'Слой выше (Ctrl+])'],
+  ['down', ChevronDown, 'Слой ниже (Ctrl+[)'],
+  ['delete', Trash2, 'Удалить (Del)'],
+] as const;
+type Action = (typeof objectActions)[number][0];
 
 export interface AnnotateEditorProps {
   png: Uint8Array;
@@ -42,16 +72,21 @@ const PALETTE = [
 
 const STROKE_WIDTHS = [2, 4, 8, 14];
 
-export const AnnotateEditor: React.FC<AnnotateEditorProps> = ({
-  png,
-  onDone,
-  onCancel,
-}) => {
+export const AnnotateEditor: React.FC<AnnotateEditorProps> = ({ png, onDone, onCancel }) => {
   const [scene, setScene] = useState<Scene>({ version: 1, strokes: [] });
   const [history, setHistory] = useState<Scene[]>([]);
   const [redoStack, setRedoStack] = useState<Scene[]>([]);
 
-  const [activeTool, setActiveTool] = useState<ToolId>('pen');
+  const [activeTool, setActiveTool] = useState<EditorTool>('pen');
+  const [comments, setComments] = useState('');
+  const [side, setSide] = useState<'comments' | 'ocr' | null>(null);
+  const [recognized, setRecognized] = useState('');
+  const [sticker, setSticker] = useState('👍');
+  const [selection, setSelection] = useState<string>();
+  const selected = scene.strokes.find((s) => s.id === selection);
+  const drag = useRef<{ start: Point; original: Stroke; resize: boolean } | null>(null);
+  const preview = useRef<HTMLCanvasElement>(null);
+  const image = useRef<HTMLImageElement>(null);
   const [activeColor, setActiveColor] = useState<string>('#ef4444');
   const [activeWidth, setActiveWidth] = useState<number>(4);
 
@@ -61,7 +96,6 @@ export const AnnotateEditor: React.FC<AnnotateEditorProps> = ({
     height: 600,
   });
 
-  const [isDrawing, setIsDrawing] = useState(false);
   const [currentStroke, setCurrentStroke] = useState<Stroke | null>(null);
 
   const [textInputPos, setTextInputPos] = useState<{ x: number; y: number } | null>(null);
@@ -80,6 +114,7 @@ export const AnnotateEditor: React.FC<AnnotateEditorProps> = ({
 
     const img = new Image();
     img.onload = () => {
+      image.current = img;
       setImageUrl(url);
       setImageDimensions({
         width: img.naturalWidth || img.width || 800,
@@ -110,11 +145,14 @@ export const AnnotateEditor: React.FC<AnnotateEditorProps> = ({
     }, 2000);
   };
 
-  const pushSceneState = useCallback((newScene: Scene) => {
-    setHistory((prev) => [...prev, scene]);
-    setRedoStack([]);
-    setScene(newScene);
-  }, [scene]);
+  const pushSceneState = useCallback(
+    (newScene: Scene) => {
+      setHistory((prev) => [...prev, scene]);
+      setRedoStack([]);
+      setScene(newScene);
+    },
+    [scene]
+  );
 
   const handleUndo = useCallback(() => {
     if (history.length === 0) return;
@@ -136,7 +174,7 @@ export const AnnotateEditor: React.FC<AnnotateEditorProps> = ({
     if (isExporting) return;
     setIsExporting(true);
     try {
-      const flattened = await flattenScene(png, scene);
+      const flattened = await flattenScene(png, scene, comments);
       await copyPng(flattened);
       showToast('Скопировано в буфер обмена');
       setTimeout(() => {
@@ -148,13 +186,13 @@ export const AnnotateEditor: React.FC<AnnotateEditorProps> = ({
     } finally {
       setIsExporting(false);
     }
-  }, [isExporting, png, scene, onDone]);
+  }, [isExporting, png, scene, comments, onDone]);
 
   const handleSave = useCallback(async () => {
     if (isExporting) return;
     setIsExporting(true);
     try {
-      const flattened = await flattenScene(png, scene);
+      const flattened = await flattenScene(png, scene, comments);
       const savedPath = await savePng(flattened);
       if (savedPath) {
         showToast('Сохранено в файл');
@@ -168,16 +206,85 @@ export const AnnotateEditor: React.FC<AnnotateEditorProps> = ({
     } finally {
       setIsExporting(false);
     }
-  }, [isExporting, png, scene, onDone]);
+  }, [isExporting, png, scene, comments, onDone]);
 
-  // Global editor hotkeys
+  const recognize = async () => {
+    setIsExporting(true);
+    try {
+      const crop = scene.strokes.findLast((s) => s.tool === 'crop');
+      const region = crop ? await flattenScene(png, { version: 1, strokes: [crop] }) : png;
+      const result = await invoke<string>('screenshot_ocr', { png: Array.from(region) });
+      setRecognized(result);
+      setSide('ocr');
+      if (!result.trim()) showToast('Текст не найден');
+    } catch (error) {
+      showToast(
+        String(error).includes('dimensions')
+          ? 'Выберите область меньше 8 Мп с помощью обрезки'
+          : 'OCR недоступен. Проверьте языки распознавания Windows'
+      );
+    } finally {
+      setIsExporting(false);
+    }
+  };
+
+  const changeObject = useCallback(
+    (action: Action | Point) => {
+      if (!selected) return;
+      const strokes = scene.strokes.slice();
+      const index = strokes.indexOf(selected);
+      if (typeof action === 'object') {
+        strokes[index] = move(selected, action.x, action.y);
+      } else if (action === 'delete') {
+        strokes.splice(index, 1);
+        setSelection(undefined);
+      } else if (action === 'duplicate') {
+        if (selected.tool === 'crop') return;
+        const copy = { ...move(selected, 12, 12), id: crypto.randomUUID() };
+        strokes.splice(index + 1, 0, copy);
+        setSelection(copy.id);
+      } else {
+        const to = index + (action === 'up' ? 1 : -1);
+        if (!strokes[to]) return;
+        [strokes[index], strokes[to]] = [strokes[to], selected];
+      }
+      pushSceneState({ ...scene, strokes });
+    },
+    [selected, scene, pushSceneState]
+  );
+
+  useEffect(() => {
+    const canvas = preview.current;
+    const ctx = canvas?.getContext('2d');
+    if (!canvas || !ctx || !image.current) return;
+    const frame = requestAnimationFrame(() => {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(image.current!, 0, 0);
+      paintScene(ctx, scene);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [scene, imageUrl]);
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) {
         return;
       }
       const isCmdOrCtrl = e.metaKey || e.ctrlKey;
-      if (isCmdOrCtrl && e.key.toLowerCase() === 'z') {
+      if (selected && (e.key === 'Delete' || e.key === 'Backspace')) {
+        e.preventDefault();
+        changeObject('delete');
+      } else if (selected && isCmdOrCtrl && ['KeyD', 'BracketLeft', 'BracketRight'].includes(e.code)) {
+        e.preventDefault();
+        changeObject(e.code === 'KeyD' ? 'duplicate' : e.code === 'BracketLeft' ? 'down' : 'up');
+      } else if (selected && e.key.startsWith('Arrow')) {
+        e.preventDefault();
+        const step = e.shiftKey ? 10 : 1;
+        changeObject({
+          x: e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0,
+          y: e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0,
+        });
+      } else if (isCmdOrCtrl && e.code === 'KeyZ') {
         e.preventDefault();
         if (e.shiftKey) {
           handleRedo();
@@ -195,12 +302,13 @@ export const AnnotateEditor: React.FC<AnnotateEditorProps> = ({
         void handleSave();
       } else if (e.key === 'Escape') {
         e.preventDefault();
-        onCancel?.();
+        if (selected) setSelection(undefined);
+        else onCancel?.();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleUndo, handleRedo, handleCopy, handleSave, onCancel]);
+  }, [handleUndo, handleRedo, handleCopy, handleSave, onCancel, changeObject, selected]);
 
   const getCanvasCoords = (e: React.MouseEvent<SVGSVGElement>): { x: number; y: number } => {
     const rect = e.currentTarget.getBoundingClientRect();
@@ -212,9 +320,33 @@ export const AnnotateEditor: React.FC<AnnotateEditorProps> = ({
     };
   };
 
-  const handleMouseDown = (e: React.MouseEvent<SVGSVGElement>) => {
-    if (e.button !== 0) return;
+  const handleMouseDown = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (e.button !== 0 || !e.isPrimary) return;
     const pt = getCanvasCoords(e);
+    e.currentTarget.setPointerCapture(e.pointerId);
+    if (activeTool === 'select') {
+      const grip = e.target instanceof Element && e.target.hasAttribute('data-grip');
+      const target = grip
+        ? selected
+        : scene.strokes.findLast((s) =>
+            hit(s, pt, (5 * imageDimensions.width) / e.currentTarget.getBoundingClientRect().width)
+          );
+      setSelection(target?.id);
+      drag.current = target ? { start: pt, original: target, resize: grip } : null;
+      return;
+    }
+    if (activeTool === 'sticker') {
+      const item: Stroke = {
+        id: crypto.randomUUID(),
+        tool: 'text',
+        text: sticker,
+        color: activeColor,
+        width: activeWidth * 2,
+        points: [{ ...pt, pressure: 0.5 }],
+      };
+      pushSceneState({ ...scene, strokes: [...scene.strokes, item] });
+      return;
+    }
 
     if (activeTool === 'text') {
       setTextInputPos(pt);
@@ -222,7 +354,6 @@ export const AnnotateEditor: React.FC<AnnotateEditorProps> = ({
       return;
     }
 
-    setIsDrawing(true);
     const stroke: Stroke = {
       id: Math.random().toString(36).slice(2, 9),
       tool: activeTool,
@@ -236,9 +367,23 @@ export const AnnotateEditor: React.FC<AnnotateEditorProps> = ({
     setCurrentStroke(stroke);
   };
 
-  const handleMouseMove = (e: React.MouseEvent<SVGSVGElement>) => {
-    if (!isDrawing || !currentStroke) return;
+  const handleMouseMove = (e: React.PointerEvent<SVGSVGElement>) => {
+    if (!e.isPrimary || (!currentStroke && !drag.current)) return;
     const pt = getCanvasCoords(e);
+    if (drag.current) {
+      const { original, start, resize: resizing } = drag.current;
+      const dx = pt.x - start.x,
+        dy = pt.y - start.y;
+      setCurrentStroke(resizing ? resize(original, dx, dy, e.shiftKey) : move(original, dx, dy));
+      return;
+    }
+    if (!currentStroke) return;
+    if (e.shiftKey && (activeTool === 'rect' || activeTool === 'ellipse')) {
+      const start = currentStroke.points[0];
+      const size = Math.max(Math.abs(pt.x - start.x), Math.abs(pt.y - start.y));
+      pt.x = start.x + (pt.x < start.x ? -size : size);
+      pt.y = start.y + (pt.y < start.y ? -size : size);
+    }
 
     if (activeTool === 'pen' || activeTool === 'marker') {
       setCurrentStroke((prev) =>
@@ -247,7 +392,7 @@ export const AnnotateEditor: React.FC<AnnotateEditorProps> = ({
               ...prev,
               points: [...prev.points, { x: pt.x, y: pt.y, pressure: 0.5 }],
             }
-          : null,
+          : null
       );
     } else {
       // Shapes / pixelate / crop: two anchor points
@@ -257,20 +402,24 @@ export const AnnotateEditor: React.FC<AnnotateEditorProps> = ({
               ...prev,
               points: [prev.points[0], { x: pt.x, y: pt.y, pressure: 0.5 }],
             }
-          : null,
+          : null
       );
     }
   };
 
   const handleMouseUp = () => {
-    if (!isDrawing || !currentStroke) return;
-    setIsDrawing(false);
-
-    pushSceneState({
-      ...scene,
-      strokes: [...scene.strokes, currentStroke],
-    });
+    const editing = drag.current;
+    drag.current = null;
+    if (!currentStroke) return;
     setCurrentStroke(null);
+    const { w, h } = bounds(currentStroke);
+    if (['crop', 'pixelate', 'blur'].includes(currentStroke.tool) && (w < 1 || h < 1)) return;
+    const strokes = editing
+      ? scene.strokes.map((s) => (s.id === currentStroke.id ? currentStroke : s))
+      : currentStroke.tool === 'crop'
+        ? [...scene.strokes.filter((s) => s.tool !== 'crop'), currentStroke]
+        : [...scene.strokes, currentStroke];
+    pushSceneState({ ...scene, strokes });
   };
 
   const handleTextSubmit = (e: React.FormEvent) => {
@@ -397,16 +546,7 @@ export const AnnotateEditor: React.FC<AnnotateEditorProps> = ({
         const rx = Math.abs(p2.x - p1.x) / 2;
         const ry = Math.abs(p2.y - p1.y) / 2;
         return (
-          <ellipse
-            key={key}
-            cx={cx}
-            cy={cy}
-            rx={rx}
-            ry={ry}
-            stroke={color}
-            strokeWidth={width}
-            fill="none"
-          />
+          <ellipse key={key} cx={cx} cy={cy} rx={rx} ry={ry} stroke={color} strokeWidth={width} fill="none" />
         );
       }
       case 'text': {
@@ -425,6 +565,7 @@ export const AnnotateEditor: React.FC<AnnotateEditorProps> = ({
           </text>
         );
       }
+      case 'blur':
       case 'pixelate': {
         const p1 = pts[0];
         const p2 = pts[pts.length - 1];
@@ -472,114 +613,34 @@ export const AnnotateEditor: React.FC<AnnotateEditorProps> = ({
     }
   };
 
+  const chosen = activeTool === 'select' ? (currentStroke ?? selected) : undefined;
+  const box = chosen && bounds(chosen);
+  const crop = scene.strokes.findLast((s) => s.tool === 'crop');
   return (
     <div
       ref={containerRef}
       className="fixed inset-0 z-50 flex flex-col bg-neutral-950/90 backdrop-blur-sm select-none"
     >
       {/* Top Toolbar */}
-      <div className="h-14 px-4 bg-neutral-900 border-b border-white/10 flex items-center justify-between shadow-lg">
-        {/* Left: Tools */}
-        <div className="flex items-center space-x-1">
-          <button
-            type="button"
-            onClick={() => setActiveTool('pen')}
-            title="Карандаш"
-            aria-label="Карандаш"
-            className={`p-2 rounded-lg transition-colors ${
-              activeTool === 'pen' ? 'bg-amber-500/20 text-amber-400' : 'text-neutral-400 hover:text-white hover:bg-white/5'
-            }`}
-          >
-            <Pen size={16} />
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTool('marker')}
-            title="Маркер-выделение"
-            aria-label="Маркер-выделение"
-            className={`p-2 rounded-lg transition-colors ${
-              activeTool === 'marker' ? 'bg-amber-500/20 text-amber-400' : 'text-neutral-400 hover:text-white hover:bg-white/5'
-            }`}
-          >
-            <Highlighter size={16} />
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTool('line')}
-            title="Линия"
-            aria-label="Линия"
-            className={`p-2 rounded-lg transition-colors ${
-              activeTool === 'line' ? 'bg-amber-500/20 text-amber-400' : 'text-neutral-400 hover:text-white hover:bg-white/5'
-            }`}
-          >
-            <Minus size={16} />
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTool('arrow')}
-            title="Стрелка"
-            aria-label="Стрелка"
-            className={`p-2 rounded-lg transition-colors ${
-              activeTool === 'arrow' ? 'bg-amber-500/20 text-amber-400' : 'text-neutral-400 hover:text-white hover:bg-white/5'
-            }`}
-          >
-            <ArrowUpRight size={16} />
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTool('rect')}
-            title="Прямоугольник"
-            aria-label="Прямоугольник"
-            className={`p-2 rounded-lg transition-colors ${
-              activeTool === 'rect' ? 'bg-amber-500/20 text-amber-400' : 'text-neutral-400 hover:text-white hover:bg-white/5'
-            }`}
-          >
-            <Square size={16} />
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTool('ellipse')}
-            title="Эллипс"
-            aria-label="Эллипс"
-            className={`p-2 rounded-lg transition-colors ${
-              activeTool === 'ellipse' ? 'bg-amber-500/20 text-amber-400' : 'text-neutral-400 hover:text-white hover:bg-white/5'
-            }`}
-          >
-            <Circle size={16} />
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTool('text')}
-            title="Текст"
-            aria-label="Текст"
-            className={`p-2 rounded-lg transition-colors ${
-              activeTool === 'text' ? 'bg-amber-500/20 text-amber-400' : 'text-neutral-400 hover:text-white hover:bg-white/5'
-            }`}
-          >
-            <Type size={16} />
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTool('pixelate')}
-            title="Пикселизация / Цензура"
-            aria-label="Пикселизация"
-            className={`p-2 rounded-lg transition-colors ${
-              activeTool === 'pixelate' ? 'bg-amber-500/20 text-amber-400' : 'text-neutral-400 hover:text-white hover:bg-white/5'
-            }`}
-          >
-            <Grid size={16} />
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTool('crop')}
-            title="Обрезка"
-            aria-label="Обрезка"
-            className={`p-2 rounded-lg transition-colors ${
-              activeTool === 'crop' ? 'bg-amber-500/20 text-amber-400' : 'text-neutral-400 hover:text-white hover:bg-white/5'
-            }`}
-          >
-            <Crop size={16} />
-          </button>
+      <div className="px-3 py-2 bg-neutral-900 border-b border-white/10 flex flex-wrap gap-2 items-center justify-between shadow-lg">
+        <div className="flex items-center flex-wrap gap-1">
+          {tools.map(([tool, Icon, title]) => (
+            <button
+              type="button"
+              key={tool}
+              title={title}
+              aria-label={title}
+              aria-pressed={activeTool === tool}
+              onClick={() => {
+                setActiveTool(tool);
+                setSelection(undefined);
+                setTextInputPos(null);
+              }}
+              className="p-2 rounded-lg text-neutral-300 hover:bg-white/10 aria-pressed:bg-amber-500/20 aria-pressed:text-amber-400"
+            >
+              <Icon size={16} />
+            </button>
+          ))}
 
           <div className="w-[1px] h-6 bg-white/10 mx-2" />
 
@@ -592,7 +653,9 @@ export const AnnotateEditor: React.FC<AnnotateEditorProps> = ({
                 onClick={() => setActiveColor(color)}
                 style={{ backgroundColor: color }}
                 className={`w-5 h-5 rounded-full border transition-all ${
-                  activeColor === color ? 'border-white scale-110 shadow-sm' : 'border-transparent opacity-80 hover:opacity-100'
+                  activeColor === color
+                    ? 'border-white scale-110 shadow-sm'
+                    : 'border-transparent opacity-80 hover:opacity-100'
                 }`}
               />
             ))}
@@ -608,7 +671,9 @@ export const AnnotateEditor: React.FC<AnnotateEditorProps> = ({
                 type="button"
                 onClick={() => setActiveWidth(width)}
                 className={`px-2 py-0.5 rounded text-[11px] font-mono transition-colors ${
-                  activeWidth === width ? 'bg-white/20 text-white font-bold' : 'text-neutral-400 hover:text-white'
+                  activeWidth === width
+                    ? 'bg-white/20 text-white font-bold'
+                    : 'text-neutral-400 hover:text-white'
                 }`}
               >
                 {width}px
@@ -617,8 +682,26 @@ export const AnnotateEditor: React.FC<AnnotateEditorProps> = ({
           </div>
         </div>
 
-        {/* Right: Actions */}
-        <div className="flex items-center space-x-2">
+        <div className="flex items-center flex-wrap gap-2">
+          <button
+            type="button"
+            aria-pressed={side === 'comments'}
+            onClick={() => setSide(side === 'comments' ? null : 'comments')}
+            className="flex gap-2 items-center text-xs text-neutral-200 p-2 rounded-lg hover:bg-white/10 aria-pressed:text-amber-400"
+          >
+            <MessageSquareText size={16} />
+            Комментарии {comments.trim() && `(${comments.split('\n').filter((s) => s.trim()).length})`}
+          </button>
+          <button
+            type="button"
+            onClick={() => void recognize()}
+            disabled={!isTauri() || isExporting}
+            title="Локальный OCR Windows: исходный снимок или область обрезки без аннотаций"
+            className="flex items-center gap-2 text-xs text-neutral-200 p-2 rounded-lg hover:bg-white/10 disabled:opacity-40"
+          >
+            <ScanText size={16} />
+            {crop ? 'OCR области' : 'OCR'}
+          </button>
           <button
             type="button"
             onClick={handleUndo}
@@ -674,81 +757,183 @@ export const AnnotateEditor: React.FC<AnnotateEditorProps> = ({
         </div>
       </div>
 
-      {/* Editor Main Canvas Area */}
-      <div className="flex-1 overflow-auto flex items-center justify-center p-6 relative">
-        {imageUrl && (
-          <div
-            className="relative shadow-2xl rounded-sm overflow-hidden border border-white/10"
-            style={{
-              width: imageDimensions.width,
-              height: imageDimensions.height,
-              maxWidth: '95vw',
-              maxHeight: '85vh',
-            }}
-          >
-            {/* Background Screenshot */}
-            <img
-              src={imageUrl}
-              alt="Screenshot"
-              className="absolute inset-0 w-full h-full object-contain pointer-events-none"
-            />
-
-            {/* Interactive Annotation SVG Overlay */}
-            <svg
-              viewBox={`0 0 ${imageDimensions.width} ${imageDimensions.height}`}
-              className="absolute inset-0 w-full h-full cursor-crosshair"
-              onMouseDown={handleMouseDown}
-              onMouseMove={handleMouseMove}
-              onMouseUp={handleMouseUp}
+      {activeTool === 'sticker' && (
+        <div className="flex items-center justify-center gap-2 py-2 bg-neutral-900">
+          {['👍', '👎', '✅', '❌', '⚠️', '💡', '🔥', '❤️', '👀', '🎯'].map((item) => (
+            <button
+              key={item}
+              type="button"
+              aria-pressed={item === sticker}
+              onClick={() => setSticker(item)}
+              className="p-1 text-xl rounded-lg hover:bg-white/10 aria-pressed:bg-amber-500/30"
             >
-              {scene.strokes.map((s, idx) => renderStroke(s, `${s.id}-${idx}`))}
-              {currentStroke && renderStroke(currentStroke, 'current')}
-            </svg>
-
-            {/* Inline text input popup */}
-            {textInputPos && (
-              <form
-                onSubmit={handleTextSubmit}
-                style={{
-                  position: 'absolute',
-                  left: `${(textInputPos.x / imageDimensions.width) * 100}%`,
-                  top: `${(textInputPos.y / imageDimensions.height) * 100}%`,
+              {item}
+            </button>
+          ))}
+        </div>
+      )}
+      {activeTool === 'select' && (
+        <div className="flex items-center justify-center gap-2 py-1 bg-neutral-900 text-neutral-300 text-xs">
+          {objectActions.map(([action, Icon, title]) => (
+            <button
+              key={action}
+              type="button"
+              title={title}
+              aria-label={title}
+              disabled={!selected || (selected.tool === 'crop' && action !== 'delete')}
+              className="p-2 rounded-lg hover:bg-white/10 disabled:opacity-30"
+              onClick={() => changeObject(action)}
+            >
+              <Icon size={16} />
+            </button>
+          ))}
+          <span>
+            {selected
+              ? 'Стрелки — сдвиг · Shift при изменении размера — сохранить пропорции'
+              : 'Выберите объект на снимке'}
+          </span>
+        </div>
+      )}
+      <div className="flex flex-1 min-h-0">
+        <div className="flex-1 min-w-0 overflow-auto flex items-center justify-center p-6 relative">
+          {imageUrl && (
+            <div
+              className="relative shadow-2xl rounded-sm overflow-hidden border border-white/10"
+              style={{
+                width: `min(100%, ${imageDimensions.width}px, ${(imageDimensions.width / imageDimensions.height) * 72}vh)`,
+                aspectRatio: `${imageDimensions.width} / ${imageDimensions.height}`,
+              }}
+            >
+              <canvas
+                ref={preview}
+                width={imageDimensions.width}
+                height={imageDimensions.height}
+                className="absolute inset-0 w-full h-full"
+              />
+              <svg
+                viewBox={`0 0 ${imageDimensions.width} ${imageDimensions.height}`}
+                className={`absolute inset-0 w-full h-full touch-none ${activeTool === 'select' ? 'cursor-default' : 'cursor-crosshair'}`}
+                onPointerDown={handleMouseDown}
+                onPointerMove={handleMouseMove}
+                onPointerUp={handleMouseUp}
+                onPointerCancel={() => {
+                  drag.current = null;
+                  setCurrentStroke(null);
                 }}
-                className="z-20 -translate-y-1/2"
               >
-                <div className="flex items-center bg-neutral-900 border border-white/20 rounded shadow-xl overflow-hidden">
-                  <input
-                    ref={textInputRef}
-                    type="text"
-                    value={textInputValue}
-                    onChange={(e) => setTextInputValue(e.target.value)}
-                    placeholder="Введите текст..."
-                    style={{ color: activeColor }}
-                    className="px-2 py-1 bg-transparent text-sm font-semibold outline-none min-w-40"
-                    onKeyDown={(e) => {
-                      if (e.key === 'Escape') {
-                        setTextInputPos(null);
-                      }
-                    }}
-                  />
-                  <button
-                    type="submit"
-                    className="p-1 bg-white/10 hover:bg-white/20 text-white transition-colors"
-                  >
-                    <Check size={14} />
-                  </button>
-                </div>
-              </form>
-            )}
-          </div>
-        )}
+                {crop && renderStroke(crop, crop.id)}
+                {currentStroke && !chosen && renderStroke(currentStroke, 'current')}
+                {box && (
+                  <>
+                    <rect
+                      x={box.x - 2}
+                      y={box.y - 2}
+                      width={box.w + 4}
+                      height={box.h + 4}
+                      fill="#f59e0b15"
+                      stroke="#f59e0b"
+                      vectorEffect="non-scaling-stroke"
+                      strokeDasharray="5 3"
+                    />
+                    <rect
+                      data-grip=""
+                      x={box.x + box.w - 8}
+                      y={box.y + box.h - 8}
+                      width={16}
+                      height={16}
+                      fill="#f59e0b"
+                      stroke="#111"
+                      className="cursor-nwse-resize"
+                    />
+                  </>
+                )}
+              </svg>
 
-        {/* Feedback Toast */}
-        {toast && (
-          <div className="absolute bottom-10 left-1/2 -translate-x-1/2 px-4 py-2 bg-neutral-900 border border-white/20 text-white text-xs font-medium rounded-full shadow-2xl flex items-center space-x-2 animate-fade-in">
-            <Check size={14} className="text-emerald-400" />
-            <span>{toast}</span>
-          </div>
+              {/* Inline text input popup */}
+              {textInputPos && (
+                <form
+                  onSubmit={handleTextSubmit}
+                  style={{
+                    position: 'absolute',
+                    left: `${(textInputPos.x / imageDimensions.width) * 100}%`,
+                    top: `${(textInputPos.y / imageDimensions.height) * 100}%`,
+                  }}
+                  className="z-20 -translate-y-1/2"
+                >
+                  <div className="flex items-center bg-neutral-900 border border-white/20 rounded shadow-xl overflow-hidden">
+                    <input
+                      ref={textInputRef}
+                      type="text"
+                      value={textInputValue}
+                      onChange={(e) => setTextInputValue(e.target.value)}
+                      placeholder="Введите текст..."
+                      style={{ color: activeColor }}
+                      className="px-2 py-1 bg-transparent text-sm font-semibold outline-none min-w-40"
+                      onKeyDown={(e) => {
+                        if (e.key === 'Escape') {
+                          setTextInputPos(null);
+                        }
+                      }}
+                    />
+                    <button
+                      type="submit"
+                      className="p-1 bg-white/10 hover:bg-white/20 text-white transition-colors"
+                    >
+                      <Check size={14} />
+                    </button>
+                  </div>
+                </form>
+              )}
+            </div>
+          )}
+
+          {/* Feedback Toast */}
+          {toast && (
+            <div className="absolute bottom-10 left-1/2 -translate-x-1/2 px-4 py-2 bg-neutral-900 border border-white/20 text-white text-xs font-medium rounded-full shadow-2xl flex items-center space-x-2 animate-fade-in">
+              <Check size={14} className="text-emerald-400" />
+              <span>{toast}</span>
+            </div>
+          )}
+        </div>
+        {side && (
+          <aside className="w-72 max-w-[42vw] flex flex-col gap-3 p-4 bg-neutral-900 border-l border-white/10 text-neutral-100">
+            <div className="flex items-center justify-between text-sm font-medium">
+              {side === 'comments' ? 'Комментарии' : 'Текст с изображения'}
+              <button type="button" aria-label="Скрыть панель" onClick={() => setSide(null)}>
+                <X size={16} />
+              </button>
+            </div>
+            <p className="text-xs text-neutral-400">
+              {side === 'comments'
+                ? 'Один комментарий на строку. При копировании и сохранении список появится справа от снимка.'
+                : 'Распознано локально с оригинала, без размытий и пометок.'}
+            </p>
+            <textarea
+              key={side}
+              aria-label={side === 'comments' ? 'Текст комментариев' : 'Результат OCR'}
+              maxLength={side === 'comments' ? 4000 : undefined}
+              className="resize-none flex-1 min-h-16 rounded-lg bg-neutral-950 p-3 text-sm leading-6 border border-white/15 focus:border-amber-400 outline-none select-text"
+              value={side === 'comments' ? comments : recognized}
+              onChange={(e) =>
+                side === 'comments' ? setComments(e.target.value) : setRecognized(e.target.value)
+              }
+            />
+            {side === 'ocr' && (
+              <button
+                type="button"
+                disabled={!recognized.trim()}
+                className="px-3 py-2 text-xs font-medium bg-amber-500 text-black rounded-lg disabled:opacity-40"
+                onClick={() =>
+                  void navigator.clipboard.writeText(recognized).then(
+                    () => showToast('Текст скопирован'),
+                    () => showToast('Не удалось скопировать текст')
+                  )
+                }
+              >
+                Копировать текст
+              </button>
+            )}
+          </aside>
         )}
       </div>
     </div>

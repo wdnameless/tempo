@@ -1,4 +1,9 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { getPref, setPref } from '../services/settings';
+import { conversationHistory } from '../services/agentConversation';
+import { serveHudSession, type HudRequest } from '../services/hudSession';
+import type { ChatMessage } from '../types';
+import type { LiveTurn } from '../services/liveVoice';
 import {
   Settings,
   MessageSquarePlus,
@@ -18,6 +23,7 @@ import {
   getActiveLiveSessionId,
   setActiveLiveSessionId,
   subscribeLiveSessions,
+  appendTurnToLiveSession,
   buildPreviousSessionContext,
   type LiveSessionRecord,
 } from '../services/liveSessions';
@@ -26,7 +32,17 @@ import { LiveVoicePanel } from './LiveVoicePanel';
 
 export interface LiveHubViewProps {
   onOpenSettings: () => void;
-  children: React.ReactNode;
+  messages?: ChatMessage[];
+  visible?: boolean;
+  onClearChat?: (id: string) => void;
+  children: React.ReactNode | ((props: {
+    messages: ChatMessage[];
+    conversation: LiveSessionRecord;
+    onSelectConversation: (id: string) => void;
+    onResetChat: (id?: string) => void;
+    sessionLocked: boolean;
+    includeHistory: boolean;
+  }) => React.ReactNode);
 }
 
 const IDLE_STATUS: LiveStatus = {
@@ -47,7 +63,11 @@ function formatSessionDate(ts: number): string {
   }
 }
 
-export const LiveHubView: React.FC<LiveHubViewProps> = ({ onOpenSettings, children }) => {
+const noMessages: ChatMessage[] = [];
+
+export const LiveHubView: React.FC<LiveHubViewProps> = ({
+  onOpenSettings, children, messages = noMessages, visible = true, onClearChat,
+}) => {
   const t = I18nService.t();
   const [status, setStatus] = useState<LiveStatus>(() => LiveVoice.status() ?? IDLE_STATUS);
   const isActive = status.state !== 'idle' && status.state !== 'error';
@@ -56,14 +76,21 @@ export const LiveHubView: React.FC<LiveHubViewProps> = ({ onOpenSettings, childr
   const starting = useRef<Promise<boolean> | null>(null);
   const [startError, setStartError] = useState<string | null>(null);
   const [liveSettings, setLiveSettings] = useState(() => loadLiveSettings());
-  const [sessions, setSessions] = useState<LiveSessionRecord[]>(() => loadLiveSessions());
-  const [activeSessionId, setActiveSessionIdState] = useState<string>(() => {
-    const savedId = getActiveLiveSessionId();
-    const list = loadLiveSessions();
-    if (savedId && list.some((s) => s.id === savedId)) return savedId;
-    if (list.length > 0) return list[0].id;
-    return createLiveSession().id;
-  });
+  const [voiceSessions, setVoiceSessions] = useState(loadLiveSessions);
+  const [activeSessionId, setActiveSessionIdState] = useState(() =>
+    getPref<string>('tempo_current_chat_session', '') || getActiveLiveSessionId() || 'default',
+  );
+  const [busy, setBusy] = useState(false);
+  const [sending, setSending] = useState(false);
+  const locked = isActive || busy || stopping || sending;
+  const { sessions, active, messages: history } = useMemo(
+    () => conversationHistory(messages, voiceSessions, activeSessionId),
+    [messages, voiceSessions, activeSessionId],
+  );
+  const selected = useRef(activeSessionId);
+  React.useLayoutEffect(() => {
+    selected.current = activeSessionId;
+  }, [activeSessionId]);
   // Minimalist Claude Desktop layout: keep sessions drawer collapsed until requested
   const [showSessionsRail, setShowSessionsRail] = useState<boolean>(false);
 
@@ -74,9 +101,14 @@ export const LiveHubView: React.FC<LiveHubViewProps> = ({ onOpenSettings, childr
   }, []);
 
   useEffect(() => {
-    return subscribeLiveSessions((list) => {
-      setSessions(list);
+    const unsubSessions = subscribeLiveSessions(setVoiceSessions);
+    const unsubTranscript = LiveVoice.subscribeTranscript((turn) => {
+      if (turn.final && turn.text.trim()) appendTurnToLiveSession(selected.current, turn);
     });
+    return () => {
+      unsubSessions();
+      unsubTranscript();
+    };
   }, []);
 
   useEffect(() => {
@@ -91,7 +123,8 @@ export const LiveHubView: React.FC<LiveHubViewProps> = ({ onOpenSettings, childr
     if (starting.current) return starting.current;
     if (stopping) return Promise.resolve(false);
     setStartError(null);
-    starting.current = LiveVoice.start(buildPreviousSessionContext(activeSessionId))
+    setBusy(true);
+    starting.current = LiveVoice.start(buildPreviousSessionContext(activeSessionId, Date.now(), active) ?? '')
       .then((next) => {
         setStatus(next);
         return true;
@@ -100,53 +133,93 @@ export const LiveHubView: React.FC<LiveHubViewProps> = ({ onOpenSettings, childr
         setStartError(e instanceof Error ? e.message : String(e));
         return false;
       })
-      .finally(() => { starting.current = null; });
+      .finally(() => {
+        starting.current = null;
+        setBusy(false);
+      });
     return starting.current;
   };
 
   const handleStop = async (returnToChat = false) => {
-    if (stopping) return;
+    if (stopping) return false;
     setStopping(true);
     try {
       setStartError(null);
       const started = await starting.current;
       if (started || isActive) setStatus(await LiveVoice.stop());
       if (returnToChat) setShowLive(false);
+      return true;
     } catch (e) {
       setStartError(e instanceof Error ? e.message : String(e));
+      return false;
     } finally {
       setStopping(false);
     }
   };
 
-  const handleNewSession = () => {
-    const created = createLiveSession();
-    setActiveSessionIdState(created.id);
-    setSessions(loadLiveSessions());
-  };
-
   const handleSelectSession = (id: string) => {
+    if (locked) return;
     setActiveLiveSessionId(id);
     setActiveSessionIdState(id);
+    void setPref('tempo_current_chat_session', id);
+  };
+
+  const handleNewSession = () => {
+    if (!locked && !starting.current) handleSelectSession(createLiveSession().id);
+  };
+
+  const clearConversation = (id = activeSessionId) => {
+    if (locked) return;
+    setVoiceSessions(deleteLiveSession(id));
+    onClearChat?.(id);
+    setActiveLiveSessionId(activeSessionId);
   };
 
   const handleDeleteSession = (e: React.MouseEvent, id: string) => {
     e.stopPropagation();
-    const remaining = deleteLiveSession(id);
-    setSessions(remaining);
-    if (activeSessionId === id) {
-      const nextId = remaining[0]?.id ?? createLiveSession().id;
-      setActiveSessionIdState(nextId);
-      setSessions(loadLiveSessions());
+    if (locked) return;
+    clearConversation(id);
+    if (activeSessionId === id) handleSelectSession(sessions.find((s) => s.id !== id)?.id ?? 'default');
+  };
+
+  const sendLiveText = async (text: string): Promise<LiveTurn> => {
+    const id = selected.current;
+    const turn: LiveTurn = { id: crypto.randomUUID(), role: 'user', text, final: true, at: Date.now() };
+    setSending(true);
+    try {
+      await LiveVoice.sendText(text);
+      appendTurnToLiveSession(id, turn);
+      return turn;
+    } finally {
+      setSending(false);
     }
   };
+
+  const hudHandler = useRef<(request: HudRequest) => Promise<void>>(async () => { throw new Error('Session unavailable'); });
+  useEffect(() => {
+    hudHandler.current = async (request) => {
+      if (request.action === 'start') {
+        if (!isActive && !await handleStart()) throw new Error('Live: не удалось начать сессию');
+        setShowLive(true);
+      } else if (request.action === 'stop') {
+        if (!await handleStop()) throw new Error('Live: не удалось остановить сессию');
+      } else if (request.action === 'send') {
+        if (sending || stopping) throw new Error('Live: сессия занята');
+        await sendLiveText(request.text);
+      }
+    };
+  });
+
+  useEffect(() => {
+    if (typeof BroadcastChannel !== 'undefined') return serveHudSession((request) => hudHandler.current(request));
+  }, []);
 
   const state = status.state ?? 'idle';
   // Screen sharing can be paused independently. An armed session must still
   // show as armed so the next click actually revokes control.
   const pcControlEnabled = isActive ? status.osArmed : liveSettings.accessLevel === 'full';
   const hasMemoryContext =
-    liveSettings.injectPreviousContext && sessions.some((s) => s.turns.length > 0);
+    liveSettings.injectPreviousContext && active.turns.length > 0;
 
   const handleTogglePcControl = useCallback(async () => {
     const enable = !pcControlEnabled;
@@ -171,6 +244,7 @@ export const LiveHubView: React.FC<LiveHubViewProps> = ({ onOpenSettings, childr
     }
   }, [isActive, pcControlEnabled]);
 
+
   const stateLabel =
     state === 'connecting'
       ? t.liveStateConnecting
@@ -182,13 +256,16 @@ export const LiveHubView: React.FC<LiveHubViewProps> = ({ onOpenSettings, childr
             ? t.liveStateSpeaking
             : state === 'reconnecting'
               ? t.liveStateReconnecting
-              : state === 'error'
-                ? t.liveStateError
-                : t.liveStateIdle;
+              : state === 'paused'
+                ? t.liveStatePaused
+                : state === 'error'
+                  ? t.liveStateError
+                  : t.liveStateIdle;
 
   return (
     <div
       data-testid="live-hub-view"
+      hidden={!visible}
       className="flex h-full min-h-0 flex-col bg-[var(--bg)] overflow-hidden"
     >
       <header className="h-12 px-4 border-b border-[var(--border)]/60 flex items-center gap-3 shrink-0 bg-[var(--bg)]">
@@ -242,6 +319,7 @@ export const LiveHubView: React.FC<LiveHubViewProps> = ({ onOpenSettings, childr
             <button
               type="button"
               data-testid="live-header-new-session-btn"
+              disabled={locked}
               onClick={handleNewSession}
               title={t.liveSessionNew}
               aria-label={t.liveSessionNew}
@@ -312,9 +390,16 @@ export const LiveHubView: React.FC<LiveHubViewProps> = ({ onOpenSettings, childr
       </header>
 
       <div role="tabpanel" id="ai-chat" aria-label={t.assistantTabChat} hidden={showLive} className="min-h-0 flex-1">
-        {children}
+        {typeof children === 'function' ? children({
+          messages: history,
+          conversation: active,
+          onSelectConversation: handleSelectSession,
+          onResetChat: clearConversation,
+          sessionLocked: locked,
+          includeHistory: liveSettings.injectPreviousContext,
+        }) : children}
       </div>
-      {showLive && (
+      {visible && showLive && (
       <div role="tabpanel" id="ai-live" aria-label={t.assistantTabLive} className="min-h-0 flex-1 flex overflow-hidden">
         {showSessionsRail && (
           <aside
@@ -328,6 +413,7 @@ export const LiveHubView: React.FC<LiveHubViewProps> = ({ onOpenSettings, childr
               <button
                 type="button"
                 data-testid="live-session-new-btn"
+                disabled={locked}
                 onClick={handleNewSession}
                 className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-[var(--text)] hover:bg-[var(--elevated)] transition-colors cursor-pointer shrink-0"
               >
@@ -349,6 +435,7 @@ export const LiveHubView: React.FC<LiveHubViewProps> = ({ onOpenSettings, childr
                       role="button"
                       tabIndex={0}
                       data-testid={`live-session-item-${s.id}`}
+                      aria-disabled={locked}
                       onClick={() => handleSelectSession(s.id)}
                       onKeyDown={(e) => {
                         if (e.key === 'Enter' || e.key === ' ') {
@@ -363,15 +450,16 @@ export const LiveHubView: React.FC<LiveHubViewProps> = ({ onOpenSettings, childr
                       }`}
                     >
                       <div className="min-w-0 flex-1">
-                        <div className="text-xs font-medium truncate">{s.title}</div>
+                        <div className="text-xs font-medium truncate">{s.title || t.chatUntitled}</div>
                         <div className="text-[10px] text-[var(--text-muted)]/80 mt-0.5 flex items-center gap-1.5">
-                          <span>{formatSessionDate(s.updatedAt)}</span>
+                          {s.updatedAt > 0 && <span>{formatSessionDate(s.updatedAt)}</span>}
                           {s.turns.length > 0 && <span>· {s.turns.length}</span>}
                         </div>
                       </div>
                       <button
                         type="button"
                         data-testid={`live-session-delete-${s.id}`}
+                        disabled={locked}
                         aria-label={t.liveSessionDelete}
                         title={t.liveSessionDelete}
                         onClick={(e) => handleDeleteSession(e, s.id)}
@@ -392,6 +480,11 @@ export const LiveHubView: React.FC<LiveHubViewProps> = ({ onOpenSettings, childr
           <LiveVoicePanel
             activeScreen="live"
             sessionId={activeSessionId}
+            key={activeSessionId}
+            conversation={active}
+            onSendLiveText={sendLiveText}
+            onClearConversation={clearConversation}
+            sessionLocked={locked}
             onEnsureLiveStarted={handleStart}
             onToggleLive={() => void (isActive ? handleStop() : handleStart())}
             pcControlEnabled={pcControlEnabled}

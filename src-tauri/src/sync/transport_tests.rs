@@ -237,4 +237,89 @@ mod tests {
         assert!(status.media);
         assert!(status.last_sync.is_some());
     }
+
+    #[test]
+    fn repeated_sync_skips_processed_peer_files_without_deleting_them_and_retries_on_failure() {
+        let tmp = tempdir().unwrap();
+        let sync_dir = tmp.path().join("sync_folder");
+        let app_data_a = tmp.path().join("app_data_a");
+        let app_data_b = tmp.path().join("app_data_b");
+        fs::create_dir_all(&sync_dir).unwrap();
+        fs::create_dir_all(&app_data_a).unwrap();
+        fs::create_dir_all(&app_data_b).unwrap();
+
+        let conn_a = setup_mem_db();
+        let conn_b = setup_mem_db();
+
+        repo::insert(&conn_a, "notes", &json!({
+            "id": "note-sync-1",
+            "title": "Shared Note",
+            "body_md": "Hello from A",
+            "path": "shared-note.md",
+            "updated_at": "2026-12-22T12:00:00Z"
+        })).unwrap();
+
+        let sent = perform_folder_sync(&conn_a, &sync_dir, &app_data_a, false).unwrap();
+        assert_eq!(sent.sent, 1);
+
+        // First import on B applies the entry.
+        let first = perform_folder_sync(&conn_b, &sync_dir, &app_data_b, false).unwrap();
+        assert_eq!(first.received, 1);
+        assert_eq!(first.applied, 1);
+        assert_eq!(first.conflicts, 0);
+
+        // Shared journal file must NOT be deleted (other peers may still need it).
+        let journal_count = fs::read_dir(&sync_dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().starts_with("journal_"))
+            .count();
+        assert_eq!(journal_count, 1);
+
+        // Second sync on B with no new peer files must be an idempotent no-op.
+        let second = perform_folder_sync(&conn_b, &sync_dir, &app_data_b, false).unwrap();
+        assert_eq!(second.received, 0);
+        assert_eq!(second.applied, 0);
+        assert_eq!(second.conflicts, 0);
+
+        // A corrupt/incomplete file must NOT be marked processed; once repaired it imports cleanly.
+        let bad_file = sync_dir.join("journal_peerC_2026-12-22T12-05-00Z.json");
+        fs::write(&bad_file, b"{broken").unwrap();
+        assert!(perform_folder_sync(&conn_b, &sync_dir, &app_data_b, false).is_err());
+
+        // Repair the file -> next sync imports it once, and a subsequent sync skips it.
+        fs::write(
+            &bad_file,
+            serde_json::to_string(&json!({
+                "version": 1,
+                "device_id": "peer-c",
+                "timestamp": "2026-12-22T12-05-00Z",
+                "media": false,
+                "entries": [{
+                    "id": 1,
+                    "table_name": "tasks",
+                    "row_id": "task-from-c",
+                    "op": "upsert",
+                    "payload": serde_json::to_string(&json!({
+                        "id": "task-from-c",
+                        "title": "Recovered Peer Task",
+                        "updated_at": "2026-12-22T12:05:00Z"
+                    })).unwrap(),
+                    "created_at": "2026-12-22T12:05:00Z",
+                    "device_id": "peer-c"
+                }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let third = perform_folder_sync(&conn_b, &sync_dir, &app_data_b, false).unwrap();
+        assert_eq!(third.received, 1);
+        assert_eq!(third.applied, 1);
+        assert!(repo::get(&conn_b, "tasks", "task-from-c").unwrap().is_some());
+
+        let fourth = perform_folder_sync(&conn_b, &sync_dir, &app_data_b, false).unwrap();
+        assert_eq!(fourth.received, 0);
+        assert_eq!(fourth.applied, 0);
+    }
 }

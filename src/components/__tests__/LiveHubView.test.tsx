@@ -1,10 +1,11 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { act, render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { LiveHubView } from '../LiveHubView';
 import { LiveVoice, type LiveStatus } from '../../services/liveVoice';
 import { I18nService } from '../../services/i18n';
 import { resetSettingsCacheForTesting } from '../../services/settings';
-import { clearAllLiveSessions } from '../../services/liveSessions';
+import { clearAllLiveSessions, loadLiveSessions } from '../../services/liveSessions';
+import { requestHudSession } from '../../services/hudSession';
 
 vi.mock('../../services/liveTools', () => ({
   setCurrentScreen: vi.fn(),
@@ -185,8 +186,38 @@ describe('LiveHubView', () => {
     await waitFor(() => expect(pcBtn.getAttribute('aria-pressed')).toBe('true'));
   });
 
+  it('resumes only the selected chat from a background HUD and shares its final replies', async () => {
+    const messages = [
+      { id: 'a', sender: 'user' as const, text: 'мой проект', timestamp: new Date().toISOString(), sessionId: 'default' },
+      { id: 'b', sender: 'user' as const, text: 'чужой проект', timestamp: new Date().toISOString(), sessionId: 'other' },
+    ];
+    const hub = (visible: boolean) => (
+      <LiveHubView visible={visible} messages={messages} onOpenSettings={vi.fn()}>
+        {({ conversation }) => <div data-testid="history">{conversation.turns.map(t => t.text).join('|')}</div>}
+      </LiveHubView>
+    );
+    const { rerender } = render(hub(false));
+    await act(async () => { await requestHudSession({ action: 'start' }); });
+    const ctx = vi.mocked(LiveVoice.start).mock.calls[0][0];
+    expect(ctx).toContain('мой проект');
+    expect(ctx).not.toContain('чужой проект');
+    await act(async () => { await requestHudSession({ action: 'send', text: 'продолжай' }); });
+    const receive = vi.mocked(LiveVoice.subscribeTranscript).mock.calls[0][0];
+    await act(async () => {
+      receive({ role: 'model', id: '1', text: 'черновик', final: false, at: Date.now() });
+      receive({ role: 'model', id: '1', text: 'готово', final: true, at: Date.now() });
+      receive({ role: 'model', id: '1', text: 'готово', final: true, at: Date.now() });
+    });
+    expect(loadLiveSessions()[0].turns.map(t => t.text)).toEqual(['продолжай', 'готово']);
+    rerender(hub(true));
+    expect(screen.getAllByTestId('live-turn-text').map(el => el.textContent)).toEqual(['мой проект', 'продолжай', 'готово']);
+    fireEvent.click(screen.getByTestId('assistant-tab-chat'));
+    await waitFor(() => expect(screen.queryByTestId('live-voice-panel')).toBeNull());
+    expect(screen.getByTestId('history').textContent).toBe('мой проект|продолжай|готово');
+  });
+
   it('keeps sessions rail collapsed by default and opens, creates, and deletes sessions on demand', async () => {
-    render(<LiveHubView onOpenSettings={vi.fn()}>Chat</LiveHubView>);
+    render(<LiveHubView messages={[{ id: 'a', text: 'Первый чат', sender: 'user', timestamp: new Date().toISOString() }]} onOpenSettings={vi.fn()}>Chat</LiveHubView>);
     fireEvent.click(screen.getByTestId('assistant-tab-live'));
     // Minimalist Claude Desktop layout: collapsed by default so chat has full focus
     expect(screen.queryByTestId('live-sessions-sidebar')).toBeNull();

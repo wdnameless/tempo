@@ -16,7 +16,7 @@ import { isTauri } from './platform';
  */
 
 export interface ChatMessage {
-  role: 'system' | 'user';
+  role: 'system' | 'user' | 'assistant';
   content: string;
 }
 
@@ -145,6 +145,7 @@ export class AIGateway {
     system: string,
     user: string,
     settings: { baseUrl?: string; model?: string },
+    history: readonly ChatMessage[] = [],
   ): Promise<string> {
     if (!isTauri()) {
       throw new Error('Запросы к модели доступны только в приложении.');
@@ -152,6 +153,7 @@ export class AIGateway {
 
     const messages: ChatMessage[] = [
       { role: 'system', content: system },
+      ...history,
       { role: 'user', content: user },
     ];
 

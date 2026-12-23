@@ -5,6 +5,7 @@
 //! and icon-only controls by their accessible `Name` / `AutomationId` with exact
 //! `[0..1000]` monitor-relative coordinates.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -15,6 +16,25 @@ use super::vision::MonitorRect;
 const MAX_UIA_NODES: usize = 120;
 const MAX_UIA_DEPTH: usize = 6;
 const UIA_BUDGET: Duration = Duration::from_millis(380);
+
+static UIA_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+
+struct UiaInFlight(&'static AtomicBool);
+
+impl UiaInFlight {
+    fn try_acquire() -> Option<Self> {
+        UIA_IN_FLIGHT
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .ok()
+            .map(|_| Self(&UIA_IN_FLIGHT))
+    }
+}
+
+impl Drop for UiaInFlight {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -312,13 +332,96 @@ pub fn inspect_foreground_uia(
     Err("uia_windows_only".into())
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FocusedControlInfo {
+    pub name: String,
+    pub control_type: String,
+    pub is_editable: bool,
+    pub is_password: bool,
+    /// Bounded value preview read via UIA `ValuePattern` — ALWAYS `None` when `is_password == true`.
+    pub value_preview: Option<String>,
+}
+
+/// True for UIA control types that accept keyboard text entry.
+pub fn is_editable_control_type(id: i32) -> bool {
+    matches!(id, 50003 | 50004 | 50030) // ComboBox, Edit, Document
+}
+
+/// Inspects the currently focused Windows UIA element and (if non-password & supported)
+/// reads back its `ValuePattern` value for closed-loop typing verification.
+#[cfg(windows)]
+pub fn inspect_focused_control() -> Option<FocusedControlInfo> {
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
+        COINIT_MULTITHREADED,
+    };
+    use windows::Win32::UI::Accessibility::{
+        CUIAutomation, IUIAutomation, IUIAutomationValuePattern, UIA_ValuePatternId,
+    };
+
+    unsafe {
+        let hr_init = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let should_uninit = hr_init.is_ok();
+        let result = (|| -> Option<FocusedControlInfo> {
+            let automation: IUIAutomation =
+                CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
+            let elem = automation.GetFocusedElement().ok()?;
+            let ct = elem.CurrentControlType().map(|c| c.0).unwrap_or(0);
+            let name = elem
+                .CurrentName()
+                .map(|b| b.to_string())
+                .unwrap_or_default()
+                .trim()
+                .chars()
+                .take(120)
+                .collect::<String>();
+            let is_password = elem.CurrentIsPassword().map(|b| b.as_bool()).unwrap_or(false);
+            let mut is_editable = is_editable_control_type(ct);
+            let mut value_preview: Option<String> = None;
+
+            if !is_password {
+                if let Ok(vp) = elem.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId) {
+                    let read_only = vp.CurrentIsReadOnly().map(|b| b.as_bool()).unwrap_or(false);
+                    if !read_only {
+                        is_editable = true;
+                    }
+                    if let Ok(val) = vp.CurrentValue() {
+                        let s = val.to_string();
+                        value_preview = Some(s.chars().take(400).collect());
+                    }
+                }
+            }
+
+            Some(FocusedControlInfo {
+                name,
+                control_type: control_type_label(ct).to_string(),
+                is_editable,
+                is_password,
+                value_preview,
+            })
+        })();
+        if should_uninit {
+            CoUninitialize();
+        }
+        result
+    }
+}
+
+#[cfg(not(windows))]
+pub fn inspect_focused_control() -> Option<FocusedControlInfo> {
+    None
+}
+
 /// Async bounded wrapper that attempts to locate a named control via UIA first
 /// (< 50 ms typical, 450 ms hard timeout, $0).
 pub async fn locate_control_via_uia(
     mon_override: Option<MonitorRect>,
     target: String,
 ) -> Option<UiaControlNode> {
+    let slot = UiaInFlight::try_acquire()?;
     let task = tokio::task::spawn_blocking(move || {
+        let _slot = slot;
         let snap = inspect_foreground_uia(mon_override, Some(MAX_UIA_NODES)).ok()?;
         match_uia_target(&snap.controls, &target).cloned()
     });
@@ -381,5 +484,30 @@ mod tests {
 
         // Ambiguous duplicate button must return None
         assert_eq!(match_uia_target(&controls, "Close"), None);
+    }
+
+    #[test]
+    fn match_uia_target_rejects_ambiguous_partial_and_short_needles() {
+        let controls = vec![
+            node("Microphone", "Button", "mic-1", 100, 100),
+            node("Microphone settings", "Button", "mic-2", 200, 100),
+            node("Save", "Button", "save-1", 300, 100),
+            node("Save as", "Button", "save-as", 400, 100),
+            node("Mute", "Button", "shared-id", 500, 100),
+            node("Other", "Button", "shared-id", 600, 100),
+        ];
+        assert_eq!(match_uia_target(&controls, "micro"), None);
+        assert_eq!(match_uia_target(&controls, "mi"), None);
+        let exact = match_uia_target(&controls, "Save").unwrap();
+        assert_eq!((exact.x, exact.y), (300, 100));
+        assert_eq!(match_uia_target(&controls, "shared id"), None);
+    }
+
+    #[test]
+    fn uia_in_flight_gate_is_single_slot() {
+        let first = UiaInFlight::try_acquire().unwrap();
+        assert!(UiaInFlight::try_acquire().is_none());
+        drop(first);
+        assert!(UiaInFlight::try_acquire().is_some());
     }
 }

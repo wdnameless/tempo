@@ -1,13 +1,14 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex as StdMutex, RwLock};
+use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::{mpsc, oneshot, Mutex};
 
 use super::annotate::{self, AnnotateKind, AnnotatePayload};
+use super::cdp;
 use super::context;
 use super::escape_hook::EscapeHookGuard;
 use super::executor;
@@ -16,7 +17,7 @@ use super::mcp;
 use super::memory::{self, HindsightConfig};
 use super::os::{self, classify_action, ActionClass, ExecuteOptions, GuiStep, OsAction, WindowAction};
 use super::session::{FunctionCall, SessionConfig};
-use super::takeover::{ActionDeduplicator, DedupVerdict};
+use super::som;
 use super::telemetry::emit_action_log;
 use super::uia;
 use super::web;
@@ -27,8 +28,50 @@ use super::types::{
     OutboundMsg, PendingOsAction, PendingTool, WorkerHandle,
 };
 use super::vision::{
-    capture_frame_fresh, capture_frame_throttled, drop_cached_frame, MonitorRect, VisionMode,
+    capture_frame_fresh, observe_frame, target_monitor_rect,
+    MonitorRect, VisionMode,
 };
+
+/// Canonical single-source list of built-in TEMPO webview-hosted direct tools (A1–A4).
+pub(crate) const TEMPO_WEBVIEW_TOOL_NAMES: &[&str] = &[
+    "tempo_command",
+    "tempo_context",
+    "tempo_create_note",
+    "tempo_notes_search",
+    "tempo_notes_read",
+    "tempo_notes_update",
+    "tempo_notes_open",
+    "tempo_notes_delete",
+    "tempo_alarms_list",
+    "tempo_alarms_manage",
+    "tempo_timer",
+    "tempo_navigate",
+    "tempo_recordings",
+    "tempo_stats",
+];
+
+pub(super) async fn request_webview_tool(
+    app: &AppHandle,
+    id: &str,
+    name: &str,
+    args: &serde_json::Value,
+    group_id: &str,
+    cancel: CancelScope,
+) -> Result<oneshot::Receiver<serde_json::Value>, &'static str> {
+    let manager = app.state::<super::LiveManager>();
+    let (tx, rx) = oneshot::channel();
+    let mut pending = manager.pending_tools.lock().await;
+    pending.retain(|_, entry| !entry.tx.is_closed());
+    if pending.contains_key(id) {
+        return Err("duplicate_tool_call");
+    }
+    pending.insert(id.to_owned(), PendingTool { group_id: group_id.to_owned(), cancel, tx });
+    if app.emit("live://tool", serde_json::json!({ "id": id, "name": name, "args": args })).is_err() {
+        pending.remove(id);
+        return Err("tool_host_unavailable");
+    }
+    Ok(rx)
+}
 
 /// Abandons every `CancelScope::Abandon` pending entry and background
 /// worker: confirm cards resolve `false` (their waiters answer `declined`),
@@ -147,6 +190,18 @@ pub(crate) fn look_decision(user_mode: VisionMode, requested: VisionMode) -> Loo
     }
 }
 
+fn find_element_context_valid(
+    expected_target: Option<u32>,
+    expected_epoch: u64,
+    current_target: Option<u32>,
+    current_epoch: u64,
+    current_vision: VisionMode,
+) -> bool {
+    current_vision == VisionMode::Continuous
+        && current_target == expected_target
+        && current_epoch == expected_epoch
+}
+
 /// R02 confirm gate: while any OS action awaits the human decision, the
 /// model must not drive raw GUI tools behind the card's back. Pure so the
 /// rule is unit-testable without a runtime.
@@ -155,6 +210,7 @@ pub(crate) fn pending_os_blocks_tool(name: &str, has_pending: bool) -> bool {
         && matches!(
             name,
             "os_click"
+                | "os_click_mark"
                 | "os_move_mouse"
                 | "os_scroll"
                 | "os_press_keys"
@@ -187,7 +243,7 @@ pub(super) async fn respond_tool_rich(
     call_id: &str,
     name: &str,
     result: serde_json::Value,
-    image_b64: Option<String>,
+    image_b64: Option<(String, u64)>,
     silent: bool,
 ) {
     let ok = result.get("ok").and_then(|v| v.as_bool()).unwrap_or(true);
@@ -220,18 +276,6 @@ fn benefits_from_post_action_frame(action: &OsAction) -> bool {
     )
 }
 
-/// True for mutating actions that should be guarded against identical rapid
-/// duplicate calls from Gemini Live before the updated frame arrives.
-fn should_dedup_action(action: &OsAction) -> bool {
-    !matches!(
-        action,
-        OsAction::Wait { .. }
-            | OsAction::LookAtScreen { .. }
-            | OsAction::Annotate { .. }
-            | OsAction::CopyRegion { .. }
-    )
-}
-
 fn build_execute_options(
     settings: &LiveSettings,
     monitor_id: Option<u32>,
@@ -257,7 +301,8 @@ async fn capture_post_action_b64(
     last_monitor: &Arc<RwLock<Option<MonitorRect>>>,
     action: &OsAction,
     exec_res: &serde_json::Value,
-) -> Option<String> {
+    gui_epoch: &AtomicU64,
+) -> Option<(String, u64)> {
     if !settings.post_action_screenshot
         || !benefits_from_post_action_frame(action)
         || !exec_res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false)
@@ -265,17 +310,18 @@ async fn capture_post_action_b64(
     {
         return None;
     }
-    tokio::time::sleep(Duration::from_millis(80)).await;
-    drop_cached_frame();
+    let epoch = gui_epoch.load(Ordering::SeqCst);
     let target = *vision_target.read().unwrap();
-    let captured = tokio::task::spawn_blocking(move || capture_frame_fresh(target)).await;
-    match captured {
-        Ok(Ok(frame)) => {
-            *last_monitor.write().unwrap() = Some(frame.monitor);
-            Some(base64::engine::general_purpose::STANDARD.encode(&frame.jpeg))
-        }
-        _ => None,
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    if gui_epoch.load(Ordering::SeqCst) != epoch || *vision_mode.read().unwrap() != VisionMode::Continuous {
+        return None;
     }
+    let frame = tokio::task::spawn_blocking(move || capture_frame_fresh(target)).await.ok()?.ok()?;
+    let mut last = last_monitor.write().unwrap();
+    if gui_epoch.load(Ordering::SeqCst) != epoch { return None; }
+    *last = Some(frame.monitor);
+    drop(last);
+    Some((base64::engine::general_purpose::STANDARD.encode(&frame.jpeg), epoch))
 }
 
 /// Removes a staged confirm entry by id (no-op when the entry is already
@@ -385,11 +431,15 @@ pub(crate) async fn handle_incoming_tool_calls(
     extra_tools: &Arc<RwLock<HashMap<String, serde_json::Value>>>,
     vision_target: &Arc<RwLock<Option<u32>>>,
     gui_epoch: &Arc<AtomicU64>,
-    action_dedup: &Arc<StdMutex<ActionDeduplicator>>,
 ) {
-    // so parallel calls share a unit (Slice C re-triggers the group once).
+    let manager = app.state::<super::manager::LiveManager>();
+    let batch_epoch = gui_epoch.load(Ordering::SeqCst);
     let group_id = uuid::Uuid::new_v4().to_string();
     for call in function_calls {
+        if let Err(error) = manager.check_desktop(batch_epoch) {
+            respond_tool(outbound_tx, app, &call.id, &call.name, serde_json::json!({"ok":false,"error":error})).await;
+            continue;
+        }
         if super::task_runner::kind(&call.name).is_some() {
             let manager = app.state::<super::manager::LiveManager>();
             if let Err(e) = super::task_runner::schedule(&manager, &group_id, &call, Some(outbound_tx)).await {
@@ -605,24 +655,23 @@ pub(crate) async fn handle_incoming_tool_calls(
             respond_tool(outbound_tx, app, &call_id, &name, res).await;
             continue;
         }
-        if name == "tempo_command" || name == "tempo_context" || extra_tools.read().unwrap().contains_key(&name) {
-            // Webview-hosted call: builtins (`tempo_*`) plus Slice D dynamic
-            // registrations. Unknown names never reach here — the registry
-            // lookup fails closed and the call falls to unknown_tool below.
-            let (tx, rx) = oneshot::channel();
-            pending_tools.lock().await.insert(
-                call_id.clone(),
-                PendingTool { group_id: group_id.clone(), cancel, tx },
-            );
-            let _ = app.emit(
-                "live://tool",
-                serde_json::json!({
-                    "id": call_id,
-                    "name": name,
-                    "args": args
-                }),
-            );
-
+        if TEMPO_WEBVIEW_TOOL_NAMES.contains(&name.as_str()) || extra_tools.read().unwrap().contains_key(&name) {
+            // Replay cached result if this exact call_id already completed in this session
+            // (protects against redelivery creating duplicate notes/items).
+            if let Some(cached) = app
+                .try_state::<super::LiveManager>()
+                .and_then(|mgr| mgr.lookup_completed_tool(&call_id))
+            {
+                respond_tool(outbound_tx, app, &call_id, &name, cached).await;
+                continue;
+            }
+            let rx = match request_webview_tool(app, &call_id, &name, &args, &group_id, cancel).await {
+                Ok(rx) => rx,
+                Err(error) => {
+                    respond_tool(outbound_tx, app, &call_id, &name, serde_json::json!({"ok":false,"error":error})).await;
+                    continue;
+                }
+            };
             let out_tx = outbound_tx.clone();
             let app_h = app.clone();
             let c_id = call_id.clone();
@@ -638,6 +687,9 @@ pub(crate) async fn handle_incoming_tool_calls(
                 // silent: the turn is over, nothing waits for an answer.
                 match tokio::time::timeout(Duration::from_secs(120), rx).await {
                     Ok(Ok(res)) => {
+                        if let Some(mgr) = app_h.try_state::<super::LiveManager>() {
+                            mgr.record_completed_tool(&c_id, res.clone());
+                        }
                         respond_tool(&out_tx, &app_h, &c_id, &c_name, res).await;
                     }
                     Ok(Err(_)) => {}
@@ -679,11 +731,18 @@ pub(crate) async fn handle_incoming_tool_calls(
                     }
                     LookDecision::Capture => {
                         let target = *vision_target.read().unwrap();
-                        match capture_frame_throttled(target) {
-                            Ok(frame) => {
+                        let epoch = gui_epoch.load(Ordering::SeqCst);
+                        match tokio::task::spawn_blocking(move || observe_frame(target, super::observation::RECENT)).await {
+                            Ok(Ok(frame)) => {
+                                if gui_epoch.load(Ordering::SeqCst) != epoch
+                                    || *vision_mode.read().unwrap() != VisionMode::Continuous
+                                    || *vision_target.read().unwrap() != target {
+                                    respond_tool(outbound_tx, app, &call_id, &name, serde_json::json!({"ok":false,"error":"live_context_changed"})).await;
+                                    continue;
+                                }
                                 *last_monitor.write().unwrap() = Some(frame.monitor);
                                 let b64 = base64::engine::general_purpose::STANDARD.encode(&frame.jpeg);
-                                if outbound_tx.send(OutboundMsg::Video(b64)).await.is_err() {
+                                if outbound_tx.send(OutboundMsg::Video(b64, epoch)).await.is_err() {
                                     respond_tool(outbound_tx, app, &call_id, &name, serde_json::json!({ "ok": false, "error": "session_closed" })).await;
                                 } else {
                                     // Success only now: a real frame is on
@@ -691,12 +750,20 @@ pub(crate) async fn handle_incoming_tool_calls(
                                     respond_tool(outbound_tx, app, &call_id, &name, serde_json::json!({ "ok": true })).await;
                                 }
                             }
-                            Err(_) => {
+                            _ => {
                                 respond_tool(outbound_tx, app, &call_id, &name, serde_json::json!({ "ok": false, "error": "capture_failed" })).await;
                             }
                         }
                     }
                 }
+                continue;
+            }
+            if matches!(
+                name.as_str(),
+                "os_ui_tree" | "os_look_marked" | "os_click_mark" | "os_find_element" | "os_delegate_gui" | "os_copy_region"
+            )
+                && *vision_mode.read().unwrap() != VisionMode::Continuous {
+                respond_tool(outbound_tx, app, &call_id, &name, serde_json::json!({"ok":false,"error":"vision_not_granted"})).await;
                 continue;
             }
             // `os_ui_tree`: zero-cost native Windows UI Automation tree of the foreground window.
@@ -711,6 +778,8 @@ pub(crate) async fn handle_incoming_tool_calls(
                 let c_id = call_id.clone();
                 let c_name = name.clone();
                 let mon_ref = Arc::clone(last_monitor);
+                let epoch = gui_epoch.load(Ordering::SeqCst);
+                let epoch_ref = Arc::clone(gui_epoch);
                 spawn_tool_worker(workers, &call_id, &group_id, cancel, async move {
                     let started = Instant::now();
                     let mon = *mon_ref.read().unwrap();
@@ -728,6 +797,10 @@ pub(crate) async fn handle_incoming_tool_calls(
                         Ok::<_, String>(snap)
                     })
                     .await;
+                    if epoch_ref.load(Ordering::SeqCst) != epoch {
+                        respond_tool(&out_tx, &app_h, &c_id, &c_name, serde_json::json!({"ok":false,"error":"live_context_changed"})).await;
+                        return;
+                    }
                     match res {
                         Ok(Ok(snap)) => {
                             if let Some(mgr) = app_h.try_state::<super::manager::LiveManager>() {
@@ -772,6 +845,324 @@ pub(crate) async fn handle_incoming_tool_calls(
                             )
                             .await;
                         }
+                    }
+                })
+                .await;
+                continue;
+            }
+            // `os_look_marked`: Set-of-Mark (SoM) UIA numbered overlay + optional 2x ROI crop.
+            if name == "os_look_marked" {
+                let roi_x = args.get("roiX").or_else(|| args.get("roi_x")).and_then(|v| v.as_i64()).map(|n| n as i32);
+                let roi_y = args.get("roiY").or_else(|| args.get("roi_y")).and_then(|v| v.as_i64()).map(|n| n as i32);
+                let roi_span = args.get("roiSpan").or_else(|| args.get("roi_span")).and_then(|v| v.as_i64()).unwrap_or(260) as i32;
+                let max_marks = args.get("maxMarks").or_else(|| args.get("max_marks")).and_then(|v| v.as_u64()).unwrap_or(36) as usize;
+                let out_tx = outbound_tx.clone();
+                let app_h = app.clone();
+                let c_id = call_id.clone();
+                let c_name = name.clone();
+                let mon_ref = Arc::clone(last_monitor);
+                let target_mon = *vision_target.read().unwrap();
+                let epoch = gui_epoch.load(Ordering::SeqCst);
+                let epoch_ref = Arc::clone(gui_epoch);
+                spawn_tool_worker(workers, &call_id, &group_id, cancel, async move {
+                    let started = Instant::now();
+                    let res = tokio::task::spawn_blocking(move || {
+                        let frame = capture_frame_fresh(target_mon).map_err(|e| e.message)?;
+                        if let (Some(rx), Some(ry)) = (roi_x, roi_y) {
+                            let (zoomed, w, h) = som::crop_roi_2x(&frame.jpeg, rx, ry, roi_span)?;
+                            return Ok::<_, String>((frame.monitor, String::new(), Vec::new(), zoomed, true, w, h));
+                        }
+                        let uia_snap = uia::inspect_foreground_uia(Some(frame.monitor), Some(120))
+                            .unwrap_or(uia::UiaTreeSnapshot {
+                                window_title: String::new(),
+                                count: 0,
+                                truncated: false,
+                                elapsed_ms: 0,
+                                controls: Vec::new(),
+                            });
+                        let marks = som::build_marks(&uia_snap.controls, max_marks);
+                        let annotated = som::render_som_overlay(&frame.jpeg, &marks)?;
+                        Ok((frame.monitor, uia_snap.window_title, marks, annotated, false, frame.width, frame.height))
+                    })
+                    .await;
+                    if epoch_ref.load(Ordering::SeqCst) != epoch {
+                        respond_tool(&out_tx, &app_h, &c_id, &c_name, serde_json::json!({"ok":false,"error":"live_context_changed"})).await;
+                        return;
+                    }
+                    match res {
+                        Ok(Ok((mon, win_title, marks, jpeg, is_roi, w, h))) => {
+                            *mon_ref.write().unwrap() = Some(mon);
+                            let b64 = base64::engine::general_purpose::STANDARD.encode(&jpeg);
+                            let legend = if is_roi {
+                                String::new()
+                            } else {
+                                let leg = som::format_som_legend(&marks);
+                                if let Some(mgr) = app_h.try_state::<super::manager::LiveManager>() {
+                                    mgr.som_cache.lock().unwrap().store(som::SomSnapshot {
+                                        epoch,
+                                        monitor: mon,
+                                        window_title: win_title.clone(),
+                                        marks: marks.clone(),
+                                        captured_at: Instant::now(),
+                                    });
+                                    mgr.telemetry.inc_uia_hit();
+                                    mgr.telemetry.emit(&app_h, false);
+                                }
+                                leg
+                            };
+                            emit_action_log(
+                                &app_h,
+                                "som",
+                                if is_roi { "ROI 2x Zoom" } else { "Set-of-Mark" },
+                                &if is_roi {
+                                    format!("ROI {w}x{h}")
+                                } else {
+                                    format!("{} ({} marks)", win_title, marks.len())
+                                },
+                                "uia",
+                                started.elapsed().as_millis() as u64,
+                                true,
+                            );
+                            respond_tool_rich(
+                                &out_tx,
+                                &app_h,
+                                &c_id,
+                                &c_name,
+                                serde_json::json!({
+                                    "ok": true,
+                                    "mode": if is_roi { "roi_2x" } else { "som" },
+                                    "windowTitle": win_title,
+                                    "markCount": marks.len(),
+                                    "marks": marks,
+                                    "legend": legend,
+                                    "epoch": epoch,
+                                }),
+                                Some((b64, epoch)),
+                                false,
+                            )
+                            .await;
+                        }
+                        Ok(Err(e)) => {
+                            respond_tool(&out_tx, &app_h, &c_id, &c_name, serde_json::json!({"ok":false,"error":e})).await;
+                        }
+                        Err(_) => {
+                            respond_tool(&out_tx, &app_h, &c_id, &c_name, serde_json::json!({"ok":false,"error":"som_panicked"})).await;
+                        }
+                    }
+                })
+                .await;
+                continue;
+            }
+            // `os_click_mark`: precision click on a numbered Set-of-Mark badge from the latest `os_look_marked`.
+            if name == "os_click_mark" {
+                if !os_armed.load(Ordering::SeqCst) {
+                    respond_tool(outbound_tx, app, &call_id, &name, serde_json::json!({"ok":false,"error":"os_not_armed"})).await;
+                    continue;
+                }
+                let mark_id = match args.get("markId").or_else(|| args.get("mark_id")).and_then(|v| v.as_u64()) {
+                    Some(id) if id >= 1 && id <= som::MAX_SOM_MARKS as u64 => id as u32,
+                    _ => {
+                        respond_tool(outbound_tx, app, &call_id, &name, serde_json::json!({"ok":false,"error":"invalid_mark_id"})).await;
+                        continue;
+                    }
+                };
+                let btn = match args.get("button").and_then(|v| v.as_str()).unwrap_or("left") {
+                    "right" => os::Button::Right,
+                    "middle" => os::Button::Middle,
+                    _ => os::Button::Left,
+                };
+                let count = args.get("count").and_then(|v| v.as_u64()).unwrap_or(1).clamp(1, 3) as u8;
+                let epoch = gui_epoch.load(Ordering::SeqCst);
+                let resolved = app
+                    .try_state::<super::manager::LiveManager>()
+                    .map(|mgr| mgr.som_cache.lock().unwrap().resolve(mark_id, epoch))
+                    .unwrap_or(Err("som_manager_unavailable"));
+                let (mark, mon) = match resolved {
+                    Ok(pair) => pair,
+                    Err(err_code) => {
+                        respond_tool(outbound_tx, app, &call_id, &name, serde_json::json!({"ok":false,"error":err_code})).await;
+                        continue;
+                    }
+                };
+                // Skydive/Freefall Guide mode: show highlight box instead of clicking!
+                let is_guide = app
+                    .try_state::<super::manager::LiveManager>()
+                    .is_some_and(|mgr| mgr.modes.read().unwrap().control_mode == super::modes::ControlMode::Guide);
+                if is_guide {
+                    let _ = annotate::show_annotation(
+                        app,
+                        Some(&mon),
+                        AnnotatePayload {
+                            kind: AnnotateKind::Box,
+                            x: (mark.x - mark.w / 2).clamp(0, 1000),
+                            y: (mark.y - mark.h / 2).clamp(0, 1000),
+                            w: mark.w.max(20),
+                            h: mark.h.max(20),
+                            text: format!("[{}] {}", mark.id, mark.name),
+                            ttl_ms: 6000,
+                        },
+                    );
+                    respond_tool(
+                        outbound_tx,
+                        app,
+                        &call_id,
+                        &name,
+                        serde_json::json!({
+                            "ok": true,
+                            "mode": "guide",
+                            "annotatedOnly": true,
+                            "markId": mark.id,
+                            "targetName": mark.name,
+                            "hint": "Режим Guide: элемент подсвечен на экране без клика."
+                        }),
+                    )
+                    .await;
+                    continue;
+                }
+                let out_tx = outbound_tx.clone();
+                let app_h = app.clone();
+                let c_id = call_id.clone();
+                let c_name = name.clone();
+                let cfg_snap = settings.read().unwrap().clone();
+                let epoch_ref = Arc::clone(gui_epoch);
+                let mon_ref = Arc::clone(last_monitor);
+                let target_mon = *vision_target.read().unwrap();
+                spawn_tool_worker(workers, &call_id, &group_id, cancel, async move {
+                    let started = Instant::now();
+                    let action = OsAction::Click {
+                        x: mark.x,
+                        y: mark.y,
+                        button: btn,
+                        count,
+                    };
+                    let _esc = EscapeHookGuard::arm(&app_h, cfg_snap.global_escape_stop, Arc::clone(&epoch_ref));
+                    let mut exec_opts = build_execute_options(&cfg_snap, target_mon, &epoch_ref);
+                    exec_opts.expected_epoch = epoch;
+                    let app_for_run = app_h.clone();
+                    let res = tokio::task::spawn_blocking(move || {
+                        let expect = super::verify::Expectation::before(&action, &app_for_run, Some(&mon));
+                        let mut out = match os::execute_with_options(action, &app_for_run, Some(&mon), &exec_opts) {
+                            Ok(v) => v,
+                            Err(e) => serde_json::json!({ "ok": false, "error": e.message }),
+                        };
+                        expect.check(&mut out);
+                        out
+                    })
+                    .await;
+                    *mon_ref.write().unwrap() = Some(mon);
+                    let mut payload = res.unwrap_or_else(|_| serde_json::json!({"ok":false,"error":"click_mark_panicked"}));
+                    if let Some(obj) = payload.as_object_mut() {
+                        obj.insert("markId".into(), serde_json::json!(mark.id));
+                        obj.insert("targetName".into(), serde_json::json!(mark.name));
+                        obj.insert("controlType".into(), serde_json::json!(mark.control_type));
+                    }
+                    let ok = payload.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+                    emit_action_log(
+                        &app_h,
+                        "som",
+                        &format!("Click [{}] {}", mark.id, mark.name),
+                        &format!("{} ({},{})", mark.control_type, mark.x, mark.y),
+                        "uia",
+                        started.elapsed().as_millis() as u64,
+                        ok,
+                    );
+                    respond_tool(&out_tx, &app_h, &c_id, &c_name, payload).await;
+                })
+                .await;
+                continue;
+            }
+            // `os_browser_tabs` / `os_browser_act`: local-only Chrome DevTools Protocol bridge.
+            if name == "os_browser_tabs" {
+                let port = args
+                    .get("port")
+                    .and_then(|v| v.as_u64())
+                    .map(|p| p.clamp(1024, 65535) as u16)
+                    .unwrap_or_else(|| settings.read().unwrap().cdp_port);
+                let out_tx = outbound_tx.clone();
+                let app_h = app.clone();
+                let c_id = call_id.clone();
+                let c_name = name.clone();
+                spawn_tool_worker(workers, &call_id, &group_id, cancel, async move {
+                    match cdp::list_tabs(port).await {
+                        Ok(tabs) => {
+                            let summary: Vec<serde_json::Value> = tabs
+                                .iter()
+                                .take(25)
+                                .map(|t| serde_json::json!({ "id": t.id, "title": t.title, "url": t.url }))
+                                .collect();
+                            respond_tool(
+                                &out_tx,
+                                &app_h,
+                                &c_id,
+                                &c_name,
+                                serde_json::json!({ "ok": true, "port": port, "count": summary.len(), "tabs": summary }),
+                            )
+                            .await;
+                        }
+                        Err(e) => {
+                            respond_tool(&out_tx, &app_h, &c_id, &c_name, serde_json::json!({"ok":false,"error":e})).await;
+                        }
+                    }
+                })
+                .await;
+                continue;
+            }
+            if name == "os_browser_act" {
+                let action_str = args.get("action").and_then(|v| v.as_str()).unwrap_or("").trim().to_lowercase();
+                let is_mutating = matches!(action_str.as_str(), "click" | "fill" | "navigate");
+                if is_mutating {
+                    let is_guide = app
+                        .try_state::<super::manager::LiveManager>()
+                        .is_some_and(|mgr| mgr.modes.read().unwrap().control_mode == super::modes::ControlMode::Guide);
+                    if is_guide {
+                        respond_tool(
+                            outbound_tx,
+                            app,
+                            &call_id,
+                            &name,
+                            serde_json::json!({"ok":false,"error":"guide_mode_blocked","hint":"Переключите режим в Drive для изменений в браузере."}),
+                        )
+                        .await;
+                        continue;
+                    }
+                    if !os_armed.load(Ordering::SeqCst) {
+                        respond_tool(outbound_tx, app, &call_id, &name, serde_json::json!({"ok":false,"error":"os_not_armed"})).await;
+                        continue;
+                    }
+                }
+                let port = args
+                    .get("port")
+                    .and_then(|v| v.as_u64())
+                    .map(|p| p.clamp(1024, 65535) as u16)
+                    .unwrap_or_else(|| settings.read().unwrap().cdp_port);
+                let tab_id = args.get("tabId").or_else(|| args.get("tab_id")).and_then(|v| v.as_str()).map(String::from);
+                let cdp_action = match action_str.as_str() {
+                    "read_dom" => cdp::CdpAction::ReadDom {
+                        max_elements: args.get("maxElements").and_then(|v| v.as_u64()).unwrap_or(40) as usize,
+                    },
+                    "click" => cdp::CdpAction::Click {
+                        selector: args.get("selector").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                    },
+                    "fill" => cdp::CdpAction::Fill {
+                        selector: args.get("selector").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                        text: args.get("text").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                    },
+                    "navigate" => cdp::CdpAction::Navigate {
+                        url: args.get("url").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                    },
+                    _ => {
+                        respond_tool(outbound_tx, app, &call_id, &name, serde_json::json!({"ok":false,"error":"unsupported_cdp_action"})).await;
+                        continue;
+                    }
+                };
+                let out_tx = outbound_tx.clone();
+                let app_h = app.clone();
+                let c_id = call_id.clone();
+                let c_name = name.clone();
+                spawn_tool_worker(workers, &call_id, &group_id, cancel, async move {
+                    match cdp::execute_cdp_action(port, tab_id.as_deref(), cdp_action).await {
+                        Ok(val) => respond_tool(&out_tx, &app_h, &c_id, &c_name, val).await,
+                        Err(e) => respond_tool(&out_tx, &app_h, &c_id, &c_name, serde_json::json!({"ok":false,"error":e})).await,
                     }
                 })
                 .await;
@@ -987,34 +1378,33 @@ pub(crate) async fn handle_incoming_tool_calls(
                     .and_then(|v| v.as_bool())
                     .unwrap_or(true);
                 let settings_snap = settings.read().unwrap().clone();
-                let vision_allowed = *vision_mode.read().unwrap() == VisionMode::Continuous
-                    || settings_snap.executor_mode == ExecutorMode::External
-                    || os_armed.load(Ordering::SeqCst);
-                if !vision_allowed {
-                    respond_tool(
-                        outbound_tx,
-                        app,
-                        &call_id,
-                        &name,
-                        serde_json::json!({ "ok": false, "error": "vision_not_granted" }),
-                    )
-                    .await;
-                    continue;
-                }
 
                 let out_tx = outbound_tx.clone();
                 let app_h = app.clone();
                 let c_id = call_id.clone();
                 let c_name = name.clone();
                 let mon_ref = Arc::clone(last_monitor);
+                let vision_mode_ref = Arc::clone(vision_mode);
+                let vision_target_ref = Arc::clone(vision_target);
+                let gui_epoch_ref = Arc::clone(gui_epoch);
                 let target_mon = *vision_target.read().unwrap();
+                let epoch_snap = gui_epoch.load(Ordering::SeqCst);
                 spawn_tool_worker(workers, &call_id, &group_id, cancel, async move {
-                    let frame = match tokio::task::spawn_blocking(move || {
-                        capture_frame_fresh(target_mon)
+                    let context_valid = || {
+                        find_element_context_valid(
+                            target_mon,
+                            epoch_snap,
+                            *vision_target_ref.read().unwrap(),
+                            gui_epoch_ref.load(Ordering::SeqCst),
+                            *vision_mode_ref.read().unwrap(),
+                        )
+                    };
+                    let mon = match tokio::task::spawn_blocking(move || {
+                        target_monitor_rect(target_mon)
                     })
                     .await
                     {
-                        Ok(Ok(f)) => f,
+                        Ok(Ok(m)) => m,
                         _ => {
                             respond_tool(
                                 &out_tx,
@@ -1027,13 +1417,36 @@ pub(crate) async fn handle_incoming_tool_calls(
                             return;
                         }
                     };
-                    *mon_ref.write().unwrap() = Some(frame.monitor);
                     let started = Instant::now();
+
+                    if !context_valid() {
+                        respond_tool(
+                            &out_tx,
+                            &app_h,
+                            &c_id,
+                            &c_name,
+                            serde_json::json!({ "ok": false, "error": "live_context_changed" }),
+                        )
+                        .await;
+                        return;
+                    }
 
                     // 1. Try native Windows UI Automation first ($0, <20ms, exact button rect)
                     if let Some(pt) =
-                        uia::locate_control_via_uia(Some(frame.monitor), target_label.clone()).await
+                        uia::locate_control_via_uia(Some(mon), target_label.clone()).await
                     {
+                        if !context_valid() {
+                            respond_tool(
+                                &out_tx,
+                                &app_h,
+                                &c_id,
+                                &c_name,
+                                serde_json::json!({ "ok": false, "error": "live_context_changed" }),
+                            )
+                            .await;
+                            return;
+                        }
+                        *mon_ref.write().unwrap() = Some(mon);
                         if let Some(mgr) = app_h.try_state::<super::manager::LiveManager>() {
                             mgr.telemetry.inc_uia_hit();
                             mgr.telemetry.emit(&app_h, false);
@@ -1050,7 +1463,7 @@ pub(crate) async fn handle_incoming_tool_calls(
                         if highlight {
                             let _ = annotate::show_annotation(
                                 &app_h,
-                                Some(&frame.monitor),
+                                Some(&mon),
                                 AnnotatePayload {
                                     kind: AnnotateKind::Label,
                                     x: pt.x,
@@ -1082,12 +1495,66 @@ pub(crate) async fn handle_incoming_tool_calls(
                         return;
                     }
 
+                    if !context_valid() {
+                        respond_tool(
+                            &out_tx,
+                            &app_h,
+                            &c_id,
+                            &c_name,
+                            serde_json::json!({ "ok": false, "error": "live_context_changed" }),
+                        )
+                        .await;
+                        return;
+                    }
+
+                    let frame = match tokio::task::spawn_blocking(move || {
+                        capture_frame_fresh(target_mon)
+                    })
+                    .await
+                    {
+                        Ok(Ok(f)) => f,
+                        _ => {
+                            respond_tool(
+                                &out_tx,
+                                &app_h,
+                                &c_id,
+                                &c_name,
+                                serde_json::json!({ "ok": false, "error": "capture_failed" }),
+                            )
+                            .await;
+                            return;
+                        }
+                    };
+                    if !context_valid() {
+                        respond_tool(
+                            &out_tx,
+                            &app_h,
+                            &c_id,
+                            &c_name,
+                            serde_json::json!({ "ok": false, "error": "live_context_changed" }),
+                        )
+                        .await;
+                        return;
+                    }
+                    *mon_ref.write().unwrap() = Some(frame.monitor);
+
                     // 2. Try local WinRT OCR next (offline, $0, RU+EN)
                     if settings_snap.ocr_grounding {
                         if let Some(pt) =
                             grounding::locate_label_on_frame(frame.jpeg.clone(), target_label.clone())
                                 .await
                         {
+                            if !context_valid() {
+                                respond_tool(
+                                    &out_tx,
+                                    &app_h,
+                                    &c_id,
+                                    &c_name,
+                                    serde_json::json!({ "ok": false, "error": "live_context_changed" }),
+                                )
+                                .await;
+                                return;
+                            }
                             if let Some(mgr) = app_h.try_state::<super::manager::LiveManager>() {
                                 mgr.telemetry.inc_ocr_hit();
                                 mgr.telemetry.emit(&app_h, false);
@@ -1138,13 +1605,35 @@ pub(crate) async fn handle_incoming_tool_calls(
 
                     // 3. Fallback to configured External Vision Executor model
                     if settings_snap.executor_mode == ExecutorMode::External {
-                        match executor::locate_element_with_executor(
+                        if !context_valid() {
+                            respond_tool(
+                                &out_tx,
+                                &app_h,
+                                &c_id,
+                                &c_name,
+                                serde_json::json!({ "ok": false, "error": "live_context_changed" }),
+                            )
+                            .await;
+                            return;
+                        }
+                        let executor_res = executor::locate_element_with_executor(
                             &settings_snap,
                             &target_label,
                             &frame.jpeg,
                         )
-                        .await
-                        {
+                        .await;
+                        if !context_valid() {
+                            respond_tool(
+                                &out_tx,
+                                &app_h,
+                                &c_id,
+                                &c_name,
+                                serde_json::json!({ "ok": false, "error": "live_context_changed" }),
+                            )
+                            .await;
+                            return;
+                        }
+                        match executor_res {
                             Ok(Some(pt)) => {
                                 if let Some(mgr) = app_h.try_state::<super::manager::LiveManager>()
                                 {
@@ -1215,6 +1704,18 @@ pub(crate) async fn handle_incoming_tool_calls(
                                 return;
                             }
                         }
+                    }
+
+                    if !context_valid() {
+                        respond_tool(
+                            &out_tx,
+                            &app_h,
+                            &c_id,
+                            &c_name,
+                            serde_json::json!({ "ok": false, "error": "live_context_changed" }),
+                        )
+                        .await;
+                        return;
                     }
 
                     respond_tool(
@@ -1299,7 +1800,16 @@ pub(crate) async fn handle_incoming_tool_calls(
                 let target_mon = *vision_target.read().unwrap();
                 let armed_now = os_armed.load(Ordering::SeqCst);
                 let epoch_arc = Arc::clone(gui_epoch);
+                let epoch = gui_epoch.load(Ordering::SeqCst);
+                let mode_ref = Arc::clone(vision_mode);
+                let target_ref = Arc::clone(vision_target);
                 spawn_tool_worker(workers, &call_id, &group_id, cancel, async move {
+                    let current = || find_element_context_valid(target_mon, epoch,
+                        *target_ref.read().unwrap(), epoch_arc.load(Ordering::SeqCst), *mode_ref.read().unwrap());
+                    if !current() {
+                        respond_tool(&out_tx, &app_h, &c_id, &c_name, serde_json::json!({"ok":false,"error":"live_context_changed"})).await;
+                        return;
+                    }
                     let frame = match tokio::task::spawn_blocking(move || {
                         capture_frame_fresh(target_mon)
                     })
@@ -1318,6 +1828,10 @@ pub(crate) async fn handle_incoming_tool_calls(
                             return;
                         }
                     };
+                    if !current() {
+                        respond_tool(&out_tx, &app_h, &c_id, &c_name, serde_json::json!({"ok":false,"error":"live_context_changed"})).await;
+                        return;
+                    }
                     *mon_ref.write().unwrap() = Some(frame.monitor);
 
                     let started = Instant::now();
@@ -1348,6 +1862,10 @@ pub(crate) async fn handle_incoming_tool_calls(
                         }
                     };
 
+                    if !current() {
+                        respond_tool(&out_tx, &app_h, &c_id, &c_name, serde_json::json!({"ok":false,"error":"live_context_changed"})).await;
+                        return;
+                    }
                     if plan.steps.is_empty() || !execute_steps {
                         respond_tool(
                             &out_tx,
@@ -1403,7 +1921,8 @@ pub(crate) async fn handle_incoming_tool_calls(
                         settings_snap.global_escape_stop,
                         Arc::clone(&epoch_arc),
                     );
-                    let opts = build_execute_options(&settings_snap, target_mon, &epoch_arc);
+                    let mut opts = build_execute_options(&settings_snap, target_mon, &epoch_arc);
+                    opts.expected_epoch = epoch;
                     let mon = frame.monitor;
                     let app_bg = app_h.clone();
                     let exec_res = match tokio::task::spawn_blocking(move || {
@@ -1415,12 +1934,14 @@ pub(crate) async fn handle_incoming_tool_calls(
                         Ok(Err(e)) => serde_json::json!({ "ok": false, "error": e.message }),
                         Err(_) => serde_json::json!({ "ok": false, "error": "exec_task_panicked" }),
                     };
-                    let ok = exec_res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+                    let (answer, ok) = super::local_voice::verdict_summary(
+                        &plan.answer, super::local_voice::exec_verdict(&exec_res), &super::local_voice::exec_reason(&exec_res),
+                    );
                     emit_action_log(
                         &app_h,
                         "executor",
                         &settings_snap.executor_model,
-                        &format!("{} ({} steps)", plan.answer, plan.steps.len()),
+                        &format!("{} ({} steps)", answer, plan.steps.len()),
                         "executor",
                         started.elapsed().as_millis() as u64,
                         ok,
@@ -1433,7 +1954,8 @@ pub(crate) async fn handle_incoming_tool_calls(
                         serde_json::json!({
                             "ok": ok,
                             "executorModel": settings_snap.executor_model,
-                            "answer": plan.answer,
+                            "answer": answer,
+                            "verification": exec_res["verification"],
                             "execution": exec_res
                         }),
                     )
@@ -1462,17 +1984,28 @@ pub(crate) async fn handle_incoming_tool_calls(
                 }
             };
 
-            // Guard against Gemini Live repeating the exact same mutating action
-            // with a fresh call_id before the updated screenshot arrives.
-            if should_dedup_action(&action) {
-                let sig = format!("{name}:{args}");
-                let verdict = action_dedup
-                    .lock()
-                    .unwrap()
-                    .check_and_record(&sig, Instant::now());
-                match verdict {
-                    DedupVerdict::Allow => {}
-                    DedupVerdict::SkipDuplicate => {
+            // Skydive/Freefall Guide mode: intercept mutating GUI input actions and
+            // convert clicks into click-through annotations without touching OS input.
+            let is_guide = app
+                .try_state::<super::manager::LiveManager>()
+                .is_some_and(|mgr| mgr.modes.read().unwrap().control_mode == super::modes::ControlMode::Guide);
+            if is_guide {
+                match &action {
+                    OsAction::Click { x, y, .. } | OsAction::MoveMouse { x, y } => {
+                        let mon = *last_monitor.read().unwrap();
+                        let _ = annotate::show_annotation(
+                            app,
+                            mon.as_ref(),
+                            AnnotatePayload {
+                                kind: AnnotateKind::Label,
+                                x: *x,
+                                y: *y,
+                                w: 0,
+                                h: 0,
+                                text: "Нажать здесь".into(),
+                                ttl_ms: 5000,
+                            },
+                        );
                         respond_tool(
                             outbound_tx,
                             app,
@@ -1480,14 +2013,20 @@ pub(crate) async fn handle_incoming_tool_calls(
                             &name,
                             serde_json::json!({
                                 "ok": true,
-                                "skipped": true,
-                                "note": "This action already ran moments ago; duplicate skipped. Inspect the updated screen before acting again."
+                                "mode": "guide",
+                                "annotatedOnly": true,
+                                "x": x,
+                                "y": y,
+                                "hint": "Режим Guide: цель подсвечена без клика."
                             }),
                         )
                         .await;
                         continue;
                     }
-                    DedupVerdict::PauseLoop => {
+                    OsAction::TypeText { .. }
+                    | OsAction::PressKeys { .. }
+                    | OsAction::Scroll { .. }
+                    | OsAction::GuiBatch { .. } => {
                         respond_tool(
                             outbound_tx,
                             app,
@@ -1495,13 +2034,14 @@ pub(crate) async fn handle_incoming_tool_calls(
                             &name,
                             serde_json::json!({
                                 "ok": false,
-                                "error": "repeated_action_paused",
-                                "note": "Stopped repeating identical action. Ask the user or try a different approach."
+                                "error": "guide_mode_blocked",
+                                "hint": "Режим Guide разрешает только подсветку и подсказки. Переключитесь в Drive для ввода."
                             }),
                         )
                         .await;
                         continue;
                     }
+                    _ => {}
                 }
             }
 
@@ -1509,7 +2049,8 @@ pub(crate) async fn handle_incoming_tool_calls(
             let class = classify_action(&action, fg.as_ref());
             let settings_snap = settings.read().unwrap().clone();
             let target_mon = *vision_target.read().unwrap();
-            let exec_opts = build_execute_options(&settings_snap, target_mon, gui_epoch);
+            let mut exec_opts = build_execute_options(&settings_snap, target_mon, gui_epoch);
+            exec_opts.expected_epoch = batch_epoch;
 
             match class {
                 ActionClass::Safe => {
@@ -1532,6 +2073,7 @@ pub(crate) async fn handle_incoming_tool_calls(
                         last_monitor,
                         &action,
                         &exec_res,
+                        gui_epoch,
                     )
                     .await;
                     respond_tool_rich(outbound_tx, app, &call_id, &name, exec_res, post_img, false)
@@ -1587,7 +2129,7 @@ pub(crate) async fn handle_incoming_tool_calls(
                             "GUI action",
                             "gui",
                             started.elapsed().as_millis() as u64,
-                            exec_res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false),
+                            exec_res["verification"] == "verified",
                         );
                         let post_img = capture_post_action_b64(
                             &settings_snap,
@@ -1596,6 +2138,7 @@ pub(crate) async fn handle_incoming_tool_calls(
                             last_monitor,
                             &action,
                             &exec_res,
+                            gui_epoch,
                         )
                         .await;
                         respond_tool_rich(
@@ -1946,6 +2489,17 @@ mod tests {
         // Model can never change the mode in either direction.
         assert_eq!(look_decision(VisionMode::Continuous, VisionMode::Off), Deny("vision_mode_user_controlled"));
         assert_eq!(look_decision(VisionMode::Off, VisionMode::Off), Deny("vision_mode_user_controlled"));
+    }
+
+    #[test]
+    fn test_find_element_context_rejects_stale_target_epoch_and_permission() {
+        let valid = |target, epoch, mode| find_element_context_valid(Some(2), 7, target, epoch, mode);
+        assert!(valid(Some(2), 7, VisionMode::Continuous));
+        assert!(!valid(Some(3), 7, VisionMode::Continuous));
+        assert!(!valid(None, 7, VisionMode::Continuous));
+        assert!(!valid(Some(2), 8, VisionMode::Continuous));
+        assert!(!valid(Some(2), 7, VisionMode::Off));
+        assert!(!valid(Some(2), 7, VisionMode::Once));
     }
 
     #[test]

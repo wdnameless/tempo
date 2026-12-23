@@ -97,6 +97,9 @@ export interface Translations {
   syncSharedFolderPath: string;
   syncError: string;
   syncMediaFiles: string;
+  syncBackgroundTitle: string;
+  syncBackgroundDescription: string;
+  syncBackgroundInterval: string;
   syncMethod: string;
   syncFolderPlaceholder: string;
   syncCancel: string;
@@ -313,6 +316,20 @@ export interface Translations {
   settingsSpeechOutputDefault: string;
   settingsSpeechCustomFillers: string;
   settingsSpeechCustomFillersHint: string;
+  settingsSpeechCapitalizeSentences: string;
+  settingsSpeechCapitalizeSentencesHint: string;
+  settingsSpeechFixDoubleCapitals: string;
+  settingsSpeechFixDoubleCapitalsHint: string;
+  settingsSpeechPhraseExpansions: string;
+  settingsSpeechPhraseExpansionsHint: string;
+  settingsSpeechPhraseTrigger: string;
+  settingsSpeechPhraseReplacement: string;
+  settingsSpeechApplyInterviewVocab: string;
+  settingsSpeechApplyInterviewVocabHint: string;
+  settingsSpeechSharedVocab: string;
+  settingsSpeechSharedVocabHint: string;
+  settingsSpeechVocabWrong: string;
+  settingsSpeechVocabRight: string;
   settingsSpeechChineseScript: string;
   settingsSpeechChineseScriptHint: string;
   settingsSpeechChineseAsTranscribed: string;
@@ -1514,6 +1531,17 @@ export interface Translations {
   settingsVoiceSpeechGatedHint: string;
   settingsVoiceGlobalEsc: string;
   settingsVoiceGlobalEscHint: string;
+  settingsVoicePrivateMode: string;
+  settingsVoicePrivateModeHint: string;
+  settingsVoiceNarrationMode: string;
+  settingsVoiceNarrationModeHint: string;
+  settingsVoiceMicroJudge: string;
+  settingsVoiceMicroJudgeHint: string;
+  settingsVoiceMicroJudgeModel: string;
+  settingsVoiceCdpPort: string;
+  settingsVoiceLocalMcpServer: string;
+  settingsVoiceLocalMcpServerHint: string;
+  settingsVoiceLocalMcpPort: string;
   settingsVoiceCustomInstructions: string;
   settingsVoiceCustomInstructionsHint: string;
   settingsHindsightTitle: string;
@@ -1588,6 +1616,9 @@ export interface Translations {
   liveStateThinking: string;
   liveStateSpeaking: string;
   liveStateReconnecting: string;
+  liveStatePaused: string;
+  livePause: string;
+  liveResume: string;
   liveStateError: string;
   liveStop: string;
   liveVisionMode: string;
@@ -1762,6 +1793,9 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     syncSharedFolderPath: 'Путь к общей папке',
     syncError: 'Ошибка синхронизации',
     syncMediaFiles: 'Синхронизировать медиафайлы',
+    syncBackgroundTitle: 'Фоновая синхронизация',
+    syncBackgroundDescription: 'Автоматически синхронизировать общую папку по расписанию и обновлять открытые вкладки',
+    syncBackgroundInterval: 'Интервал',
     syncMethod: 'Способ синхронизации',
     syncFolderPlaceholder: '/путь/к/папке',
     syncCancel: 'Отмена',
@@ -1980,6 +2014,20 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     settingsSpeechOutputDefault: 'Системное по умолчанию',
     settingsSpeechCustomFillers: 'Свои слова-паразиты',
     settingsSpeechCustomFillersHint: 'Удаляются из готового текста целиком, не внутри других слов.',
+    settingsSpeechCapitalizeSentences: 'Заглавная буква в начале предложения',
+    settingsSpeechCapitalizeSentencesHint: 'Поднимает первую букву предложения и текста.',
+    settingsSpeechFixDoubleCapitals: 'Исправлять двойные заглавные',
+    settingsSpeechFixDoubleCapitalsHint: '«HEllo» → «Hello», но аббревиатуры вроде NASA не трогает.',
+    settingsSpeechPhraseExpansions: 'Свои фразы-замены',
+    settingsSpeechPhraseExpansionsHint: 'Целиком на границах слов: «омв» → «на моём пути». Длинная фраза выигрывает у короткой.',
+    settingsSpeechPhraseTrigger: 'Слышится',
+    settingsSpeechPhraseReplacement: 'Вставляется',
+    settingsSpeechApplyInterviewVocab: 'Общий словарь собеседований',
+    settingsSpeechApplyInterviewVocabHint: 'Применять те же правки «слышится → правильно», что и в собеседованиях, к диктовке.',
+    settingsSpeechSharedVocab: 'Общие правки словаря',
+    settingsSpeechSharedVocabHint: 'Один список для диктовки и собеседований: правки, сохранённые здесь, видны там, и наоборот.',
+    settingsSpeechVocabWrong: 'Слышно',
+    settingsSpeechVocabRight: 'Правильно',
     settingsSpeechChineseScript: 'Китайский шрифт',
     settingsSpeechChineseScriptHint: 'Применяется только к китайской речи.',
     settingsSpeechChineseAsTranscribed: 'Как распознано',
@@ -3170,6 +3218,17 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     settingsVoiceSpeechGatedHint: 'Пропускает кадры экрана в тишине — экономит 80–90% стоимости видеопотока',
     settingsVoiceGlobalEsc: 'Глобальная аварийная кнопка Esc',
     settingsVoiceGlobalEscHint: 'Регистрируется только во время GUI-действий для мгновенной остановки',
+    settingsVoicePrivateMode: 'Приватный режим Live',
+    settingsVoicePrivateModeHint: 'Не сохраняет транскрипты, не подставляет прошлую сессию и отключает авто-память Hindsight',
+    settingsVoiceNarrationMode: 'Непрерывное повествование',
+    settingsVoiceNarrationModeHint: 'Позволяет длинные рассказы и чтение без обрыва на 1–2 фразах до команды «стоп»',
+    settingsVoiceMicroJudge: 'Two-Brain Micro-Judge',
+    settingsVoiceMicroJudgeHint: 'Быстрая лёгкая модель для дешёвых проверок экрана перед вызовом основной модели',
+    settingsVoiceMicroJudgeModel: 'Модель Micro-Judge',
+    settingsVoiceCdpPort: 'Порт Browser CDP (127.0.0.1)',
+    settingsVoiceLocalMcpServer: 'Локальный MCP-сервер TEMPO (opt-in)',
+    settingsVoiceLocalMcpServerHint: 'Открывает защищённые инструменты экрана для Claude Code / Codex / Hermes только на 127.0.0.1',
+    settingsVoiceLocalMcpPort: 'Порт локального MCP',
     settingsVoiceCustomInstructions: 'Персональные инструкции оператора',
     settingsVoiceCustomInstructionsHint: 'Добавляются к системному промпту Live-агента и модели исполнителя',
     settingsHindsightTitle: 'Долговременная память Hindsight',
@@ -3244,6 +3303,9 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     liveStateThinking: 'Думаю...',
     liveStateSpeaking: 'Говорю...',
     liveStateReconnecting: 'Переподключение...',
+    liveStatePaused: 'Пауза',
+    livePause: 'Пауза',
+    liveResume: 'Продолжить',
     liveStateError: 'Ошибка',
     liveStop: 'Остановить',
     liveVisionMode: 'Зрение',
@@ -3501,6 +3563,20 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     settingsSpeechOutputDefault: 'System default',
     settingsSpeechCustomFillers: 'Custom filler words',
     settingsSpeechCustomFillersHint: 'Removed from the final text as whole words, never inside longer words.',
+    settingsSpeechCapitalizeSentences: 'Capitalize sentence starts',
+    settingsSpeechCapitalizeSentencesHint: 'Capitalizes the first letter of the text and each sentence.',
+    settingsSpeechFixDoubleCapitals: 'Fix double initial capitals',
+    settingsSpeechFixDoubleCapitalsHint: '"HEllo" becomes "Hello", while acronyms like NASA are left alone.',
+    settingsSpeechPhraseExpansions: 'Phrase expansions',
+    settingsSpeechPhraseExpansionsHint: 'Whole phrases at word boundaries: "omw" becomes "on my way". Longer triggers win.',
+    settingsSpeechPhraseTrigger: 'Heard as',
+    settingsSpeechPhraseReplacement: 'Inserted',
+    settingsSpeechApplyInterviewVocab: 'Shared interview dictionary',
+    settingsSpeechApplyInterviewVocabHint: 'Apply the same heard-as → correct-it corrections used in interviews to dictation.',
+    settingsSpeechSharedVocab: 'Shared vocabulary corrections',
+    settingsSpeechSharedVocabHint: 'One list for dictation and interviews: corrections saved here appear there, and vice versa.',
+    settingsSpeechVocabWrong: 'Heard as',
+    settingsSpeechVocabRight: 'Correct form',
     settingsSpeechChineseScript: 'Chinese script',
     settingsSpeechChineseScriptHint: 'Applies to Chinese speech only.',
     settingsSpeechChineseAsTranscribed: 'As transcribed',
@@ -3645,6 +3721,9 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     syncSharedFolderPath: 'Shared Folder Path',
     syncError: 'Sync Error',
     syncMediaFiles: 'Sync Media Files',
+    syncBackgroundTitle: 'Background Sync',
+    syncBackgroundDescription: 'Automatically sync the shared folder on a schedule and refresh open views',
+    syncBackgroundInterval: 'Interval',
     syncMethod: 'Sync Method',
     syncFolderPlaceholder: '/path/to/sync-folder',
     syncCancel: 'Cancel',
@@ -4817,6 +4896,17 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     settingsVoiceSpeechGatedHint: 'Skips periodic frames during silence — cuts video token spend by 80–90%',
     settingsVoiceGlobalEsc: 'Global emergency Escape kill-switch',
     settingsVoiceGlobalEscHint: 'Registered only while GUI actions run so Esc stops automation anywhere',
+    settingsVoicePrivateMode: 'Private Live Mode',
+    settingsVoicePrivateModeHint: 'Disables transcript saving, previous-session injection, and automatic Hindsight recall/retain',
+    settingsVoiceNarrationMode: 'Continuous Narration Mode',
+    settingsVoiceNarrationModeHint: 'Allows long-form storytelling and reading without 1–2 sentence truncation until you say stop',
+    settingsVoiceMicroJudge: 'Two-Brain Micro-Judge',
+    settingsVoiceMicroJudgeHint: 'Use a fast/cheap model for quick binary screen checks before invoking the heavy planner',
+    settingsVoiceMicroJudgeModel: 'Micro-Judge Model',
+    settingsVoiceCdpPort: 'Browser CDP Port (127.0.0.1)',
+    settingsVoiceLocalMcpServer: 'Local TEMPO MCP Server (opt-in)',
+    settingsVoiceLocalMcpServerHint: 'Exposes guarded desktop tools to Claude Code / Codex / Hermes on 127.0.0.1 only',
+    settingsVoiceLocalMcpPort: 'Local MCP Port',
     settingsVoiceCustomInstructions: 'Custom operator instructions',
     settingsVoiceCustomInstructionsHint: 'Appended to both the Live Agent and Vision Executor prompts',
     settingsHindsightTitle: 'Hindsight Persistent Memory',
@@ -4891,6 +4981,9 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     liveStateThinking: 'Thinking...',
     liveStateSpeaking: 'Speaking...',
     liveStateReconnecting: 'Reconnecting...',
+    liveStatePaused: 'Paused',
+    livePause: 'Pause',
+    liveResume: 'Resume',
     liveStateError: 'Error',
     liveStop: 'Stop',
     liveVisionMode: 'Vision',

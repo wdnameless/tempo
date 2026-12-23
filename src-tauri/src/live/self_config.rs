@@ -516,6 +516,23 @@ pub fn parse_mcp_spec_from_args(args: &Value) -> Result<McpServerSpec, String> {
 }
 
 /// Inserts or updates an MCP server entry inside `LiveSettings`.
+/// Redacts all MCP server environment values before exposing config/servers to the LLM
+/// so API tokens or credentials in `mcp_servers[].env` never leak into model context or logs.
+pub(crate) fn redact_mcp_servers(servers: &[McpServerSpec]) -> Vec<McpServerSpec> {
+    servers
+        .iter()
+        .map(|s| {
+            let mut copy = s.clone();
+            for val in copy.env.values_mut() {
+                if !val.is_empty() {
+                    *val = "[REDACTED]".into();
+                }
+            }
+            copy
+        })
+        .collect()
+}
+
 /// Returns `true` if an existing server with the same name was replaced.
 pub fn upsert_mcp_in_settings(settings: &mut LiveSettings, spec: McpServerSpec) -> bool {
     if let Some(existing) = settings.mcp_servers.iter_mut().find(|s| s.name == spec.name) {
@@ -598,7 +615,8 @@ pub async fn execute_self_config_tool(
 ) -> Result<Value, String> {
     match name {
         "tempo_config_get" => {
-            let snap = settings.read().unwrap().clone();
+            let mut snap = settings.read().unwrap().clone();
+            snap.mcp_servers = redact_mcp_servers(&snap.mcp_servers);
             let (skills_dir, plugins_dir, skills_count, enabled_skills) =
                 if let Some(ext) = app.try_state::<ExtensionsManager>() {
                     let skills = ext.list_skills();
@@ -872,7 +890,7 @@ pub async fn execute_self_config_tool(
         }
 
         "tempo_mcp_list" => {
-            let servers = settings.read().unwrap().mcp_servers.clone();
+            let servers = redact_mcp_servers(&settings.read().unwrap().mcp_servers);
             let discovered: Vec<String> = app
                 .try_state::<LiveManager>()
                 .map(|mgr| {
@@ -1193,6 +1211,24 @@ mod tests {
         assert_eq!(settings.mcp_servers.len(), 1);
         assert!(remove_mcp_from_settings(&mut settings, "git_local").is_some());
         assert!(settings.mcp_servers.is_empty());
+    }
+
+    #[test]
+    fn redact_mcp_servers_masks_synthetic_env_secrets() {
+        let mut env = HashMap::new();
+        env.insert("API_TOKEN".into(), "sk-synthetic-secret-99999".into());
+        let spec = McpServerSpec {
+            name: "demo".into(),
+            program: "npx".into(),
+            args: vec![],
+            cwd: None,
+            env,
+            read_only_tools: vec![],
+        };
+        let redacted = redact_mcp_servers(&[spec]);
+        assert_eq!(redacted[0].env.get("API_TOKEN").map(String::as_str), Some("[REDACTED]"));
+        let serialized = serde_json::to_string(&redacted).unwrap();
+        assert!(!serialized.contains("sk-synthetic-secret-99999"));
     }
 
     #[test]

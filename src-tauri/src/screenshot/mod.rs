@@ -3,6 +3,16 @@ pub mod clipboard;
 
 pub use capture::{capture_source, list_sources, CaptureError, CaptureSource, Rect, SourceKind};
 
+#[tauri::command]
+pub async fn screenshot_ocr(png: Vec<u8>) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let (_, _, lines) = crate::live::grounding::recognize_image_bytes(&png)?;
+        Ok(lines.into_iter().map(|line| line.text).collect::<Vec<_>>().join("\n"))
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
 /// Lists all available capture sources (Fullscreen, Monitors, Windows).
 #[tauri::command]
 pub async fn screenshot_list_sources() -> Result<Vec<CaptureSource>, String> {

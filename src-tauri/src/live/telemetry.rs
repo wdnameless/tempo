@@ -2,7 +2,9 @@
 //! action timeline events (`live://telemetry`, `live://action-log`).
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::Mutex;
+use std::collections::VecDeque;
 
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
@@ -15,7 +17,43 @@ const USD_PER_LOCAL_BYPASS: f64 = 0.002;
 const USD_PER_AUDIO_SEC: f64 = 0.000075;
 
 #[derive(Debug, Default)]
+pub struct Latencies(Mutex<VecDeque<u32>>);
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct LatencySummary {
+    samples: usize,
+    p50_ms: u32,
+    p95_ms: u32,
+}
+
+impl Latencies {
+    pub fn record(&self, elapsed: Duration) {
+        let mut recent = self.0.lock().unwrap();
+        if recent.len() == 128 {
+            recent.pop_front();
+        }
+        recent.push_back(elapsed.as_millis().min(u32::MAX as u128) as u32);
+    }
+
+    fn summary(&self) -> Option<LatencySummary> {
+        let mut values: Vec<_> = self.0.lock().unwrap().iter().copied().collect();
+        let samples = values.len();
+        if samples == 0 { return None; }
+        values.sort_unstable();
+        Some(LatencySummary {
+            samples,
+            p50_ms: values[(samples - 1) / 2],
+            p95_ms: values[(samples * 95).div_ceil(100) - 1],
+        })
+    }
+}
+
+#[derive(Debug, Default)]
 pub struct LiveTelemetry {
+    pub caption_latency: Latencies,
+    pub frame_latency: Latencies,
+    pub executor_latency: Latencies,
     pub started_at_ms: AtomicU64,
     pub frames_sent: AtomicU64,
     pub frames_skipped_dedup: AtomicU64,
@@ -31,6 +69,9 @@ pub struct LiveTelemetry {
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct LiveTelemetrySnapshot {
+    pub caption_latency: Option<LatencySummary>,
+    pub frame_latency: Option<LatencySummary>,
+    pub executor_latency: Option<LatencySummary>,
     pub frames_sent: u64,
     pub frames_skipped_dedup: u64,
     pub frames_skipped_speech_gate: u64,
@@ -106,6 +147,9 @@ impl LiveTelemetry {
     }
 
     pub fn reset(&self) {
+        for series in [&self.frame_latency, &self.caption_latency, &self.executor_latency] {
+            series.0.lock().unwrap().clear();
+        }
         self.started_at_ms.store(now_ms(), Ordering::SeqCst);
         self.frames_sent.store(0, Ordering::SeqCst);
         self.frames_skipped_dedup.store(0, Ordering::SeqCst);
@@ -143,6 +187,9 @@ impl LiveTelemetry {
             + ((fast_commands_hit + uia_hits + ocr_hits) as f64) * USD_PER_LOCAL_BYPASS;
 
         LiveTelemetrySnapshot {
+            caption_latency: self.caption_latency.summary(),
+            frame_latency: self.frame_latency.summary(),
+            executor_latency: self.executor_latency.summary(),
             frames_sent,
             frames_skipped_dedup,
             frames_skipped_speech_gate,
@@ -187,6 +234,16 @@ pub fn emit_action_log(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn latencies_are_bounded_and_reset_between_sessions() {
+        let t = LiveTelemetry::new();
+        for ms in 1..=140 { t.frame_latency.record(Duration::from_millis(ms)); }
+        let frame = t.snapshot(false).frame_latency.unwrap();
+        assert_eq!((frame.samples, frame.p50_ms, frame.p95_ms), (128, 76, 134));
+        t.reset();
+        assert!(t.snapshot(false).frame_latency.is_none());
+    }
 
     #[test]
     fn telemetry_tracks_counters_and_estimates_savings() {

@@ -30,6 +30,19 @@ describe('AIGateway', () => {
     tauri = true;
   });
 
+  it('keeps earlier replies out of the system instruction and the current request', async () => {
+    invokeMock.mockResolvedValue({ content: '{}', error: null });
+    await AIGateway.generateCompletion('rules', 'continue', request, [
+      { role: 'user', content: 'first' },
+      { role: 'assistant', content: 'voice reply' },
+    ]);
+    expect(invokeMock.mock.calls[0][1].messages).toEqual([
+      { role: 'system', content: 'rules' },
+      { role: 'user', content: 'first' },
+      { role: 'assistant', content: 'voice reply' },
+      { role: 'user', content: 'continue' },
+    ]);
+  });
   it('parses the object the model returned', async () => {
     invokeMock.mockResolvedValue({ content: '{"alarms":[],"note":"ок"}', error: null });
 

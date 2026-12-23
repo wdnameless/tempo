@@ -2,7 +2,10 @@ import React from 'react';
 import type { SpeechConfig } from '../../services/speechSettings';
 import { I18nService } from '../../services/i18n';
 import { Row } from '../ui/Row';
+import { Toggle } from '../ui/Toggle';
 import { WordListEditor } from './WordListEditor';
+import { PhraseExpansionsSettings } from './PhraseExpansionsSettings';
+import { SharedVocabSettings } from './SharedVocabSettings';
 import { WHISPER_LANGUAGES } from './LanguageSettings';
 
 export interface SpeechSectionProps {
@@ -73,6 +76,42 @@ export const TextProcessingSettings: React.FC<TextProcessingSettingsProps> = ({
           }
         />
 
+        <Row
+          label={t.settingsSpeechCapitalizeSentences}
+          description={t.settingsSpeechCapitalizeSentencesHint}
+          control={
+            <Toggle
+              checked={config.capitalizeSentences ?? false}
+              disabled={disabled}
+              onChange={(checked) => onChange({ capitalizeSentences: checked })}
+            />
+          }
+        />
+
+        <Row
+          label={t.settingsSpeechFixDoubleCapitals}
+          description={t.settingsSpeechFixDoubleCapitalsHint}
+          control={
+            <Toggle
+              checked={config.fixDoubleInitialCapitals ?? false}
+              disabled={disabled}
+              onChange={(checked) => onChange({ fixDoubleInitialCapitals: checked })}
+            />
+          }
+        />
+
+        <Row
+          label={t.settingsSpeechApplyInterviewVocab}
+          description={t.settingsSpeechApplyInterviewVocabHint}
+          control={
+            <Toggle
+              checked={config.applyInterviewVocabCorrections ?? false}
+              disabled={disabled}
+              onChange={(checked) => onChange({ applyInterviewVocabCorrections: checked })}
+            />
+          }
+        />
+
         <WordListEditor
           testId="preferred-languages"
           label={t.settingsSpeechPreferredLanguages}
@@ -89,6 +128,14 @@ export const TextProcessingSettings: React.FC<TextProcessingSettingsProps> = ({
             onChange({ preferredLanguages: next.filter((c) => WHISPER_LANGUAGES.some((l) => l.code === c)) })
           }
         />
+      </div>
+
+      <div
+        className="p-4 rounded-[10px] border space-y-5"
+        style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
+      >
+        <PhraseExpansionsSettings config={config} onChange={onChange} disabled={disabled} />
+        <SharedVocabSettings disabled={disabled} />
       </div>
     </div>
   );
