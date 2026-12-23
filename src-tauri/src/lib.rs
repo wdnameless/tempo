@@ -1432,11 +1432,99 @@ fn global_hotkeys_enabled(app: &tauri::AppHandle) -> bool {
         .unwrap_or(true)
 }
 
-/// Former home of process-wide shortcuts (timer, translate, OCR, screenshot,
-/// live). Removed per no-global-hotkeys: every action stays reachable in-app
-/// through its own IPC command, so this is a no-op kept for IPC compatibility.
+const PREF_LIVE_INVOKE_HOTKEY: &str = "tempo_live_invoke_hotkey";
+
+static LIVE_INVOKE_SHORTCUT: std::sync::Mutex<Option<tauri_plugin_global_shortcut::Shortcut>> =
+    std::sync::Mutex::new(None);
+
+fn read_saved_live_invoke_hotkey(app: &tauri::AppHandle) -> String {
+    crate::storage::with_db(app, |conn| {
+        crate::storage::repo::pref_get(conn, PREF_LIVE_INVOKE_HOTKEY)
+    })
+    .ok()
+    .flatten()
+    .map(|raw| {
+        serde_json::from_str::<String>(&raw)
+            .unwrap_or(raw)
+            .trim()
+            .to_string()
+    })
+    .unwrap_or_default()
+}
+
+fn unregister_live_invoke_hotkey(app: &tauri::AppHandle) {
+    use tauri_plugin_global_shortcut::GlobalShortcutExt;
+    if let Ok(mut guard) = LIVE_INVOKE_SHORTCUT.lock() {
+        if let Some(prev) = guard.take() {
+            let _ = app.global_shortcut().unregister(prev);
+        }
+    }
+}
+
+fn apply_live_invoke_hotkey(app: &tauri::AppHandle, raw: &str) -> Result<String, String> {
+    use tauri::Emitter;
+    use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+    let trimmed = raw.trim();
+    unregister_live_invoke_hotkey(app);
+    if trimmed.is_empty() {
+        return Ok(String::new());
+    }
+    if !global_hotkeys_enabled(app) {
+        return Ok(trimmed.to_string());
+    }
+    let shortcut = crate::stt::shortcuts::parse_accelerator(trimmed)?;
+    app.global_shortcut()
+        .on_shortcut(shortcut, move |app, scut, event| {
+            if *scut == shortcut && event.state() == ShortcutState::Pressed {
+                let app_handle = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    let _ = live::hud::show_hud_passive(&app_handle);
+                    let _ = app_handle.emit("tempo://live-invoke", serde_json::json!({ "source": "hotkey" }));
+                });
+            }
+        })
+        .map_err(|e| format!("Не удалось зарегистрировать глобальную клавишу «{trimmed}»: {e}"))?;
+    if let Ok(mut guard) = LIVE_INVOKE_SHORTCUT.lock() {
+        *guard = Some(shortcut);
+    }
+    Ok(trimmed.to_string())
+}
+
+fn apply_saved_live_invoke_hotkey(app: &tauri::AppHandle) {
+    let saved = read_saved_live_invoke_hotkey(app);
+    if !saved.is_empty() {
+        if let Err(e) = apply_live_invoke_hotkey(app, &saved) {
+            eprintln!("[live] Failed to register saved Live invoke hotkey '{saved}': {e}");
+        }
+    }
+}
+
 #[tauri::command]
-async fn register_shortcuts(_app: tauri::AppHandle) -> Result<(), String> {
+async fn live_get_invoke_hotkey(app: tauri::AppHandle) -> Result<String, String> {
+    Ok(read_saved_live_invoke_hotkey(&app))
+}
+
+#[tauri::command]
+async fn live_set_invoke_hotkey(app: tauri::AppHandle, hotkey: String) -> Result<String, String> {
+    use tauri::Emitter;
+    let applied = apply_live_invoke_hotkey(&app, &hotkey)?;
+    let encoded = serde_json::to_string(&applied).unwrap_or_else(|_| "\"\"".to_string());
+    let _ = crate::storage::with_db(&app, |conn| {
+        crate::storage::repo::pref_set(conn, PREF_LIVE_INVOKE_HOTKEY, &encoded)
+    });
+    let _ = app.emit("tempo://live-invoke-hotkey-changed", &applied);
+    Ok(applied)
+}
+
+/// Former home of process-wide shortcuts (timer, translate, OCR, screenshot,
+/// live). Kept for IPC compatibility and reapplies the user-bound Live invoke shortcut.
+#[tauri::command]
+async fn register_shortcuts(app: tauri::AppHandle) -> Result<(), String> {
+    if global_hotkeys_enabled(&app) {
+        apply_saved_live_invoke_hotkey(&app);
+    } else {
+        unregister_live_invoke_hotkey(&app);
+    }
     Ok(())
 }
 /// Replaces the alarm schedule enforced by the backend.
@@ -1780,6 +1868,8 @@ pub fn run() {
             timer::timer_skip_phase,
             timer::timer_get_state,
             register_shortcuts,
+            live_get_invoke_hotkey,
+            live_set_invoke_hotkey,
             toggle_mini_overlay,
             storage::db_path,
             storage::db_ready,
@@ -1943,6 +2033,7 @@ pub fn run() {
             live::live_set_hindsight_key,
             live::live_has_hindsight_key,
             live::live_hindsight_test,
+            live::live_custom_memory_test,
             live::live_hindsight_recall,
             live::live_hindsight_retain,
             live::live_hindsight_reflect,
@@ -2089,8 +2180,10 @@ pub fn run() {
                         });
                         if enabled {
                             stt::suspend_and_notify_shortcuts(app);
+                            unregister_live_invoke_hotkey(app);
                         } else {
                             stt::resume_and_ensure_shortcuts(app);
+                            apply_saved_live_invoke_hotkey(app);
                         }
                     }
                     "quit" => {
@@ -2183,6 +2276,9 @@ pub fn run() {
             // Kill-switch R03: user-disabled globals start suspended (no PTT bind).
             if !global_hotkeys_enabled(app.handle()) {
                 stt::shortcuts::suspend(app.handle());
+                unregister_live_invoke_hotkey(app.handle());
+            } else {
+                apply_saved_live_invoke_hotkey(app.handle());
             }
 
             Ok(())

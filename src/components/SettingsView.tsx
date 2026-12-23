@@ -21,11 +21,13 @@ import {
   Plus,
   Zap,
   FileText,
+  Brain,
 } from 'lucide-react';
 import { Toggle } from './ui/Toggle';
 import { Slider } from './ui/Slider';
 import { ExtensionsSection } from './ExtensionsSection';
 import { UserRulesPanel } from './UserRulesPanel';
+import { MemoryContextSettings } from './MemoryContextSettings';
 import {
   loadNotificationSettings,
   saveNotificationSettings,
@@ -124,17 +126,18 @@ export interface SettingsViewProps {
   [key: string]: unknown;
 }
 
-export type SettingsSection = 'general' | 'ai' | 'voice' | 'notes' | 'integrations' | 'shortcuts' | 'notifications' | 'about';
+export type SettingsSection = 'general' | 'ai' | 'voice' | 'memory' | 'notes' | 'integrations' | 'shortcuts' | 'notifications' | 'about';
 
 
 /**
- * The five sections of R20. The labels are resolved at render time: this array
- * lives outside the component, where there is no translation in scope.
+ * The sections exposed by SettingsView. The labels are resolved at render time:
+ * this array lives outside the component, where there is no translation in scope.
  */
 const SECTION_DEFS: Array<{ id: SettingsSection; labelKey: keyof Translations; icon: React.ReactNode }> = [
   { id: 'general', labelKey: 'settingsGeneral', icon: <Sliders className="w-4 h-4" /> },
   { id: 'ai', labelKey: 'settingsAiTab', icon: <Sparkles className="w-4 h-4" /> },
   { id: 'voice', labelKey: 'settingsVoiceTab', icon: <Mic className="w-4 h-4" /> },
+  { id: 'memory', labelKey: 'settingsMemoryTab', icon: <Brain className="w-4 h-4" /> },
   { id: 'notes', labelKey: 'settingsNotesTab', icon: <FileText className="w-4 h-4" /> },
   { id: 'integrations', labelKey: 'settingsIntegrationsTab', icon: <Blocks className="w-4 h-4" /> },
   { id: 'shortcuts', labelKey: 'settingsShortcutsTab', icon: <Keyboard className="w-4 h-4" /> },
@@ -341,6 +344,64 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
 
   // Live Voice Settings
   const [liveSettings, setLiveSettings] = useState<LiveSettings>(() => loadLiveSettings());
+  const [liveInvokeHotkey, setLiveInvokeHotkey] = useState<string>('');
+  const [recordingLiveInvokeHotkey, setRecordingLiveInvokeHotkey] = useState(false);
+  const [liveInvokeHotkeyError, setLiveInvokeHotkeyError] = useState<string | null>(null);
+  const [liveInvokeHotkeySaved, setLiveInvokeHotkeySaved] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    if (typeof LiveVoice.getInvokeHotkey === 'function') {
+      void LiveVoice.getInvokeHotkey()
+        .then((hk) => {
+          if (active && typeof hk === 'string') setLiveInvokeHotkey(hk);
+        })
+        .catch(() => {});
+    }
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const applyLiveInvokeHotkey = useCallback(async (combo: string) => {
+    setLiveInvokeHotkeyError(null);
+    setLiveInvokeHotkeySaved(false);
+    try {
+      const saved =
+        typeof LiveVoice.setInvokeHotkey === 'function'
+          ? await LiveVoice.setInvokeHotkey(combo)
+          : combo;
+      setLiveInvokeHotkey(saved);
+      setLiveInvokeHotkeySaved(true);
+      window.setTimeout(() => setLiveInvokeHotkeySaved(false), 2000);
+    } catch (err) {
+      setLiveInvokeHotkeyError(err instanceof Error ? err.message : String(err));
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!recordingLiveInvokeHotkey) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.key === 'Escape') {
+        setRecordingLiveInvokeHotkey(false);
+        return;
+      }
+      if (['Control', 'Shift', 'Alt', 'Meta'].includes(e.key)) return;
+      const parts: string[] = [];
+      if (e.ctrlKey || e.metaKey) parts.push('CommandOrControl');
+      if (e.altKey) parts.push('Alt');
+      if (e.shiftKey) parts.push('Shift');
+      const rawKey = e.key === ' ' ? 'Space' : e.key.length === 1 ? e.key.toUpperCase() : e.key;
+      parts.push(rawKey);
+      const combo = parts.join('+');
+      setRecordingLiveInvokeHotkey(false);
+      void applyLiveInvokeHotkey(combo);
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [recordingLiveInvokeHotkey, applyLiveInvokeHotkey]);
   const liveVoiceCatalog = useLiveVoices(liveSettings.model);
   const [liveSessionCount, setLiveSessionCount] = useState<number>(() => loadLiveSessions().length);
 
@@ -2741,6 +2802,16 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
         )}
 
         {/* ========================================================================= */}
+        {/* MEMORY & CONTEXT SECTION (HERMES-STYLE + HINDSIGHT / CUSTOM HTTP)        */}
+        {/* ========================================================================= */}
+        {activeSection === 'memory' && (
+          <MemoryContextSettings
+            liveSettings={liveSettings}
+            onPatch={handleLivePatch}
+          />
+        )}
+
+        {/* ========================================================================= */}
         {/* NOTES STORAGE SECTION                                                     */}
         {/* ========================================================================= */}
         {activeSection === 'notes' && (
@@ -2859,6 +2930,118 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
         {/* ========================================================================= */}
         {activeSection === 'shortcuts' && (
           <section id="section-shortcuts" role="tabpanel" aria-label={t.settingsShortcutsTab} className="space-y-7">
+            {/* Global Live Agent Invoke Hotkey */}
+            <div
+              data-testid="live-invoke-hotkey-card"
+              className="p-5 rounded-xl border space-y-4"
+              style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
+            >
+              <div className="flex items-start justify-between gap-4">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <Mic className="w-4 h-4 text-[var(--accent)]" />
+                    <h2 className="text-base font-semibold">
+                      {I18nService.getLang() === 'ru'
+                        ? 'Глобальный вызов Live-агента'
+                        : 'Global Live Agent Hotkey'}
+                    </h2>
+                    <span
+                      data-testid="live-invoke-hotkey-status"
+                      className={`px-2 py-0.5 rounded-md text-[10px] font-semibold border ${
+                        liveInvokeHotkey
+                          ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-400'
+                          : 'bg-[var(--elevated)] border-[var(--border)] text-[var(--text-muted)]'
+                      }`}
+                    >
+                      {liveInvokeHotkey
+                        ? I18nService.getLang() === 'ru'
+                          ? 'Активна глобально'
+                          : 'Active globally'
+                        : I18nService.getLang() === 'ru'
+                          ? 'Не назначена'
+                          : 'Unbound'}
+                    </span>
+                  </div>
+                  <p className="text-xs mt-1 leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                    {I18nService.getLang() === 'ru'
+                      ? 'Вызывает плавающий виджет и запускает/останавливает Live-агента поверх любого окна Windows.'
+                      : 'Summons the floating HUD widget and starts/toggles the Live Agent from any window.'}
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  data-testid="live-invoke-hotkey-record-btn"
+                  onClick={() => setRecordingLiveInvokeHotkey((v) => !v)}
+                  className={`px-3.5 py-2 rounded-lg text-xs font-mono border transition-all cursor-pointer shrink-0 ${
+                    recordingLiveInvokeHotkey
+                      ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)] animate-pulse'
+                      : 'border-[var(--border)] bg-[var(--elevated)] text-[var(--text)] hover:border-[var(--accent)]'
+                  }`}
+                >
+                  {recordingLiveInvokeHotkey
+                    ? I18nService.getLang() === 'ru'
+                      ? 'Нажмите комбинацию… (Esc — отмена)'
+                      : 'Press shortcut… (Esc to cancel)'
+                    : liveInvokeHotkey
+                      ? liveInvokeHotkey.replace(/CommandOrControl/g, 'Ctrl')
+                      : I18nService.getLang() === 'ru'
+                        ? 'Назначить клавишу…'
+                        : 'Bind shortcut…'}
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                  {I18nService.getLang() === 'ru' ? 'Быстрый выбор:' : 'Presets:'}
+                </span>
+                {[
+                  { label: 'Alt+Space', value: 'Alt+Space' },
+                  { label: 'Ctrl+Shift+L', value: 'CommandOrControl+Shift+L' },
+                  { label: 'Ctrl+Alt+Space', value: 'CommandOrControl+Alt+Space' },
+                  { label: 'F8', value: 'F8' },
+                ].map((preset) => (
+                  <button
+                    key={preset.value}
+                    type="button"
+                    data-testid={`live-invoke-preset-${preset.label.toLowerCase().replace(/[^a-z0-9]/g, '-')}`}
+                    onClick={() => void applyLiveInvokeHotkey(preset.value)}
+                    className={`px-2.5 py-1 rounded-md text-[11px] font-mono border transition-colors cursor-pointer ${
+                      liveInvokeHotkey === preset.value
+                        ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                        : 'border-[var(--border)] bg-[var(--elevated)] text-[var(--text-muted)] hover:text-[var(--text)]'
+                    }`}
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+                {liveInvokeHotkey && (
+                  <button
+                    type="button"
+                    data-testid="live-invoke-hotkey-clear-btn"
+                    onClick={() => void applyLiveInvokeHotkey('')}
+                    className="px-2.5 py-1 rounded-md text-[11px] border border-[var(--border)] text-[var(--text-muted)] hover:text-[var(--danger)] hover:border-[var(--danger-border)] transition-colors cursor-pointer"
+                  >
+                    {I18nService.getLang() === 'ru' ? 'Очистить' : 'Clear'}
+                  </button>
+                )}
+                {liveInvokeHotkeySaved && (
+                  <span className="text-[11px] text-emerald-400 font-medium">
+                    {I18nService.getLang() === 'ru' ? 'Сохранено ✓' : 'Saved ✓'}
+                  </span>
+                )}
+              </div>
+
+              {liveInvokeHotkeyError && (
+                <div
+                  data-testid="live-invoke-hotkey-error"
+                  className="text-xs text-[var(--danger)] font-mono"
+                >
+                  {liveInvokeHotkeyError}
+                </div>
+              )}
+            </div>
+
             <div
               className="p-5 rounded-xl border space-y-4"
               style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}

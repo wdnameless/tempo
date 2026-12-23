@@ -725,7 +725,7 @@ pub async fn execute_self_config_tool(
                 task_id,
                 name,
                 CheckpointPayload::LiveConfig {
-                    settings_before: settings_before.clone(),
+                    settings_before: Box::new(settings_before.clone()),
                 },
                 serde_json::to_value(&next_settings).map_err(|e| e.to_string())?,
             )?;
@@ -787,7 +787,7 @@ pub async fn execute_self_config_tool(
                 ensure_current(&guard, &settings_before)?;
                 *guard = next_settings.clone();
             }
-            let checkpoint_id = save_checkpoint(app,task_id,name,CheckpointPayload::LiveConfig { settings_before: settings_before.clone() },serde_json::to_value(&next_settings).map_err(|e|e.to_string())?)?;
+            let checkpoint_id = save_checkpoint(app,task_id,name,CheckpointPayload::LiveConfig { settings_before: Box::new(settings_before.clone()) },serde_json::to_value(&next_settings).map_err(|e|e.to_string())?)?;
 
             // Apply live volume immediately when a session is active.
             if updated_fields.iter().any(|f| f == "volume") {
@@ -1127,7 +1127,7 @@ pub async fn execute_self_config_tool(
                 let was_existing = upsert_mcp_in_settings(&mut guard, spec.clone());
                 (was_existing, guard.clone())
             };
-            let checkpoint_id = save_checkpoint(app,task_id,name,CheckpointPayload::LiveConfig { settings_before },serde_json::to_value(&next_settings).map_err(|e|e.to_string())?)?;
+            let checkpoint_id = save_checkpoint(app,task_id,name,CheckpointPayload::LiveConfig { settings_before: Box::new(settings_before) },serde_json::to_value(&next_settings).map_err(|e|e.to_string())?)?;
 
             // Hot-register in supervisor without disturbing sibling servers.
             {
@@ -1199,7 +1199,7 @@ pub async fn execute_self_config_tool(
                 return Err(format!("mcp_server_not_found: {target}"));
             }
 
-            let checkpoint_id = save_checkpoint(app,task_id,name,CheckpointPayload::LiveConfig { settings_before },serde_json::to_value(&next_settings).map_err(|e|e.to_string())?)?;
+            let checkpoint_id = save_checkpoint(app,task_id,name,CheckpointPayload::LiveConfig { settings_before: Box::new(settings_before) },serde_json::to_value(&next_settings).map_err(|e|e.to_string())?)?;
             mcp.lock().unwrap().remove_server(target);
             if let Some(mgr) = app.try_state::<LiveManager>() {
                 let prefix = format!("mcp__{target}__");

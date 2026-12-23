@@ -535,9 +535,31 @@ export class LiveVoice {
   /** Tests connectivity to Hindsight and returns bank stats. */
   static async hindsightTest(baseUrl?: string, bankId?: string): Promise<HindsightStats> {
     if (!isTauri()) {
-      return { ok: false, bankId: bankId ?? 'tempo-user', baseUrl: baseUrl ?? '', raw: {} };
+      return { ok: false, bankId: bankId ?? 'main', baseUrl: baseUrl ?? '', raw: {} };
     }
     return invoke<HindsightStats>('live_hindsight_test', { baseUrl, bankId });
+  }
+
+  /** Tests connectivity to a Custom HTTP memory provider. */
+  static async customMemoryTest(baseUrl?: string, healthPath?: string): Promise<HindsightStats> {
+    if (!isTauri()) {
+      return { ok: false, bankId: 'custom', baseUrl: baseUrl ?? '', raw: {} };
+    }
+    return invoke<HindsightStats>('live_custom_memory_test', { baseUrl, healthPath });
+  }
+
+  /** Reads the saved global Live Agent invoke hotkey from the OS backend. */
+  static async getInvokeHotkey(): Promise<string> {
+    if (!isTauri()) return '';
+    return invoke<string>('live_get_invoke_hotkey');
+  }
+
+  /** Registers & persists a global hotkey that summons the Live HUD + Agent from any app. */
+  static async setInvokeHotkey(hotkey: string): Promise<string> {
+    const trimmed = (hotkey ?? '').trim();
+    if (!isTauri()) return trimmed;
+    const saved = await invoke<string>('live_set_invoke_hotkey', { hotkey: trimmed });
+    return typeof saved === 'string' ? saved : trimmed;
   }
 
   /** Recalls persistent memories from Hindsight. */

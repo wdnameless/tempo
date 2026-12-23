@@ -5,7 +5,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { SettingsView } from '../SettingsView';
 import { I18nService } from '../../services/i18n';
 import * as rolloverModule from '../../services/rollover';
-import { loadLiveSettings } from '../../services/liveSettings';
+import { loadLiveSettings, saveLiveSettings } from '../../services/liveSettings';
 
 const mockLoadGeneralSettings = vi.fn().mockReturnValue({
   timerMode: 'pomodoro',
@@ -565,6 +565,7 @@ describe('SettingsView Component', () => {
       'section-general',
       'section-ai',
       'section-voice',
+      'section-memory',
       'section-notes',
       'section-integrations',
       'section-shortcuts',
@@ -784,6 +785,44 @@ describe('SettingsView Component', () => {
     const cleanupSelect = screen.getByTestId('voice-cleanup-days-select') as HTMLSelectElement;
     fireEvent.change(cleanupSelect, { target: { value: '7' } });
     await waitFor(() => expect(loadLiveSettings().autoCleanupDays).toBe(7));
+  });
+
+  it('memory tab exposes Hermes-style Memory & Context settings for Hindsight and Custom HTTP', async () => {
+    await saveLiveSettings({ saveSessions: true, injectPreviousContext: true, memoryProvider: 'none', hindsightEnabled: false });
+    render(<SettingsView />);
+    fireEvent.click(screen.getByRole('tab', { name: t.settingsMemoryTab }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('settings-memory-section')).toBeTruthy();
+    });
+    expect(screen.getByTestId('memory-builtin-status-badge').textContent).toBe('On');
+
+    const providerSelect = screen.getByTestId('memory-provider-select') as HTMLSelectElement;
+    fireEvent.change(providerSelect, { target: { value: 'hindsight' } });
+    await waitFor(() => expect(screen.getByTestId('memory-hindsight-settings')).toBeTruthy());
+    expect(loadLiveSettings().memoryProvider).toBe('hindsight');
+    expect(loadLiveSettings().hindsightEnabled).toBe(true);
+
+    const bankInput = screen.getByTestId('memory-hindsight-bank-input') as HTMLInputElement;
+    fireEvent.change(bankInput, { target: { value: 'main' } });
+    await waitFor(() => expect(loadLiveSettings().hindsightBankId).toBe('main'));
+
+    fireEvent.change(providerSelect, { target: { value: 'custom' } });
+    await waitFor(() => expect(screen.getByTestId('memory-custom-settings')).toBeTruthy());
+    expect(loadLiveSettings().memoryProvider).toBe('custom');
+  });
+
+  it('shortcuts tab lets the user bind a global Live Agent invoke hotkey', async () => {
+    render(<SettingsView />);
+    fireEvent.click(screen.getByRole('tab', { name: t.settingsShortcutsTab }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('live-invoke-hotkey-card')).toBeTruthy();
+    });
+    fireEvent.click(screen.getByTestId('live-invoke-preset-alt-space'));
+    await waitFor(() => {
+      expect(screen.getByTestId('live-invoke-hotkey-record-btn').textContent).toContain('Alt+Space');
+    });
   });
 
 });

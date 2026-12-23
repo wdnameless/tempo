@@ -77,6 +77,8 @@ vi.mock('../../services/liveVoice', () => ({
     armOs: vi.fn(async (armed: boolean) => ({ state: 'listening', osArmed: armed })),
     setVolume: vi.fn(async () => {}),
     switchVoice: vi.fn(async () => {}),
+    getInvokeHotkey: vi.fn(async () => 'Alt+Space'),
+    setInvokeHotkey: vi.fn(async (hk: string) => hk),
     listModels: vi.fn(async () => [
       { id: 'gemini-3.1-flash-live-preview', displayName: 'Gemini 3.1 Flash Live' },
       { id: 'gemini-3.8-live', displayName: 'gemini-3.8-live' },
@@ -836,5 +838,17 @@ describe('LiveVoicePanel', () => {
     await waitFor(() => expect(LiveVoice.switchVoice).toHaveBeenCalledWith('Kore'));
     expect(LiveVoice.stop).not.toHaveBeenCalled();
     expect(LiveVoice.start).not.toHaveBeenCalled();
+  });
+
+  it('renders the hero Live Agent call button with bound hotkey badge when idle', async () => {
+    const onToggleLive = vi.fn();
+    render(<LiveVoicePanel onToggleLive={onToggleLive} />);
+    const heroBtn = await screen.findByTestId('live-hero-call-btn');
+    expect(heroBtn).toBeTruthy();
+    await waitFor(() => {
+      expect(screen.getByTestId('live-hero-hotkey-badge').textContent).toBe('Alt+Space');
+    });
+    fireEvent.click(heroBtn);
+    expect(onToggleLive).toHaveBeenCalledTimes(1);
   });
 });

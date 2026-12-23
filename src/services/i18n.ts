@@ -1490,6 +1490,7 @@ export interface Translations {
   notes_canvas_loading: string;
   // Gemini Live Voice (Slice 5)
   settingsVoiceTab: string;
+  settingsMemoryTab: string;
   settingsVoiceModel: string;
   settingsVoiceExecutorTitle: string;
   settingsVoiceExecutorHint: string;
@@ -3205,6 +3206,7 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     notes_canvas_loading: 'Загрузка рисунка...',
     // Gemini Live Voice (Slice 5)
     settingsVoiceTab: 'Голос',
+    settingsMemoryTab: 'Память и контекст',
     settingsVoiceModel: 'Модель разговора (Live)',
     settingsVoiceExecutorTitle: 'Модель исполнителя (экран и GUI)',
     settingsVoiceExecutorHint: 'Разделите роли: дорогая Live-модель ведёт диалог, а дешёвая облачная или бесплатная локальная Vision-модель (Ollama Qwen3-VL / Gemini Flash) находит кнопки и управляет экраном по запросу — без непрерывного видеопотока.',
@@ -4911,6 +4913,7 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     notes_canvas_loading: 'Loading canvas...',
     // Gemini Live Voice (Slice 5)
     settingsVoiceTab: 'Voice',
+    settingsMemoryTab: 'Memory & Context',
     settingsVoiceModel: 'Conversation model (Live)',
     settingsVoiceExecutorTitle: 'Executor model (screen & GUI)',
     settingsVoiceExecutorHint: 'Split roles: the Live model handles realtime voice dialogue while a cheaper cloud or free local Vision model (Ollama Qwen3-VL / Gemini Flash) grounds elements and executes screen tasks on demand — without streaming continuous video.',

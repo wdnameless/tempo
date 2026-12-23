@@ -355,18 +355,57 @@ pub struct LiveSettings {
     /// Enable Hindsight persistent memory integration.
     #[serde(default)]
     pub hindsight_enabled: bool,
+    /// Active external memory provider: `"none"`, `"hindsight"`, or `"custom"`.
+    #[serde(default = "default_memory_provider")]
+    pub memory_provider: String,
+    /// Character budget for external memory injected into system context.
+    #[serde(default = "default_memory_budget")]
+    pub memory_budget: u32,
+    /// Character budget for built-in user profile / instructions context.
+    #[serde(default = "default_profile_budget")]
+    pub profile_budget: u32,
+    /// Hindsight connection mode (`local_external` | `self_hosted` | `cloud`).
+    #[serde(default = "default_hindsight_mode")]
+    pub hindsight_mode: String,
     /// Hindsight server base URL (e.g. `http://127.0.0.1:8888`).
     #[serde(default = "default_hindsight_base_url")]
     pub hindsight_base_url: String,
-    /// Hindsight memory bank identifier (e.g. `tempo-user`).
+    /// Hindsight memory bank identifier (e.g. `main`).
     #[serde(default = "default_hindsight_bank_id")]
     pub hindsight_bank_id: String,
+    /// When scoped to a workspace/project bank, ALSO write to `hindsight_bank_id`.
+    #[serde(default)]
+    pub hindsight_mirror_to_own_bank: bool,
+    /// Comma-separated extra Hindsight banks to write to and recall from.
+    #[serde(default)]
+    pub hindsight_additional_banks: String,
+    /// Comma-separated extra Hindsight banks to recall from only (never write).
+    #[serde(default)]
+    pub hindsight_recall_only_banks: String,
+    /// Comma-separated folders whose git repos may override bank via `.hindsight/config.toml`.
+    #[serde(default)]
+    pub hindsight_trusted_project_folders: String,
+    /// Hindsight recall depth budget: `low` | `mid` | `high`.
+    #[serde(default = "default_hindsight_recall_budget")]
+    pub hindsight_recall_budget: String,
     /// Automatically recall relevant Hindsight memories when a Live session starts.
     #[serde(default = "default_true")]
     pub hindsight_auto_recall: bool,
     /// Automatically retain distilled session summaries into Hindsight on stop.
     #[serde(default = "default_true")]
     pub hindsight_auto_retain: bool,
+    /// Custom HTTP memory provider base URL.
+    #[serde(default)]
+    pub custom_memory_url: String,
+    /// Custom HTTP memory recall path (POST JSON `{ query, budget }`).
+    #[serde(default = "default_custom_memory_recall_path")]
+    pub custom_memory_recall_path: String,
+    /// Custom HTTP memory retain path (POST JSON `{ content, tags, context }`).
+    #[serde(default = "default_custom_memory_retain_path")]
+    pub custom_memory_retain_path: String,
+    /// Custom HTTP memory health check path (GET).
+    #[serde(default = "default_custom_memory_health_path")]
+    pub custom_memory_health_path: String,
     /// When true, bypasses speaker echo-gate attenuation so voice barge-in is instant
     /// when the user is wearing headphones.
     #[serde(default)]
@@ -446,12 +485,44 @@ fn default_coder_provider() -> String {
     "omp/opencode-go/muse-ember-1.1-free".into()
 }
 
+fn default_memory_provider() -> String {
+    "none".into()
+}
+
+fn default_memory_budget() -> u32 {
+    2200
+}
+
+fn default_profile_budget() -> u32 {
+    1375
+}
+
+fn default_hindsight_mode() -> String {
+    "local_external".into()
+}
+
 fn default_hindsight_base_url() -> String {
     "http://127.0.0.1:8888".into()
 }
 
 fn default_hindsight_bank_id() -> String {
-    "tempo-user".into()
+    "main".into()
+}
+
+fn default_hindsight_recall_budget() -> String {
+    "mid".into()
+}
+
+fn default_custom_memory_recall_path() -> String {
+    "/recall".into()
+}
+
+fn default_custom_memory_retain_path() -> String {
+    "/retain".into()
+}
+
+fn default_custom_memory_health_path() -> String {
+    "/health".into()
 }
 
 fn default_micro_judge_model() -> String {
@@ -504,10 +575,23 @@ impl Default for LiveSettings {
             auto_open_hud: true,
             custom_instructions: String::new(),
             hindsight_enabled: false,
+            memory_provider: default_memory_provider(),
+            memory_budget: default_memory_budget(),
+            profile_budget: default_profile_budget(),
+            hindsight_mode: default_hindsight_mode(),
             hindsight_base_url: default_hindsight_base_url(),
             hindsight_bank_id: default_hindsight_bank_id(),
+            hindsight_mirror_to_own_bank: false,
+            hindsight_additional_banks: String::new(),
+            hindsight_recall_only_banks: String::new(),
+            hindsight_trusted_project_folders: String::new(),
+            hindsight_recall_budget: default_hindsight_recall_budget(),
             hindsight_auto_recall: true,
             hindsight_auto_retain: true,
+            custom_memory_url: String::new(),
+            custom_memory_recall_path: default_custom_memory_recall_path(),
+            custom_memory_retain_path: default_custom_memory_retain_path(),
+            custom_memory_health_path: default_custom_memory_health_path(),
             headphones_mode: false,
             private_mode: false,
             micro_judge_enabled: false,

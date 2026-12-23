@@ -313,13 +313,13 @@ impl LiveManager {
                     }
                     let changed = serde_json::json!(settings.mcp_servers)
                         != serde_json::json!(settings_before.mcp_servers);
-                    *settings = settings_before.clone();
+                    *settings = (*settings_before).clone();
                     changed
                 };
                 if let Some(sess) = self.inner.lock().await.as_ref() {
                     sess.playback.set_volume(settings_before.volume);
                 }
-                let _ = self.app.emit("live://config-updated", &settings_before);
+                let _ = self.app.emit("live://config-updated", settings_before.as_ref());
                 self.emit_state();
                 if servers_changed {
                     self.mcp
@@ -903,28 +903,55 @@ impl LiveManager {
         ) {
             system_instruction.push_str(&ambient_block);
         }
+        let profile_cap = (cfg_snap.profile_budget as usize).clamp(300, 8000);
         if !cfg_snap.custom_instructions.trim().is_empty() {
-            let bounded = bound_text(cfg_snap.custom_instructions.trim(), 2000);
+            let bounded = bound_text(cfg_snap.custom_instructions.trim(), profile_cap);
             system_instruction.push_str("\n\nПерсональные инструкции пользователя:\n");
             system_instruction.push_str(&bounded);
         }
-        if !cfg_snap.private_mode && cfg_snap.hindsight_enabled && cfg_snap.hindsight_auto_recall {
-            let h_cfg = HindsightConfig::from_settings(&cfg_snap);
-            let h_key = crate::credentials::get_live_hindsight();
-            if let Ok(Ok(items)) = tokio::time::timeout(
-                Duration::from_secs(4),
-                memory::recall(
-                    &h_cfg,
-                    h_key.as_deref(),
-                    "user preferences, active projects, workflows, tools, and recent context",
-                    Some("low"),
-                ),
-            )
-            .await
-            {
-                if let Some(mem_block) = memory::format_memories_for_prompt(&items, 1800) {
-                    self.telemetry.inc_memory_recall();
-                    system_instruction.push_str(&mem_block);
+        let memory_cap = (cfg_snap.memory_budget as usize).clamp(400, 12_000);
+        let provider_lower = cfg_snap.memory_provider.trim().to_ascii_lowercase();
+        let use_hindsight =
+            provider_lower == "hindsight" || (provider_lower == "none" && cfg_snap.hindsight_enabled);
+        let use_custom_memory = provider_lower == "custom" && !cfg_snap.custom_memory_url.trim().is_empty();
+        if !cfg_snap.private_mode && cfg_snap.hindsight_auto_recall {
+            let m_key = crate::credentials::get_live_hindsight();
+            let recall_query = "user preferences, active projects, workflows, tools, and recent context";
+            if use_hindsight {
+                let h_cfg = HindsightConfig::from_settings(&cfg_snap);
+                if let Ok(Ok(items)) = tokio::time::timeout(
+                    Duration::from_secs(4),
+                    memory::recall(
+                        &h_cfg,
+                        m_key.as_deref(),
+                        recall_query,
+                        Some(h_cfg.recall_budget.as_str()),
+                    ),
+                )
+                .await
+                {
+                    if let Some(mem_block) = memory::format_memories_for_prompt(&items, memory_cap) {
+                        self.telemetry.inc_memory_recall();
+                        system_instruction.push_str(&mem_block);
+                    }
+                }
+            } else if use_custom_memory {
+                let c_cfg = memory::CustomMemoryConfig::from_settings(&cfg_snap);
+                if let Ok(Ok(items)) = tokio::time::timeout(
+                    Duration::from_secs(4),
+                    memory::custom_recall(
+                        &c_cfg,
+                        m_key.as_deref(),
+                        recall_query,
+                        Some(cfg_snap.hindsight_recall_budget.as_str()),
+                    ),
+                )
+                .await
+                {
+                    if let Some(mem_block) = memory::format_memories_for_prompt(&items, memory_cap) {
+                        self.telemetry.inc_memory_recall();
+                        system_instruction.push_str(&mem_block);
+                    }
                 }
             }
         }
