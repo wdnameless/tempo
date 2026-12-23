@@ -343,4 +343,24 @@ describe('LiveHud', () => {
     });
     expect(screen.getByTestId('live-hud-orb').getAttribute('data-state-icon')).toBe('recording');
   });
+
+  it('clears in-flight tempo_switch_voice immediately when live://voice-switched arrives', async () => {
+    render(<LiveHud />);
+    await waitFor(() => expect(listeners.has('live://voice-switched')).toBe(true));
+
+    act(() => {
+      listeners.get('live://state')?.({ payload: { state: 'listening' } });
+      listeners.get('live://tool')?.({
+        payload: { id: 'call-voice', name: 'tempo_switch_voice', args: { voice: 'Aoede' } },
+      });
+    });
+    expect(screen.getByTestId('live-hud-status-btn').textContent).toContain('Aoede');
+
+    // Even if tool-done is delayed or skipped on hot-swap, live://voice-switched clears the stuck pill immediately
+    act(() => {
+      listeners.get('live://voice-switched')?.({ payload: { voice: 'Aoede', prevVoice: 'Puck' } });
+    });
+    expect(screen.getByTestId('live-hud-status-btn').textContent).not.toContain('Aoede');
+    expect(screen.getByTestId('live-hud-orb').getAttribute('data-state-icon')).toBe('recording');
+  });
 });

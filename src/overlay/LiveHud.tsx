@@ -814,6 +814,17 @@ export const LiveHud: React.FC = () => {
       if (ev.payload.state === 'connecting') {
         setTranscripts([]);
       }
+      if (ev.payload.state === 'listening' || ev.payload.state === 'speaking') {
+        const now = Date.now();
+        let changed = false;
+        for (const [id, entry] of inFlightToolsRef.current.entries()) {
+          if (now - entry.startedAt > 10_000 || entry.tool.detail.includes('voice')) {
+            inFlightToolsRef.current.delete(id);
+            changed = true;
+          }
+        }
+        if (changed) recomputeActiveDisplay();
+      }
       if (ev.payload.state === 'idle' || ev.payload.state === 'error') {
         clearToolTimer();
         inFlightToolsRef.current.clear();
@@ -822,6 +833,14 @@ export const LiveHud: React.FC = () => {
         setNarration(null);
         recomputeActiveDisplay();
       }
+    }).then((u) => (mounted ? unsubs.push(u) : u()));
+
+    void listen('live://voice-switched', () => {
+      if (!mounted) return;
+      clearToolTimer();
+      heldToolRef.current = null;
+      inFlightToolsRef.current.clear();
+      recomputeActiveDisplay();
     }).then((u) => (mounted ? unsubs.push(u) : u()));
 
     void listen<{ active?: boolean; topic?: string; segment?: number }>('live://narration', (ev) => {
@@ -1068,7 +1087,7 @@ export const LiveHud: React.FC = () => {
 
   const captionEntries: Array<{ id: string; role: 'user' | 'model'; text: string }> =
     transcripts.length > 0
-      ? transcripts.slice(-3).map((item) => ({ id: item.id, role: item.role, text: item.text }))
+      ? transcripts.slice(-2).map((item) => ({ id: item.id, role: item.role, text: item.text }))
       : status.state === 'error' && status.error?.message
         ? [{ id: 'hud-error', role: 'model', text: status.error.message }]
         : [];
@@ -1314,7 +1333,7 @@ export const LiveHud: React.FC = () => {
       style={{
         width: '100vw',
         minHeight: '100%',
-        padding: 8,
+        padding: '6px 12px 14px',
         boxSizing: 'border-box',
         background: 'transparent',
         fontFamily: 'Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
@@ -1406,7 +1425,7 @@ export const LiveHud: React.FC = () => {
           />
         </div>
 
-        {/* Borderless monochrome obsidian capsule pill */}
+        {/* Borderless monochrome obsidian capsule pill (no backdropFilter blur halo on Win32 transparent WebView2) */}
         <div
           data-testid="live-hud-pill"
           style={{
@@ -1414,19 +1433,16 @@ export const LiveHud: React.FC = () => {
             overflow: 'hidden',
             zIndex: 2,
             maxWidth: '100%',
-            minWidth: 268,
+            minWidth: 256,
             display: 'inline-flex',
             alignItems: 'center',
             gap: 8,
-            padding: '7px 8px 7px 14px',
+            padding: '6px 8px 6px 14px',
             borderRadius: 9999,
-            background: 'rgba(10, 10, 13, 0.94)',
+            background: '#09090b',
             border: 'none',
-            boxShadow: activeTool
-              ? '0 14px 36px rgba(99, 102, 241, 0.28), 0 12px 30px rgba(0, 0, 0, 0.7)'
-              : '0 14px 34px rgba(0, 0, 0, 0.65)',
-            backdropFilter: 'blur(24px)',
-            transition: 'box-shadow 220ms ease',
+            boxShadow: '0 4px 12px rgba(0, 0, 0, 0.36)',
+            transition: 'box-shadow 200ms ease',
           }}
         >
           {(activeTool || status.state === 'thinking' || status.state === 'connecting') && (
@@ -1604,28 +1620,28 @@ export const LiveHud: React.FC = () => {
           </button>
         </div>
 
-        {/* Skydive-style pure black borderless rounded multi-line live caption bubble */}
+        {/* Compact Skydive-style pure black borderless rounded live caption bubble */}
         {captionEntries.length > 0 && (
           <div
             ref={captionScrollRef}
             data-testid="live-hud-caption"
             style={{
-              marginTop: 10,
-              width: '100%',
-              maxWidth: 400,
-              maxHeight: 240,
+              marginTop: 7,
+              width: 'auto',
+              maxWidth: 348,
+              maxHeight: 112,
               overflowY: 'auto',
-              padding: '12px 16px',
-              borderRadius: 20,
+              padding: '8px 13px',
+              borderRadius: 16,
               background: '#000000',
               border: 'none',
-              boxShadow: '0 14px 36px rgba(0, 0, 0, 0.62)',
+              boxShadow: '0 4px 14px rgba(0, 0, 0, 0.42)',
               boxSizing: 'border-box',
               display: 'flex',
               flexDirection: 'column',
-              gap: 4,
+              gap: 3,
               cursor: 'grab',
-              animation: 'tempo-caption-enter 180ms cubic-bezier(0.22, 1, 0.36, 1)',
+              animation: 'tempo-caption-enter 160ms cubic-bezier(0.22, 1, 0.36, 1)',
             }}
           >
             {captionEntries.map((entry) => (
@@ -1633,8 +1649,8 @@ export const LiveHud: React.FC = () => {
                 key={entry.id}
                 data-role={entry.role}
                 style={{
-                  fontSize: 14,
-                  lineHeight: 1.46,
+                  fontSize: 13,
+                  lineHeight: 1.42,
                   fontWeight: 500,
                   letterSpacing: '-0.005em',
                   color: entry.role === 'user' ? '#a1a1aa' : '#ffffff',

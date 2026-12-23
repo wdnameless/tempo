@@ -86,6 +86,52 @@ pub(crate) fn build_hotswap_system_instruction(
     out
 }
 
+/// Detects explicit user voice/text commands to turn screen sharing on or off.
+pub(crate) fn detect_explicit_vision_command(text: &str) -> Option<VisionMode> {
+    let norm = text
+        .to_lowercase()
+        .replace('ё', "е")
+        .chars()
+        .map(|c| if c.is_alphanumeric() || c.is_whitespace() { c } else { ' ' })
+        .collect::<String>();
+    let compact = norm.split_whitespace().collect::<Vec<_>>().join(" ");
+    if compact.is_empty() || compact.chars().count() > 90 {
+        return None;
+    }
+    const OFF_PHRASES: &[&str] = &[
+        "выключи экран",
+        "отключи экран",
+        "выключи трансляцию экрана",
+        "отключи трансляцию экрана",
+        "останови трансляцию экрана",
+        "не смотри на экран",
+        "перестань смотреть на экран",
+        "turn off screen",
+        "disable screen",
+        "stop sharing screen",
+        "stop screen sharing",
+    ];
+    if OFF_PHRASES.iter().any(|p| compact.contains(p)) {
+        return Some(VisionMode::Off);
+    }
+    const ON_PHRASES: &[&str] = &[
+        "включи экран",
+        "включи трансляцию экрана",
+        "включи показ экрана",
+        "включи демонстрацию экрана",
+        "поделись экраном",
+        "начни смотреть на экран",
+        "turn on screen",
+        "enable screen",
+        "start sharing screen",
+        "share screen",
+    ];
+    if ON_PHRASES.iter().any(|p| compact.contains(p)) {
+        return Some(VisionMode::Continuous);
+    }
+    None
+}
+
 /// Pure seal decision for the TurnComplete watchdog: seal unless this
 /// generation already sealed (stale timer) or the buffer holds nothing.
 /// Split out so the generation-guard logic is unit-testable without a socket.
@@ -1422,6 +1468,20 @@ pub(crate) fn spawn_session_loop(
                                                     model_turn_text.clear();
                                                     seal_at = None;
                                                 }
+                                                if let Some(requested_vision) = detect_explicit_vision_command(&sealed_text) {
+                                                    let cur = *vision_mode.read().unwrap();
+                                                    if cur != requested_vision {
+                                                        manager.gui_epoch.fetch_add(1, Ordering::SeqCst);
+                                                        *vision_mode.write().unwrap() = requested_vision;
+                                                        if requested_vision == VisionMode::Off {
+                                                            *last_monitor.write().unwrap() = None;
+                                                            super::vision::drop_cached_frame();
+                                                        } else {
+                                                            manager.vision_wake.notify_one();
+                                                        }
+                                                        manager.emit_state();
+                                                    }
+                                                }
                                                 push_history_turn(&mut conversation_history, "user", &sealed_text);
                                                 crate::live::hud::emit_transcript(
                                                     &app,
@@ -1961,5 +2021,29 @@ mod tests {
         );
         assert!(second.contains("«Charon»"));
         assert!(!second.contains("«Kore»"));
+    }
+
+    #[test]
+    fn test_detect_explicit_vision_command_ru_and_en() {
+        assert_eq!(
+            detect_explicit_vision_command("Темпо, включи экран пожалуйста"),
+            Some(VisionMode::Continuous)
+        );
+        assert_eq!(
+            detect_explicit_vision_command("включи трансляцию экрана"),
+            Some(VisionMode::Continuous)
+        );
+        assert_eq!(
+            detect_explicit_vision_command("выключи экран"),
+            Some(VisionMode::Off)
+        );
+        assert_eq!(
+            detect_explicit_vision_command("turn off screen sharing"),
+            Some(VisionMode::Off)
+        );
+        assert_eq!(
+            detect_explicit_vision_command("что сегодня в новостях"),
+            None
+        );
     }
 }

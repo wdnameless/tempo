@@ -458,6 +458,21 @@ fn self_config_tool_declarations() -> Vec<serde_json::Value> {
             }
         },
         {
+            "name": "tempo_set_vision",
+            "description": "Включить или выключить трансляцию экрана пользователя по его явной голосовой или текстовой просьбе («включи экран», «включи трансляцию экрана», «посмотри на экран», «выключи экран»). Никогда не проси пользователя нажимать кнопку вручную — вызывай этот инструмент сам.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "mode": {
+                        "type": "STRING",
+                        "enum": ["continuous", "off"],
+                        "description": "continuous — включить трансляцию экрана; off — выключить трансляцию экрана"
+                    }
+                },
+                "required": ["mode"]
+            }
+        },
+        {
             "name": "tempo_skill_list",
             "description": "Список установленных локальных скиллов Tempo (SKILL.md в папке skills): id, имя, описание, включён ли, триггеры и путь.",
             "parameters": {
@@ -1731,6 +1746,21 @@ pub async fn live_send_text(
     // Restore previous external window focus if the user typed into the floating HUD
     let _ = manager.focus_tracker.restore_previous();
 
+    if let Some(requested_vision) = super::session_loop::detect_explicit_vision_command(&text) {
+        let cur = *manager.vision_mode.read().unwrap();
+        if cur != requested_vision {
+            manager.gui_epoch.fetch_add(1, Ordering::SeqCst);
+            *manager.vision_mode.write().unwrap() = requested_vision;
+            if requested_vision == VisionMode::Off {
+                *manager.last_monitor.write().unwrap() = None;
+                super::vision::drop_cached_frame();
+            } else {
+                manager.vision_wake.notify_one();
+            }
+            manager.emit_state();
+        }
+    }
+
     // Zero-LLM fast path: execute unambiguous short local desktop commands
     // (scroll, click, open app, press shortcut, type, label, screenshot)
     // in < 15 ms for $0 — even when no Live WebSocket session is active!
@@ -2312,6 +2342,7 @@ pub async fn live_settings_set(
         let norm = match mp.trim().to_ascii_lowercase().as_str() {
             "hindsight" => "hindsight",
             "custom" => "custom",
+            "local_file" | "local-file" | "file" => "local_file",
             _ => "none",
         };
         current.memory_provider = norm.to_string();
@@ -2406,6 +2437,13 @@ pub async fn live_settings_set(
         .and_then(|v| v.as_str())
     {
         current.custom_memory_health_path = s.trim().chars().take(120).collect();
+    }
+    if let Some(s) = patch
+        .get("localMemoryFilePath")
+        .or_else(|| patch.get("local_memory_file_path"))
+        .and_then(|v| v.as_str())
+    {
+        current.local_memory_file_path = s.trim().chars().take(500).collect();
     }
     if let Some(b) = read_bool("hindsightAutoRecall", "hindsight_auto_recall") {
         current.hindsight_auto_recall = b;
@@ -2516,7 +2554,14 @@ pub async fn live_settings_set(
 /// Stores the optional Hindsight API key in the OS credential store.
 #[tauri::command]
 pub async fn live_set_hindsight_key(key: String) -> Result<(), String> {
-    crate::credentials::set_live_hindsight(&key)
+    let trimmed = key.trim();
+    let cleaned = trimmed
+        .strip_prefix("Bearer ")
+        .or_else(|| trimmed.strip_prefix("bearer "))
+        .or_else(|| trimmed.strip_prefix("BEARER "))
+        .unwrap_or(trimmed)
+        .trim();
+    crate::credentials::set_live_hindsight(cleaned)
 }
 
 /// Returns whether a Hindsight API key is currently stored in the OS keyring.
@@ -2541,6 +2586,101 @@ pub async fn live_hindsight_test(
     }
     let key = crate::credentials::get_live_hindsight();
     memory::check_stats(&cfg, key.as_deref()).await
+}
+
+/// Opens a native file dialog to pick a memory file (`MEMORY.md`) or config file (`.yaml`, `.toml`, `.env`, `.json`).
+#[tauri::command]
+pub async fn live_pick_memory_file(app: AppHandle) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.dialog()
+        .file()
+        .add_filter("Memory & Config", &["md", "txt", "yaml", "yml", "toml", "json", "env"])
+        .pick_file(move |file| {
+            let res = file.map(|f| f.to_string());
+            let _ = tx.send(res);
+        });
+    rx.await.map_err(|e| format!("dialog_cancelled: {e}"))
+}
+
+/// Auto-imports external memory config from Hermes (`~/.hermes/config.yaml` / `.env`)
+/// or a user-selected file path, saves any extracted Bearer token securely to OS Keyring,
+/// updates LiveSettings, and runs an automatic connection/readability verification test.
+#[tauri::command]
+pub async fn live_memory_import_and_test(
+    path: Option<String>,
+    app: AppHandle,
+    manager: State<'_, LiveManager>,
+) -> Result<serde_json::Value, String> {
+    let imported = memory::import_memory_config(path.as_deref())?;
+    let mut key_imported = false;
+    if let Some(ref token) = imported.api_key {
+        crate::credentials::set_live_hindsight(token)?;
+        key_imported = true;
+    }
+
+    let next_settings = {
+        let mut guard = manager.settings.write().unwrap();
+        guard.memory_provider = imported.provider.clone();
+        guard.hindsight_enabled = imported.provider == "hindsight";
+        if let Some(ref u) = imported.base_url {
+            guard.hindsight_base_url = u.clone();
+        }
+        if let Some(ref b) = imported.bank_id {
+            guard.hindsight_bank_id = b.clone();
+        }
+        if let Some(ref rb) = imported.recall_budget {
+            guard.hindsight_recall_budget = rb.clone();
+        }
+        if let Some(ref lp) = imported.local_file_path {
+            guard.local_memory_file_path = lp.clone();
+        }
+        guard.clone()
+    };
+    let _ = app.emit("live://config-updated", &next_settings);
+
+    if imported.provider == "local_file" {
+        let path_str = next_settings.local_memory_file_path.clone();
+        let body = memory::read_local_memory_file(&path_str, next_settings.memory_budget as usize)?;
+        return Ok(serde_json::json!({
+            "ok": true,
+            "verified": true,
+            "provider": "local_file",
+            "source": imported.source,
+            "localFilePath": path_str,
+            "charsLoaded": body.chars().count(),
+            "keyImported": false,
+            "detail": format!("Файл памяти подключён ({} симв.)", body.chars().count()),
+        }));
+    }
+
+    let cfg = HindsightConfig::from_settings(&next_settings);
+    let key = crate::credentials::get_live_hindsight();
+    match memory::check_stats(&cfg, key.as_deref()).await {
+        Ok(stats) => Ok(serde_json::json!({
+            "ok": true,
+            "verified": true,
+            "provider": "hindsight",
+            "source": imported.source,
+            "baseUrl": stats.base_url,
+            "bankId": stats.bank_id,
+            "keyImported": key_imported,
+            "hasKey": key.is_some(),
+            "detail": format!("Подключено и проверено: банк «{}» ({})", stats.bank_id, stats.base_url),
+        })),
+        Err(err) => Ok(serde_json::json!({
+            "ok": false,
+            "verified": false,
+            "provider": "hindsight",
+            "source": imported.source,
+            "baseUrl": cfg.base_url,
+            "bankId": cfg.bank_id,
+            "keyImported": key_imported,
+            "hasKey": key.is_some(),
+            "error": err,
+            "detail": format!("Конфиг импортирован ({}), но тест соединения вернул: {err}", cfg.base_url),
+        })),
+    }
 }
 
 /// Tests connectivity to the configured Custom HTTP memory provider.

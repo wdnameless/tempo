@@ -2034,6 +2034,8 @@ pub fn run() {
             live::live_has_hindsight_key,
             live::live_hindsight_test,
             live::live_custom_memory_test,
+            live::live_memory_import_and_test,
+            live::live_pick_memory_file,
             live::live_hindsight_recall,
             live::live_hindsight_retain,
             live::live_hindsight_reflect,

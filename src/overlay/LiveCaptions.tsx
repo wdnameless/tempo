@@ -71,20 +71,21 @@ export function LiveCaptions() {
       <div
         role="status"
         style={{
-          background: 'rgba(12, 16, 24, .93)',
-          color: '#f8fafc',
+          background: '#09090b',
+          color: '#f4f4f5',
           borderRadius: 16,
-          padding: '12px 22px',
-          border: '1px solid rgba(255,255,255,.2)',
-          maxWidth: '100%',
+          padding: '8px 15px',
+          border: 'none',
+          boxShadow: '0 4px 14px rgba(0, 0, 0, 0.42)',
+          maxWidth: 460,
           minWidth: 0,
         }}
       >
         <div
           ref={viewport}
           style={{
-            maxHeight: '4.2em',
-            font: '500 22px/1.4 system-ui, sans-serif',
+            maxHeight: '3.2em',
+            font: '500 14px/1.45 Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
             overflow: 'hidden',
             textAlign: 'center',
             overflowWrap: 'anywhere',
