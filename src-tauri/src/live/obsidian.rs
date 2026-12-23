@@ -585,6 +585,10 @@ pub fn build_environment_manifest(
         );
     }
 
+    if mcp_status.is_empty() {
+        lines.push("- MCP-серверы не настроены: не вызывай `mcp__*`, для Obsidian используй нативный `obsidian_vault`.".into());
+    }
+
     if !mcp_status.is_empty() {
         let mut servers: Vec<&String> = mcp_status.keys().collect();
         servers.sort();

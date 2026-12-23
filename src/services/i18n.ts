@@ -1534,6 +1534,8 @@ export interface Translations {
   settingsVoiceGlobalEscHint: string;
   settingsVoiceAutoOpenHud: string;
   settingsVoiceAutoOpenHudHint: string;
+  settingsVoiceOverlayInvisible: string;
+  settingsVoiceOverlayInvisibleHint: string;
   settingsVoiceHeadphonesMode: string;
   settingsVoiceHeadphonesModeHint: string;
   settingsNotesTab: string;
@@ -3250,6 +3252,8 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     settingsVoiceGlobalEscHint: 'Регистрируется только во время GUI-действий для мгновенной остановки',
     settingsVoiceAutoOpenHud: 'Автоматически открывать плавающий HUD-виджет',
     settingsVoiceAutoOpenHudHint: 'Показывает виджет визуализации агента поверх окон при запуске Live-режима (можно закрыть крестиком или через ПКМ)',
+    settingsVoiceOverlayInvisible: 'Скрывать виджет от скриншотов (Invis-режим)',
+    settingsVoiceOverlayInvisibleHint: 'Выключено: виджет и оверлеи видны на скриншотах. Включено: исключаются из захвата экрана (WDA_EXCLUDEFROMCAPTURE)',
     settingsVoiceHeadphonesMode: 'Режим наушников (мгновенное перебивание)',
     settingsVoiceHeadphonesModeHint: 'Отключает подавление эха динамиков для мгновенного barge-in, если звук идёт в наушники',
     settingsNotesTab: 'Заметки',
@@ -4957,6 +4961,8 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     settingsVoiceGlobalEscHint: 'Registered only while GUI actions run so Esc stops automation anywhere',
     settingsVoiceAutoOpenHud: 'Auto-open floating Live HUD widget',
     settingsVoiceAutoOpenHudHint: 'Shows the always-on-top agent visualization widget automatically when Live starts (close via ✕ or right-click menu)',
+    settingsVoiceOverlayInvisible: 'Hide widget from screenshots (Invis mode)',
+    settingsVoiceOverlayInvisibleHint: 'Off: widget and overlays are visible in screenshots. On: excluded from screen capture (WDA_EXCLUDEFROMCAPTURE)',
     settingsVoiceHeadphonesMode: 'Headphones mode (instant barge-in)',
     settingsVoiceHeadphonesModeHint: 'Disables speaker echo-gate attenuation for immediate voice interruption when wearing headphones',
     settingsNotesTab: 'Notes',

@@ -125,6 +125,8 @@ export interface LiveSettings {
   globalEscapeStop: boolean;
   /** Automatically open the detached floating Live HUD widget when Live starts. */
   autoOpenHud: boolean;
+  /** Exclude floating overlays (HUD, captions, annotations, STT) from OS screenshots/capture. Default false. */
+  overlayInvisibleToCapture: boolean;
   /** User-authored custom system instructions appended to Live Agent prompt. */
   customInstructions: string;
   /** Enable Hindsight persistent memory integration. */
@@ -218,6 +220,7 @@ export const DEFAULT_LIVE_SETTINGS: LiveSettings = {
   speechGatedVision: false,
   globalEscapeStop: true,
   autoOpenHud: true,
+  overlayInvisibleToCapture: false,
   customInstructions: '',
   hindsightEnabled: false,
   memoryProvider: 'none',
@@ -281,6 +284,7 @@ const FIELD_TO_PREF: Record<keyof LiveSettings, string> = {
   speechGatedVision: 'tempo_live_speech_gated_vision',
   globalEscapeStop: 'tempo_live_global_escape_stop',
   autoOpenHud: 'tempo_live_auto_open_hud',
+  overlayInvisibleToCapture: 'tempo_live_overlay_invisible_to_capture',
   customInstructions: 'tempo_live_custom_instructions',
   hindsightEnabled: 'tempo_live_hindsight_enabled',
   memoryProvider: 'tempo_live_memory_provider',
@@ -581,6 +585,13 @@ export function loadLiveSettings(): LiveSettings {
       getPref(FIELD_TO_PREF.autoOpenHud, DEFAULT_LIVE_SETTINGS.autoOpenHud),
       DEFAULT_LIVE_SETTINGS.autoOpenHud,
     ),
+    overlayInvisibleToCapture: parseBoolean(
+      getPref(
+        FIELD_TO_PREF.overlayInvisibleToCapture,
+        DEFAULT_LIVE_SETTINGS.overlayInvisibleToCapture,
+      ),
+      DEFAULT_LIVE_SETTINGS.overlayInvisibleToCapture,
+    ),
     customInstructions: parseOptionalString(
       getPref(FIELD_TO_PREF.customInstructions, DEFAULT_LIVE_SETTINGS.customInstructions),
       DEFAULT_LIVE_SETTINGS.customInstructions,
@@ -819,6 +830,10 @@ export async function saveLiveSettings(patch: Partial<LiveSettings>): Promise<Li
       patch.autoOpenHud !== undefined
         ? parseBoolean(patch.autoOpenHud, current.autoOpenHud)
         : current.autoOpenHud,
+    overlayInvisibleToCapture:
+      patch.overlayInvisibleToCapture !== undefined
+        ? parseBoolean(patch.overlayInvisibleToCapture, current.overlayInvisibleToCapture)
+        : current.overlayInvisibleToCapture,
     customInstructions:
       patch.customInstructions !== undefined
         ? parseOptionalString(patch.customInstructions, current.customInstructions)
@@ -979,6 +994,8 @@ export async function saveLiveSettings(patch: Partial<LiveSettings>): Promise<Li
   if (patch.speechGatedVision !== undefined) backendPatch.speechGatedVision = merged.speechGatedVision;
   if (patch.globalEscapeStop !== undefined) backendPatch.globalEscapeStop = merged.globalEscapeStop;
   if (patch.autoOpenHud !== undefined) backendPatch.autoOpenHud = merged.autoOpenHud;
+  if (patch.overlayInvisibleToCapture !== undefined)
+    backendPatch.overlayInvisibleToCapture = merged.overlayInvisibleToCapture;
   if (patch.customInstructions !== undefined) backendPatch.customInstructions = merged.customInstructions;
   if (patch.hindsightEnabled !== undefined) backendPatch.hindsightEnabled = merged.hindsightEnabled;
   if (patch.memoryProvider !== undefined) backendPatch.memoryProvider = merged.memoryProvider;
@@ -1048,6 +1065,10 @@ export async function saveLiveSettings(patch: Partial<LiveSettings>): Promise<Li
           speechGatedVision: parseBoolean(back.speechGatedVision, merged.speechGatedVision),
           globalEscapeStop: parseBoolean(back.globalEscapeStop, merged.globalEscapeStop),
           autoOpenHud: parseBoolean(back.autoOpenHud, merged.autoOpenHud),
+          overlayInvisibleToCapture: parseBoolean(
+            back.overlayInvisibleToCapture,
+            merged.overlayInvisibleToCapture,
+          ),
           customInstructions: parseOptionalString(back.customInstructions, merged.customInstructions),
           hindsightEnabled: parseBoolean(back.hindsightEnabled, merged.hindsightEnabled),
           memoryProvider: parseMemoryProvider(back.memoryProvider, merged.memoryProvider),
@@ -1121,6 +1142,7 @@ export async function saveLiveSettings(patch: Partial<LiveSettings>): Promise<Li
       setPref(FIELD_TO_PREF.speechGatedVision, result.speechGatedVision),
       setPref(FIELD_TO_PREF.globalEscapeStop, result.globalEscapeStop),
       setPref(FIELD_TO_PREF.autoOpenHud, result.autoOpenHud),
+      setPref(FIELD_TO_PREF.overlayInvisibleToCapture, result.overlayInvisibleToCapture),
       setPref(FIELD_TO_PREF.customInstructions, result.customInstructions),
       setPref(FIELD_TO_PREF.hindsightEnabled, result.hindsightEnabled),
       setPref(FIELD_TO_PREF.memoryProvider, result.memoryProvider),
@@ -1216,6 +1238,10 @@ export async function applyBackendLiveSettingsSnapshot(back: Record<string, unkn
     ),
     globalEscapeStop: parseBoolean(back.globalEscapeStop ?? back.global_escape_stop, current.globalEscapeStop),
     autoOpenHud: parseBoolean(back.autoOpenHud ?? back.auto_open_hud, current.autoOpenHud),
+    overlayInvisibleToCapture: parseBoolean(
+      back.overlayInvisibleToCapture ?? back.overlay_invisible_to_capture,
+      current.overlayInvisibleToCapture,
+    ),
     customInstructions: parseOptionalString(
       back.customInstructions ?? back.custom_instructions,
       current.customInstructions,

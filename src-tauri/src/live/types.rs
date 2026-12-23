@@ -353,6 +353,10 @@ pub struct LiveSettings {
     /// Automatically open the detached floating Live HUD widget when Live starts.
     #[serde(default = "default_true")]
     pub auto_open_hud: bool,
+    /// Hide floating overlays from OS screenshots/capture. Default `false`:
+    /// overlays remain visible to screenshots unless explicitly enabled.
+    #[serde(default)]
+    pub overlay_invisible_to_capture: bool,
     /// Persistent custom instructions appended to the Live operator system prompt.
     #[serde(default)]
     pub custom_instructions: String,
@@ -581,6 +585,7 @@ impl Default for LiveSettings {
             speech_gated_vision: false,
             global_escape_stop: true,
             auto_open_hud: true,
+            overlay_invisible_to_capture: false,
             custom_instructions: String::new(),
             hindsight_enabled: false,
             memory_provider: default_memory_provider(),

@@ -1732,7 +1732,6 @@ pub(crate) fn filter_session_tools(
                     | "os_click_mark"
                     | "os_look_marked"
                     | "os_look_at_screen"
-                    | "os_ui_tree"
                     | "os_move_mouse"
                     | "os_scroll"
                     | "os_type_text"
@@ -1740,7 +1739,6 @@ pub(crate) fn filter_session_tools(
                     | "os_click_element"
                     | "os_fill_field"
                     | "os_gui_batch"
-                    | "os_find_element"
                     | "os_launch_app"
                     | "os_focus_window"
                     | "os_list_windows"
@@ -1750,11 +1748,13 @@ pub(crate) fn filter_session_tools(
                     | "os_lock_screen"
                     | "os_recycle_file"
                     | "os_volume"
-                    | "os_get_context"
             ) {
                 return false;
             }
             if name == "os_delegate_gui" && !external_exec {
+                return false;
+            }
+            if name == "os_find_element" && !external_exec {
                 return false;
             }
             if name == "os_annotate" && !is_guide {
@@ -2531,6 +2531,10 @@ pub async fn live_settings_set(
     }
     if let Some(b) = read_bool("autoOpenHud", "auto_open_hud") {
         current.auto_open_hud = b;
+    }
+    if let Some(b) = read_bool("overlayInvisibleToCapture", "overlay_invisible_to_capture") {
+        current.overlay_invisible_to_capture = b;
+        crate::set_overlay_capture_exclusion(&manager.app, b);
     }
     if let Some(b) = read_bool("hindsightEnabled", "hindsight_enabled") {
         current.hindsight_enabled = b;
@@ -3846,12 +3850,13 @@ mod tests {
             .filter_map(|t| t["name"].as_str())
             .collect();
 
-        // Must drastically reduce tool bloat compared to full 100+ catalog (<= 35 core tools)
-        assert!(pruned_no_vision.len() <= 38, "too many tools left: {}", pruned_no_vision.len());
+        // Must drastically reduce tool bloat compared to full 100+ catalog (<= 40 core tools)
+        assert!(pruned_no_vision.len() <= 40, "too many tools left: {}", pruned_no_vision.len());
         // Must always preserve super-tools, Obsidian native tool, MCP tools, and custom extensions
         assert!(names_no_vis.contains(&"desktop_act"));
         assert!(names_no_vis.contains(&"smart_agent_run"));
         assert!(names_no_vis.contains(&"obsidian_vault"));
+        assert!(names_no_vis.contains(&"os_get_context"));
         assert!(names_no_vis.contains(&"mcp__obsidian__create_note"));
         assert!(names_no_vis.contains(&"custom_ext"));
         // Redundant legacy wrappers and fragmented OS tools are hidden so the model uses desktop_act
@@ -3859,7 +3864,7 @@ mod tests {
         assert!(!names_no_vis.contains(&"tempo_command"));
         assert!(!names_no_vis.contains(&"os_click"));
         assert!(!names_no_vis.contains(&"os_fill_field"));
-        assert!(!names_no_vis.contains(&"os_ui_tree"));
+        assert!(names_no_vis.contains(&"os_ui_tree"));
         assert!(!names_no_vis.contains(&"memory_recall"));
 
         // Enabling vision + memory keeps the clean desktop_act surface (no redundant os_click bloat)
@@ -3873,5 +3878,10 @@ mod tests {
         assert!(!names_vis.contains(&"os_click"));
         assert!(!names_vis.contains(&"os_look_at_screen"));
         assert!(names_vis.contains(&"memory_recall"));
+        assert!(!names_vis.contains(&"os_find_element"));
+        let external = filter_session_tools(merge_tool_declarations(&extra, &mcp), false, false, true, true, false);
+        let names_external: Vec<&str> = external.iter().filter_map(|t| t["name"].as_str()).collect();
+        assert!(names_external.contains(&"os_find_element"));
+        assert!(names_external.contains(&"os_delegate_gui"));
     }
 }

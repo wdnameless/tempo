@@ -1819,7 +1819,7 @@ fn execute_inner(
             });
             if !window_appeared {
                 res["verificationWarning"] = serde_json::json!(
-                    "Process spawned, but no new visible window was detected within 1s. Verify with os_get_context or os_look_at_screen before telling the user it opened."
+                    "Process spawned, but no new visible window was detected within 1s. Verify with os_get_context or os_ui_tree before telling the user it opened."
                 );
             }
             Ok(res)

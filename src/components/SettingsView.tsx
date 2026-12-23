@@ -2260,6 +2260,7 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
                     ['speechGatedVision', t.settingsVoiceSpeechGated, t.settingsVoiceSpeechGatedHint, 'voice-speech-gated-toggle'],
                     ['globalEscapeStop', t.settingsVoiceGlobalEsc, t.settingsVoiceGlobalEscHint, 'voice-global-esc-toggle'],
                     ['autoOpenHud', t.settingsVoiceAutoOpenHud, t.settingsVoiceAutoOpenHudHint, 'voice-auto-open-hud-toggle'],
+                    ['overlayInvisibleToCapture', t.settingsVoiceOverlayInvisible, t.settingsVoiceOverlayInvisibleHint, 'voice-overlay-invisible-toggle'],
                     ['headphonesMode', t.settingsVoiceHeadphonesMode, t.settingsVoiceHeadphonesModeHint, 'voice-headphones-mode-toggle'],
                     ['privateMode', t.settingsVoicePrivateMode, t.settingsVoicePrivateModeHint, 'voice-private-mode-toggle'],
                     ['narrationMode', t.settingsVoiceNarrationMode, t.settingsVoiceNarrationModeHint, 'voice-narration-mode-toggle'],

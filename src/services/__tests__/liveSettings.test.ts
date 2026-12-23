@@ -84,6 +84,16 @@ describe('liveSettings mcpServers persistence', () => {
     // No settings-level vision default: screen grants are per-session only.
     expect('visionDefault' in s).toBe(false);
     expect('visionDefault' in DEFAULT_LIVE_SETTINGS).toBe(false);
+    expect(s.overlayInvisibleToCapture).toBe(false);
+  });
+
+  it('persists the overlay screenshot-invisibility toggle', async () => {
+    const saved = await saveLiveSettings({ overlayInvisibleToCapture: true });
+    expect(saved.overlayInvisibleToCapture).toBe(true);
+    expect(coreApi.invoke).toHaveBeenCalledWith('live_settings_set', {
+      patch: { overlayInvisibleToCapture: true },
+    });
+    expect(loadLiveSettings().overlayInvisibleToCapture).toBe(true);
   });
 
   it('forwards the normalized fleet and persists it on success', async () => {

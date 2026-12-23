@@ -664,17 +664,56 @@ fn configure_dwm_transparent_overlay_win32(hwnd: windows_sys::Win32::Foundation:
     }
 }
 
-/// Excludes Tempo's floating overlay windows (`live-hud`, `live-annotate`,
-/// `live-captions`, `stt-overlay`) from OS screen capture (`xcap` / WGC / OCR /
-/// Vision) while keeping them fully visible to the user on screen.
+static OVERLAY_CAPTURE_EXCLUDED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+fn overlay_capture_excluded() -> bool {
+    OVERLAY_CAPTURE_EXCLUDED.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Applies the overlay screenshot/invisibility stance to one HWND. Disabled by
+/// default so OS screenshots capture the widget; enabled only by explicit
+/// user opt-in (`overlayInvisibleToCapture`).
 #[cfg(windows)]
-fn exclude_overlay_from_capture_win32(hwnd: windows_sys::Win32::Foundation::HWND) {
+fn apply_overlay_capture_affinity(
+    hwnd: windows_sys::Win32::Foundation::HWND,
+    excluded: bool,
+) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE,
     };
+    const WDA_NONE: u32 = 0;
+    let affinity = if excluded { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE };
     unsafe {
-        let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+        let _ = SetWindowDisplayAffinity(hwnd, affinity);
     }
+}
+
+#[cfg(windows)]
+fn sync_overlay_capture_affinity(hwnd: windows_sys::Win32::Foundation::HWND) {
+    apply_overlay_capture_affinity(hwnd, overlay_capture_excluded());
+}
+
+/// Toggles capture exclusion for all Tempo overlay windows (`live-hud`,
+/// `live-annotate`, `live-captions`, `stt-overlay`). Default `false` keeps
+/// them visible in screenshots and in the app's own screen capture.
+pub fn set_overlay_capture_exclusion(app: &tauri::AppHandle, enabled: bool) {
+    OVERLAY_CAPTURE_EXCLUDED.store(enabled, std::sync::atomic::Ordering::SeqCst);
+    #[cfg(windows)]
+    {
+        for label in ["live-hud", "live-annotate", "live-captions", "stt-overlay"] {
+            if let Some(win) = app.get_webview_window(label) {
+                if let Ok(hwnd) = win.hwnd() {
+                    apply_overlay_capture_affinity(
+                        hwnd.0 as windows_sys::Win32::Foundation::HWND,
+                        enabled,
+                    );
+                }
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = app;
 }
 
 #[cfg(windows)]
@@ -706,7 +745,7 @@ fn apply_overlay_win32_chrome(window: &tauri::WebviewWindow, interactive: bool) 
             SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next_ex as isize);
         }
         configure_dwm_transparent_overlay_win32(hwnd);
-        exclude_overlay_from_capture_win32(hwnd);
+        sync_overlay_capture_affinity(hwnd);
         let _ = SetWindowPos(
             hwnd,
             HWND_TOPMOST,
@@ -793,7 +832,7 @@ pub fn show_overlay_no_activate(window: &tauri::WebviewWindow) -> Result<(), Str
                 );
             }
             configure_dwm_transparent_overlay_win32(hwnd);
-            exclude_overlay_from_capture_win32(hwnd);
+            sync_overlay_capture_affinity(hwnd);
             ShowWindow(hwnd, SW_SHOWNOACTIVATE);
             let _ = SetWindowPos(
                 hwnd,
@@ -2287,6 +2326,13 @@ pub fn run() {
                 capture_state,
             );
             app.manage(live_manager);
+            let overlay_invis = crate::storage::with_db(app.handle(), |conn| {
+                crate::storage::repo::pref_get(conn, "tempo_live_overlay_invisible_to_capture")
+            })
+            .ok()
+            .flatten()
+            .is_some_and(|v| v.trim().trim_matches('"').eq_ignore_ascii_case("true"));
+            set_overlay_capture_exclusion(app.handle(), overlay_invis);
             live::modes::listen_for_captions(app.handle());
 
             let speech_cfg = stt::load_speech_config(app.handle());

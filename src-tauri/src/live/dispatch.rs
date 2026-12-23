@@ -376,7 +376,7 @@ pub(crate) fn annotate_gui_verification(
             obj.insert(
                 "verificationNote".into(),
                 serde_json::json!(
-                    "GUI and foreground window did NOT visually change after this action. Do NOT tell the user it succeeded — inspect with os_ui_tree or os_look_at_screen and verify first."
+                    "GUI and foreground window did NOT visually change after this action. Do NOT tell the user it succeeded — inspect with os_ui_tree or os_get_context and verify first."
                 ),
             );
         } else if ok && confirmed_change {
@@ -454,9 +454,29 @@ pub(super) async fn respond_tool_rich(
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
     enrich_tool_failure_payload(&mut result, ok);
-    let error = (!ok).then(|| result["error"].as_str().unwrap_or("failed"));
-    let streak = app.state::<super::LiveManager>().refusals.lock().unwrap().record(name, error);
+    let error = (!ok).then(|| result["error"].as_str().unwrap_or("failed").to_string());
+    let streak = app
+        .state::<super::LiveManager>()
+        .refusals
+        .lock()
+        .unwrap()
+        .record(name, error.as_deref());
     let loop_broken = apply_refusal_loop_breaker(&mut result, streak);
+    if super::task_runner::kind(name).is_none() {
+        super::flight_log::record(
+            "tool",
+            if ok { "done" } else { "error" },
+            if ok { "info" } else { "warn" },
+            None,
+            serde_json::json!({
+                "id": call_id,
+                "name": name,
+                "ok": ok,
+                "error": error.clone().unwrap_or_default(),
+                "code": result.get("code").cloned().unwrap_or(serde_json::Value::Null),
+            }),
+        );
+    }
     let effective_silent = if !ok || loop_broken || state_unchanged {
         false
     } else {
@@ -740,6 +760,15 @@ pub(crate) async fn handle_incoming_tool_calls(
     let batch_epoch = gui_epoch.load(Ordering::SeqCst);
     let group_id = uuid::Uuid::new_v4().to_string();
     for call in function_calls {
+        super::flight_log::info(
+            "tool",
+            "call",
+            serde_json::json!({
+                "id": call.id,
+                "name": call.name,
+                "args": call.args,
+            }),
+        );
         let is_webview_tool = TEMPO_WEBVIEW_TOOL_NAMES.contains(&call.name.as_str())
             || extra_tools.read().unwrap().contains_key(&call.name);
         if !is_webview_tool && call.name != "live_stay_silent" {
