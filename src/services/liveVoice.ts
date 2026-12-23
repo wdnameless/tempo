@@ -174,7 +174,7 @@ export interface McpServerProbeResult {
   error?: string;
 }
 
-export interface HermesMcpImportResult {
+export interface McpConfigImportResult {
   ok: boolean;
   source: string;
   importedCount: number;
@@ -187,7 +187,6 @@ export interface LiveDoctorCheck {
   label: string;
   ok: boolean;
   detail: string;
-  hermesAvailable?: number;
 }
 
 export interface LiveDoctorReport {
@@ -602,9 +601,10 @@ export class LiveVoice {
   }
 
   /**
-   * Auto-imports external memory config from Hermes (`~/.hermes/config.yaml` / `.env`)
-   * or a user-selected file path, saves any extracted Bearer token securely to OS Keyring,
-   * updates LiveSettings, and runs an automatic verification test.
+   * Imports external memory config from a user-selected file path (`.toml`, `.json`,
+   * `.yaml`, `.env`, or local `.md`/`.txt` memory file) or standard `~/.hindsight/config.toml`,
+   * saves any extracted Bearer token securely to OS Keyring, updates LiveSettings,
+   * and runs an automatic verification test.
    */
   static async memoryImportAndTest(path?: string): Promise<MemoryImportResult> {
     if (!isTauri()) {
@@ -612,7 +612,7 @@ export class LiveVoice {
         ok: false,
         verified: false,
         provider: 'none',
-        source: path ?? 'hermes',
+        source: path ?? 'config',
         detail: 'Desktop runtime required',
       };
     }
@@ -621,12 +621,20 @@ export class LiveVoice {
     });
   }
 
-  /** Imports enabled MCP servers (e.g. Obsidian) from `~/.hermes/config.yaml` and probes them. */
-  static async importHermesMcp(names?: string[]): Promise<HermesMcpImportResult> {
+  /** Opens a native file dialog to pick a standard MCP config file (`.json`, `.yaml`, `.yml`). */
+  static async pickMcpConfigFile(): Promise<string | null> {
+    if (!isTauri()) return null;
+    const picked = await invoke<string | null>('live_pick_mcp_config_file');
+    return typeof picked === 'string' && picked.trim().length > 0 ? picked : null;
+  }
+
+  /** Imports enabled MCP servers from a user-selected JSON (`mcpServers`) or YAML config file and probes them. */
+  static async importMcpConfigFile(path: string, names?: string[]): Promise<McpConfigImportResult> {
     if (!isTauri()) {
-      return { ok: false, source: 'hermes', importedCount: 0, readyCount: 0, servers: [] };
+      return { ok: false, source: path, importedCount: 0, readyCount: 0, servers: [] };
     }
-    return invoke<HermesMcpImportResult>('live_import_hermes_mcp', {
+    return invoke<McpConfigImportResult>('live_import_mcp_file', {
+      path: path.trim(),
       names: names && names.length > 0 ? names : null,
     });
   }

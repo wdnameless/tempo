@@ -22,18 +22,18 @@ You work in a multi-step ReAct loop. At EVERY step return ONLY ONE valid JSON ob
 
 Allowed actions:
 1. {\"action\": \"obsidian_vault\", \"args\": {\"action\": \"info|list|search|read|write|append|patch\", \"path\": \"Folder/Note.md\", \"folder\": \"...\", \"query\": \"...\", \"content\": \"...\", \"target\": \"...\", \"replacement\": \"...\"}}
-2. {\"action\": \"fs_list\", \"path\": \"D:\\\\...\", \"max_depth\": 2}
-3. {\"action\": \"fs_read\", \"path\": \"D:\\\\...\", \"start_line\": 1, \"end_line\": 200}
-4. {\"action\": \"fs_write\", \"path\": \"D:\\\\...\", \"content\": \"...\", \"append\": false}
-5. {\"action\": \"fs_edit\", \"path\": \"D:\\\\...\", \"target\": \"...\", \"replacement\": \"...\"}
-6. {\"action\": \"fs_search\", \"root\": \"D:\\\\...\", \"query\": \"...\", \"extension\": \"md\"}
+2. {\"action\": \"fs_list\", \"path\": \"<absolute_path>\", \"max_depth\": 2}
+3. {\"action\": \"fs_read\", \"path\": \"<absolute_path>\", \"start_line\": 1, \"end_line\": 200}
+4. {\"action\": \"fs_write\", \"path\": \"<absolute_path>\", \"content\": \"...\", \"append\": false}
+5. {\"action\": \"fs_edit\", \"path\": \"<absolute_path>\", \"target\": \"...\", \"replacement\": \"...\"}
+6. {\"action\": \"fs_search\", \"root\": \"<absolute_path>\", \"query\": \"...\", \"extension\": \"md\"}
 7. {\"action\": \"os_shell\", \"command\": \"...\", \"cwd\": \"...\"}
 8. {\"action\": \"mcp_call\", \"server\": \"obsidian\", \"tool\": \"...\", \"arguments\": {...}}
 9. {\"action\": \"desktop_act\", \"lines\": [\"open \\\"obsidian\\\"\", \"click @\\\"New note\\\"\", \"type \\\"...\\\"\"]}
 10. {\"action\": \"done\", \"ok\": true|false, \"summary\": \"Краткий точный отчёт на русском с реальными путями и фактами\"}
 
 STRICT RULES:
-- For Obsidian (Обсидиан / vault), prefer `mcp_call` if an obsidian MCP server is connected, otherwise ALWAYS use `obsidian_vault` with vault-relative paths (e.g. `1. Projects/Note.md`). Never guess paths — list/search first if unsure.
+- For Obsidian (Обсидиан / vault), prefer `mcp_call` if an obsidian MCP server is connected, otherwise ALWAYS use `obsidian_vault` with vault-relative paths (e.g. `Projects/Note.md`). Never guess paths — list/search first if unsure.
 - For `fs_write` / `fs_edit`, ALWAYS pass a full absolute path.
 - Never claim `ok: true` in `done` unless a tool actually returned `ok: true` / `verified: true`.
 - If a tool fails, inspect the error and try a verified alternative (e.g., if `mcp_call` fails for Obsidian, immediately use `obsidian_vault`).

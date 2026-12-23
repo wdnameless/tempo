@@ -698,7 +698,7 @@ fn fs_and_git_tool_declarations() -> Vec<serde_json::Value> {
         },
         {
             "name": "obsidian_vault",
-            "description": "Прямая работа с реальным Obsidian Vault пользователя (D:\\OBSIDIAN SPACE и др.) — мгновенно и без ошибок путей. Используй ВСЕГДА, когда пользователь просит записать, дополнить, найти, прочитать или просмотреть заметки/папки в Obsidian (Обсидиан/волт), если mcp__obsidian__* недоступен. Путь `path` всегда задавай ОТНОСИТЕЛЬНО корня vault (например `1. Projects/Идея.md` или `Journal/2026-12-23.md`), расширение .md добавляется автоматически.",
+            "description": "Прямая работа с активным Obsidian Vault пользователя (путь определяется автоматически из настроек Obsidian) — мгновенно и без ошибок путей. Используй ВСЕГДА, когда пользователь просит записать, дополнить, найти, прочитать или просмотреть заметки/папки в Obsidian (Обсидиан/волт), если mcp__obsidian__* недоступен. Путь `path` всегда задавай ОТНОСИТЕЛЬНО корня vault (например `Projects/Идея.md` или `Daily/2026-01-15.md`), расширение .md добавляется автоматически.",
             "parameters": {
                 "type": "OBJECT",
                 "properties": {
@@ -2761,9 +2761,10 @@ pub async fn live_pick_memory_file(app: AppHandle) -> Result<Option<String>, Str
     rx.await.map_err(|e| format!("dialog_cancelled: {e}"))
 }
 
-/// Auto-imports external memory config from Hermes (`~/.hermes/config.yaml` / `.env`)
-/// or a user-selected file path, saves any extracted Bearer token securely to OS Keyring,
-/// updates LiveSettings, and runs an automatic connection/readability verification test.
+/// Imports external memory config from a user-selected file path (`.toml`, `.json`,
+/// `.yaml`, `.env`, or local `.md`/`.txt` memory file) or standard `~/.hindsight/config.toml`,
+/// saves any extracted Bearer token securely to OS Keyring, updates LiveSettings,
+/// and runs an automatic connection/readability verification test.
 #[tauri::command]
 pub async fn live_memory_import_and_test(
     path: Option<String>,
@@ -2841,28 +2842,42 @@ pub async fn live_memory_import_and_test(
     }
 }
 
-/// Imports enabled MCP servers from `~/.hermes/config.yaml` (skipping `hindsight`
-/// unless explicitly listed, since Hindsight is wired natively in Memory & Context),
-/// updates LiveSettings + McpSupervisor, hot-discovers tools, and returns verified results.
+/// Opens a native file dialog to pick a standard MCP configuration file (`.json`, `.yaml`, `.yml`).
 #[tauri::command]
-pub async fn live_import_hermes_mcp(
+pub async fn live_pick_mcp_config_file(app: AppHandle) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.dialog()
+        .file()
+        .add_filter("MCP Config", &["json", "yaml", "yml"])
+        .pick_file(move |file| {
+            let res = file.map(|f| f.to_string());
+            let _ = tx.send(res);
+        });
+    rx.await.map_err(|e| format!("dialog_cancelled: {e}"))
+}
+
+/// Imports enabled MCP servers from a user-selected JSON (`mcpServers` / `servers`)
+/// or YAML (`mcp_servers:`) configuration file, updates LiveSettings + McpSupervisor,
+/// hot-discovers tools, and returns verified results.
+#[tauri::command]
+pub async fn live_import_mcp_file(
+    path: String,
     names: Option<Vec<String>>,
     app: AppHandle,
     manager: State<'_, LiveManager>,
 ) -> Result<serde_json::Value, String> {
-    let (source, all_specs) = super::mcp::load_hermes_mcp_servers()?;
+    let source = path.trim().to_string();
+    let all_specs = super::mcp::load_mcp_servers_from_file(&source)?;
     let selected: Vec<super::mcp::McpServerSpec> = match names {
         Some(filter) if !filter.is_empty() => all_specs
             .into_iter()
             .filter(|s| filter.iter().any(|f| f.eq_ignore_ascii_case(&s.name)))
             .collect(),
-        _ => all_specs
-            .into_iter()
-            .filter(|s| !s.name.eq_ignore_ascii_case("hindsight"))
-            .collect(),
+        _ => all_specs,
     };
     if selected.is_empty() {
-        return Err("no_enabled_mcp_servers_in_hermes".into());
+        return Err("no_enabled_mcp_servers_in_file".into());
     }
 
     let next_settings = {
@@ -3121,7 +3136,7 @@ pub async fn live_doctor(manager: State<'_, LiveManager>) -> Result<serde_json::
             let h_key = crate::credentials::get_live_hindsight();
             match memory::check_stats(&h_cfg, h_key.as_deref()).await {
                 Ok(st) => (true, format!("Hindsight доступен: банк «{}» ({})", st.bank_id, st.base_url)),
-                Err(e) => (false, format!("Hindsight недоступен ({e}) — нажмите «Авто-импорт из Hermes»")),
+                Err(e) => (false, format!("Hindsight недоступен ({e}) — проверьте URL/ключ или импортируйте конфиг в Память и контекст")),
             }
         }
         "custom" => {
@@ -3141,10 +3156,7 @@ pub async fn live_doctor(manager: State<'_, LiveManager>) -> Result<serde_json::
         "detail": mem_detail,
     }));
 
-    // 6. MCP fleet & Hermes importable hint
-    let hermes_mcp_count = super::mcp::load_hermes_mcp_servers()
-        .map(|(_, v)| v.iter().filter(|s| !s.name.eq_ignore_ascii_case("hindsight")).count())
-        .unwrap_or(0);
+    // 6. MCP fleet status
     let mcp_status = manager.mcp_status.read().unwrap().clone();
     let mcp_total = cfg.mcp_servers.len();
     let mcp_ok_cnt = mcp_status.values().filter(|r| r.is_ok()).count();
@@ -3157,17 +3169,12 @@ pub async fn live_doctor(manager: State<'_, LiveManager>) -> Result<serde_json::
         "label": "MCP-серверы",
         "ok": mcp_failed.is_empty(),
         "detail": if mcp_total == 0 {
-            if hermes_mcp_count > 0 {
-                format!("Не настроены (в Hermes найдено {hermes_mcp_count} серверов — можно импортировать в 1 клик)")
-            } else {
-                "Нет настроенных MCP-серверов".into()
-            }
+            "Нет настроенных MCP-серверов (можно добавить вручную или импортировать mcp.json)".into()
         } else if !mcp_failed.is_empty() {
             format!("Настроено {mcp_total}, ошибки: {}", mcp_failed.join("; "))
         } else {
             format!("Настроено {mcp_total} (активно проверено: {mcp_ok_cnt})")
         },
-        "hermesAvailable": hermes_mcp_count,
     }));
 
     // 7. VAD silence sanity

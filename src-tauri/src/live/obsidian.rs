@@ -198,7 +198,7 @@ pub fn resolve_vault_path(
         trimmed = trimmed[vault_norm.len() + 1..].to_string();
     } else if Path::new(&trimmed).is_absolute() {
         return Err(format!(
-            "path_outside_obsidian_vault: use a path relative to vault root '{}', e.g. '1. Projects/Note.md'",
+            "path_outside_obsidian_vault: use a path relative to vault root '{}', e.g. 'Projects/Note.md'",
             vault_root.display()
         ));
     }
