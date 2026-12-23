@@ -29,9 +29,22 @@ pub enum ActCmd {
     Move {
         target: ActTarget,
     },
+    Hover {
+        target: ActTarget,
+    },
+    Drag {
+        from: ActTarget,
+        to: ActTarget,
+        button: Button,
+    },
     Scroll {
         target: Option<ActTarget>,
         dx: i32,
+        dy: i32,
+    },
+    /// Dexter-style bounded scroll loop until a semantic text/control becomes visible.
+    ScrollUntil {
+        target: String,
         dy: i32,
     },
     Type {
@@ -248,7 +261,44 @@ pub fn parse_act_line(raw: &str) -> Result<ActCmd, String> {
             let (target, _) = parse_target(rest)?;
             Ok(ActCmd::Move { target })
         }
+        "hover" => {
+            let (target, _) = parse_target(rest)?;
+            Ok(ActCmd::Hover { target })
+        }
+        "drag" => {
+            let (from, tail) = parse_target(rest)?;
+            let tail = tail
+                .trim_start()
+                .strip_prefix("to ")
+                .or_else(|| tail.trim_start().strip_prefix("->"))
+                .unwrap_or(tail)
+                .trim();
+            let (to, rest_tail) = parse_target(tail)?;
+            let button = if rest_tail.to_ascii_lowercase().contains("right") {
+                Button::Right
+            } else {
+                Button::Left
+            };
+            Ok(ActCmd::Drag { from, to, button })
+        }
         "scroll" => {
+            let lower_rest = rest.to_ascii_lowercase();
+            if let Some(after_until) = lower_rest.strip_prefix("until ") {
+                let offset = rest.len() - after_until.len();
+                let until_raw = rest[offset..].trim();
+                let (target_val, tail) = parse_target(until_raw)?;
+                let label = match target_val {
+                    ActTarget::Semantic(s) => s,
+                    ActTarget::Grid(_, _) => return Err("scroll_until_requires_semantic_label".into()),
+                };
+                let tail_low = tail.to_ascii_lowercase();
+                let dy = if tail_low.contains("up") || tail_low.contains("вверх") {
+                    5
+                } else {
+                    -5
+                };
+                return Ok(ActCmd::ScrollUntil { target: label, dy });
+            }
             let tokens: Vec<&str> = rest.split_whitespace().collect();
             if tokens.len() == 2 {
                 if let (Ok(dx), Ok(dy)) = (tokens[0].parse::<i32>(), tokens[1].parse::<i32>()) {
@@ -460,11 +510,18 @@ pub async fn execute_desktop_act(
     let vision_on = *mgr.vision_mode.read().unwrap() == VisionMode::Continuous;
     let target_mon = *mgr.vision_target.read().unwrap();
 
-    let has_click = cmds.iter().any(|c| matches!(c, ActCmd::Click { .. }));
+    let has_click = cmds
+        .iter()
+        .any(|c| matches!(c, ActCmd::Click { .. } | ActCmd::Drag { .. }));
     let needs_screen = cmds.iter().any(|c| {
         matches!(
             c,
-            ActCmd::Click { .. } | ActCmd::Move { .. } | ActCmd::Scroll { target: Some(_), .. }
+            ActCmd::Click { .. }
+                | ActCmd::Move { .. }
+                | ActCmd::Hover { .. }
+                | ActCmd::Drag { .. }
+                | ActCmd::ScrollUntil { .. }
+                | ActCmd::Scroll { target: Some(_), .. }
         )
     });
 
@@ -510,7 +567,7 @@ pub async fn execute_desktop_act(
             } => {
                 let (resolved, semantic_label) = match target {
                     ActTarget::Semantic(label) => {
-                        let r = resolve_semantic_target(
+                        match resolve_semantic_target(
                             mgr,
                             label,
                             &mut raw_cache,
@@ -519,8 +576,30 @@ pub async fn execute_desktop_act(
                             preferred_rect,
                             false,
                         )
-                        .await?;
-                        (r, Some(label.clone()))
+                        .await
+                        {
+                            Ok(r) => (r, Some(label.clone())),
+                            Err(err) => {
+                                // Instant UIA self-correction feedback: show the model the
+                                // actual visible buttons/inputs in the target window so it
+                                // never has to ask the user or blindly guess again.
+                                let mon_override = *mgr.last_monitor.read().unwrap();
+                                let visible = uia::inspect_target_uia_summary(mon_override, 25).await;
+                                let mut payload = json!({
+                                    "ok": false,
+                                    "verified": false,
+                                    "error": err,
+                                    "completedSteps": idx,
+                                    "totalSteps": cmds.len(),
+                                    "stepResults": step_results,
+                                });
+                                if let Some((win_title, table)) = visible {
+                                    payload["activeWindow"] = json!(win_title);
+                                    payload["visibleControls"] = json!(table);
+                                }
+                                return Ok((payload, None));
+                            }
+                        }
                     }
                     ActTarget::Grid(x, y) => {
                         let mon = raw_cache
@@ -581,6 +660,185 @@ pub async fn execute_desktop_act(
                     ActTarget::Grid(x, y) => (*x, *y, "grid"),
                 };
                 (Some(OsAction::MoveMouse { x, y }), via, Some((x, y)), None)
+            }
+            ActCmd::Hover { target } => {
+                let resolved = match target {
+                    ActTarget::Semantic(label) => {
+                        resolve_semantic_target(
+                            mgr,
+                            label,
+                            &mut raw_cache,
+                            target_mon,
+                            preferred_hwnd,
+                            preferred_rect,
+                            false,
+                        )
+                        .await?
+                    }
+                    ActTarget::Grid(x, y) => {
+                        let mon = raw_cache
+                            .as_ref()
+                            .map(|r| r.monitor)
+                            .or_else(|| *mgr.last_monitor.read().unwrap())
+                            .ok_or_else(|| "vision_required".to_string())?;
+                        let (px, py) = os::grid_to_physical_pixel(*x, *y, &mon);
+                        ResolvedTarget {
+                            phys_x: px,
+                            phys_y: py,
+                            grid_x: *x,
+                            grid_y: *y,
+                            monitor: mon,
+                            via: "grid",
+                            already_activated: false,
+                        }
+                    }
+                };
+                (
+                    Some(OsAction::HoverPhysical {
+                        px: resolved.phys_x,
+                        py: resolved.phys_y,
+                        grid_x: resolved.grid_x,
+                        grid_y: resolved.grid_y,
+                    }),
+                    resolved.via,
+                    Some((resolved.grid_x, resolved.grid_y)),
+                    Some((resolved.phys_x, resolved.phys_y)),
+                )
+            }
+            ActCmd::Drag { from, to, button } => {
+                let resolve_any = |t: &ActTarget, mon: Option<MonitorRect>| -> Option<(i32, i32)> {
+                    if let ActTarget::Grid(x, y) = t {
+                        mon.map(|m| os::grid_to_physical_pixel(*x, *y, &m))
+                    } else {
+                        None
+                    }
+                };
+                let (x1, y1, via1) = match from {
+                    ActTarget::Semantic(label) => {
+                        let r = resolve_semantic_target(
+                            mgr,
+                            label,
+                            &mut raw_cache,
+                            target_mon,
+                            preferred_hwnd,
+                            preferred_rect,
+                            false,
+                        )
+                        .await?;
+                        (r.phys_x, r.phys_y, r.via)
+                    }
+                    ActTarget::Grid(_, _) => {
+                        let mon = raw_cache
+                            .as_ref()
+                            .map(|r| r.monitor)
+                            .or_else(|| *mgr.last_monitor.read().unwrap());
+                        let (px, py) =
+                            resolve_any(from, mon).ok_or_else(|| "vision_required".to_string())?;
+                        (px, py, "grid")
+                    }
+                };
+                let (x2, y2) = match to {
+                    ActTarget::Semantic(label) => {
+                        let r = resolve_semantic_target(
+                            mgr,
+                            label,
+                            &mut raw_cache,
+                            target_mon,
+                            preferred_hwnd,
+                            preferred_rect,
+                            false,
+                        )
+                        .await?;
+                        (r.phys_x, r.phys_y)
+                    }
+                    ActTarget::Grid(_, _) => {
+                        let mon = raw_cache
+                            .as_ref()
+                            .map(|r| r.monitor)
+                            .or_else(|| *mgr.last_monitor.read().unwrap());
+                        resolve_any(to, mon).ok_or_else(|| "vision_required".to_string())?
+                    }
+                };
+                (
+                    Some(OsAction::DragPhysical {
+                        x1,
+                        y1,
+                        x2,
+                        y2,
+                        button: *button,
+                    }),
+                    via1,
+                    None,
+                    Some((x2, y2)),
+                )
+            }
+            ActCmd::ScrollUntil { target, dy } => {
+                // Bounded scroll loop (max 6 notches) until the target text appears via UIA or OCR.
+                let mut found: Option<ResolvedTarget> = None;
+                for attempt in 0..6 {
+                    mgr.check_desktop(epoch).map_err(|e| e.to_string())?;
+                    if let Ok(r) = resolve_semantic_target(
+                        mgr,
+                        target,
+                        &mut raw_cache,
+                        target_mon,
+                        preferred_hwnd,
+                        preferred_rect,
+                        false,
+                    )
+                    .await
+                    {
+                        found = Some(r);
+                        break;
+                    }
+                    if attempt == 5 {
+                        break;
+                    }
+                    let mon = *mgr.last_monitor.read().unwrap();
+                    let app_bg = mgr.app.clone();
+                    let scroll_opts = opts.clone();
+                    let scroll_dy = *dy;
+                    let _ = tokio::task::spawn_blocking(move || {
+                        os::execute_with_options(
+                            OsAction::Scroll {
+                                dx: 0,
+                                dy: scroll_dy,
+                            },
+                            &app_bg,
+                            mon.as_ref(),
+                            &scroll_opts,
+                        )
+                    })
+                    .await;
+                    tokio::time::sleep(Duration::from_millis(180)).await;
+                    raw_cache = tokio::task::spawn_blocking(move || {
+                        vision::capture_raw_monitor_fresh(target_mon, preferred_hwnd)
+                    })
+                    .await
+                    .ok()
+                    .and_then(Result::ok);
+                }
+                match found {
+                    Some(r) => (
+                        None,
+                        r.via,
+                        Some((r.grid_x, r.grid_y)),
+                        Some((r.phys_x, r.phys_y)),
+                    ),
+                    None => {
+                        return Ok((
+                            json!({
+                                "ok": false,
+                                "verified": false,
+                                "error": format!("scroll_until_not_found: \"{target}\""),
+                                "completedSteps": idx,
+                                "totalSteps": cmds.len(),
+                                "stepResults": step_results,
+                            }),
+                            None,
+                        ));
+                    }
+                }
             }
             ActCmd::Scroll { target, dx, dy } => {
                 if let Some(t) = target {
@@ -703,10 +961,12 @@ pub async fn execute_desktop_act(
     tokio::time::sleep(Duration::from_millis(110)).await;
     let mut after_fg = os::get_foreground_window_info();
     let mut after_raw: Option<vision::RawCapture> = if vision_on || before_raw.is_some() {
-        tokio::task::spawn_blocking(move || vision::capture_raw_monitor(target_mon, preferred_hwnd))
-            .await
-            .ok()
-            .and_then(Result::ok)
+        tokio::task::spawn_blocking(move || {
+            vision::capture_raw_monitor_fresh(target_mon, preferred_hwnd)
+        })
+        .await
+        .ok()
+        .and_then(Result::ok)
     } else {
         None
     };
@@ -879,6 +1139,11 @@ pub async fn execute_desktop_act(
     });
     if !overall_ok {
         payload["error"] = json!("click_had_no_visible_effect");
+        let mon_override = *mgr.last_monitor.read().unwrap();
+        if let Some((win_title, table)) = uia::inspect_target_uia_summary(mon_override, 25).await {
+            payload["activeWindow"] = json!(win_title);
+            payload["visibleControls"] = json!(table);
+        }
     }
     Ok((payload, inline_b64))
 }
@@ -931,6 +1196,55 @@ mod tests {
         assert_eq!(cmds[4], ActCmd::Scroll { target: None, dx: 0, dy: -5 });
         assert_eq!(cmds[5], ActCmd::Open { target: "downloads".into() });
         assert_eq!(cmds[6], ActCmd::Wait { ms: 250 });
+    }
+
+    #[test]
+    fn parses_dexter_hover_drag_and_scroll_until() {
+        let lines = vec![
+            r#"hover @"Help menu""#.to_string(),
+            r#"drag @"Candle" @"Done""#.to_string(),
+            "drag 200 300 700 300".to_string(),
+            r#"scroll until @"Nordic cabinet" down"#.to_string(),
+            r#"scroll until @"Top" up"#.to_string(),
+        ];
+        let cmds = parse_act_lines(&lines).unwrap();
+        assert_eq!(cmds.len(), 5);
+        assert_eq!(
+            cmds[0],
+            ActCmd::Hover {
+                target: ActTarget::Semantic("Help menu".into())
+            }
+        );
+        assert_eq!(
+            cmds[1],
+            ActCmd::Drag {
+                from: ActTarget::Semantic("Candle".into()),
+                to: ActTarget::Semantic("Done".into()),
+                button: Button::Left,
+            }
+        );
+        assert_eq!(
+            cmds[2],
+            ActCmd::Drag {
+                from: ActTarget::Grid(200, 300),
+                to: ActTarget::Grid(700, 300),
+                button: Button::Left,
+            }
+        );
+        assert_eq!(
+            cmds[3],
+            ActCmd::ScrollUntil {
+                target: "Nordic cabinet".into(),
+                dy: -5,
+            }
+        );
+        assert_eq!(
+            cmds[4],
+            ActCmd::ScrollUntil {
+                target: "Top".into(),
+                dy: 5,
+            }
+        );
     }
 
     #[test]

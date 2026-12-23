@@ -64,7 +64,7 @@ pub struct CaptureBackendInfo {
 
 pub fn capture_backend_info() -> CaptureBackendInfo {
     CaptureBackendInfo {
-        active: "xcap",
+        active: if cfg!(windows) { "wgc+xcap" } else { "xcap" },
         wgc_available: cfg!(windows),
     }
 }
@@ -643,13 +643,280 @@ pub struct RawCapture {
     pub monitor: MonitorRect,
 }
 
+/// Dexter-inspired continuous free-threaded `Windows.Graphics.Capture` (WGC)
+/// frame slot: keeps the newest full-resolution RGBA frame ready in memory
+/// (< 1 ms read latency) with automatic idle shutdown after 25 s and seamless
+/// fallback to `xcap` on first call or display changes.
+#[cfg(windows)]
+mod wgc_slot {
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::sync::{Arc, Condvar, LazyLock, Mutex};
+    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+    use windows_capture::capture::{CaptureControl, Context, GraphicsCaptureApiHandler};
+    use windows_capture::frame::Frame as WgcFrame;
+    use windows_capture::graphics_capture_api::InternalCaptureControl;
+    use windows_capture::monitor::Monitor as WgcMonitor;
+    use windows_capture::settings::{
+        ColorFormat, CursorCaptureSettings, DirtyRegionSettings, DrawBorderSettings,
+        MinimumUpdateIntervalSettings, SecondaryWindowSettings, Settings,
+    };
+
+    use super::MonitorRect;
+
+    const IDLE_SHUTDOWN_MS: u64 = 25_000;
+
+    fn now_ms() -> u64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64
+    }
+
+    struct LatestEntry {
+        rgba: Arc<image::RgbaImage>,
+        captured_at: Instant,
+    }
+
+    struct SlotInner {
+        latest: Mutex<Option<LatestEntry>>,
+        ready: Condvar,
+        last_read_ms: AtomicU64,
+        closed: AtomicBool,
+    }
+
+    struct SlotHandler {
+        slot: Arc<SlotInner>,
+        scratch: Vec<u8>,
+    }
+
+    impl GraphicsCaptureApiHandler for SlotHandler {
+        type Flags = Arc<SlotInner>;
+        type Error = String;
+
+        fn new(ctx: Context<Self::Flags>) -> Result<Self, Self::Error> {
+            Ok(Self {
+                slot: ctx.flags,
+                scratch: Vec::new(),
+            })
+        }
+
+        fn on_frame_arrived(
+            &mut self,
+            frame: &mut WgcFrame,
+            capture_control: InternalCaptureControl,
+        ) -> Result<(), Self::Error> {
+            let last_read = self.slot.last_read_ms.load(Ordering::Relaxed);
+            if now_ms().saturating_sub(last_read) > IDLE_SHUTDOWN_MS {
+                self.slot.closed.store(true, Ordering::SeqCst);
+                capture_control.stop();
+                return Ok(());
+            }
+
+            let w = frame.width();
+            let h = frame.height();
+            if w == 0 || h == 0 {
+                return Ok(());
+            }
+            if let Ok(fb) = frame.buffer() {
+                let slice = fb.as_nopadding_buffer(&mut self.scratch);
+                let expected = (w as usize) * (h as usize) * 4;
+                if slice.len() == expected {
+                    if let Some(img) = image::RgbaImage::from_raw(w, h, slice.to_vec()) {
+                        let mut guard = self.slot.latest.lock().unwrap();
+                        *guard = Some(LatestEntry {
+                            rgba: Arc::new(img),
+                            captured_at: Instant::now(),
+                        });
+                        drop(guard);
+                        self.slot.ready.notify_all();
+                    }
+                }
+            }
+            Ok(())
+        }
+
+        fn on_closed(&mut self) -> Result<(), Self::Error> {
+            self.slot.closed.store(true, Ordering::SeqCst);
+            self.slot.ready.notify_all();
+            Ok(())
+        }
+    }
+
+    struct ActiveStream {
+        key: (i32, i32, u32, u32),
+        slot: Arc<SlotInner>,
+        _control: CaptureControl<SlotHandler, String>,
+    }
+
+    static ACTIVE: LazyLock<Mutex<Option<ActiveStream>>> = LazyLock::new(|| Mutex::new(None));
+
+    fn resolve_wgc_monitor(mon: &MonitorRect, device_name: Option<&str>) -> Option<WgcMonitor> {
+        let monitors = WgcMonitor::enumerate().ok()?;
+        if let Some(name) = device_name {
+            if let Some(found) = monitors
+                .iter()
+                .find(|m| m.device_name().ok().as_deref() == Some(name))
+            {
+                return Some(*found);
+            }
+        }
+        monitors
+            .into_iter()
+            .find(|m| m.width().ok() == Some(mon.w) && m.height().ok() == Some(mon.h))
+            .or_else(|| WgcMonitor::primary().ok())
+    }
+
+    fn ensure_stream(mon: &MonitorRect, device_name: Option<&str>) -> Option<Arc<SlotInner>> {
+        let key = (mon.x, mon.y, mon.w, mon.h);
+        let mut guard = ACTIVE.lock().ok()?;
+        if let Some(ref active) = *guard {
+            if active.key == key && !active.slot.closed.load(Ordering::SeqCst) {
+                active.slot.last_read_ms.store(now_ms(), Ordering::Relaxed);
+                return Some(Arc::clone(&active.slot));
+            }
+        }
+        *guard = None;
+
+        let wgc_mon = resolve_wgc_monitor(mon, device_name)?;
+        let slot = Arc::new(SlotInner {
+            latest: Mutex::new(None),
+            ready: Condvar::new(),
+            last_read_ms: AtomicU64::new(now_ms()),
+            closed: AtomicBool::new(false),
+        });
+        let settings = Settings::new(
+            wgc_mon,
+            CursorCaptureSettings::WithCursor,
+            DrawBorderSettings::WithoutBorder,
+            SecondaryWindowSettings::Default,
+            MinimumUpdateIntervalSettings::Custom(Duration::from_millis(100)),
+            DirtyRegionSettings::Default,
+            ColorFormat::Rgba8,
+            Arc::clone(&slot),
+        );
+        let control = SlotHandler::start_free_threaded(settings).ok()?;
+        *guard = Some(ActiveStream {
+            key,
+            slot: Arc::clone(&slot),
+            _control: control,
+        });
+        Some(slot)
+    }
+
+    pub fn try_latest(
+        mon: &MonitorRect,
+        device_name: Option<&str>,
+        max_age: Duration,
+    ) -> Option<Arc<image::RgbaImage>> {
+        let slot = ensure_stream(mon, device_name)?;
+        let guard = slot.latest.lock().ok()?;
+        let entry = guard.as_ref()?;
+        if entry.captured_at.elapsed() <= max_age
+            && entry.rgba.width() == mon.w
+            && entry.rgba.height() == mon.h
+        {
+            Some(Arc::clone(&entry.rgba))
+        } else {
+            None
+        }
+    }
+
+    pub fn wait_fresh(
+        mon: &MonitorRect,
+        device_name: Option<&str>,
+        after: Instant,
+        timeout: Duration,
+    ) -> Option<Arc<image::RgbaImage>> {
+        let slot = ensure_stream(mon, device_name)?;
+        let deadline = Instant::now() + timeout;
+        let mut guard = slot.latest.lock().ok()?;
+        loop {
+            if let Some(ref entry) = *guard {
+                if entry.captured_at >= after
+                    && entry.rgba.width() == mon.w
+                    && entry.rgba.height() == mon.h
+                {
+                    return Some(Arc::clone(&entry.rgba));
+                }
+            }
+            if slot.closed.load(Ordering::SeqCst) {
+                return None;
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return None;
+            }
+            let (next_guard, _) = slot.ready.wait_timeout(guard, deadline - now).ok()?;
+            guard = next_guard;
+        }
+    }
+
+    pub fn drop_stream() {
+        if let Ok(mut guard) = ACTIVE.lock() {
+            *guard = None;
+        }
+    }
+}
+
 /// Captures a full-resolution raw RGBA frame for `monitor_id` (or the display
-/// hosting `preferred_hwnd`) with zero JPEG compression/decompression overhead.
+/// hosting `preferred_hwnd`). Uses the Dexter-style WGC in-memory frame slot
+/// (< 1 ms) when warm, seamlessly falling back to `xcap` on cold start.
 pub fn capture_raw_monitor(
     monitor_id: Option<u32>,
     preferred_hwnd: Option<isize>,
 ) -> Result<RawCapture, LiveError> {
     let (monitor, monitor_rect) = select_monitor_for_hwnd(monitor_id, preferred_hwnd)?;
+    #[cfg(windows)]
+    {
+        let dev_name = monitor.name().ok();
+        if let Some(rgba) =
+            wgc_slot::try_latest(&monitor_rect, dev_name.as_deref(), Duration::from_millis(240))
+        {
+            return Ok(RawCapture {
+                rgba: (*rgba).clone(),
+                monitor: monitor_rect,
+            });
+        }
+    }
+    let raw_img = monitor.capture_image().map_err(|e| LiveError {
+        code: LiveErrorCode::Unknown,
+        message: format!("Failed to capture monitor: {e}"),
+    })?;
+    if raw_img.width() == 0 || raw_img.height() == 0 {
+        return Err(LiveError {
+            code: LiveErrorCode::Unknown,
+            message: "Captured frame has zero dimensions".into(),
+        });
+    }
+    Ok(RawCapture {
+        rgba: raw_img,
+        monitor: monitor_rect,
+    })
+}
+
+/// Captures a guaranteed-fresh post-action raw RGBA frame (waits briefly for a
+/// new WGC frame arriving after `Instant::now()`, else grabs immediately via `xcap`).
+pub fn capture_raw_monitor_fresh(
+    monitor_id: Option<u32>,
+    preferred_hwnd: Option<isize>,
+) -> Result<RawCapture, LiveError> {
+    let (monitor, monitor_rect) = select_monitor_for_hwnd(monitor_id, preferred_hwnd)?;
+    #[cfg(windows)]
+    {
+        let dev_name = monitor.name().ok();
+        if let Some(rgba) = wgc_slot::wait_fresh(
+            &monitor_rect,
+            dev_name.as_deref(),
+            Instant::now(),
+            Duration::from_millis(140),
+        ) {
+            return Ok(RawCapture {
+                rgba: (*rgba).clone(),
+                monitor: monitor_rect,
+            });
+        }
+    }
     let raw_img = monitor.capture_image().map_err(|e| LiveError {
         code: LiveErrorCode::Unknown,
         message: format!("Failed to capture monitor: {e}"),
@@ -982,6 +1249,8 @@ pub fn copy_region_to_clipboard(
 /// stale screen for up to a second.
 pub fn drop_cached_frame() {
     FRAME_CACHE.invalidate();
+    #[cfg(windows)]
+    wgc_slot::drop_stream();
 }
 
 #[cfg(test)]

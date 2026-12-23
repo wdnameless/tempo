@@ -175,6 +175,22 @@ pub enum OsAction {
         button: Button,
         count: u8,
     },
+    /// Dexter-style smooth drag from physical `(x1, y1)` to `(x2, y2)` with
+    /// guaranteed button release on takeover or abort.
+    DragPhysical {
+        x1: i32,
+        y1: i32,
+        x2: i32,
+        y2: i32,
+        button: Button,
+    },
+    /// Exact physical hover (zero-drift move + tooltip/menu settle).
+    HoverPhysical {
+        px: i32,
+        py: i32,
+        grid_x: i32,
+        grid_y: i32,
+    },
     /// Click at the current OS cursor position without moving it (used by zero-LLM fast commands).
     ClickAtCursor { button: Button, count: u8 },
     MoveMouse { x: i32, y: i32 },
@@ -510,6 +526,8 @@ pub fn classify_action(action: &OsAction, fg_info: Option<&ForegroundWindowInfo>
 
         OsAction::Click { .. }
         | OsAction::ClickPhysical { .. }
+        | OsAction::DragPhysical { .. }
+        | OsAction::HoverPhysical { .. }
         | OsAction::ClickAtCursor { .. }
         | OsAction::MoveMouse { .. }
         | OsAction::Scroll { .. } => ActionClass::Armed,
@@ -1915,6 +1933,105 @@ fn execute_inner(
                 None,
             );
             Ok(serde_json::json!({ "ok": true, "count": clicks, "phys": [px, py] }))
+        }
+
+        OsAction::DragPhysical {
+            x1,
+            y1,
+            x2,
+            y2,
+            button,
+        } => {
+            let mut guard =
+                TakeoverGuard::new(opts.takeover_guard, opts.epoch.clone(), opts.expected_epoch);
+            if let Err(reason) = guard.check(true) {
+                return Ok(emit_abort(app, user_took_control_value(reason), None));
+            }
+            let _park = match WindowParkGuard::maybe_park(
+                app,
+                opts.park_window_on_click,
+                x1,
+                y1,
+                Some(&guard),
+            ) {
+                Ok(park) => park,
+                Err(reason) => return Ok(emit_abort(app, user_took_control_value(reason), None)),
+            };
+            if let Err(err) = prepare_click_target_window(x1, y1) {
+                return Ok(serde_json::json!({ "ok": false, "error": err }));
+            }
+            if let Err(err_val) = move_mouse_physical(x1, y1, opts, &mut guard) {
+                return Ok(emit_abort(app, err_val, None));
+            }
+            std::thread::sleep(Duration::from_millis(25));
+
+            use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+                SendInput, INPUT, INPUT_MOUSE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_MIDDLEDOWN,
+                MOUSEEVENTF_RIGHTDOWN, MOUSEINPUT,
+            };
+            let down_flag = match button {
+                Button::Left => MOUSEEVENTF_LEFTDOWN,
+                Button::Right => MOUSEEVENTF_RIGHTDOWN,
+                Button::Middle => MOUSEEVENTF_MIDDLEDOWN,
+            };
+            let mut down_in: INPUT = unsafe { std::mem::zeroed() };
+            down_in.r#type = INPUT_MOUSE;
+            down_in.Anonymous.mi = MOUSEINPUT {
+                dx: 0,
+                dy: 0,
+                mouseData: 0,
+                dwFlags: down_flag,
+                time: 0,
+                dwExtraInfo: TEMPO_SYNTHETIC_INPUT_TAG,
+            };
+            let sent = unsafe { SendInput(1, &down_in, std::mem::size_of::<INPUT>() as i32) };
+            if sent != 1 {
+                release_mouse_button(button);
+                return Ok(serde_json::json!({ "ok": false, "error": "drag_mouse_down_failed" }));
+            }
+
+            // Hold briefly so drag sources arm, then interpolate smoothly to (x2, y2).
+            std::thread::sleep(Duration::from_millis(55));
+            let vd = get_virtual_desktop_bounds();
+            const DRAG_STEPS: i32 = 12;
+            for step in 1..=DRAG_STEPS {
+                if let Err(reason) = guard.check(true) {
+                    release_mouse_button(button);
+                    return Ok(emit_abort(app, user_took_control_value(reason), None));
+                }
+                let cx = x1 + ((x2 - x1) * step) / DRAG_STEPS;
+                let cy = y1 + ((y2 - y1) * step) / DRAG_STEPS;
+                let (nx, ny) = physical_pixel_to_sendinput(cx, cy, vd);
+                let _ = send_mouse_move(nx, ny);
+                guard.record_agent_cursor();
+                std::thread::sleep(Duration::from_millis(16));
+            }
+            unsafe {
+                windows_sys::Win32::UI::WindowsAndMessaging::SetCursorPos(x2, y2);
+            }
+            std::thread::sleep(Duration::from_millis(40));
+            release_mouse_button(button);
+            guard.record_agent_cursor();
+            Ok(serde_json::json!({ "ok": true, "from": [x1, y1], "to": [x2, y2] }))
+        }
+
+        OsAction::HoverPhysical {
+            px,
+            py,
+            grid_x,
+            grid_y,
+        } => {
+            let mut guard =
+                TakeoverGuard::new(opts.takeover_guard, opts.epoch.clone(), opts.expected_epoch);
+            if let Err(reason) = guard.check(true) {
+                return Ok(emit_abort(app, user_took_control_value(reason), None));
+            }
+            if let Err(err_val) = move_mouse_physical(px, py, opts, &mut guard) {
+                return Ok(emit_abort(app, err_val, None));
+            }
+            std::thread::sleep(Duration::from_millis(180));
+            super::annotate::emit_cursor_presence(app, last_monitor, grid_x, grid_y, "hover", None);
+            Ok(serde_json::json!({ "ok": true, "phys": [px, py] }))
         }
 
         OsAction::ClickPhysical {

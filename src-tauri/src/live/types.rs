@@ -573,7 +573,7 @@ impl Default for LiveSettings {
             voice_transport: VoiceTransport::GeminiLive,
             coder_provider: default_coder_provider(),
             coder_model: String::new(),
-            speech_gated_vision: true,
+            speech_gated_vision: false,
             global_escape_stop: true,
             auto_open_hud: true,
             custom_instructions: String::new(),

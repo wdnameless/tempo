@@ -3,14 +3,86 @@
 //!
 //! Inspired by Opensky's `arm()` / `check()` and `turn.previous` dedup guard.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const VK_ESCAPE: i32 = 0x1B;
 /// Maximum pointer drift (physical px) tolerated before assuming the user
 /// grabbed the mouse to take over.
 pub const TAKEOVER_DRIFT_PX: f64 = 6.0;
+
+fn now_unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+/// Dexter-style Win32 `WH_MOUSE_LL` low-level user-mouse watcher: stamps
+/// `LAST_USER_MOUSE_MS` ONLY when `MSLLHOOKSTRUCT.dwExtraInfo != TEMPO_SYNTHETIC_INPUT_TAG`,
+/// distinguishing genuine human mouse movement/clicks from Tempo's `SendInput`
+/// with 0 ms latency and zero false triggers on DPI jumps.
+static LAST_USER_MOUSE_MS: AtomicU64 = AtomicU64::new(0);
+static MOUSE_HOOK_STARTED: AtomicBool = AtomicBool::new(false);
+
+#[cfg(windows)]
+unsafe extern "system" fn ll_mouse_hook_proc(
+    code: i32,
+    wparam: windows_sys::Win32::Foundation::WPARAM,
+    lparam: windows_sys::Win32::Foundation::LPARAM,
+) -> windows_sys::Win32::Foundation::LRESULT {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        CallNextHookEx, HC_ACTION, MSLLHOOKSTRUCT, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_RBUTTONDOWN,
+        WM_MOUSEWHEEL,
+    };
+    if code == HC_ACTION as i32 && lparam != 0 {
+        let msg = wparam as u32;
+        if matches!(msg, WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MOUSEWHEEL) {
+            let info = &*(lparam as *const MSLLHOOKSTRUCT);
+            if info.dwExtraInfo != super::os::TEMPO_SYNTHETIC_INPUT_TAG {
+                LAST_USER_MOUSE_MS.store(now_unix_ms(), Ordering::Relaxed);
+            }
+        }
+    }
+    CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam)
+}
+
+/// Lazily spawns the background Win32 `WH_MOUSE_LL` watcher thread once per process.
+#[cfg(windows)]
+pub fn ensure_user_mouse_watch() {
+    if MOUSE_HOOK_STARTED
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return;
+    }
+    let _ = std::thread::Builder::new()
+        .name("tempo-ll-mouse-watch".into())
+        .spawn(|| {
+            use windows_sys::Win32::UI::WindowsAndMessaging::{
+                GetMessageW, PeekMessageW, SetWindowsHookExW, UnhookWindowsHookEx, MSG,
+                PM_NOREMOVE, WH_MOUSE_LL,
+            };
+            unsafe {
+                let mut msg: MSG = std::mem::zeroed();
+                PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_NOREMOVE);
+                let hook = SetWindowsHookExW(WH_MOUSE_LL, Some(ll_mouse_hook_proc), std::ptr::null_mut(), 0);
+                if hook.is_null() {
+                    return;
+                }
+                while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {}
+                UnhookWindowsHookEx(hook);
+            }
+        });
+}
+
+#[cfg(not(windows))]
+pub fn ensure_user_mouse_watch() {}
+
+pub fn last_user_mouse_ms() -> u64 {
+    LAST_USER_MOUSE_MS.load(Ordering::Relaxed)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TakeoverReason {
@@ -72,11 +144,21 @@ pub fn is_escape_held() -> bool {
     false
 }
 
-/// True if any physical keyboard key (excluding mouse buttons 1..=6) is currently held.
+/// True if any deliberate physical keyboard key (excluding mouse buttons, lock
+/// toggles like Caps/Num/Scroll Lock, and standalone modifiers) is currently held.
 #[cfg(windows)]
 pub fn is_any_user_key_held() -> bool {
+    const IGNORED_VKS: &[i32] = &[
+        0x10, 0x11, 0x12, // SHIFT, CONTROL, MENU (often still releasing from invoke hotkey)
+        0x14, 0x90, 0x91, // CAPS LOCK, NUM LOCK, SCROLL LOCK
+        0x5B, 0x5C, // LWIN, RWIN
+        0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, // L/R SHIFT, CTRL, ALT
+    ];
     unsafe {
         for vk in 8..223 {
+            if IGNORED_VKS.contains(&vk) {
+                continue;
+            }
             if (windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(vk) as u16)
                 & 0x8000
                 != 0
@@ -93,19 +175,25 @@ pub fn is_any_user_key_held() -> bool {
     false
 }
 
-/// Tracks expected cursor position and session epoch across a GUI action or batch.
+/// Tracks expected cursor position, real human `WH_MOUSE_LL` timestamps, and
+/// session epoch across a GUI action or batch.
 pub struct TakeoverGuard {
     enabled: bool,
     last_cursor: (i32, i32),
+    armed_at_ms: u64,
     epoch: Option<Arc<AtomicU64>>,
     expected_epoch: u64,
 }
 
 impl TakeoverGuard {
     pub fn new(enabled: bool, epoch: Option<Arc<AtomicU64>>, expected_epoch: u64) -> Self {
+        if enabled {
+            ensure_user_mouse_watch();
+        }
         Self {
             enabled,
             last_cursor: current_cursor_pos(),
+            armed_at_ms: now_unix_ms(),
             epoch,
             expected_epoch,
         }
@@ -130,6 +218,10 @@ impl TakeoverGuard {
         }
         if is_escape_held() {
             return Err(TakeoverReason::EscapePressed);
+        }
+        // Instant zero-false-positive human mouse check via WH_MOUSE_LL
+        if last_user_mouse_ms() > self.armed_at_ms {
+            return Err(TakeoverReason::MouseMoved);
         }
         let now = current_cursor_pos();
         if cursor_drifted(self.last_cursor, now, TAKEOVER_DRIFT_PX) {

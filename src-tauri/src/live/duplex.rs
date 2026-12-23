@@ -51,7 +51,7 @@ pub(super) fn setup(cfg: &SessionConfig, tools: &[Value]) -> Value {
     frame.insert(
         "generation_config".into(),
         json!({
-            "thinking_level": "medium",
+            "thinking_level": "low",
             "speech_config": [{ "voice": voice, "language": language }],
             "audio_config": { "input_stream": "audio/pcm;rate=16000" }
         }),
@@ -165,13 +165,10 @@ pub(super) fn outbound(msg: &OutboundMsg) -> Result<Vec<Value>, String> {
         } => {
             let is_error = result.get("ok").and_then(Value::as_bool) == Some(false)
                 || result.get("error").is_some_and(|e| !e.is_null());
-            let mut frames = vec![json!({
-                "event_type": "function_result",
-                "call_id": id,
-                "name": name,
-                "is_error": is_error,
-                "result": result
-            })];
+            let mut frames = Vec::with_capacity(2);
+            // Send the fresh post-action screenshot BEFORE `function_result` so
+            // Gemini Live already has the updated screen in its visual buffer the
+            // instant it starts generating its reply to the tool result.
             if let Some((data, _)) = image_b64.as_ref().filter(|(s, _)| !s.is_empty()) {
                 frames.push(json!({
                     "event_type": "input.video.append",
@@ -179,6 +176,13 @@ pub(super) fn outbound(msg: &OutboundMsg) -> Result<Vec<Value>, String> {
                     "data": data
                 }));
             }
+            frames.push(json!({
+                "event_type": "function_result",
+                "call_id": id,
+                "name": name,
+                "is_error": is_error,
+                "result": result
+            }));
             Ok(frames)
         }
         OutboundMsg::ToolsUpdate(tools) => Ok(vec![json!({
@@ -459,7 +463,7 @@ mod tests {
         assert_eq!(frame["model"], "gemini-live-duplex-1");
         assert_eq!(frame["store"], false);
         assert_eq!(frame["system_instruction"], "Be a peer.");
-        assert_eq!(frame["generation_config"]["thinking_level"], "medium");
+        assert_eq!(frame["generation_config"]["thinking_level"], "low");
         assert_eq!(
             frame["generation_config"]["speech_config"][0]["voice"],
             "Fola"
@@ -712,13 +716,13 @@ mod tests {
         })
         .unwrap();
         assert_eq!(frames.len(), 2);
-        assert_eq!(frames[0]["event_type"], "function_result");
-        assert_eq!(frames[0]["call_id"], "call-1");
-        assert_eq!(frames[0]["name"], "os_click");
-        assert_eq!(frames[0]["is_error"], false);
-        assert_eq!(frames[0]["result"]["ok"], true);
-        assert_eq!(frames[1]["event_type"], "input.video.append");
-        assert_eq!(frames[1]["data"], "QUJD");
+        assert_eq!(frames[0]["event_type"], "input.video.append");
+        assert_eq!(frames[0]["data"], "QUJD");
+        assert_eq!(frames[1]["event_type"], "function_result");
+        assert_eq!(frames[1]["call_id"], "call-1");
+        assert_eq!(frames[1]["name"], "os_click");
+        assert_eq!(frames[1]["is_error"], false);
+        assert_eq!(frames[1]["result"]["ok"], true);
 
         let err = outbound(&OutboundMsg::ToolResponse {
             id: "call-2".into(),

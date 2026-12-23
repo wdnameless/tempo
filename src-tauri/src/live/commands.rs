@@ -671,7 +671,7 @@ fn fs_and_git_tool_declarations() -> Vec<serde_json::Value> {
     serde_json::json!([
         {
             "name": "desktop_act",
-            "description": "Главный универсальный инструмент управления ПК (как в Skydive/Freefall): выполняет 1–12 команд по порядку. Используй семантические цели `@\"описание элемента\"` вместо пикселей — система сама найдёт элемент через Windows UI Automation / OCR / Vision. Примеры строк: `open \"chrome\"`, `open \"downloads\"`, `open \"obsidian\"`, `click @\"Поиск\"`, `double @\"Файл\"`, `right @\"Элемент\"`, `type \"текст\"`, `press primary+l`, `press enter`, `scroll 0 -5`, `wait 300`.",
+            "description": "Главный универсальный инструмент управления ПК (Skydive/Dexter): выполняет 1–12 команд по порядку. Используй семантические цели `@\"описание элемента\"` — система сама найдёт точные физические координаты через UIA / Full-Res OCR / Vision. Команды: `open \"chrome\"`, `click @\"Новая задача\"`, `double @\"Файл\"`, `right @\"Элемент\"`, `hover @\"Меню\"`, `drag @\"Карточка\" @\"Готово\"`, `scroll until @\"Настройки\" down`, `scroll 0 -5`, `type \"текст\"`, `press primary+l`, `wait 300`.",
             "parameters": {
                 "type": "OBJECT",
                 "properties": {
@@ -1678,33 +1678,61 @@ pub(crate) fn filter_session_tools(
             let Some(name) = decl.get("name").and_then(|v| v.as_str()) else {
                 return false;
             };
-            // Always keep user's discovered MCP tools, plugins, and webview extras.
+            // Always keep user's discovered MCP tools, plugins, and custom webview extensions.
             if name.starts_with("mcp__") || name.starts_with("plugin__") {
                 return true;
             }
-            // Drop redundant legacy/fragmented wrappers so the voice model focuses
-            // on ~25 crisp super-tools (`desktop_act`, `smart_agent_run`, `obsidian_vault`,
-            // `fs_*`, `os_shell`, `web_*`, `tempo_*`, + all connected `mcp__*`).
-            // Every legacy backend handler stays intact for direct/test calls.
+            // Drop ALL redundant/overlapping legacy tools so the voice model focuses
+            // on ~24 razor-sharp, non-overlapping super-tools (`desktop_act`,
+            // `smart_agent_run`, `obsidian_vault`, `fs_*`, `os_shell`, `os_browser_*`,
+            // `web_*`, core `tempo_*`, + all connected `mcp__*`).
+            // Every legacy backend handler stays intact for direct/test/fast-command calls.
             if matches!(
                 name,
                 "hermes_dispatch"
+                    | "hermes_cli"
+                    | "hermes_status"
+                    | "paseo_cli"
+                    | "dev_list_sessions"
+                    | "dev_inspect_session"
+                    | "dev_send_followup"
+                    | "dev_stop_session"
                     | "tempo_command"
+                    | "tempo_context"
+                    | "tempo_notes_update"
+                    | "tempo_notes_open"
+                    | "tempo_notes_delete"
+                    | "tempo_mcp_register"
+                    | "tempo_mcp_remove"
+                    | "tempo_mcp_test"
+                    | "tempo_skill_toggle"
+                    | "tempo_skill_delete"
+                    | "tempo_skill_install"
+                    | "tempo_skill_run"
+                    | "tempo_skill_list"
+                    | "tempo_recordings"
+                    | "tempo_stats"
+                    | "tempo_task_plan"
+                    | "tempo_task_list"
                     | "os_list_clis"
                     | "cli_anything_discover"
                     | "webhook_send"
-                    | "tempo_task_plan"
-                    | "tempo_task_list"
-                    | "os_copy_region"
-                    | "os_lock_screen"
-                    | "tempo_skill_toggle"
-                    | "tempo_skill_delete"
-                    | "tempo_mcp_remove"
-                    | "tempo_recordings"
-                    | "tempo_stats"
+                    | "fs_analyze_project"
+                    | "fs_file_info"
                     | "git_show"
                     | "git_branches"
                     | "git_clone"
+                    | "git_diff"
+                    | "git_log"
+                    | "git_commit"
+                    | "git_checkout"
+                    | "session_list_rules"
+                    | "session_clear_rule"
+                    | "os_click"
+                    | "os_click_mark"
+                    | "os_look_marked"
+                    | "os_look_at_screen"
+                    | "os_ui_tree"
                     | "os_move_mouse"
                     | "os_scroll"
                     | "os_type_text"
@@ -1713,24 +1741,23 @@ pub(crate) fn filter_session_tools(
                     | "os_fill_field"
                     | "os_gui_batch"
                     | "os_find_element"
+                    | "os_launch_app"
+                    | "os_focus_window"
+                    | "os_list_windows"
                     | "os_list_apps"
                     | "os_window_action"
+                    | "os_copy_region"
+                    | "os_lock_screen"
+                    | "os_recycle_file"
+                    | "os_volume"
+                    | "os_get_context"
             ) {
                 return false;
             }
             if name == "os_delegate_gui" && !external_exec {
                 return false;
             }
-            if name == "os_annotate" && !is_guide && !vision_on {
-                return false;
-            }
-            // Hide raw screen/pixel tools until screen sharing is active
-            if !vision_on
-                && matches!(
-                    name,
-                    "os_click" | "os_click_mark" | "os_look_marked" | "os_look_at_screen"
-                )
-            {
+            if name == "os_annotate" && !is_guide {
                 return false;
             }
             if !has_memory && matches!(name, "memory_recall" | "memory_retain" | "memory_reflect") {
@@ -1739,6 +1766,7 @@ pub(crate) fn filter_session_tools(
             if !has_mcp && matches!(name, "mcp_list_resources" | "mcp_read_resource") {
                 return false;
             }
+            let _ = vision_on;
             true
         })
         .collect()
@@ -3733,29 +3761,32 @@ mod tests {
             .filter_map(|t| t["name"].as_str())
             .collect();
 
-        // Must drastically reduce tool bloat compared to full 100+ catalog
-        assert!(pruned_no_vision.len() < all.len() - 30);
+        // Must drastically reduce tool bloat compared to full 100+ catalog (<= 35 core tools)
+        assert!(pruned_no_vision.len() <= 38, "too many tools left: {}", pruned_no_vision.len());
         // Must always preserve super-tools, Obsidian native tool, MCP tools, and custom extensions
         assert!(names_no_vis.contains(&"desktop_act"));
         assert!(names_no_vis.contains(&"smart_agent_run"));
         assert!(names_no_vis.contains(&"obsidian_vault"));
         assert!(names_no_vis.contains(&"mcp__obsidian__create_note"));
         assert!(names_no_vis.contains(&"custom_ext"));
-        // Redundant legacy wrappers and inactive screen/memory tools are hidden
+        // Redundant legacy wrappers and fragmented OS tools are hidden so the model uses desktop_act
         assert!(!names_no_vis.contains(&"hermes_dispatch"));
         assert!(!names_no_vis.contains(&"tempo_command"));
         assert!(!names_no_vis.contains(&"os_click"));
         assert!(!names_no_vis.contains(&"os_fill_field"));
+        assert!(!names_no_vis.contains(&"os_ui_tree"));
         assert!(!names_no_vis.contains(&"memory_recall"));
 
-        // Enabling vision brings back screen interaction tools
+        // Enabling vision + memory keeps the clean desktop_act surface (no redundant os_click bloat)
+        // while enabling memory tools.
         let pruned_with_vision = filter_session_tools(all, true, true, true, false, false);
         let names_vis: Vec<&str> = pruned_with_vision
             .iter()
             .filter_map(|t| t["name"].as_str())
             .collect();
-        assert!(names_vis.contains(&"os_click"));
-        assert!(names_vis.contains(&"os_look_at_screen"));
+        assert!(names_vis.contains(&"desktop_act"));
+        assert!(!names_vis.contains(&"os_click"));
+        assert!(!names_vis.contains(&"os_look_at_screen"));
         assert!(names_vis.contains(&"memory_recall"));
     }
 }

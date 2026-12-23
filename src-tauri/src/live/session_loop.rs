@@ -290,7 +290,7 @@ pub(crate) fn spawn_session_loop(
         let vision_app = app.clone();
         let vision_paused = Arc::clone(&paused);
         let vision_pump = tauri::async_runtime::spawn(async move {
-            let mut interval = tokio::time::interval(Duration::from_millis(1000));
+            let mut interval = tokio::time::interval(Duration::from_millis(650));
             let mut last_sent_fp: Option<FrameFingerprint> = None;
             loop {
                 interval.tick().await;
@@ -319,7 +319,15 @@ pub(crate) fn spawn_session_loop(
                         }
                     }
                     let target = *vision_target_clone.read().unwrap();
-                    if let Ok(frame) = capture_frame_throttled(target) {
+                    // Run screen capture & JPEG encoding off the Tokio async executor
+                    // so audio frames, WebSocket reads, and tool responses never stall.
+                    let captured = tokio::task::spawn_blocking(move || {
+                        capture_frame_throttled(target)
+                    })
+                    .await
+                    .ok()
+                    .and_then(Result::ok);
+                    if let Some(frame) = captured {
                         *last_mon_clone.write().unwrap() = Some(frame.monitor);
                         if dedup_enabled {
                             if let Some(ref prev) = last_sent_fp {

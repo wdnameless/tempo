@@ -1172,6 +1172,22 @@ pub async fn call_planner_json(
     }
 }
 
+/// Multimodal variant of `call_planner_json`: when a fresh screenshot JPEG is
+/// attached, routes through the vision-capable executor endpoint so `smart_agent_run`
+/// actually sees the live screen instead of planning GUI actions blind.
+pub async fn call_planner_json_with_vision(
+    settings: &LiveSettings,
+    system_prompt: &str,
+    user_prompt: &str,
+    jpeg_bytes: Option<&[u8]>,
+) -> Result<String, String> {
+    if let Some(img) = jpeg_bytes.filter(|b| !b.is_empty()) {
+        call_executor_raw(settings, system_prompt, user_prompt, img).await
+    } else {
+        call_planner_json(settings, system_prompt, user_prompt).await
+    }
+}
+
 /// Builds the prompt for one bounded re-observation + replan after a safe
 /// precondition failure, explicitly rejecting a repeated identical plan.
 pub fn build_replan_prompt(base_prompt: &str, previous_steps: &[GuiStep], reason: &str) -> String {

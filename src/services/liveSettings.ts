@@ -215,7 +215,7 @@ export const DEFAULT_LIVE_SETTINGS: LiveSettings = {
   voiceTransport: 'gemini_live',
   coderProvider: 'auto',
   coderModel: '',
-  speechGatedVision: true,
+  speechGatedVision: false,
   globalEscapeStop: true,
   autoOpenHud: true,
   customInstructions: '',

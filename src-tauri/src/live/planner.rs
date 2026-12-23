@@ -12,7 +12,8 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 use super::types::{bound_text, emit_job, LiveJobEvent, LiveJobKind, LiveJobStatus};
-use super::{desktop_act, executor, fs_tools, mcp, obsidian, os, LiveManager};
+use super::vision::{self, VisionMode};
+use super::{desktop_act, executor, fs_tools, mcp, obsidian, os, uia, LiveManager};
 
 const MAX_PLANNER_STEPS: usize = 8;
 
@@ -29,10 +30,11 @@ Allowed actions:
 6. {\"action\": \"fs_search\", \"root\": \"<absolute_path>\", \"query\": \"...\", \"extension\": \"md\"}
 7. {\"action\": \"os_shell\", \"command\": \"...\", \"cwd\": \"...\"}
 8. {\"action\": \"mcp_call\", \"server\": \"obsidian\", \"tool\": \"...\", \"arguments\": {...}}
-9. {\"action\": \"desktop_act\", \"lines\": [\"open \\\"obsidian\\\"\", \"click @\\\"New note\\\"\", \"type \\\"...\\\"\"]}
+9. {\"action\": \"desktop_act\", \"lines\": [\"open \\\"obsidian\\\"\", \"click @\\\"New note\\\"\", \"hover @\\\"Menu\\\"\", \"drag @\\\"Card\\\" @\\\"Done\\\"\", \"scroll until @\\\"Settings\\\" down\", \"type \\\"...\\\"\"]}
 10. {\"action\": \"done\", \"ok\": true|false, \"summary\": \"Краткий точный отчёт на русском с реальными путями и фактами\"}
 
 STRICT RULES:
+- When a screenshot and `[Active Window UI Controls]` table are provided, use the EXACT visible control names from the screenshot/table in `desktop_act` instead of guessing.
 - For Obsidian (Обсидиан / vault), prefer `mcp_call` if an obsidian MCP server is connected, otherwise ALWAYS use `obsidian_vault` with vault-relative paths (e.g. `Projects/Note.md`). Never guess paths — list/search first if unsure.
 - For `fs_write` / `fs_edit`, ALWAYS pass a full absolute path.
 - Never claim `ok: true` in `done` unless a tool actually returned `ok: true` / `verified: true`.
@@ -253,13 +255,61 @@ pub async fn run_smart_agent(
     }
 
     let mut executed_steps: Vec<Value> = Vec::new();
+    let vision_on = *mgr.vision_mode.read().unwrap() == VisionMode::Continuous;
+    let target_mon = *mgr.vision_target.read().unwrap();
+    let mut need_screen_context = vision_on || {
+        let low = goal_trimmed.to_lowercase();
+        [
+            "кнопк", "нажм", "клик", "экран", "окн", "браузер", "вкладк", "сайт", "перетащ",
+            "click", "button", "screen", "window", "browser", "tab", "drag", "scroll",
+        ]
+        .iter()
+        .any(|kw| low.contains(kw))
+    };
 
     for step_idx in 1..=MAX_PLANNER_STEPS {
         mgr.check_desktop(epoch).map_err(|e| e.to_string())?;
+
+        // Give the Smart Planner real eyes on GUI tasks & after every desktop_act step:
+        // attach a fresh screenshot + top-25 UIA controls of the target desktop window.
+        let mut step_jpeg: Option<Vec<u8>> = None;
+        let mut ui_context_block = String::new();
+        if need_screen_context {
+            let target_hwnd = uia::resolve_target_desktop_hwnd().map(|(h, _)| h);
+            if let Ok(Ok(raw)) = tokio::task::spawn_blocking(move || {
+                vision::capture_raw_monitor(target_mon, target_hwnd)
+            })
+            .await
+            {
+                let mon = raw.monitor;
+                *mgr.last_monitor.write().unwrap() = Some(mon);
+                if let Ok(Ok(frame)) =
+                    tokio::task::spawn_blocking(move || vision::raw_to_jpeg_frame(&raw)).await
+                {
+                    step_jpeg = Some(frame.jpeg);
+                }
+                if let Some((win_title, table)) =
+                    uia::inspect_target_uia_summary(Some(mon), 25).await
+                {
+                    ui_context_block = format!(
+                        "\n[Active Window: \"{win_title}\"]\n[Visible UI Controls]\n{}\n",
+                        bound_text(&table, 1600)
+                    );
+                }
+            }
+        }
+
         let user_prompt = format!(
-            "{transcript}\n\nStep {step_idx}/{MAX_PLANNER_STEPS}. Choose the next single JSON action (or `done` when verified complete)."
+            "{transcript}{ui_context_block}\n\nStep {step_idx}/{MAX_PLANNER_STEPS}. Choose the next single JSON action (or `done` when verified complete)."
         );
-        let raw = match executor::call_planner_json(&settings, &system_prompt, &user_prompt).await {
+        let raw = match executor::call_planner_json_with_vision(
+            &settings,
+            &system_prompt,
+            &user_prompt,
+            step_jpeg.as_deref(),
+        )
+        .await
+        {
             Ok(r) => r,
             Err(e) => {
                 emit_job(
@@ -330,6 +380,9 @@ pub async fn run_smart_agent(
         );
 
         let result = execute_planner_action(mgr, &step, epoch, job_id).await;
+        if step.action == "desktop_act" {
+            need_screen_context = true;
+        }
         let result_str = bound_text(&result.to_string(), 2400);
         executed_steps.push(json!({
             "step": step_idx,

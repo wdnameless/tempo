@@ -666,11 +666,54 @@ fn hwnd_owner_pid(hwnd: windows_sys::Win32::Foundation::HWND) -> u32 {
     pid
 }
 
+/// Reads real visible window bounds via `DwmGetWindowAttribute(DWMWA_EXTENDED_FRAME_BOUNDS)`
+/// so Windows 10/11's invisible 7px drop-shadow border never skews clipping or hit-testing
+/// (Dexter Windows adapter parity). Falls back cleanly to `GetWindowRect`.
+#[cfg(windows)]
+fn dwm_extended_window_rect(
+    hwnd: windows_sys::Win32::Foundation::HWND,
+) -> Option<(i32, i32, i32, i32)> {
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect;
+
+    #[link(name = "dwmapi")]
+    extern "system" {
+        fn DwmGetWindowAttribute(
+            hwnd: windows_sys::Win32::Foundation::HWND,
+            dwattribute: u32,
+            pvattribute: *mut core::ffi::c_void,
+            cbattribute: u32,
+        ) -> i32;
+    }
+    const DWMWA_EXTENDED_FRAME_BOUNDS: u32 = 9;
+
+    unsafe {
+        let mut r = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        let hr = DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_EXTENDED_FRAME_BOUNDS,
+            (&mut r as *mut RECT).cast(),
+            std::mem::size_of::<RECT>() as u32,
+        );
+        if hr == 0 && r.right > r.left && r.bottom > r.top {
+            return Some((r.left, r.top, r.right, r.bottom));
+        }
+        if GetWindowRect(hwnd, &mut r) != 0 && r.right > r.left && r.bottom > r.top {
+            return Some((r.left, r.top, r.right, r.bottom));
+        }
+    }
+    None
+}
+
 /// Returns `(left, top, right, bottom)` for `hwnd` when visible and non-empty.
 #[cfg(windows)]
 fn hwnd_visible_rect(hwnd: windows_sys::Win32::Foundation::HWND) -> Option<(i32, i32, i32, i32)> {
-    use windows_sys::Win32::Foundation::RECT;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsIconic, IsWindowVisible};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindowVisible};
     if hwnd.is_null() {
         return None;
     }
@@ -678,20 +721,12 @@ fn hwnd_visible_rect(hwnd: windows_sys::Win32::Foundation::HWND) -> Option<(i32,
         if IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0 {
             return None;
         }
-        let mut r = RECT {
-            left: 0,
-            top: 0,
-            right: 0,
-            bottom: 0,
-        };
-        if GetWindowRect(hwnd, &mut r) == 0 {
-            return None;
-        }
-        if r.right - r.left < 120 || r.bottom - r.top < 80 {
-            return None;
-        }
-        Some((r.left, r.top, r.right, r.bottom))
     }
+    let (l, t, r, b) = dwm_extended_window_rect(hwnd)?;
+    if r - l < 120 || b - t < 80 {
+        return None;
+    }
+    Some((l, t, r, b))
 }
 
 /// Walks top-level desktop windows in Z-order and returns the topmost visible,
@@ -804,23 +839,9 @@ fn collect_uia_snapshot_for_hwnd(
         mon.x + mon.w as i32,
         mon.y + mon.h as i32,
     );
-    let visible_clip = {
-        let mut wr = windows_sys::Win32::Foundation::RECT {
-            left: 0,
-            top: 0,
-            right: 0,
-            bottom: 0,
-        };
-        let ok = unsafe {
-            windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect(fg_raw, &mut wr) != 0
-        };
-        if ok && wr.right > wr.left && wr.bottom > wr.top {
-            clip_rect_to_bounds((wr.left, wr.top, wr.right, wr.bottom), mon_bounds)
-                .unwrap_or(mon_bounds)
-        } else {
-            mon_bounds
-        }
-    };
+    let visible_clip = dwm_extended_window_rect(fg_raw)
+        .and_then(|wr| clip_rect_to_bounds(wr, mon_bounds))
+        .unwrap_or(mon_bounds);
     let limit = max_nodes.unwrap_or(MAX_UIA_NODES).clamp(1, MAX_UIA_NODES);
     let filling = matches!(target_action, Some((_, UiaTargetAction::FocusForFill(..))));
 
@@ -1353,6 +1374,46 @@ pub async fn click_target_via_uia_smart(
         Ok(Ok(hit)) => hit,
         _ => None,
     }
+}
+
+/// Fast compact summary of top visible interactive UIA controls in the target
+/// desktop window — used for Smart Planner vision grounding and instant self-correction
+/// when `desktop_act` misses a semantic target.
+#[cfg(windows)]
+pub async fn inspect_target_uia_summary(
+    mon_override: Option<MonitorRect>,
+    limit: usize,
+) -> Option<(String, String)> {
+    let slot = UiaInFlight::try_acquire()?;
+    let task = tokio::task::spawn_blocking(move || {
+        let _slot = slot;
+        let (hwnd, _) = resolve_target_desktop_hwnd()?;
+        let (snap, _) = collect_uia_snapshot_for_hwnd(
+            hwnd as windows_sys::Win32::Foundation::HWND,
+            mon_override,
+            Some(limit.clamp(5, 60)),
+            None,
+        )
+        .ok()?;
+        let table = format_element_table(&snap, limit.clamp(5, 60));
+        if table.is_empty() {
+            None
+        } else {
+            Some((snap.window_title, table))
+        }
+    });
+    match tokio::time::timeout(Duration::from_millis(450), task).await {
+        Ok(Ok(res)) => res,
+        _ => None,
+    }
+}
+
+#[cfg(not(windows))]
+pub async fn inspect_target_uia_summary(
+    _mon_override: Option<MonitorRect>,
+    _limit: usize,
+) -> Option<(String, String)> {
+    None
 }
 
 #[cfg(not(windows))]
