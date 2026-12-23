@@ -336,51 +336,120 @@ pub fn parse_act_lines(lines: &[String]) -> Result<Vec<ActCmd>, String> {
     Ok(out)
 }
 
-/// Resolves a semantic `@"target"` to monitor grid `(x, y)` in `[0..1000]` via
-/// the cheapest-first cascade: Windows UI Automation -> WinRT OCR -> Vision Executor.
+/// Resolved exact physical + grid click coordinates and provenance.
+#[derive(Debug, Clone, Copy)]
+struct ResolvedTarget {
+    phys_x: i32,
+    phys_y: i32,
+    grid_x: i32,
+    grid_y: i32,
+    monitor: MonitorRect,
+    via: &'static str,
+    already_activated: bool,
+}
+
+/// Resolves a semantic `@"target"` to exact physical pixels `(phys_x, phys_y)`
+/// via the cheapest-first cascade:
+/// 1. Multi-window Windows UI Automation (`GetClickablePoint`, ~20–80ms, $0)
+/// 2. Full-resolution native WinRT OCR on the already-captured raw RGBA frame (~60–110ms, $0)
+/// 3. Vision Executor grounding fallback (only for icon-only targets without text).
 async fn resolve_semantic_target(
     mgr: &LiveManager,
     target: &str,
-) -> Result<(i32, i32, Option<MonitorRect>, &'static str), String> {
+    raw_cache: &mut Option<vision::RawCapture>,
+    target_mon: Option<u32>,
+    preferred_hwnd: Option<isize>,
+    preferred_rect: Option<(i32, i32, i32, i32)>,
+    try_invoke_uia: bool,
+) -> Result<ResolvedTarget, String> {
     let mon_override = *mgr.last_monitor.read().unwrap();
-    // 1. UIA ($0, ~20ms)
-    if let Some((node, mon)) = uia::locate_control_via_uia(mon_override, target.to_string()).await {
+
+    // 1. Multi-window UIA ($0, exact physical GetClickablePoint)
+    if let Some((node, mon, _hwnd)) =
+        uia::click_target_via_uia_smart(mon_override, target.to_string(), try_invoke_uia).await
+    {
         *mgr.last_monitor.write().unwrap() = Some(mon);
         mgr.telemetry.inc_uia_hit();
-        return Ok((node.x, node.y, Some(mon), "uia"));
+        return Ok(ResolvedTarget {
+            phys_x: node.phys_x,
+            phys_y: node.phys_y,
+            grid_x: node.x,
+            grid_y: node.y,
+            monitor: mon,
+            via: if node.activated_via_uia { "uia_native" } else { "uia" },
+            already_activated: node.activated_via_uia,
+        });
     }
 
-    // Need a fresh screenshot for OCR / Vision Grounding
-    let target_mon = *mgr.vision_target.read().unwrap();
-    let frame = tokio::task::spawn_blocking(move || vision::capture_frame_fresh(target_mon))
+    // Reuse already-captured raw RGBA frame (or capture once if absent) — ZERO redundant xcap calls
+    if raw_cache.is_none() {
+        let cap = tokio::task::spawn_blocking(move || {
+            vision::capture_raw_monitor(target_mon, preferred_hwnd)
+        })
         .await
         .map_err(|_| "vision_capture_panicked".to_string())?
         .map_err(|e| format!("capture_failed: {}", e.message))?;
-    *mgr.last_monitor.write().unwrap() = Some(frame.monitor);
+        *mgr.last_monitor.write().unwrap() = Some(cap.monitor);
+        *raw_cache = Some(cap);
+    }
 
+    let raw = raw_cache.as_ref().unwrap();
+    let mon = raw.monitor;
     let settings = mgr.settings.read().unwrap().clone();
 
-    // 2. Local WinRT OCR ($0, ~100ms)
+    // 2. Full-resolution native WinRT OCR ($0, sharp text + homoglyph/fuzzy + physical coords)
     if settings.ocr_grounding {
-        if let Some(pt) = grounding::locate_label_on_frame(frame.jpeg.clone(), target.to_string()).await {
+        if let Some(hit) = grounding::locate_label_on_raw_rgba(
+            raw.rgba.clone(),
+            mon,
+            target.to_string(),
+            preferred_rect,
+        )
+        .await
+        {
             mgr.telemetry.inc_ocr_hit();
-            return Ok((pt.x, pt.y, Some(frame.monitor), "ocr"));
+            return Ok(ResolvedTarget {
+                phys_x: hit.phys_x,
+                phys_y: hit.phys_y,
+                grid_x: hit.grid_x,
+                grid_y: hit.grid_y,
+                monitor: mon,
+                via: "ocr",
+                already_activated: false,
+            });
         }
     }
 
-    // 3. Vision Executor grounding fallback
+    // 3. Vision Executor grounding fallback (icon-only / custom canvas UI)
+    let raw_for_jpeg = raw.clone();
+    let frame = tokio::task::spawn_blocking(move || vision::raw_to_jpeg_frame(&raw_for_jpeg))
+        .await
+        .map_err(|_| "jpeg_encode_panicked".to_string())?
+        .map_err(|e| format!("jpeg_encode_failed: {}", e.message))?;
+
     if let Ok(Some(pt)) =
         executor::locate_element_with_executor(&settings, target, &frame.jpeg).await
     {
         mgr.telemetry.inc_executor_call();
-        return Ok((pt.x, pt.y, Some(frame.monitor), "vision_grounder"));
+        let (px, py) = os::grid_to_physical_pixel(pt.x, pt.y, &mon);
+        return Ok(ResolvedTarget {
+            phys_x: px,
+            phys_y: py,
+            grid_x: pt.x,
+            grid_y: pt.y,
+            monitor: mon,
+            via: "vision_grounder",
+            already_activated: false,
+        });
     }
 
     Err(format!("target_not_found: \"{target}\""))
 }
 
-/// Executes a validated `desktop_act(lines)` sequence and returns structured
-/// verification + optional inline post-action JPEG (base64) for Gemini Live.
+/// Executes a validated `desktop_act(lines)` sequence using single-capture raw
+/// frames, exact physical click delivery, real pixel-patch verification, 1-shot
+/// smart auto-retry, and honest failure reporting (never returns `ok: true` when
+/// a click produced zero observable effect).
 pub async fn execute_desktop_act(
     mgr: &LiveManager,
     lines: &[String],
@@ -391,6 +460,7 @@ pub async fn execute_desktop_act(
     let vision_on = *mgr.vision_mode.read().unwrap() == VisionMode::Continuous;
     let target_mon = *mgr.vision_target.read().unwrap();
 
+    let has_click = cmds.iter().any(|c| matches!(c, ActCmd::Click { .. }));
     let needs_screen = cmds.iter().any(|c| {
         matches!(
             c,
@@ -398,22 +468,27 @@ pub async fn execute_desktop_act(
         )
     });
 
-    // Capture baseline fingerprint before clicks/moves when vision is active or needed
-    let before_frame = if vision_on || needs_screen {
-        tokio::task::spawn_blocking(move || vision::capture_frame_fresh(target_mon))
+    let target_window = uia::resolve_target_desktop_hwnd();
+    let preferred_hwnd = target_window.map(|(h, _)| h);
+    let preferred_rect = target_window.map(|(_, r)| r);
+
+    // Capture ONE raw full-res RGBA baseline before actions (shared with OCR & diff)
+    let mut raw_cache: Option<vision::RawCapture> = if vision_on || needs_screen {
+        tokio::task::spawn_blocking(move || vision::capture_raw_monitor(target_mon, preferred_hwnd))
             .await
             .ok()
             .and_then(Result::ok)
     } else {
         None
     };
+    let before_raw = raw_cache.clone();
     let before_fg = os::get_foreground_window_info();
-    if let Some(ref bf) = before_frame {
-        *mgr.last_monitor.write().unwrap() = Some(bf.monitor);
+    if let Some(ref br) = before_raw {
+        *mgr.last_monitor.write().unwrap() = Some(br.monitor);
     }
 
     let mut step_results = Vec::with_capacity(cmds.len());
-    let mut last_click_grid: Option<(i32, i32)> = None;
+    let mut last_click: Option<(ResolvedTarget, Option<String>, Button, u8)> = None;
 
     for (idx, cmd) in cmds.iter().enumerate() {
         mgr.check_desktop(epoch).map_err(|e| e.to_string())?;
@@ -427,47 +502,101 @@ pub async fn execute_desktop_act(
             expected_epoch: epoch,
         };
 
-        let (action, via, resolved_pt): (OsAction, &'static str, Option<(i32, i32)>) = match cmd {
+        let (action_opt, via, resolved_pt, phys_pt) = match cmd {
             ActCmd::Click {
                 target,
                 button,
                 count,
             } => {
-                let (x, y, via) = match target {
+                let (resolved, semantic_label) = match target {
                     ActTarget::Semantic(label) => {
-                        let (rx, ry, _, src) = resolve_semantic_target(mgr, label).await?;
-                        (rx, ry, src)
+                        let r = resolve_semantic_target(
+                            mgr,
+                            label,
+                            &mut raw_cache,
+                            target_mon,
+                            preferred_hwnd,
+                            preferred_rect,
+                            false,
+                        )
+                        .await?;
+                        (r, Some(label.clone()))
                     }
-                    ActTarget::Grid(x, y) => (*x, *y, "grid"),
+                    ActTarget::Grid(x, y) => {
+                        let mon = raw_cache
+                            .as_ref()
+                            .map(|r| r.monitor)
+                            .or_else(|| *mgr.last_monitor.read().unwrap())
+                            .ok_or_else(|| "vision_required".to_string())?;
+                        let (px, py) = os::grid_to_physical_pixel(*x, *y, &mon);
+                        (
+                            ResolvedTarget {
+                                phys_x: px,
+                                phys_y: py,
+                                grid_x: *x,
+                                grid_y: *y,
+                                monitor: mon,
+                                via: "grid",
+                                already_activated: false,
+                            },
+                            None,
+                        )
+                    }
                 };
-                last_click_grid = Some((x, y));
-                (
-                    OsAction::Click {
-                        x,
-                        y,
+                last_click = Some((resolved, semantic_label, *button, *count));
+                let act = if resolved.already_activated {
+                    None
+                } else {
+                    Some(OsAction::ClickPhysical {
+                        px: resolved.phys_x,
+                        py: resolved.phys_y,
+                        grid_x: resolved.grid_x,
+                        grid_y: resolved.grid_y,
                         button: *button,
                         count: *count,
-                    },
-                    via,
-                    Some((x, y)),
+                    })
+                };
+                (
+                    act,
+                    resolved.via,
+                    Some((resolved.grid_x, resolved.grid_y)),
+                    Some((resolved.phys_x, resolved.phys_y)),
                 )
             }
             ActCmd::Move { target } => {
                 let (x, y, via) = match target {
                     ActTarget::Semantic(label) => {
-                        let (rx, ry, _, src) = resolve_semantic_target(mgr, label).await?;
-                        (rx, ry, src)
+                        let r = resolve_semantic_target(
+                            mgr,
+                            label,
+                            &mut raw_cache,
+                            target_mon,
+                            preferred_hwnd,
+                            preferred_rect,
+                            false,
+                        )
+                        .await?;
+                        (r.grid_x, r.grid_y, r.via)
                     }
                     ActTarget::Grid(x, y) => (*x, *y, "grid"),
                 };
-                (OsAction::MoveMouse { x, y }, via, Some((x, y)))
+                (Some(OsAction::MoveMouse { x, y }), via, Some((x, y)), None)
             }
             ActCmd::Scroll { target, dx, dy } => {
                 if let Some(t) = target {
                     let (x, y) = match t {
                         ActTarget::Semantic(label) => {
-                            let (rx, ry, _, _) = resolve_semantic_target(mgr, label).await?;
-                            (rx, ry)
+                            let r = resolve_semantic_target(
+                                mgr,
+                                label,
+                                &mut raw_cache,
+                                target_mon,
+                                preferred_hwnd,
+                                preferred_rect,
+                                false,
+                            )
+                            .await?;
+                            (r.grid_x, r.grid_y)
                         }
                         ActTarget::Grid(x, y) => (*x, *y),
                     };
@@ -475,47 +604,66 @@ pub async fn execute_desktop_act(
                     let app_bg = mgr.app.clone();
                     let move_opts = opts.clone();
                     let _ = tokio::task::spawn_blocking(move || {
-                        os::execute_with_options(OsAction::MoveMouse { x, y }, &app_bg, mon.as_ref(), &move_opts)
+                        os::execute_with_options(
+                            OsAction::MoveMouse { x, y },
+                            &app_bg,
+                            mon.as_ref(),
+                            &move_opts,
+                        )
                     })
                     .await;
                 }
-                (OsAction::Scroll { dx: *dx, dy: *dy }, "direct", None)
+                (Some(OsAction::Scroll { dx: *dx, dy: *dy }), "direct", None, None)
             }
-            ActCmd::Type { text } => (OsAction::TypeText { text: text.clone() }, "direct", None),
-            ActCmd::Press { keys } => (OsAction::PressKeys { keys: keys.clone() }, "direct", None),
+            ActCmd::Type { text } => (
+                Some(OsAction::TypeText { text: text.clone() }),
+                "direct",
+                None,
+                None,
+            ),
+            ActCmd::Press { keys } => (
+                Some(OsAction::PressKeys { keys: keys.clone() }),
+                "direct",
+                None,
+                None,
+            ),
             ActCmd::Open { target } => {
                 let (prog, args) = resolve_open_alias(target);
-                (OsAction::LaunchApp { name: prog, args }, "alias", None)
+                (Some(OsAction::LaunchApp { name: prog, args }), "alias", None, None)
             }
-            ActCmd::Wait { ms } => (OsAction::Wait { ms: *ms }, "direct", None),
+            ActCmd::Wait { ms } => (Some(OsAction::Wait { ms: *ms }), "direct", None, None),
         };
 
-        let mon = *mgr.last_monitor.read().unwrap();
-        let app_bg = mgr.app.clone();
-        let res = tokio::task::spawn_blocking(move || {
-            os::execute_with_options(action, &app_bg, mon.as_ref(), &opts)
-        })
-        .await
-        .map_err(|_| "desktop_act_panicked".to_string())?
-        .map_err(|e| format!("step_{idx}: {}", e.message))?;
+        let (step_ok, err_msg) = if let Some(action) = action_opt {
+            let mon = *mgr.last_monitor.read().unwrap();
+            let app_bg = mgr.app.clone();
+            let res = tokio::task::spawn_blocking(move || {
+                os::execute_with_options(action, &app_bg, mon.as_ref(), &opts)
+            })
+            .await
+            .map_err(|_| "desktop_act_panicked".to_string())?
+            .map_err(|e| format!("step_{idx}: {}", e.message))?;
 
-        let step_ok = res.get("ok").and_then(Value::as_bool).unwrap_or(true);
+            let ok = res.get("ok").and_then(Value::as_bool).unwrap_or(true);
+            let err = res.get("error").and_then(Value::as_str).map(str::to_string);
+            (ok, err)
+        } else {
+            (true, None)
+        };
+
         step_results.push(json!({
             "step": idx,
             "ok": step_ok,
             "via": via,
             "point": resolved_pt.map(|(x, y)| json!([x, y])),
+            "physPoint": phys_pt.map(|(x, y)| json!([x, y])),
         }));
         if !step_ok {
-            let err_msg = res
-                .get("error")
-                .and_then(Value::as_str)
-                .unwrap_or("step_failed");
             return Ok((
                 json!({
                     "ok": false,
                     "verified": false,
-                    "error": err_msg,
+                    "error": err_msg.unwrap_or_else(|| "step_failed".into()),
                     "completedSteps": idx,
                     "totalSteps": cmds.len(),
                     "stepResults": step_results,
@@ -525,52 +673,214 @@ pub async fn execute_desktop_act(
         }
     }
 
-    // Small settle window so Windows repaints menus/focus before post-verification
-    tokio::time::sleep(Duration::from_millis(120)).await;
-    let after_fg = os::get_foreground_window_info();
-    let foreground_changed = before_fg.as_ref().map(|f| (&f.title, &f.process))
-        != after_fg.as_ref().map(|f| (&f.title, &f.process));
+    // Helper closure to evaluate real post-action visual/focus changes
+    let verify_against = |before_r: Option<&vision::RawCapture>,
+                          after_r: Option<&vision::RawCapture>,
+                          click_info: Option<&ResolvedTarget>,
+                          after_fg: Option<&os::ForegroundWindowInfo>| {
+        let fg_changed = before_fg.as_ref().map(|f| (f.hwnd, &f.title, &f.process))
+            != after_fg.map(|f| (f.hwnd, &f.title, &f.process));
+        let mut screen_ch = false;
+        let mut patch_ch = false;
+        if let (Some(br), Some(ar)) = (before_r, after_r) {
+            screen_ch = vision::global_raw_diff(&br.rgba, &ar.rgba);
+            if let Some(c) = click_info {
+                let (pc, _, _) = vision::patch_pixel_diff(
+                    &br.rgba,
+                    &ar.rgba,
+                    &ar.monitor,
+                    c.phys_x,
+                    c.phys_y,
+                    72,
+                );
+                patch_ch = pc;
+            }
+        }
+        (fg_changed, screen_ch, patch_ch)
+    };
 
-    let mut screen_changed = false;
-    let mut patch_changed = false;
-    let mut inline_b64: Option<String> = None;
+    // Short settle so Windows/Electron repaints button state or opens dialogs
+    tokio::time::sleep(Duration::from_millis(110)).await;
+    let mut after_fg = os::get_foreground_window_info();
+    let mut after_raw: Option<vision::RawCapture> = if vision_on || before_raw.is_some() {
+        tokio::task::spawn_blocking(move || vision::capture_raw_monitor(target_mon, preferred_hwnd))
+            .await
+            .ok()
+            .and_then(Result::ok)
+    } else {
+        None
+    };
 
-    if vision_on || before_frame.is_some() {
-        if let Ok(Ok(after_frame)) =
-            tokio::task::spawn_blocking(move || vision::capture_frame_fresh(target_mon)).await
-        {
-            *mgr.last_monitor.write().unwrap() = Some(after_frame.monitor);
-            if let Some(ref bf) = before_frame {
-                screen_changed = bf.fingerprint.is_meaningfully_different(&after_frame.fingerprint);
-                if let Some((gx, gy)) = last_click_grid {
-                    let (pc, _) = bf
-                        .fingerprint
-                        .patch_changed_around_grid(&after_frame.fingerprint, gx, gy);
-                    patch_changed = pc;
+    let (mut foreground_changed, mut screen_changed, mut patch_changed) = verify_against(
+        before_raw.as_ref(),
+        after_raw.as_ref(),
+        last_click.as_ref().map(|(r, _, _, _)| r),
+        after_fg.as_ref(),
+    );
+    let mut verified = foreground_changed || screen_changed || patch_changed || !has_click;
+    let mut retried = false;
+    let mut retry_via: Option<&'static str> = None;
+
+    // Smart 1-shot auto-retry if a click produced zero observable effect
+    if has_click && !verified {
+        if let Some((orig, semantic_label, button, count)) = last_click {
+            retried = true;
+            let mut invoked_natively = false;
+
+            // 1. Try native UIA InvokePattern / SelectionItemPattern first if semantic
+            if let Some(ref label) = semantic_label {
+                let mon_override = *mgr.last_monitor.read().unwrap();
+                if let Some((node, mon, _)) =
+                    uia::click_target_via_uia_smart(mon_override, label.clone(), true).await
+                {
+                    if node.activated_via_uia {
+                        *mgr.last_monitor.write().unwrap() = Some(mon);
+                        invoked_natively = true;
+                        retry_via = Some("uia_invoke_retry");
+                    }
                 }
             }
-            if vision_on && settings.post_action_screenshot {
-                inline_b64 = Some(base64::engine::general_purpose::STANDARD.encode(&after_frame.jpeg));
+
+            // 2. If not natively invoked, escalate to Vision Grounder (when first pass used UIA/OCR)
+            //    or re-click once after focus activation settled.
+            if !invoked_natively {
+                let mut retry_pt = orig;
+                if let (Some(ref label), Some(ref latest_raw)) = (&semantic_label, &after_raw) {
+                    if orig.via != "vision_grounder" {
+                        let raw_clone = latest_raw.clone();
+                        if let Ok(Ok(frame)) = tokio::task::spawn_blocking(move || {
+                            vision::raw_to_jpeg_frame(&raw_clone)
+                        })
+                        .await
+                        {
+                            if let Ok(Some(pt)) =
+                                executor::locate_element_with_executor(&settings, label, &frame.jpeg)
+                                    .await
+                            {
+                                mgr.telemetry.inc_executor_call();
+                                let (px, py) = os::grid_to_physical_pixel(pt.x, pt.y, &latest_raw.monitor);
+                                retry_pt = ResolvedTarget {
+                                    phys_x: px,
+                                    phys_y: py,
+                                    grid_x: pt.x,
+                                    grid_y: pt.y,
+                                    monitor: latest_raw.monitor,
+                                    via: "vision_retry",
+                                    already_activated: false,
+                                };
+                            }
+                        }
+                    }
+                }
+                retry_via = Some(if retry_pt.via == "vision_retry" {
+                    "vision_retry"
+                } else {
+                    "refocus_click_retry"
+                });
+                let retry_opts = ExecuteOptions {
+                    full_access: settings.access_level == super::types::AccessLevel::Full,
+                    takeover_guard: settings.takeover_guard,
+                    smooth_mouse: false,
+                    park_window_on_click: settings.park_window_on_click,
+                    monitor_id: target_mon,
+                    epoch: Some(std::sync::Arc::clone(&mgr.gui_epoch)),
+                    expected_epoch: epoch,
+                };
+                let app_bg = mgr.app.clone();
+                let mon_opt = Some(retry_pt.monitor);
+                let _ = tokio::task::spawn_blocking(move || {
+                    os::execute_with_options(
+                        OsAction::ClickPhysical {
+                            px: retry_pt.phys_x,
+                            py: retry_pt.phys_y,
+                            grid_x: retry_pt.grid_x,
+                            grid_y: retry_pt.grid_y,
+                            button,
+                            count,
+                        },
+                        &app_bg,
+                        mon_opt.as_ref(),
+                        &retry_opts,
+                    )
+                })
+                .await;
+
+                // Check diff around the retried physical point too
+                tokio::time::sleep(Duration::from_millis(120)).await;
+                after_fg = os::get_foreground_window_info();
+                if let Ok(Ok(retry_raw)) = tokio::task::spawn_blocking(move || {
+                    vision::capture_raw_monitor(target_mon, preferred_hwnd)
+                })
+                .await
+                {
+                    let (fg2, sc2, pc2) = verify_against(
+                        before_raw.as_ref(),
+                        Some(&retry_raw),
+                        Some(&retry_pt),
+                        after_fg.as_ref(),
+                    );
+                    foreground_changed |= fg2;
+                    screen_changed |= sc2;
+                    patch_changed |= pc2;
+                    after_raw = Some(retry_raw);
+                }
+            } else {
+                tokio::time::sleep(Duration::from_millis(120)).await;
+                after_fg = os::get_foreground_window_info();
+                if let Ok(Ok(retry_raw)) = tokio::task::spawn_blocking(move || {
+                    vision::capture_raw_monitor(target_mon, preferred_hwnd)
+                })
+                .await
+                {
+                    let (fg2, sc2, pc2) = verify_against(
+                        before_raw.as_ref(),
+                        Some(&retry_raw),
+                        Some(&orig),
+                        after_fg.as_ref(),
+                    );
+                    foreground_changed |= fg2;
+                    screen_changed |= sc2;
+                    patch_changed |= pc2;
+                    after_raw = Some(retry_raw);
+                }
+            }
+            verified = foreground_changed || screen_changed || patch_changed;
+        }
+    }
+
+    let mut inline_b64: Option<String> = None;
+    if let Some(ref ar) = after_raw {
+        *mgr.last_monitor.write().unwrap() = Some(ar.monitor);
+        if vision_on && (settings.post_action_screenshot || !verified) {
+            let ar_clone = ar.clone();
+            if let Ok(Ok(frame)) =
+                tokio::task::spawn_blocking(move || vision::raw_to_jpeg_frame(&ar_clone)).await
+            {
+                inline_b64 = Some(base64::engine::general_purpose::STANDARD.encode(&frame.jpeg));
             }
         }
     }
 
-    let verified = foreground_changed || screen_changed || patch_changed || !needs_screen;
-    Ok((
-        json!({
-            "ok": true,
-            "verified": verified,
-            "completedSteps": cmds.len(),
-            "totalSteps": cmds.len(),
-            "foregroundTitle": after_fg.as_ref().map(|f| f.title.clone()),
-            "foregroundProcess": after_fg.as_ref().map(|f| f.process.clone()),
-            "foregroundChanged": foreground_changed,
-            "screenChanged": screen_changed,
-            "patchChanged": patch_changed,
-            "stepResults": step_results,
-        }),
-        inline_b64,
-    ))
+    // Honest contract: never claim `ok: true` when a click produced zero visible or focus effect.
+    let overall_ok = verified || !has_click;
+    let mut payload = json!({
+        "ok": overall_ok,
+        "verified": verified,
+        "retried": retried,
+        "retryVia": retry_via,
+        "completedSteps": cmds.len(),
+        "totalSteps": cmds.len(),
+        "foregroundTitle": after_fg.as_ref().map(|f| f.title.clone()),
+        "foregroundProcess": after_fg.as_ref().map(|f| f.process.clone()),
+        "foregroundChanged": foreground_changed,
+        "screenChanged": screen_changed,
+        "patchChanged": patch_changed,
+        "stepResults": step_results,
+    });
+    if !overall_ok {
+        payload["error"] = json!("click_had_no_visible_effect");
+    }
+    Ok((payload, inline_b64))
 }
 
 #[cfg(test)]

@@ -664,6 +664,19 @@ fn configure_dwm_transparent_overlay_win32(hwnd: windows_sys::Win32::Foundation:
     }
 }
 
+/// Excludes Tempo's floating overlay windows (`live-hud`, `live-annotate`,
+/// `live-captions`, `stt-overlay`) from OS screen capture (`xcap` / WGC / OCR /
+/// Vision) while keeping them fully visible to the user on screen.
+#[cfg(windows)]
+fn exclude_overlay_from_capture_win32(hwnd: windows_sys::Win32::Foundation::HWND) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE,
+    };
+    unsafe {
+        let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+    }
+}
+
 #[cfg(windows)]
 fn apply_overlay_win32_chrome(window: &tauri::WebviewWindow, interactive: bool) {
     use windows_sys::Win32::Foundation::HWND;
@@ -693,6 +706,7 @@ fn apply_overlay_win32_chrome(window: &tauri::WebviewWindow, interactive: bool) 
             SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next_ex as isize);
         }
         configure_dwm_transparent_overlay_win32(hwnd);
+        exclude_overlay_from_capture_win32(hwnd);
         let _ = SetWindowPos(
             hwnd,
             HWND_TOPMOST,
@@ -779,6 +793,7 @@ pub fn show_overlay_no_activate(window: &tauri::WebviewWindow) -> Result<(), Str
                 );
             }
             configure_dwm_transparent_overlay_win32(hwnd);
+            exclude_overlay_from_capture_win32(hwnd);
             ShowWindow(hwnd, SW_SHOWNOACTIVATE);
             let _ = SetWindowPos(
                 hwnd,

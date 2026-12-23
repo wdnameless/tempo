@@ -165,6 +165,16 @@ pub enum OsAction {
     TypeText { text: String },
     PressKeys { keys: Vec<String> },
     Click { x: i32, y: i32, button: Button, count: u8 },
+    /// Exact physical screen pixel click (bypasses `[0..1000]` grid quantization and
+    /// monitor-mismatch drift when coordinates come from UIA or full-resolution OCR).
+    ClickPhysical {
+        px: i32,
+        py: i32,
+        grid_x: i32,
+        grid_y: i32,
+        button: Button,
+        count: u8,
+    },
     /// Click at the current OS cursor position without moving it (used by zero-LLM fast commands).
     ClickAtCursor { button: Button, count: u8 },
     MoveMouse { x: i32, y: i32 },
@@ -499,6 +509,7 @@ pub fn classify_action(action: &OsAction, fg_info: Option<&ForegroundWindowInfo>
         }
 
         OsAction::Click { .. }
+        | OsAction::ClickPhysical { .. }
         | OsAction::ClickAtCursor { .. }
         | OsAction::MoveMouse { .. }
         | OsAction::Scroll { .. } => ActionClass::Armed,
@@ -1257,6 +1268,139 @@ pub(super) fn move_mouse_physical(
     Ok(())
 }
 
+/// Reads the Windows Token Integrity Level RID (e.g. `0x2000` Medium, `0x3000` High/Admin)
+/// for a process handle. Returns `None` when inaccessible.
+#[cfg(windows)]
+fn handle_integrity_rid(proc_handle: windows_sys::Win32::Foundation::HANDLE) -> Option<u32> {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::Security::{
+        GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TokenIntegrityLevel,
+        TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
+    };
+    use windows_sys::Win32::System::Threading::OpenProcessToken;
+
+    unsafe {
+        let mut token: windows_sys::Win32::Foundation::HANDLE = std::ptr::null_mut();
+        if OpenProcessToken(proc_handle, TOKEN_QUERY, &mut token) == 0 || token.is_null() {
+            return None;
+        }
+        let mut needed: u32 = 0;
+        let _ = GetTokenInformation(token, TokenIntegrityLevel, std::ptr::null_mut(), 0, &mut needed);
+        if needed == 0 || needed > 4096 {
+            CloseHandle(token);
+            return None;
+        }
+        let mut buf = vec![0u8; needed as usize];
+        let ok = GetTokenInformation(
+            token,
+            TokenIntegrityLevel,
+            buf.as_mut_ptr().cast(),
+            needed,
+            &mut needed,
+        );
+        CloseHandle(token);
+        if ok == 0 {
+            return None;
+        }
+        let tml = &*(buf.as_ptr() as *const TOKEN_MANDATORY_LABEL);
+        if tml.Label.Sid.is_null() {
+            return None;
+        }
+        let count_ptr = GetSidSubAuthorityCount(tml.Label.Sid);
+        if count_ptr.is_null() || *count_ptr == 0 {
+            return None;
+        }
+        let rid_ptr = GetSidSubAuthority(tml.Label.Sid, u32::from(*count_ptr - 1));
+        if rid_ptr.is_null() {
+            return None;
+        }
+        Some(*rid_ptr)
+    }
+}
+
+/// Returns `true` when `pid` runs at a strictly higher Windows Integrity Level
+/// than Tempo (e.g. Elevated/Administrator `0x3000` vs Medium `0x2000`), in which
+/// case Windows UIPI will silently drop `SendInput` mouse/keyboard events.
+#[cfg(windows)]
+fn is_pid_uipi_elevated(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    if pid == 0 || pid == std::process::id() {
+        return false;
+    }
+    unsafe {
+        let Some(self_rid) = handle_integrity_rid(GetCurrentProcess()) else {
+            return false;
+        };
+        let target = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if target.is_null() {
+            return false;
+        }
+        let target_rid = handle_integrity_rid(target);
+        CloseHandle(target);
+        target_rid.is_some_and(|rid| rid > self_rid)
+    }
+}
+
+/// Inspects the real Win32 window under physical screen point `(px, py)`:
+/// 1. Detects Windows UIPI privilege mismatch (target runs as Administrator while
+///    Tempo is non-elevated) and returns a clear error instead of a silent drop.
+/// 2. If the target window is not foreground (and is not Tempo/desktop shell),
+///    activates it briefly before clicking so `WM_MOUSEACTIVATE` / `MA_ACTIVATEANDEAT`
+///    in Electron/Chromium/Win32 does not swallow the user's button click.
+#[cfg(windows)]
+pub(super) fn prepare_click_target_window(px: i32, py: i32) -> Result<bool, String> {
+    use windows_sys::Win32::Foundation::POINT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        BringWindowToTop, GetAncestor, GetClassNameW, GetForegroundWindow,
+        GetWindowThreadProcessId, SetForegroundWindow, WindowFromPoint, GA_ROOT,
+    };
+
+    unsafe {
+        let hit = WindowFromPoint(POINT { x: px, y: py });
+        if hit.is_null() {
+            return Ok(false);
+        }
+        let root = {
+            let r = GetAncestor(hit, GA_ROOT);
+            if r.is_null() { hit } else { r }
+        };
+        let mut pid: u32 = 0;
+        GetWindowThreadProcessId(root, &mut pid);
+        if pid == 0 || pid == std::process::id() {
+            return Ok(false);
+        }
+        if is_pid_uipi_elevated(pid) {
+            return Err(
+                "target_window_elevated_uipi: target application runs as Administrator; Windows UIPI blocks synthetic clicks from non-elevated Tempo".into(),
+            );
+        }
+        let fg = GetForegroundWindow();
+        if fg != root {
+            let mut cls = [0u16; 96];
+            let len = GetClassNameW(root, cls.as_mut_ptr(), cls.len() as i32);
+            let class_name = String::from_utf16_lossy(&cls[..len.max(0) as usize]);
+            if !matches!(
+                class_name.as_str(),
+                "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
+            ) {
+                let _ = BringWindowToTop(root);
+                let _ = SetForegroundWindow(root);
+                std::thread::sleep(Duration::from_millis(40));
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+#[cfg(not(windows))]
+pub(super) fn prepare_click_target_window(_px: i32, _py: i32) -> Result<bool, String> {
+    Ok(false)
+}
+
 fn move_mouse_grid(
     x: i32,
     y: i32,
@@ -1753,10 +1897,13 @@ fn execute_inner(
                     ))
                 }
             };
+            if let Err(err) = prepare_click_target_window(px, py) {
+                return Ok(serde_json::json!({ "ok": false, "error": err }));
+            }
             if let Err(err_val) = move_mouse_grid(x, y, rect, opts, &mut guard) {
                 return Ok(emit_abort(app, err_val, None));
             }
-            std::thread::sleep(std::time::Duration::from_millis(15));
+            std::thread::sleep(std::time::Duration::from_millis(25));
             let clicks = count.clamp(1, 3);
             send_mouse_click_here(button, clicks)?;
             super::annotate::emit_cursor_presence(
@@ -1767,7 +1914,60 @@ fn execute_inner(
                 if clicks >= 2 { "double_click" } else { "click" },
                 None,
             );
-            Ok(serde_json::json!({ "ok": true, "count": clicks }))
+            Ok(serde_json::json!({ "ok": true, "count": clicks, "phys": [px, py] }))
+        }
+
+        OsAction::ClickPhysical {
+            px,
+            py,
+            grid_x,
+            grid_y,
+            button,
+            count,
+        } => {
+            let mut guard =
+                TakeoverGuard::new(opts.takeover_guard, opts.epoch.clone(), opts.expected_epoch);
+            if let Err(reason) = guard.check(true) {
+                return Ok(emit_abort(
+                    app,
+                    user_took_control_value(reason),
+                    None,
+                ));
+            }
+            let _park = match WindowParkGuard::maybe_park(
+                app,
+                opts.park_window_on_click,
+                px,
+                py,
+                Some(&guard),
+            ) {
+                Ok(park) => park,
+                Err(reason) => {
+                    return Ok(emit_abort(
+                        app,
+                        user_took_control_value(reason),
+                        None,
+                    ))
+                }
+            };
+            if let Err(err) = prepare_click_target_window(px, py) {
+                return Ok(serde_json::json!({ "ok": false, "error": err }));
+            }
+            if let Err(err_val) = move_mouse_physical(px, py, opts, &mut guard) {
+                return Ok(emit_abort(app, err_val, None));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+            let clicks = count.clamp(1, 3);
+            send_mouse_click_here(button, clicks)?;
+            super::annotate::emit_cursor_presence(
+                app,
+                last_monitor,
+                grid_x,
+                grid_y,
+                if clicks >= 2 { "double_click" } else { "click" },
+                None,
+            );
+            Ok(serde_json::json!({ "ok": true, "count": clicks, "phys": [px, py] }))
         }
 
         OsAction::ClickAtCursor { button, count } => {
@@ -2048,12 +2248,19 @@ fn execute_inner(
                                 ))
                             }
                         };
+                        if let Err(err) = prepare_click_target_window(px, py) {
+                            return Ok(serde_json::json!({
+                                "ok": false,
+                                "error": err,
+                                "completedSteps": completed,
+                            }));
+                        }
                         if let Err(mut err_val) = move_mouse_physical(px, py, opts, &mut guard) {
                             err_val["completedSteps"] = serde_json::json!(completed);
                             let _ = app.emit("live://takeover", &err_val);
                             return Ok(err_val);
                         }
-                        std::thread::sleep(std::time::Duration::from_millis(15));
+                        std::thread::sleep(std::time::Duration::from_millis(25));
                         // Click directly at the verified cursor position (already pinned to
                         // exact physical `(px, py)` by `move_mouse_physical`) so Windows never
                         // re-quantizes or shifts the click by 1-2 px on mixed-DPI desktops.
@@ -3197,8 +3404,7 @@ pub(super) fn send_mouse_click_here(button: Button, count: u8) -> Result<(), Liv
         Button::Middle => (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP),
     };
     let clicks = count.clamp(1, 3) as usize;
-    let mut inputs: Vec<INPUT> = Vec::with_capacity(clicks * 2);
-    for _ in 0..clicks {
+    for i in 0..clicks {
         let mut down_in: INPUT = unsafe { std::mem::zeroed() };
         down_in.r#type = INPUT_MOUSE;
         down_in.Anonymous.mi = MOUSEINPUT {
@@ -3209,7 +3415,19 @@ pub(super) fn send_mouse_click_here(button: Button, count: u8) -> Result<(), Liv
             time: 0,
             dwExtraInfo: TEMPO_SYNTHETIC_INPUT_TAG,
         };
-        inputs.push(down_in);
+        let sent_down = unsafe { SendInput(1, &down_in, std::mem::size_of::<INPUT>() as i32) };
+        if sent_down != 1 {
+            release_mouse_button(button);
+            return Err(LiveError {
+                code: LiveErrorCode::Unknown,
+                message: "SendInput mouse down at cursor failed".into(),
+            });
+        }
+
+        // Human-like 38 ms press dwell: sending DOWN+UP in a single 0 ms SendInput
+        // batch is frequently dropped or coalesced by Electron, Chromium, React,
+        // and unfocused Win32 controls.
+        std::thread::sleep(Duration::from_millis(38));
 
         let mut up_in: INPUT = unsafe { std::mem::zeroed() };
         up_in.r#type = INPUT_MOUSE;
@@ -3221,25 +3439,20 @@ pub(super) fn send_mouse_click_here(button: Button, count: u8) -> Result<(), Liv
             time: 0,
             dwExtraInfo: TEMPO_SYNTHETIC_INPUT_TAG,
         };
-        inputs.push(up_in);
+        let sent_up = unsafe { SendInput(1, &up_in, std::mem::size_of::<INPUT>() as i32) };
+        if sent_up != 1 {
+            release_mouse_button(button);
+            return Err(LiveError {
+                code: LiveErrorCode::Unknown,
+                message: "SendInput mouse up at cursor failed".into(),
+            });
+        }
+
+        if i + 1 < clicks {
+            std::thread::sleep(Duration::from_millis(55));
+        }
     }
-    let expected = inputs.len() as u32;
-    let sent = unsafe {
-        SendInput(
-            expected,
-            inputs.as_mut_ptr(),
-            std::mem::size_of::<INPUT>() as i32,
-        )
-    };
-    if sent == expected {
-        Ok(())
-    } else {
-        release_mouse_button(button);
-        Err(LiveError {
-            code: LiveErrorCode::Unknown,
-            message: "SendInput mouse click at cursor failed".into(),
-        })
-    }
+    Ok(())
 }
 
 fn send_mouse_click_at_cursor_guarded(

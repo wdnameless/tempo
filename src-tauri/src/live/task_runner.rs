@@ -74,6 +74,11 @@ fn needs_approval_for_call(manager: Option<&LiveManager>, call: &FunctionCall) -
     if call.name == "obsidian_vault" && is_obsidian_read_action(&call.args) {
         return false;
     }
+    if call.name == "desktop_act"
+        && manager.is_some_and(|m| m.os_armed.load(std::sync::atomic::Ordering::SeqCst))
+    {
+        return false;
+    }
     if let Some(wire) = call.name.strip_prefix("mcp__") {
         if let (Some(mgr), Some((server, tool))) = (manager, wire.split_once("__")) {
             if mgr.mcp.lock().unwrap().is_tool_read_only(server, tool) {

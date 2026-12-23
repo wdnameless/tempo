@@ -13,7 +13,7 @@ mod windows_fixture;
 
 const MAX_UIA_NODES: usize = 2400;
 const MAX_UIA_DEPTH: usize = 80;
-const UIA_BUDGET: Duration = Duration::from_millis(800);
+const UIA_BUDGET: Duration = Duration::from_millis(420);
 const MAX_VALUE_CHARS: usize = 120;
 
 static UIA_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
@@ -650,11 +650,130 @@ type FieldHandler<'a> = dyn FnMut(
 #[cfg(windows)]
 enum UiaTargetAction<'a> {
     FocusForFill(&'a mut FieldHandler<'a>, Option<(i32, i32)>),
-    Click { try_select_tab: bool },
+    Click {
+        try_select_tab: bool,
+        try_invoke_pattern: bool,
+    },
+}
+
+/// Returns the PID owning `hwnd`, or 0 on failure.
+#[cfg(windows)]
+fn hwnd_owner_pid(hwnd: windows_sys::Win32::Foundation::HWND) -> u32 {
+    let mut pid: u32 = 0;
+    unsafe {
+        windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(hwnd, &mut pid);
+    }
+    pid
+}
+
+/// Returns `(left, top, right, bottom)` for `hwnd` when visible and non-empty.
+#[cfg(windows)]
+fn hwnd_visible_rect(hwnd: windows_sys::Win32::Foundation::HWND) -> Option<(i32, i32, i32, i32)> {
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsIconic, IsWindowVisible};
+    if hwnd.is_null() {
+        return None;
+    }
+    unsafe {
+        if IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0 {
+            return None;
+        }
+        let mut r = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        if GetWindowRect(hwnd, &mut r) == 0 {
+            return None;
+        }
+        if r.right - r.left < 120 || r.bottom - r.top < 80 {
+            return None;
+        }
+        Some((r.left, r.top, r.right, r.bottom))
+    }
+}
+
+/// Walks top-level desktop windows in Z-order and returns the topmost visible,
+/// non-minimized external application window (skipping Tempo itself and shell chrome).
+#[cfg(windows)]
+pub fn topmost_external_desktop_hwnd() -> Option<(isize, (i32, i32, i32, i32))> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetClassNameW, GetTopWindow, GetWindow, GetWindowLongPtrW, GWL_EXSTYLE, GW_HWNDNEXT,
+        WS_EX_TOOLWINDOW,
+    };
+    let own_pid = std::process::id();
+    unsafe {
+        let mut hwnd = GetTopWindow(std::ptr::null_mut());
+        let mut scanned = 0usize;
+        while !hwnd.is_null() && scanned < 120 {
+            scanned += 1;
+            if hwnd_owner_pid(hwnd) != own_pid {
+                let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+                if (ex & WS_EX_TOOLWINDOW) == 0 {
+                    if let Some(rect) = hwnd_visible_rect(hwnd) {
+                        let mut cls = [0u16; 128];
+                        let len = GetClassNameW(hwnd, cls.as_mut_ptr(), cls.len() as i32);
+                        let class_name = String::from_utf16_lossy(&cls[..len.max(0) as usize]);
+                        if !matches!(
+                            class_name.as_str(),
+                            "Progman"
+                                | "WorkerW"
+                                | "Shell_TrayWnd"
+                                | "Shell_SecondaryTrayWnd"
+                                | "Windows.UI.Core.CoreWindow"
+                                | "ApplicationFrameWindow"
+                        ) {
+                            return Some((hwnd as isize, rect));
+                        }
+                    }
+                }
+            }
+            hwnd = GetWindow(hwnd, GW_HWNDNEXT);
+        }
+    }
+    None
+}
+
+/// Resolves the primary desktop window the user is interacting with:
+/// prefers `GetForegroundWindow()` if it is a normal non-Tempo window;
+/// otherwise falls back to the topmost visible external desktop window.
+#[cfg(windows)]
+pub fn resolve_target_desktop_hwnd() -> Option<(isize, (i32, i32, i32, i32))> {
+    let own_pid = std::process::id();
+    let fg = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
+    if !fg.is_null() && hwnd_owner_pid(fg) != own_pid {
+        if let Some(rect) = hwnd_visible_rect(fg) {
+            return Some((fg as isize, rect));
+        }
+    }
+    topmost_external_desktop_hwnd().or_else(|| {
+        if !fg.is_null() {
+            hwnd_visible_rect(fg).map(|r| (fg as isize, r))
+        } else {
+            None
+        }
+    })
+}
+
+#[cfg(not(windows))]
+pub fn resolve_target_desktop_hwnd() -> Option<(isize, (i32, i32, i32, i32))> {
+    None
 }
 
 #[cfg(windows)]
 fn collect_uia_snapshot_with_handles(
+    mon_override: Option<MonitorRect>,
+    max_nodes: Option<usize>,
+    target_action: Option<(&str, UiaTargetAction<'_>)>,
+) -> Result<(UiaTreeSnapshot, Option<UiaControlNode>), String> {
+    let fg_raw = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
+    collect_uia_snapshot_for_hwnd(fg_raw, mon_override, max_nodes, target_action)
+}
+
+#[cfg(windows)]
+fn collect_uia_snapshot_for_hwnd(
+    fg_raw: windows_sys::Win32::Foundation::HWND,
     mon_override: Option<MonitorRect>,
     max_nodes: Option<usize>,
     target_action: Option<(&str, UiaTargetAction<'_>)>,
@@ -665,17 +784,16 @@ fn collect_uia_snapshot_with_handles(
         COINIT_MULTITHREADED,
     };
     use windows::Win32::UI::Accessibility::{
-        CUIAutomation, IUIAutomation, IUIAutomationElement,
+        CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationInvokePattern,
         IUIAutomationSelectionItemPattern, IUIAutomationValuePattern, TreeScope_Subtree,
-        UIA_AutomationIdPropertyId, UIA_BoundingRectanglePropertyId, UIA_ControlTypePropertyId,
-        UIA_HasKeyboardFocusPropertyId, UIA_HelpTextPropertyId, UIA_IsEnabledPropertyId,
+        UIA_AriaRolePropertyId, UIA_AutomationIdPropertyId, UIA_BoundingRectanglePropertyId,
+        UIA_ControlTypePropertyId, UIA_HasKeyboardFocusPropertyId, UIA_HelpTextPropertyId,
+        UIA_InvokePatternId, UIA_IsEnabledPropertyId, UIA_IsKeyboardFocusablePropertyId,
         UIA_IsOffscreenPropertyId, UIA_IsPasswordPropertyId, UIA_LabeledByPropertyId,
-        UIA_NamePropertyId, UIA_SelectionItemPatternId,
-        UIA_ValuePatternId, UIA_IsKeyboardFocusablePropertyId, UIA_AriaRolePropertyId,
+        UIA_NamePropertyId, UIA_SelectionItemPatternId, UIA_ValuePatternId,
     };
 
     let started = Instant::now();
-    let fg_raw = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
     if fg_raw.is_null() {
         return Err("no_foreground_window".into());
     }
@@ -1010,15 +1128,18 @@ fn collect_uia_snapshot_with_handles(
                     let mut out = matched.clone();
                     if let Some(idx) = controls.iter().position(|c| std::ptr::eq(c, matched)) {
                         if let Some(live) = live_handles.get(idx) {
-                            if windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() != fg_raw {
-                                return Err("focus_changed".into());
-                            }
                             match &mut mode {
                                 UiaTargetAction::FocusForFill(handler, _) => {
+                                    if windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() != fg_raw {
+                                        return Err("focus_changed".into());
+                                    }
                                     handler(&automation, live, &mut out, fg_raw as isize)?;
                                     return Ok(out);
                                 }
-                                UiaTargetAction::Click { try_select_tab } => {
+                                UiaTargetAction::Click {
+                                    try_select_tab,
+                                    try_invoke_pattern,
+                                } => {
                                     if *try_select_tab && out.control_type == "TabItem" {
                                         if let Ok(pat) = live
                                             .GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(
@@ -1034,6 +1155,17 @@ fn collect_uia_snapshot_with_handles(
                                                 {
                                                     out.activated_via_uia = true;
                                                 }
+                                            }
+                                        }
+                                    }
+                                    if *try_invoke_pattern && !out.activated_via_uia {
+                                        if let Ok(pat) = live
+                                            .GetCurrentPatternAs::<IUIAutomationInvokePattern>(
+                                                UIA_InvokePatternId,
+                                            )
+                                        {
+                                            if pat.Invoke().is_ok() {
+                                                out.activated_via_uia = true;
                                             }
                                         }
                                     }
@@ -1147,15 +1279,89 @@ pub async fn click_target_via_uia(
         let (snap, matched) = collect_uia_snapshot_with_handles(
             mon_override,
             Some(600),
-            Some((&target, UiaTargetAction::Click { try_select_tab })),
+            Some((
+                &target,
+                UiaTargetAction::Click {
+                    try_select_tab,
+                    try_invoke_pattern: false,
+                },
+            )),
         )
         .ok()?;
         matched.map(|n| (n, snap.monitor))
     });
-    match tokio::time::timeout(Duration::from_millis(950), task).await {
+    match tokio::time::timeout(Duration::from_millis(550), task).await {
         Ok(Ok(pair)) => pair,
         _ => None,
     }
+}
+
+/// Smart multi-window UIA click locator for `desktop_act`:
+/// 1. Checks the primary target desktop window first (skipping Tempo overlays; if
+///    Tempo `main` is foreground and doesn't contain the button, automatically checks
+///    the topmost visible external desktop window in Z-order).
+/// 2. Always queries `GetClickablePoint` -> exact physical screen pixel `(phys_x, phys_y)`.
+/// 3. When `try_invoke_pattern` is true (retry path), activates via native UIA `InvokePattern`.
+#[cfg(windows)]
+pub async fn click_target_via_uia_smart(
+    mon_override: Option<MonitorRect>,
+    target: String,
+    try_invoke_pattern: bool,
+) -> Option<(UiaControlNode, MonitorRect, isize)> {
+    let slot = UiaInFlight::try_acquire()?;
+    let task = tokio::task::spawn_blocking(move || {
+        let _slot = slot;
+        let own_pid = std::process::id();
+        let fg = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
+        let mut candidates: Vec<windows_sys::Win32::Foundation::HWND> = Vec::with_capacity(2);
+        if let Some((ext_hwnd, _)) = topmost_external_desktop_hwnd() {
+            if fg.is_null() || hwnd_owner_pid(fg) == own_pid {
+                // Prioritize the user's real desktop app first, then Tempo main if needed
+                candidates.push(ext_hwnd as windows_sys::Win32::Foundation::HWND);
+                if !fg.is_null() && hwnd_visible_rect(fg).is_some() {
+                    candidates.push(fg);
+                }
+            } else {
+                candidates.push(fg);
+                if ext_hwnd != fg as isize {
+                    candidates.push(ext_hwnd as windows_sys::Win32::Foundation::HWND);
+                }
+            }
+        } else if !fg.is_null() {
+            candidates.push(fg);
+        }
+
+        for hwnd in candidates {
+            if let Ok((snap, Some(node))) = collect_uia_snapshot_for_hwnd(
+                hwnd,
+                mon_override,
+                Some(600),
+                Some((
+                    &target,
+                    UiaTargetAction::Click {
+                        try_select_tab: true,
+                        try_invoke_pattern,
+                    },
+                )),
+            ) {
+                return Some((node, snap.monitor, hwnd as isize));
+            }
+        }
+        None
+    });
+    match tokio::time::timeout(Duration::from_millis(650), task).await {
+        Ok(Ok(hit)) => hit,
+        _ => None,
+    }
+}
+
+#[cfg(not(windows))]
+pub async fn click_target_via_uia_smart(
+    _mon_override: Option<MonitorRect>,
+    _target: String,
+    _try_invoke_pattern: bool,
+) -> Option<(UiaControlNode, MonitorRect, isize)> {
+    None
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

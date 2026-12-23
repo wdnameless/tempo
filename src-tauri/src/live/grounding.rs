@@ -11,6 +11,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::Serialize;
 
+use super::vision::MonitorRect;
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct OcrWordBox {
     pub text: String,
@@ -33,6 +35,80 @@ pub struct GroundedPoint {
     pub y: i32,
     pub w: i32,
     pub h: i32,
+}
+
+/// Exact physical screen click target resolved directly from full-resolution OCR.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OcrPhysicalHit {
+    pub phys_x: i32,
+    pub phys_y: i32,
+    pub grid_x: i32,
+    pub grid_y: i32,
+    pub w: i32,
+    pub h: i32,
+}
+
+/// Maps visually identical Cyrillic/Latin homoglyphs to one canonical form so
+/// WinRT mixed EN/RU OCR reads like `Hовая` still match `Новая`.
+pub fn fold_homoglyphs(s: &str) -> String {
+    s.chars()
+        .map(|c| match c {
+            'а' => 'a',
+            'в' => 'b',
+            'с' => 'c',
+            'е' | 'ё' => 'e',
+            'н' => 'h',
+            'к' => 'k',
+            'м' => 'm',
+            'о' => 'o',
+            'р' => 'p',
+            'т' => 't',
+            'у' => 'y',
+            'х' => 'x',
+            other => other,
+        })
+        .collect()
+}
+
+/// Fast O(N) check whether two strings are within Levenshtein edit distance <= 1.
+pub fn edit_distance_le_1(a: &str, b: &str) -> bool {
+    if a == b {
+        return true;
+    }
+    let ac: Vec<char> = a.chars().collect();
+    let bc: Vec<char> = b.chars().collect();
+    let al = ac.len();
+    let bl = bc.len();
+    if al.abs_diff(bl) > 1 {
+        return false;
+    }
+    let mut i = 0;
+    let mut j = 0;
+    let mut edits = 0;
+    while i < al && j < bl {
+        if ac[i] == bc[j] {
+            i += 1;
+            j += 1;
+        } else {
+            edits += 1;
+            if edits > 1 {
+                return false;
+            }
+            if al > bl {
+                i += 1;
+            } else if bl > al {
+                j += 1;
+            } else {
+                i += 1;
+                j += 1;
+            }
+        }
+    }
+    if i < al || j < bl {
+        edits += 1;
+    }
+    edits <= 1
 }
 
 static OCR_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
@@ -208,24 +284,172 @@ pub fn match_ocr_target(
     None
 }
 
-/// Runs native Windows WinRT OCR (`Windows.Media.Ocr`) on an encoded JPEG/PNG frame
-/// and extracts all recognized lines + word bounding boxes.
+fn union_boxes_to_physical(
+    boxes: &[&OcrWordBox],
+    img_w: u32,
+    img_h: u32,
+    mon: &MonitorRect,
+) -> Option<OcrPhysicalHit> {
+    if boxes.is_empty() || img_w == 0 || img_h == 0 || mon.w == 0 || mon.h == 0 {
+        return None;
+    }
+    let mut left = f32::INFINITY;
+    let mut top = f32::INFINITY;
+    let mut right = f32::NEG_INFINITY;
+    let mut bottom = f32::NEG_INFINITY;
+    for b in boxes {
+        left = left.min(b.x);
+        top = top.min(b.y);
+        right = right.max(b.x + b.width);
+        bottom = bottom.max(b.y + b.height);
+    }
+    if !left.is_finite() || !right.is_finite() || right <= left || bottom <= top {
+        return None;
+    }
+    let cx_f = (left + right) * 0.5;
+    let cy_f = (top + bottom) * 0.5;
+    let scale_x = mon.w as f64 / img_w as f64;
+    let scale_y = mon.h as f64 / img_h as f64;
+    let phys_x = (mon.x as f64 + (cx_f as f64) * scale_x).round() as i32;
+    let phys_y = (mon.y as f64 + (cy_f as f64) * scale_y).round() as i32;
+    let grid_x = ((cx_f * 1000.0 / img_w as f32).round() as i32).clamp(0, 1000);
+    let grid_y = ((cy_f * 1000.0 / img_h as f32).round() as i32).clamp(0, 1000);
+    let gw = (((right - left) * 1000.0 / img_w as f32).round() as i32).clamp(1, 1000);
+    let gh = (((bottom - top) * 1000.0 / img_h as f32).round() as i32).clamp(1, 1000);
+    Some(OcrPhysicalHit {
+        phys_x,
+        phys_y,
+        grid_x,
+        grid_y,
+        w: gw,
+        h: gh,
+    })
+}
+
+fn disambiguate_physical_hits(
+    hits: Vec<OcrPhysicalHit>,
+    preferred_rect: Option<(i32, i32, i32, i32)>,
+) -> Option<OcrPhysicalHit> {
+    if hits.is_empty() {
+        return None;
+    }
+    if hits.len() == 1 {
+        return Some(hits[0]);
+    }
+    if let Some((l, t, r, b)) = preferred_rect {
+        let inside: Vec<OcrPhysicalHit> = hits
+            .iter()
+            .copied()
+            .filter(|h| h.phys_x >= l && h.phys_x <= r && h.phys_y >= t && h.phys_y <= b)
+            .collect();
+        if inside.len() == 1 {
+            return Some(inside[0]);
+        }
+    }
+    None
+}
+
+/// High-precision OCR matcher returning exact physical screen coordinates:
+/// - Pass 1: exact homoglyph-folded contiguous word-window match.
+/// - Pass 2: fuzzy Levenshtein <= 1 match (tolerates 1 OCR character typo on >= 4-char labels).
+/// - Pass 3: substring match (handles decorated buttons like `+ Новая задача (Ctrl+N)`).
+///
+/// When multiple hits appear on screen, prefers a unique match inside `preferred_rect`.
+pub fn match_ocr_target_physical(
+    lines: &[OcrLineBox],
+    target: &str,
+    img_w: u32,
+    img_h: u32,
+    mon: &MonitorRect,
+    preferred_rect: Option<(i32, i32, i32, i32)>,
+) -> Option<OcrPhysicalHit> {
+    let needle_raw = normalize_target(target);
+    if needle_raw.chars().count() < 2 {
+        return None;
+    }
+    let needle = fold_homoglyphs(&needle_raw);
+    let needle_words: Vec<&str> = needle.split_whitespace().collect();
+    if needle_words.is_empty() {
+        return None;
+    }
+
+    let mut exact_hits: Vec<OcrPhysicalHit> = Vec::new();
+    let mut fuzzy_hits: Vec<OcrPhysicalHit> = Vec::new();
+    let allow_fuzzy = needle.chars().count() >= 4;
+
+    for line in lines {
+        let cleaned_words: Vec<(String, &OcrWordBox)> = line
+            .words
+            .iter()
+            .filter_map(|w| {
+                let c = fold_homoglyphs(&clean_ocr_token(&w.text));
+                if c.is_empty() { None } else { Some((c, w)) }
+            })
+            .collect();
+
+        if cleaned_words.len() >= needle_words.len() {
+            for win in cleaned_words.windows(needle_words.len()) {
+                let joined = win
+                    .iter()
+                    .map(|(t, _)| t.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                if joined == needle {
+                    let refs: Vec<&OcrWordBox> = win.iter().map(|(_, b)| *b).collect();
+                    if let Some(hit) = union_boxes_to_physical(&refs, img_w, img_h, mon) {
+                        exact_hits.push(hit);
+                    }
+                } else if allow_fuzzy && edit_distance_le_1(&joined, &needle) {
+                    let refs: Vec<&OcrWordBox> = win.iter().map(|(_, b)| *b).collect();
+                    if let Some(hit) = union_boxes_to_physical(&refs, img_w, img_h, mon) {
+                        fuzzy_hits.push(hit);
+                    }
+                }
+            }
+        }
+    }
+
+    if !exact_hits.is_empty() {
+        return disambiguate_physical_hits(exact_hits, preferred_rect);
+    }
+    if !fuzzy_hits.is_empty() {
+        return disambiguate_physical_hits(fuzzy_hits, preferred_rect);
+    }
+
+    if needle.chars().count() >= 4 {
+        let mut partial_hits: Vec<OcrPhysicalHit> = Vec::new();
+        for line in lines {
+            let clean_line = fold_homoglyphs(&clean_ocr_token(&line.text));
+            if clean_line.contains(&needle) {
+                let refs: Vec<&OcrWordBox> = line.words.iter().collect();
+                if let Some(hit) = union_boxes_to_physical(&refs, img_w, img_h, mon) {
+                    partial_hits.push(hit);
+                }
+            }
+        }
+        if !partial_hits.is_empty() {
+            return disambiguate_physical_hits(partial_hits, preferred_rect);
+        }
+    }
+
+    None
+}
+
+/// Runs native Windows WinRT OCR (`Windows.Media.Ocr`) directly on an in-memory
+/// full-resolution `RgbaImage` (zero JPEG blur, zero re-decode latency).
 #[cfg(windows)]
-pub fn recognize_image_bytes(image_bytes: &[u8]) -> Result<(u32, u32, Vec<OcrLineBox>), String> {
+pub fn recognize_rgba_image(rgba: &image::RgbaImage) -> Result<(u32, u32, Vec<OcrLineBox>), String> {
     use windows::Graphics::Imaging::{BitmapAlphaMode, BitmapPixelFormat, SoftwareBitmap};
     use windows::Media::Ocr::OcrEngine;
     use windows::Storage::Streams::{DataWriter, InMemoryRandomAccessStream};
 
-    let dyn_img = image::load_from_memory(image_bytes)
-        .map_err(|e| format!("ocr_decode_failed: {e}"))?;
-    let rgba = dyn_img.to_rgba8();
     let (w, h) = (rgba.width(), rgba.height());
-    if w == 0 || h == 0 || (w as u64 * h as u64) > 8_000_000 {
+    if w == 0 || h == 0 || (w as u64 * h as u64) > 16_000_000 {
         return Err("ocr_invalid_dimensions".into());
     }
 
     // Convert RGBA -> BGRA8 premultiplied for WinRT SoftwareBitmap
-    let mut bgra = rgba.into_raw();
+    let mut bgra = rgba.as_raw().clone();
     let (chunks, _) = bgra.as_chunks_mut::<4>();
     for px in chunks {
         px.swap(0, 2);
@@ -289,8 +513,43 @@ pub fn recognize_image_bytes(image_bytes: &[u8]) -> Result<(u32, u32, Vec<OcrLin
 }
 
 #[cfg(not(windows))]
+pub fn recognize_rgba_image(_rgba: &image::RgbaImage) -> Result<(u32, u32, Vec<OcrLineBox>), String> {
+    Err("winrt_ocr_windows_only".into())
+}
+
+/// Runs native Windows WinRT OCR (`Windows.Media.Ocr`) on an encoded JPEG/PNG frame
+/// and extracts all recognized lines + word bounding boxes.
+#[cfg(windows)]
+pub fn recognize_image_bytes(image_bytes: &[u8]) -> Result<(u32, u32, Vec<OcrLineBox>), String> {
+    let dyn_img = image::load_from_memory(image_bytes)
+        .map_err(|e| format!("ocr_decode_failed: {e}"))?;
+    let rgba = dyn_img.to_rgba8();
+    recognize_rgba_image(&rgba)
+}
+
+#[cfg(not(windows))]
 pub fn recognize_image_bytes(_image_bytes: &[u8]) -> Result<(u32, u32, Vec<OcrLineBox>), String> {
     Err("winrt_ocr_windows_only".into())
+}
+
+/// Fast full-resolution WinRT OCR label localizer operating directly on an
+/// in-memory `RgbaImage` (sharp text, homoglyph+fuzzy matching, physical coords).
+pub async fn locate_label_on_raw_rgba(
+    rgba: image::RgbaImage,
+    mon: MonitorRect,
+    target: String,
+    preferred_rect: Option<(i32, i32, i32, i32)>,
+) -> Option<OcrPhysicalHit> {
+    let slot = OcrInFlight::try_acquire()?;
+    let task = tokio::task::spawn_blocking(move || {
+        let _slot = slot;
+        let (w, h, lines) = recognize_rgba_image(&rgba).ok()?;
+        match_ocr_target_physical(&lines, &target, w, h, &mon, preferred_rect)
+    });
+    match tokio::time::timeout(std::time::Duration::from_millis(650), task).await {
+        Ok(Ok(pt)) => pt,
+        _ => None,
+    }
 }
 
 /// Attempts to locate a named UI label in `jpeg_bytes` using local WinRT OCR
@@ -424,6 +683,61 @@ mod tests {
         assert!(OcrInFlight::try_acquire().is_none());
         drop(first);
         assert!(OcrInFlight::try_acquire().is_some());
+    }
+
+    #[test]
+    fn match_ocr_target_physical_handles_homoglyphs_fuzzy_and_window_disambiguation() {
+        let mon = MonitorRect {
+            x: 1920,
+            y: 0,
+            w: 1920,
+            h: 1080,
+            scale: 1.0,
+        };
+        // Mix of Latin/Cyrillic homoglyphs ("Hовая" starts with Latin H, "o" is Latin o)
+        // plus a duplicate label outside the preferred window rect.
+        let lines = vec![
+            OcrLineBox {
+                text: "Hовая задача".into(),
+                words: vec![
+                    word("Hовая", 100.0, 200.0, 80.0, 24.0),
+                    word("задача", 190.0, 200.0, 90.0, 24.0),
+                ],
+            },
+            OcrLineBox {
+                text: "Новая задача".into(),
+                words: vec![
+                    word("Новая", 1400.0, 200.0, 80.0, 24.0),
+                    word("задача", 1490.0, 200.0, 90.0, 24.0),
+                ],
+            },
+        ];
+
+        // Without preferred_rect -> ambiguous (2 matches)
+        assert!(match_ocr_target_physical(&lines, "Новая задача", 1920, 1080, &mon, None).is_none());
+
+        // With preferred_rect covering the left half of monitor 2 -> picks the unique match inside it!
+        let preferred = Some((1920, 0, 2600, 1080));
+        let hit = match_ocr_target_physical(&lines, "Новая задача", 1920, 1080, &mon, preferred)
+            .expect("should resolve unique homoglyph match inside preferred window");
+        // Center x = (100 + 280)/2 = 190 -> physical 1920 + 190 = 2110
+        assert_eq!(hit.phys_x, 2110);
+        // Center y = (200 + 224)/2 = 212
+        assert_eq!(hit.phys_y, 212);
+
+        // Fuzzy 1-char OCR typo ("Нoвая задачa" -> "Новая задачо")
+        let fuzzy_lines = vec![OcrLineBox {
+            text: "Новая задачо".into(),
+            words: vec![
+                word("Новая", 300.0, 400.0, 80.0, 24.0),
+                word("задачо", 390.0, 400.0, 90.0, 24.0),
+            ],
+        }];
+        let fuzzy_hit =
+            match_ocr_target_physical(&fuzzy_lines, "Новая задача", 1920, 1080, &mon, None)
+                .expect("should match 1-char OCR typo");
+        assert_eq!(fuzzy_hit.phys_x, 1920 + 390);
+        assert_eq!(fuzzy_hit.phys_y, 412);
     }
 
     /// Manual grounding bench (7-controls style, cf. docs/benchmarks/grounding.md).

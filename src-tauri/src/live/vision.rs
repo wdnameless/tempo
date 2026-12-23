@@ -558,9 +558,47 @@ fn monitor_rect_for(monitor: &xcap::Monitor) -> Result<MonitorRect, LiveError> {
 
 /// Selects the target monitor and reads its geometry without capturing pixels.
 fn select_monitor(monitor_id: Option<u32>) -> Result<(xcap::Monitor, MonitorRect), LiveError> {
+    select_monitor_for_hwnd(monitor_id, None)
+}
+
+/// Selects the target monitor, preferring:
+/// 1. Explicit `monitor_id` (user-locked display)
+/// 2. The monitor containing `preferred_hwnd` (the actual target app window)
+/// 3. The monitor under the OS cursor, falling back to the primary display.
+fn select_monitor_for_hwnd(
+    monitor_id: Option<u32>,
+    preferred_hwnd: Option<isize>,
+) -> Result<(xcap::Monitor, MonitorRect), LiveError> {
     let mut pt = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
-    unsafe {
-        windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt);
+    let mut got_window_pt = false;
+
+    #[cfg(windows)]
+    if monitor_id.is_none() {
+        if let Some(raw_hwnd) = preferred_hwnd.filter(|&h| h != 0) {
+            let mut wr = windows_sys::Win32::Foundation::RECT {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            };
+            let ok = unsafe {
+                windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect(
+                    raw_hwnd as windows_sys::Win32::Foundation::HWND,
+                    &mut wr,
+                ) != 0
+            };
+            if ok && wr.right > wr.left && wr.bottom > wr.top {
+                pt.x = (wr.left + wr.right) / 2;
+                pt.y = (wr.top + wr.bottom) / 2;
+                got_window_pt = true;
+            }
+        }
+    }
+
+    if !got_window_pt {
+        unsafe {
+            windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt);
+        }
     }
 
     let monitors = xcap::Monitor::all().map_err(|e| LiveError {
@@ -595,6 +633,182 @@ fn select_monitor(monitor_id: Option<u32>) -> Result<(xcap::Monitor, MonitorRect
 
     let rect = monitor_rect_for(&monitor)?;
     Ok((monitor, rect))
+}
+
+/// Uncompressed full-resolution screen capture kept in memory so OCR, local
+/// pixel-patch verification, and optional JPEG encoding share ONE `xcap` grab.
+#[derive(Clone)]
+pub struct RawCapture {
+    pub rgba: image::RgbaImage,
+    pub monitor: MonitorRect,
+}
+
+/// Captures a full-resolution raw RGBA frame for `monitor_id` (or the display
+/// hosting `preferred_hwnd`) with zero JPEG compression/decompression overhead.
+pub fn capture_raw_monitor(
+    monitor_id: Option<u32>,
+    preferred_hwnd: Option<isize>,
+) -> Result<RawCapture, LiveError> {
+    let (monitor, monitor_rect) = select_monitor_for_hwnd(monitor_id, preferred_hwnd)?;
+    let raw_img = monitor.capture_image().map_err(|e| LiveError {
+        code: LiveErrorCode::Unknown,
+        message: format!("Failed to capture monitor: {e}"),
+    })?;
+    if raw_img.width() == 0 || raw_img.height() == 0 {
+        return Err(LiveError {
+            code: LiveErrorCode::Unknown,
+            message: "Captured frame has zero dimensions".into(),
+        });
+    }
+    Ok(RawCapture {
+        rgba: raw_img,
+        monitor: monitor_rect,
+    })
+}
+
+/// Encodes an already-captured `RawCapture` into the 1280px JPEG `Frame` wire format.
+pub fn raw_to_jpeg_frame(raw: &RawCapture) -> Result<Frame, LiveError> {
+    let (orig_w, orig_h) = (raw.rgba.width(), raw.rgba.height());
+    let (target_w, target_h) = if orig_w > 1280 {
+        let factor = 1280.0 / orig_w as f32;
+        (1280, (orig_h as f32 * factor).round() as u32)
+    } else {
+        (orig_w, orig_h)
+    };
+
+    let resized_rgba = if target_w != orig_w || target_h != orig_h {
+        image::imageops::resize(
+            &raw.rgba,
+            target_w,
+            target_h,
+            image::imageops::FilterType::Triangle,
+        )
+    } else {
+        raw.rgba.clone()
+    };
+
+    let rgb_img = image::DynamicImage::ImageRgba8(resized_rgba).into_rgb8();
+    let fingerprint = FrameFingerprint::from_rgb(rgb_img.as_raw(), target_w, target_h);
+    let mut jpeg = Vec::new();
+    let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 70);
+    encoder
+        .encode(
+            rgb_img.as_raw(),
+            target_w,
+            target_h,
+            image::ExtendedColorType::Rgb8,
+        )
+        .map_err(|e| LiveError {
+            code: LiveErrorCode::Unknown,
+            message: format!("Failed to encode JPEG: {e}"),
+        })?;
+
+    Ok(Frame {
+        jpeg,
+        monitor: raw.monitor,
+        width: target_w,
+        height: target_h,
+        fingerprint,
+    })
+}
+
+/// Fast full-resolution pixel diff in a `(2*radius) x (2*radius)` patch around
+/// physical screen pixel `(phys_x, phys_y)`. Catches tiny checkboxes, button
+/// press highlights, dropdown arrows, and subtle focus rings in < 0.1 ms.
+pub fn patch_pixel_diff(
+    before: &image::RgbaImage,
+    after: &image::RgbaImage,
+    mon: &MonitorRect,
+    phys_x: i32,
+    phys_y: i32,
+    radius_px: i32,
+) -> (bool, f32, u8) {
+    let (bw, bh) = (before.width() as i32, before.height() as i32);
+    if bw == 0 || bh == 0 || before.dimensions() != after.dimensions() || mon.w == 0 || mon.h == 0 {
+        return (false, 0.0, 0);
+    }
+    let scale_x = bw as f64 / mon.w as f64;
+    let scale_y = bh as f64 / mon.h as f64;
+    let cx = (((phys_x - mon.x) as f64) * scale_x).round() as i32;
+    let cy = (((phys_y - mon.y) as f64) * scale_y).round() as i32;
+    let r = radius_px.clamp(16, 240);
+    let x0 = (cx - r).clamp(0, bw - 1);
+    let y0 = (cy - r).clamp(0, bh - 1);
+    let x1 = (cx + r).clamp(0, bw - 1);
+    let y1 = (cy + r).clamp(0, bh - 1);
+    if x1 <= x0 || y1 <= y0 {
+        return (false, 0.0, 0);
+    }
+
+    let b_raw = before.as_raw();
+    let a_raw = after.as_raw();
+    let stride_w = bw as usize;
+    let mut sampled = 0u32;
+    let mut changed = 0u32;
+    let mut max_delta = 0u8;
+
+    let mut y = y0;
+    while y <= y1 {
+        let row = (y as usize) * stride_w;
+        let mut x = x0;
+        while x <= x1 {
+            let idx = (row + x as usize) * 4;
+            let dr = b_raw[idx].abs_diff(a_raw[idx]);
+            let dg = b_raw[idx + 1].abs_diff(a_raw[idx + 1]);
+            let db = b_raw[idx + 2].abs_diff(a_raw[idx + 2]);
+            let d = dr.max(dg).max(db);
+            if d > max_delta {
+                max_delta = d;
+            }
+            if d >= 18 {
+                changed += 1;
+            }
+            sampled += 1;
+            x += 2;
+        }
+        y += 2;
+    }
+
+    if sampled == 0 {
+        return (false, 0.0, 0);
+    }
+    let ratio = changed as f32 / sampled as f32;
+    (ratio >= 0.012 || (changed >= 6 && max_delta >= 34), ratio, max_delta)
+}
+
+/// Fast 32x18 full-screen sampled diff on raw RGBA frames (< 0.05 ms) to detect
+/// popups, dialogs, sidebars, or navigation changes anywhere on the monitor.
+pub fn global_raw_diff(before: &image::RgbaImage, after: &image::RgbaImage) -> bool {
+    let (w, h) = before.dimensions();
+    if w == 0 || h == 0 || before.dimensions() != after.dimensions() {
+        return false;
+    }
+    const GW: usize = 32;
+    const GH: usize = 18;
+    let b_raw = before.as_raw();
+    let a_raw = after.as_raw();
+    let ws = w as usize;
+    let hs = h as usize;
+    let mut changed_tiles = 0usize;
+    let mut total_delta = 0u64;
+    for gy in 0..GH {
+        let py = ((gy * 2 + 1) * hs) / (GH * 2);
+        let row = py.min(hs - 1) * ws;
+        for gx in 0..GW {
+            let px = ((gx * 2 + 1) * ws) / (GW * 2);
+            let idx = (row + px.min(ws - 1)) * 4;
+            let d = b_raw[idx]
+                .abs_diff(a_raw[idx])
+                .max(b_raw[idx + 1].abs_diff(a_raw[idx + 1]))
+                .max(b_raw[idx + 2].abs_diff(a_raw[idx + 2]));
+            total_delta += u64::from(d);
+            if d >= 22 {
+                changed_tiles += 1;
+            }
+        }
+    }
+    let mean = total_delta as f32 / (GW * GH) as f32;
+    changed_tiles >= 3 || mean >= 2.2
 }
 
 /// Returns the geometry of the monitor `capture_frame` would use, without capturing pixels.
@@ -1225,6 +1439,34 @@ mod tests {
         assert!(grid_region_to_pixels(800, 0, 300, 100, 1920, 1080).is_err());
         assert!(grid_region_to_pixels(0, 0, 0, 100, 1920, 1080).is_err());
         assert!(grid_region_to_pixels(-1, 0, 100, 100, 1920, 1080).is_err());
+    }
+
+    #[test]
+    fn patch_pixel_diff_detects_local_button_change_and_ignores_static_frame() {
+        let mon = MonitorRect {
+            x: 0,
+            y: 0,
+            w: 400,
+            h: 300,
+            scale: 1.0,
+        };
+        let before = image::RgbaImage::from_pixel(400, 300, image::Rgba([30, 30, 35, 255]));
+        let mut after = before.clone();
+
+        let (changed_same, _, _) = patch_pixel_diff(&before, &after, &mon, 200, 150, 48);
+        assert!(!changed_same);
+        assert!(!global_raw_diff(&before, &after));
+
+        // Paint a small 30x20 button highlight around (200, 150)
+        for y in 140..160 {
+            for x in 185..215 {
+                after.put_pixel(x, y, image::Rgba([70, 160, 250, 255]));
+            }
+        }
+        let (changed_btn, ratio, max_delta) = patch_pixel_diff(&before, &after, &mon, 200, 150, 48);
+        assert!(changed_btn);
+        assert!(ratio > 0.02);
+        assert!(max_delta >= 200);
     }
 }
 #[cfg(test)]
