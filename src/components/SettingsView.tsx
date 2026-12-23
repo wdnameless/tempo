@@ -466,6 +466,10 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
   );
   const [mcpError, setMcpError] = useState<string | null>(null);
   const [mcpSaved, setMcpSaved] = useState(false);
+  const [mcpImportingHermes, setMcpImportingHermes] = useState(false);
+  const [mcpImportSummary, setMcpImportSummary] = useState<string | null>(null);
+  const [mcpTestingName, setMcpTestingName] = useState<string | null>(null);
+  const [mcpTestStatus, setMcpTestStatus] = useState<Record<string, { ok: boolean; text: string }>>({});
   const mcpSyncedSigRef = useRef<string>('');
 
   useEffect(() => {
@@ -530,6 +534,55 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
       setMcpError(
         t.settingsVoiceMcpError.replace('{error}', err instanceof Error ? err.message : String(err)),
       );
+    }
+  };
+
+  const handleImportHermesMcp = async () => {
+    if (mcpImportingHermes || typeof LiveVoice.importHermesMcp !== 'function') return;
+    setMcpImportingHermes(true);
+    setMcpError(null);
+    setMcpImportSummary(null);
+    try {
+      const res = await LiveVoice.importHermesMcp();
+      const nextStatus: Record<string, { ok: boolean; text: string }> = {};
+      for (const s of res.servers) {
+        nextStatus[s.name] = s.ok
+          ? { ok: true, text: `OK (${s.toolCount ?? 0} тулов, ${s.latencyMs ?? 0} мс)` }
+          : { ok: false, text: s.error ?? 'error' };
+      }
+      setMcpTestStatus((prev) => ({ ...prev, ...nextStatus }));
+      setMcpImportSummary(
+        `Импортировано из Hermes: ${res.importedCount} (готово к работе: ${res.readyCount})`,
+      );
+      setLiveSettings(loadLiveSettings());
+    } catch (err: unknown) {
+      setMcpError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setMcpImportingHermes(false);
+    }
+  };
+
+  const handleTestMcpServer = async (name: string) => {
+    const trimmed = name.trim();
+    if (!trimmed || mcpTestingName || typeof LiveVoice.testMcpServer !== 'function') return;
+    setMcpTestingName(trimmed);
+    setMcpError(null);
+    try {
+      await handleSaveMcpServers();
+      const res = await LiveVoice.testMcpServer(trimmed);
+      setMcpTestStatus((prev) => ({
+        ...prev,
+        [trimmed]: res.ok
+          ? { ok: true, text: `OK (${res.toolCount ?? 0} тулов, ${res.latencyMs ?? 0} мс)` }
+          : { ok: false, text: res.error ?? 'failed' },
+      }));
+    } catch (err: unknown) {
+      setMcpTestStatus((prev) => ({
+        ...prev,
+        [trimmed]: { ok: false, text: err instanceof Error ? err.message : String(err) },
+      }));
+    } finally {
+      setMcpTestingName(null);
     }
   };
 
@@ -2748,6 +2801,16 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
                     />
                     <button
                       type="button"
+                      data-testid={`voice-mcp-test-${i}`}
+                      disabled={!row.name.trim() || mcpTestingName === row.name.trim()}
+                      onClick={() => void handleTestMcpServer(row.name)}
+                      className="px-2 py-1.5 rounded-md border text-[11px] font-medium cursor-pointer shrink-0 disabled:opacity-45"
+                      style={{ borderColor: 'var(--border)', color: 'var(--text)' }}
+                    >
+                      {mcpTestingName === row.name.trim() ? '…' : 'Тест'}
+                    </button>
+                    <button
+                      type="button"
                       data-testid={`voice-mcp-remove-${i}`}
                       aria-label={t.settingsVoiceMcpRemove}
                       title={t.settingsVoiceMcpRemove}
@@ -2760,9 +2823,18 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
                     >
                       <X className="w-3.5 h-3.5" />
                     </button>
+                    {row.name.trim() && mcpTestStatus[row.name.trim()] && (
+                      <div
+                        className={`w-full text-[11px] font-mono ${
+                          mcpTestStatus[row.name.trim()].ok ? 'text-emerald-400' : 'text-[var(--danger)]'
+                        }`}
+                      >
+                        {row.name.trim()}: {mcpTestStatus[row.name.trim()].text}
+                      </div>
+                    )}
                   </div>
                 ))}
-                <div className="flex items-center gap-2 pt-1">
+                <div className="flex flex-wrap items-center gap-2 pt-1">
                     <button
                       type="button"
                       data-testid="voice-mcp-add"
@@ -2775,6 +2847,15 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
                   >
                     <Plus className="w-3.5 h-3.5" />
                     {t.settingsVoiceMcpAdd}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="voice-mcp-import-hermes"
+                    disabled={mcpImportingHermes}
+                    onClick={() => void handleImportHermesMcp()}
+                    className="px-3 py-1.5 rounded-md border border-indigo-500/40 bg-indigo-500/15 text-indigo-300 hover:bg-indigo-500/25 text-xs font-medium transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    {mcpImportingHermes ? 'Импорт и проверка…' : 'Импортировать MCP из Hermes'}
                   </button>
                   <button
                     type="button"
@@ -2791,6 +2872,11 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
                     </span>
                   )}
                 </div>
+                {mcpImportSummary && (
+                  <p data-testid="voice-mcp-import-summary" className="text-xs font-mono text-emerald-400">
+                    {mcpImportSummary}
+                  </p>
+                )}
                 {mcpError && (
                   <p data-testid="voice-mcp-error" role="alert" className="text-xs font-medium" style={{ color: 'var(--danger)' }}>
                     {mcpError}

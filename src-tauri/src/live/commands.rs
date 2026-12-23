@@ -46,6 +46,7 @@ pub fn is_reserved_tool_name(name: &str) -> bool {
         || name.starts_with("live_")
         || name.starts_with("session_")
         || name.starts_with("cli_")
+        || name.starts_with("obsidian_")
 }
 
 /// Validates webview-hosted tool declarations: each needs a string `name`
@@ -75,7 +76,7 @@ pub async fn push_tool_update(manager: &LiveManager) {
     let Some(tx) = manager.outbound_tx.lock().await.as_ref().cloned() else {
         return;
     };
-    let tools = merged_tool_declarations(manager);
+    let tools = active_session_tool_declarations(manager);
     let _ = tx.send(OutboundMsg::ToolsUpdate(tools)).await;
 }
 
@@ -666,6 +667,28 @@ fn extensions_tool_declarations() -> Vec<serde_json::Value> {
 
 fn fs_and_git_tool_declarations() -> Vec<serde_json::Value> {
     serde_json::json!([
+        {
+            "name": "obsidian_vault",
+            "description": "Прямая работа с реальным Obsidian Vault пользователя (D:\\OBSIDIAN SPACE и др.) — мгновенно и без ошибок путей. Используй ВСЕГДА, когда пользователь просит записать, дополнить, найти, прочитать или просмотреть заметки/папки в Obsidian (Обсидиан/волт), если mcp__obsidian__* недоступен. Путь `path` всегда задавай ОТНОСИТЕЛЬНО корня vault (например `1. Projects/Идея.md` или `Journal/2026-12-23.md`), расширение .md добавляется автоматически.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "action": {
+                        "type": "STRING",
+                        "enum": ["info", "list", "search", "read", "write", "append", "patch"],
+                        "description": "info — путь и папки vault; list — список папок/заметок; search — поиск по имени и тексту; read — прочитать заметку; write — создать/перезаписать; append — дописать в конец; patch — точечная замена target->replacement"
+                    },
+                    "path": { "type": "STRING", "description": "Относительный путь заметки или папки внутри Obsidian vault (например `Journal/2026-12-23.md` или `1. Projects/Tempo.md`)" },
+                    "folder": { "type": "STRING", "description": "Подпапка для action=list (пусто = корень vault)" },
+                    "query": { "type": "STRING", "description": "Поисковый запрос для action=search" },
+                    "content": { "type": "STRING", "description": "Markdown-текст для action=write или append" },
+                    "target": { "type": "STRING", "description": "Точный фрагмент для замены в action=patch" },
+                    "replacement": { "type": "STRING", "description": "Новый текст для action=patch" },
+                    "vault": { "type": "STRING", "description": "Необязательное имя/путь vault, если их несколько" }
+                },
+                "required": ["action"]
+            }
+        },
         {
             "name": "fs_read_file",
             "description": "Прочитать текстовый файл с нумерацией строк (поддерживает диапазон start_line..end_line). Используй для анализа кода, конфигов и логов.",
@@ -1589,6 +1612,106 @@ pub fn merged_tool_declarations(manager: &LiveManager) -> Vec<serde_json::Value>
     tools
 }
 
+/// Context-aware tool pruning for an active Gemini Live session.
+///
+/// Dumping 100+ overlapping tool schemas into a real-time voice model degrades
+/// tool selection accuracy and wastes ~15k tokens on turn 0. This filter keeps
+/// every active MCP tool (`mcp__*`), `obsidian_vault`, and all high-signal core
+/// tools while hiding redundant wrappers and inactive subsystems (raw pixel GUI
+/// tools while `vision == Off`, memory tools when no memory provider is active,
+/// MCP resource tools when no MCP server is configured).
+pub fn active_session_tool_declarations(manager: &LiveManager) -> Vec<serde_json::Value> {
+    let all = merged_tool_declarations(manager);
+    let settings = manager.settings.read().unwrap().clone();
+    let vision_on = *manager.vision_mode.read().unwrap() == VisionMode::Continuous;
+    let control_mode = manager.modes.read().unwrap().control_mode;
+    let has_memory = !settings.private_mode
+        && (settings.memory_provider.eq_ignore_ascii_case("hindsight")
+            || settings.memory_provider.eq_ignore_ascii_case("custom")
+            || (settings.memory_provider.eq_ignore_ascii_case("none") && settings.hindsight_enabled));
+    let has_mcp = !settings.mcp_servers.is_empty();
+    let external_exec = settings.executor_mode == super::types::ExecutorMode::External;
+    let is_guide = control_mode == super::modes::ControlMode::Guide;
+
+    filter_session_tools(all, vision_on, has_memory, has_mcp, external_exec, is_guide)
+}
+
+pub(crate) fn filter_session_tools(
+    all: Vec<serde_json::Value>,
+    vision_on: bool,
+    has_memory: bool,
+    has_mcp: bool,
+    external_exec: bool,
+    is_guide: bool,
+) -> Vec<serde_json::Value> {
+    all.into_iter()
+        .filter(|decl| {
+            let Some(name) = decl.get("name").and_then(|v| v.as_str()) else {
+                return false;
+            };
+            // Always keep user's discovered MCP tools, plugins, and webview extras.
+            if name.starts_with("mcp__") || name.starts_with("plugin__") {
+                return true;
+            }
+            // Drop redundant legacy/meta wrappers that confuse voice tool routing
+            // (their backend dispatchers remain intact for direct/legacy calls).
+            if matches!(
+                name,
+                "hermes_dispatch"
+                    | "tempo_command"
+                    | "os_list_clis"
+                    | "cli_anything_discover"
+                    | "webhook_send"
+                    | "tempo_task_plan"
+                    | "tempo_task_list"
+                    | "os_copy_region"
+                    | "os_lock_screen"
+                    | "tempo_skill_toggle"
+                    | "tempo_skill_delete"
+                    | "tempo_mcp_remove"
+                    | "tempo_recordings"
+                    | "tempo_stats"
+                    | "git_show"
+                    | "git_branches"
+                    | "git_clone"
+            ) {
+                return false;
+            }
+            if name == "os_delegate_gui" && !external_exec {
+                return false;
+            }
+            if name == "os_annotate" && !is_guide && !vision_on {
+                return false;
+            }
+            // Hide raw screen/pixel GUI tools until screen sharing is actually active
+            // (high-level os_launch_app, os_list_windows, os_focus_window, os_shell,
+            // os_get_context, os_ui_tree, os_fill_field, os_click_element stay available).
+            if !vision_on
+                && matches!(
+                    name,
+                    "os_click"
+                        | "os_move_mouse"
+                        | "os_scroll"
+                        | "os_click_mark"
+                        | "os_look_marked"
+                        | "os_find_element"
+                        | "os_gui_batch"
+                        | "os_look_at_screen"
+                )
+            {
+                return false;
+            }
+            if !has_memory && matches!(name, "memory_recall" | "memory_retain" | "memory_reflect") {
+                return false;
+            }
+            if !has_mcp && matches!(name, "mcp_list_resources" | "mcp_read_resource") {
+                return false;
+            }
+            true
+        })
+        .collect()
+}
+
 // ---------------------------------------------------------------------------
 // Tauri Commands
 // ---------------------------------------------------------------------------
@@ -1950,6 +2073,9 @@ pub async fn live_set_vision(
         }
     }
 
+    if matches!(parsed_mode, VisionMode::Continuous | VisionMode::Off) {
+        push_tool_update(&manager).await;
+    }
     manager.emit_state();
     Ok(manager.status())
 }
@@ -2683,6 +2809,206 @@ pub async fn live_memory_import_and_test(
     }
 }
 
+/// Imports enabled MCP servers from `~/.hermes/config.yaml` (skipping `hindsight`
+/// unless explicitly listed, since Hindsight is wired natively in Memory & Context),
+/// updates LiveSettings + McpSupervisor, hot-discovers tools, and returns verified results.
+#[tauri::command]
+pub async fn live_import_hermes_mcp(
+    names: Option<Vec<String>>,
+    app: AppHandle,
+    manager: State<'_, LiveManager>,
+) -> Result<serde_json::Value, String> {
+    let (source, all_specs) = super::mcp::load_hermes_mcp_servers()?;
+    let selected: Vec<super::mcp::McpServerSpec> = match names {
+        Some(filter) if !filter.is_empty() => all_specs
+            .into_iter()
+            .filter(|s| filter.iter().any(|f| f.eq_ignore_ascii_case(&s.name)))
+            .collect(),
+        _ => all_specs
+            .into_iter()
+            .filter(|s| !s.name.eq_ignore_ascii_case("hindsight"))
+            .collect(),
+    };
+    if selected.is_empty() {
+        return Err("no_enabled_mcp_servers_in_hermes".into());
+    }
+
+    let next_settings = {
+        let mut guard = manager.settings.write().unwrap();
+        for spec in &selected {
+            if let Some(existing) = guard
+                .mcp_servers
+                .iter_mut()
+                .find(|s| s.name.eq_ignore_ascii_case(&spec.name))
+            {
+                *existing = spec.clone();
+            } else {
+                guard.mcp_servers.push(spec.clone());
+            }
+        }
+        guard.clone()
+    };
+
+    {
+        let mut sup = manager.mcp.lock().unwrap();
+        for spec in &selected {
+            sup.upsert_server(spec.clone());
+        }
+    }
+    let _ = app.emit("live://config-updated", &next_settings);
+
+    // Probe each imported server concurrently (25s cap) to report real tool counts.
+    let probe_futs = selected.iter().map(|spec| {
+        let spec_clone = spec.clone();
+        async move {
+            let started = std::time::Instant::now();
+            let res = tokio::time::timeout(
+                Duration::from_secs(25),
+                tokio::task::spawn_blocking(move || {
+                    let mut client =
+                        super::mcp::McpClient::spawn_spec(&spec_clone, Duration::from_secs(24))?;
+                    let tools = client.list_tools()?;
+                    client.close();
+                    Ok::<_, super::mcp::McpError>(tools)
+                }),
+            )
+            .await;
+            let latency_ms = started.elapsed().as_millis() as u64;
+            match res {
+                Ok(Ok(Ok(tools))) => (spec.name.clone(), Ok((latency_ms, tools))),
+                Ok(Ok(Err(e))) => (spec.name.clone(), Err(e.to_string())),
+                Ok(Err(_)) => (spec.name.clone(), Err("probe_panicked".to_string())),
+                Err(_) => (spec.name.clone(), Err("timeout_25s".to_string())),
+            }
+        }
+    });
+    let probed = futures_util::future::join_all(probe_futs).await;
+
+    let mut report = Vec::new();
+    let mut ready_count = 0usize;
+    for (srv_name, outcome) in probed {
+        match outcome {
+            Ok((latency_ms, tools)) => {
+                ready_count += 1;
+                manager
+                    .mcp
+                    .lock()
+                    .unwrap()
+                    .record_discovered_tools(&srv_name, &tools);
+                let mut wire_names = Vec::new();
+                {
+                    let mut map = manager.mcp_tools.write().unwrap();
+                    let prefix = format!("mcp__{srv_name}__");
+                    map.retain(|k, _| !k.starts_with(&prefix));
+                    for tool in &tools {
+                        let decl = super::mcp::mcp_tool_declaration(&srv_name, tool);
+                        if let Some(w) = decl.get("name").and_then(|v| v.as_str()) {
+                            wire_names.push(w.to_string());
+                            map.insert(w.to_string(), decl);
+                        }
+                    }
+                }
+                manager
+                    .mcp_status
+                    .write()
+                    .unwrap()
+                    .insert(srv_name.clone(), Ok(wire_names.clone()));
+                report.push(serde_json::json!({
+                    "name": srv_name,
+                    "ok": true,
+                    "latencyMs": latency_ms,
+                    "toolCount": wire_names.len(),
+                    "tools": wire_names,
+                }));
+            }
+            Err(err) => {
+                manager
+                    .mcp_status
+                    .write()
+                    .unwrap()
+                    .insert(srv_name.clone(), Err(err.clone()));
+                report.push(serde_json::json!({
+                    "name": srv_name,
+                    "ok": false,
+                    "error": err,
+                }));
+            }
+        }
+    }
+    push_tool_update(&manager).await;
+
+    Ok(serde_json::json!({
+        "ok": ready_count > 0,
+        "source": source,
+        "importedCount": selected.len(),
+        "readyCount": ready_count,
+        "servers": report,
+    }))
+}
+
+/// Tests a single configured MCP server by name and returns its discovered tools or exact error.
+#[tauri::command]
+pub async fn live_test_mcp_server(
+    name: String,
+    manager: State<'_, LiveManager>,
+) -> Result<serde_json::Value, String> {
+    let target = name.trim();
+    let spec = manager
+        .settings
+        .read()
+        .unwrap()
+        .mcp_servers
+        .iter()
+        .find(|s| s.name == target)
+        .cloned()
+        .ok_or_else(|| format!("mcp_server_not_found: {target}"))?;
+    let started = std::time::Instant::now();
+    let spec_clone = spec.clone();
+    let res = tokio::time::timeout(
+        Duration::from_secs(25),
+        tokio::task::spawn_blocking(move || {
+            let mut client =
+                super::mcp::McpClient::spawn_spec(&spec_clone, Duration::from_secs(24))?;
+            let tools = client.list_tools()?;
+            client.close();
+            Ok::<_, super::mcp::McpError>(tools)
+        }),
+    )
+    .await;
+    let latency_ms = started.elapsed().as_millis() as u64;
+    match res {
+        Ok(Ok(Ok(tools))) => {
+            let names: Vec<String> = tools
+                .iter()
+                .map(|t| format!("mcp__{}__{}", spec.name, t.name))
+                .collect();
+            Ok(serde_json::json!({
+                "ok": true,
+                "name": spec.name,
+                "latencyMs": latency_ms,
+                "toolCount": names.len(),
+                "tools": names,
+            }))
+        }
+        Ok(Ok(Err(e))) => Ok(serde_json::json!({
+            "ok": false,
+            "name": spec.name,
+            "latencyMs": latency_ms,
+            "error": e.to_string(),
+        })),
+        Ok(Err(_)) => Ok(serde_json::json!({
+            "ok": false,
+            "name": spec.name,
+            "error": "probe_panicked",
+        })),
+        Err(_) => Ok(serde_json::json!({
+            "ok": false,
+            "name": spec.name,
+            "error": "timeout_25s",
+        })),
+    }
+}
+
 /// Tests connectivity to the configured Custom HTTP memory provider.
 #[tauri::command]
 pub async fn live_custom_memory_test(
@@ -3193,5 +3519,47 @@ mod tests {
                 "TEMPO webview tool '{tool_name}' must be reserved"
             );
         }
+    }
+
+    #[test]
+    fn test_filter_session_tools_prunes_bloat_and_preserves_obsidian_and_mcp() {
+        let mut extra = std::collections::HashMap::new();
+        let mut mcp = std::collections::HashMap::new();
+        mcp.insert(
+            "mcp__obsidian__create_note".into(),
+            serde_json::json!({"name": "mcp__obsidian__create_note", "description": "obs"}),
+        );
+        extra.insert(
+            "custom_ext".into(),
+            serde_json::json!({"name": "custom_ext", "description": "ext"}),
+        );
+        let all = merge_tool_declarations(&extra, &mcp);
+        let pruned_no_vision = filter_session_tools(all.clone(), false, false, true, false, false);
+        let names_no_vis: Vec<&str> = pruned_no_vision
+            .iter()
+            .filter_map(|t| t["name"].as_str())
+            .collect();
+
+        // Must drastically reduce tool bloat compared to full 100+ catalog
+        assert!(pruned_no_vision.len() < all.len() - 25);
+        // Must always preserve Obsidian native tool, MCP tools, and custom extensions
+        assert!(names_no_vis.contains(&"obsidian_vault"));
+        assert!(names_no_vis.contains(&"mcp__obsidian__create_note"));
+        assert!(names_no_vis.contains(&"custom_ext"));
+        // Redundant legacy wrappers and inactive screen/memory tools are hidden
+        assert!(!names_no_vis.contains(&"hermes_dispatch"));
+        assert!(!names_no_vis.contains(&"tempo_command"));
+        assert!(!names_no_vis.contains(&"os_click"));
+        assert!(!names_no_vis.contains(&"memory_recall"));
+
+        // Enabling vision brings back screen interaction tools
+        let pruned_with_vision = filter_session_tools(all, true, true, true, false, false);
+        let names_vis: Vec<&str> = pruned_with_vision
+            .iter()
+            .filter_map(|t| t["name"].as_str())
+            .collect();
+        assert!(names_vis.contains(&"os_click"));
+        assert!(names_vis.contains(&"os_look_at_screen"));
+        assert!(names_vis.contains(&"memory_recall"));
     }
 }

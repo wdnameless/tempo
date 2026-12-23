@@ -165,6 +165,23 @@ export interface MemoryImportResult {
   detail: string;
 }
 
+export interface McpServerProbeResult {
+  ok: boolean;
+  name: string;
+  latencyMs?: number;
+  toolCount?: number;
+  tools?: string[];
+  error?: string;
+}
+
+export interface HermesMcpImportResult {
+  ok: boolean;
+  source: string;
+  importedCount: number;
+  readyCount: number;
+  servers: McpServerProbeResult[];
+}
+
 export interface AmbientContextSnapshot {
   foregroundTitle?: string | null;
   foregroundProcess?: string | null;
@@ -588,6 +605,24 @@ export class LiveVoice {
     return invoke<MemoryImportResult>('live_memory_import_and_test', {
       path: path && path.trim().length > 0 ? path.trim() : null,
     });
+  }
+
+  /** Imports enabled MCP servers (e.g. Obsidian) from `~/.hermes/config.yaml` and probes them. */
+  static async importHermesMcp(names?: string[]): Promise<HermesMcpImportResult> {
+    if (!isTauri()) {
+      return { ok: false, source: 'hermes', importedCount: 0, readyCount: 0, servers: [] };
+    }
+    return invoke<HermesMcpImportResult>('live_import_hermes_mcp', {
+      names: names && names.length > 0 ? names : null,
+    });
+  }
+
+  /** Probes a single configured MCP server by name and returns its live tool list or exact error. */
+  static async testMcpServer(name: string): Promise<McpServerProbeResult> {
+    if (!isTauri()) {
+      return { ok: false, name, error: 'Desktop runtime required' };
+    }
+    return invoke<McpServerProbeResult>('live_test_mcp_server', { name });
   }
 
   /** Reads the saved global Live Agent invoke hotkey from the OS backend. */

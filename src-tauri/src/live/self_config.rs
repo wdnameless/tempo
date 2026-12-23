@@ -32,7 +32,7 @@ use super::types::{
 };
 
 const MAX_SNAPSHOTS: usize = 30;
-const MCP_PROBE_TIMEOUT: Duration = Duration::from_secs(12);
+const MCP_PROBE_TIMEOUT: Duration = Duration::from_secs(25);
 
 pub fn is_self_config_tool(name: &str) -> bool {
     matches!(
@@ -674,6 +674,7 @@ pub async fn execute_self_config_tool(
                 mgr.vision_wake.notify_one();
             }
             mgr.emit_state();
+            push_tool_update(&mgr).await;
 
             let mut frame_attached = false;
             if mode == super::vision::VisionMode::Continuous {
@@ -856,6 +857,7 @@ pub async fn execute_self_config_tool(
                         sess.playback.set_volume(next_settings.volume);
                     }
                     mgr.emit_state();
+            push_tool_update(&mgr).await;
                 }
             }
             let _ = app.emit("live://config-updated", &next_settings);
@@ -1098,18 +1100,30 @@ pub async fn execute_self_config_tool(
 
         "tempo_mcp_list" => {
             let servers = redact_mcp_servers(&settings.read().unwrap().mcp_servers);
-            let discovered: Vec<String> = app
+            let (discovered, status_map): (Vec<String>, serde_json::Map<String, Value>) = app
                 .try_state::<LiveManager>()
                 .map(|mgr| {
                     let mut names: Vec<String> = mgr.mcp_tools.read().unwrap().keys().cloned().collect();
                     names.sort();
-                    names
+                    let mut st = serde_json::Map::new();
+                    for (srv, res) in mgr.mcp_status.read().unwrap().iter() {
+                        match res {
+                            Ok(tools) => {
+                                st.insert(srv.clone(), json!({ "ok": true, "toolCount": tools.len(), "tools": tools }));
+                            }
+                            Err(err) => {
+                                st.insert(srv.clone(), json!({ "ok": false, "error": err }));
+                            }
+                        }
+                    }
+                    (names, st)
                 })
                 .unwrap_or_default();
             Ok(json!({
                 "ok": true,
                 "servers": servers,
                 "discoveredTools": discovered,
+                "mcpStatus": status_map,
             }))
         }
 

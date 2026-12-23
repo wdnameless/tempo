@@ -25,6 +25,7 @@ pub mod memory;
 pub mod models;
 pub mod modes;
 mod observation;
+pub mod obsidian;
 mod verify;
 pub mod os;
 pub mod paseo;
@@ -47,6 +48,7 @@ pub use commands::{
     live_clear_annotations, live_confirm, live_get_ambient_context, live_has_executor_key,
     live_has_hindsight_key, live_hindsight_recall, live_hindsight_reflect, live_hindsight_retain,
     live_hindsight_test, live_custom_memory_test, live_memory_import_and_test, live_pick_memory_file,
+    live_import_hermes_mcp, live_test_mcp_server,
     live_hud_clear_transcripts, live_hud_move_by, live_hud_resize,
     live_hud_transcripts,
     live_inject_context, live_list_executor_models,

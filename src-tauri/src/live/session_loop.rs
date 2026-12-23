@@ -951,7 +951,7 @@ pub(crate) fn spawn_session_loop(
                                 &conversation_history,
                                 &voice,
                             );
-                            let tools = crate::live::commands::merged_tool_declarations(&manager);
+                            let tools = crate::live::commands::active_session_tool_declarations(&manager);
 
                             // Fresh handshake (without old resumption handle) guarantees the
                             // server honors the updated `speechConfig.voiceName`.
@@ -1767,7 +1767,7 @@ pub(crate) fn spawn_session_loop(
                             break;
                         }
 
-                        let tools = crate::live::commands::merged_tool_declarations(&manager);
+                        let tools = crate::live::commands::active_session_tool_declarations(&manager);
 
                         // Prefer session resumption when a handle exists; fall back to a
                         // fresh connect if the handle was rejected/expired so the user

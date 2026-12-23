@@ -2036,6 +2036,8 @@ pub fn run() {
             live::live_custom_memory_test,
             live::live_memory_import_and_test,
             live::live_pick_memory_file,
+            live::live_import_hermes_mcp,
+            live::live_test_mcp_server,
             live::live_hindsight_recall,
             live::live_hindsight_retain,
             live::live_hindsight_reflect,

@@ -159,6 +159,12 @@ pub fn write_file(path_str: &str, content: &str, append: bool) -> Result<Value, 
     if path.as_os_str().is_empty() {
         return Err("missing_path".into());
     }
+    if !path.is_absolute() {
+        return Err(
+            "relative_path_not_allowed: fs_write_file requires an absolute path (e.g. C:\\Users\\...\\Desktop\\file.txt). For Obsidian notes use obsidian_vault(action='write', path='Folder/Note.md', content=...) instead."
+                .into(),
+        );
+    }
     if is_sensitive_path(path) {
         return Err("sensitive_file_blocked".into());
     }
@@ -212,6 +218,12 @@ pub fn edit_file(path_str: &str, target: &str, replacement: &str) -> Result<Valu
     let path = Path::new(path_str.trim());
     if path.as_os_str().is_empty() {
         return Err("missing_path".into());
+    }
+    if !path.is_absolute() {
+        return Err(
+            "relative_path_not_allowed: fs_edit_file requires an absolute path. For Obsidian notes use obsidian_vault(action='patch', ...) instead."
+                .into(),
+        );
     }
     if is_sensitive_path(path) {
         return Err("sensitive_file_blocked".into());
@@ -656,6 +668,14 @@ mod tests {
         let info = file_info(&p).unwrap();
         assert_eq!(info["exists"], true);
         assert_eq!(info["isFile"], true);
+
+        // Relative paths must be rejected so the agent can never drop files next to tempo.exe
+        assert!(write_file("stray-note.md", "oops", false)
+            .unwrap_err()
+            .starts_with("relative_path_not_allowed"));
+        assert!(edit_file("stray-note.md", "a", "b")
+            .unwrap_err()
+            .starts_with("relative_path_not_allowed"));
     }
 
     #[test]

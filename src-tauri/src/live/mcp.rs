@@ -1388,6 +1388,205 @@ pub fn mcp_tool_declaration(server: &str, tool: &McpTool) -> serde_json::Value {
     })
 }
 
+fn unquote_yaml_scalar(raw: &str) -> String {
+    let t = raw.trim();
+    if t.len() >= 2
+        && ((t.starts_with('"') && t.ends_with('"')) || (t.starts_with('\'') && t.ends_with('\'')))
+    {
+        let inner = &t[1..t.len() - 1];
+        if t.starts_with('"') {
+            return inner.replace("\\\"", "\"").replace("\\\\", "\\");
+        }
+        return inner.replace("''", "'");
+    }
+    t.to_string()
+}
+
+/// Parses the `mcp_servers:` block from Hermes `~/.hermes/config.yaml` into
+/// Tempo `McpServerSpec` entries. Skips entries with `enabled: false`, entries
+/// lacking `command`, and names containing `__`.
+pub fn parse_hermes_mcp_servers(yaml_text: &str) -> Vec<McpServerSpec> {
+    let mut specs = Vec::new();
+    let mut in_mcp_block = false;
+    let mut cur_name: Option<String> = None;
+    let mut cur_program = String::new();
+    let mut cur_args: Vec<String> = Vec::new();
+    let mut cur_cwd: Option<String> = None;
+    let mut cur_env: HashMap<String, String> = HashMap::new();
+    let mut cur_enabled = true;
+    let mut sub_section: Option<&str> = None; // "args" | "env"
+
+    let flush = |specs: &mut Vec<McpServerSpec>,
+                 name: &mut Option<String>,
+                 program: &mut String,
+                 args: &mut Vec<String>,
+                 cwd: &mut Option<String>,
+                 env: &mut HashMap<String, String>,
+                 enabled: &mut bool| {
+        if let Some(n) = name.take() {
+            let clean_name = n.trim().to_string();
+            let clean_prog = program.trim().to_string();
+            if *enabled
+                && !clean_name.is_empty()
+                && !clean_name.contains("__")
+                && !clean_prog.is_empty()
+            {
+                specs.push(McpServerSpec {
+                    name: clean_name,
+                    program: clean_prog,
+                    args: std::mem::take(args),
+                    cwd: cwd.take(),
+                    env: std::mem::take(env),
+                    read_only_tools: Vec::new(),
+                });
+            }
+        }
+        program.clear();
+        args.clear();
+        *cwd = None;
+        env.clear();
+        *enabled = true;
+    };
+
+    for raw_line in yaml_text.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let indent = raw_line.len() - raw_line.trim_start_matches(' ').len();
+
+        if indent == 0 {
+            if trimmed == "mcp_servers:" || trimmed.starts_with("mcp_servers:") {
+                in_mcp_block = true;
+                continue;
+            }
+            if in_mcp_block {
+                flush(
+                    &mut specs,
+                    &mut cur_name,
+                    &mut cur_program,
+                    &mut cur_args,
+                    &mut cur_cwd,
+                    &mut cur_env,
+                    &mut cur_enabled,
+                );
+                in_mcp_block = false;
+            }
+            continue;
+        }
+        if !in_mcp_block {
+            continue;
+        }
+
+        // Indent 2: server name (`  obsidian:`)
+        if indent == 2 && trimmed.ends_with(':') && !trimmed.starts_with('-') {
+            flush(
+                &mut specs,
+                &mut cur_name,
+                &mut cur_program,
+                &mut cur_args,
+                &mut cur_cwd,
+                &mut cur_env,
+                &mut cur_enabled,
+            );
+            cur_name = Some(unquote_yaml_scalar(trimmed.trim_end_matches(':')));
+            sub_section = None;
+            continue;
+        }
+
+        if cur_name.is_none() {
+            continue;
+        }
+
+        // Indent 4: server properties (`    command:`, `    args:`, `    env:`, `    cwd:`, `    enabled:`)
+        if indent == 4 && !trimmed.starts_with('-') {
+            sub_section = None;
+            if let Some((k, v)) = trimmed.split_once(':') {
+                let key = k.trim();
+                let val = v.trim();
+                match key {
+                    "command" | "program" => cur_program = unquote_yaml_scalar(val),
+                    "cwd" => {
+                        let s = unquote_yaml_scalar(val);
+                        if !s.is_empty() {
+                            cur_cwd = Some(s);
+                        }
+                    }
+                    "enabled" => cur_enabled = !val.eq_ignore_ascii_case("false"),
+                    "args" => {
+                        if val.starts_with('[') && val.ends_with(']') {
+                            for item in val[1..val.len() - 1].split(',') {
+                                let s = unquote_yaml_scalar(item);
+                                if !s.is_empty() {
+                                    cur_args.push(s);
+                                }
+                            }
+                        } else {
+                            sub_section = Some("args");
+                        }
+                    }
+                    "env" => {
+                        sub_section = Some("env");
+                    }
+                    _ => {}
+                }
+            }
+            continue;
+        }
+
+        // Indent >= 6: items under `args:` or `env:`
+        if indent >= 6 {
+            match sub_section {
+                Some("args") => {
+                    if let Some(rest) = trimmed.strip_prefix('-') {
+                        let s = unquote_yaml_scalar(rest);
+                        if !s.is_empty() {
+                            cur_args.push(s);
+                        }
+                    }
+                }
+                Some("env") => {
+                    if let Some((k, v)) = trimmed.split_once(':') {
+                        let ek = unquote_yaml_scalar(k);
+                        let ev = unquote_yaml_scalar(v);
+                        if !ek.is_empty() {
+                            cur_env.insert(ek, ev);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    flush(
+        &mut specs,
+        &mut cur_name,
+        &mut cur_program,
+        &mut cur_args,
+        &mut cur_cwd,
+        &mut cur_env,
+        &mut cur_enabled,
+    );
+    specs
+}
+
+/// Reads `~/.hermes/config.yaml` and returns parsed MCP server specs.
+pub fn load_hermes_mcp_servers() -> Result<(String, Vec<McpServerSpec>), String> {
+    let home = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(std::path::PathBuf::from)
+        .ok_or_else(|| "home_dir_not_found".to_string())?;
+    let cfg_path = home.join(".hermes").join("config.yaml");
+    if !cfg_path.is_file() {
+        return Err(format!("hermes_config_not_found: {}", cfg_path.display()));
+    }
+    let raw = std::fs::read_to_string(&cfg_path)
+        .map_err(|e| format!("read_hermes_config_failed: {e}"))?;
+    let specs = parse_hermes_mcp_servers(&raw);
+    Ok((cfg_path.to_string_lossy().to_string(), specs))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1851,5 +2050,41 @@ rl.on('line', (line) => {
         assert_eq!(tools.len(), 1);
         assert_eq!(tools[0].name, "search_notes");
         client.close();
+    }
+
+    #[test]
+    fn parses_hermes_yaml_mcp_servers_with_env_and_enabled_flag() {
+        let yaml = r#"
+mcp_servers:
+  obsidian:
+    command: cmd.exe
+    args:
+      - /c
+      - npx
+      - -y
+      - mcp-remote@latest
+      - https://127.0.0.1:27124/mcp/
+      - --header
+      - "Authorization: Bearer tok-123"
+    env:
+      NODE_EXTRA_CA_CERTS: C:\Users\Test\ca.pem
+    enabled: true
+  disabled_srv:
+    command: node
+    args: ["a.js"]
+    enabled: false
+memory:
+  provider: hindsight
+"#;
+        let specs = parse_hermes_mcp_servers(yaml);
+        assert_eq!(specs.len(), 1);
+        assert_eq!(specs[0].name, "obsidian");
+        assert_eq!(specs[0].program, "cmd.exe");
+        assert_eq!(specs[0].args.len(), 7);
+        assert_eq!(specs[0].args[6], "Authorization: Bearer tok-123");
+        assert_eq!(
+            specs[0].env.get("NODE_EXTRA_CA_CERTS").map(String::as_str),
+            Some(r"C:\Users\Test\ca.pem")
+        );
     }
 }
