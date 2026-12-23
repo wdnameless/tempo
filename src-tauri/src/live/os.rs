@@ -21,6 +21,10 @@ use tauri::{Emitter, Manager};
 const VK_RETURN: u16 = 13;
 const VK_VOLUME_MUTE: u16 = 0xAD;
 const VK_VOLUME_DOWN: u16 = 0xAE;
+/// Unique `dwExtraInfo` tag stamped on every synthetic `SendInput` mouse/keyboard
+/// event ("TEMP" = 0x54454D50) so input hooks and `TakeoverGuard` distinguish
+/// agent input from real user takeover (Freefall `OUR_TAG` parity).
+pub(crate) const TEMPO_SYNTHETIC_INPUT_TAG: usize = 0x5445_4D50;
 const VK_VOLUME_UP: u16 = 0xAF;
 
 type Hwnd = windows_sys::Win32::Foundation::HWND;
@@ -524,7 +528,23 @@ pub fn classify_action(action: &OsAction, fg_info: Option<&ForegroundWindowInfo>
 pub(crate) fn normalize_key(key: &str) -> String {
     let upper = key.trim().to_uppercase();
     match upper.as_str() {
-        "LCTRL" | "RCTRL" | "CONTROL" => "CTRL".to_string(),
+        "LCTRL" | "RCTRL" | "CONTROL" | "CTL" | "PRIMARY" => "CTRL".to_string(),
+        "LALT" | "RALT" | "OPTION" | "OPT" => "ALT".to_string(),
+        "LSHIFT" | "RSHIFT" => "SHIFT".to_string(),
+        "LWIN" | "RWIN" | "CMD" | "COMMAND" | "SUPER" | "GUI" | "META" | "WINDOWS" => {
+            "WIN".to_string()
+        }
+        "RETURN" | "CR" => "ENTER".to_string(),
+        "ESC" => "ESCAPE".to_string(),
+        "DEL" | "FORWARDDELETE" => "DELETE".to_string(),
+        "BS" => "BACKSPACE".to_string(),
+        "SPACEBAR" | "SPACE BAR" => "SPACE".to_string(),
+        "ARROWUP" | "ARROW_UP" | "ARROW UP" => "UP".to_string(),
+        "ARROWDOWN" | "ARROW_DOWN" | "ARROW DOWN" => "DOWN".to_string(),
+        "ARROWLEFT" | "ARROW_LEFT" | "ARROW LEFT" => "LEFT".to_string(),
+        "ARROWRIGHT" | "ARROW_RIGHT" | "ARROW RIGHT" => "RIGHT".to_string(),
+        "PGUP" | "PAGE_UP" | "PAGE UP" | "PRIOR" => "PAGEUP".to_string(),
+        "PGDN" | "PAGE_DOWN" | "PAGE DOWN" | "NEXT" => "PAGEDOWN".to_string(),
         _ => upper,
     }
 }
@@ -2966,7 +2986,7 @@ fn send_mouse_move(norm_x: i32, norm_y: i32) -> Result<(), LiveError> {
         mouseData: 0,
         dwFlags: MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
         time: 0,
-        dwExtraInfo: 0,
+        dwExtraInfo: TEMPO_SYNTHETIC_INPUT_TAG,
     };
 
     let sent = unsafe { SendInput(1, &input, std::mem::size_of::<INPUT>() as i32) };
@@ -3004,7 +3024,7 @@ fn release_mouse_button(button: Button) {
         mouseData: 0,
         dwFlags: up_flag,
         time: 0,
-        dwExtraInfo: 0,
+        dwExtraInfo: TEMPO_SYNTHETIC_INPUT_TAG,
     };
     unsafe {
         SendInput(1, &up, std::mem::size_of::<INPUT>() as i32);
@@ -3040,7 +3060,7 @@ fn send_mouse_click_once(
             mouseData: 0,
             dwFlags: MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
             time: 0,
-            dwExtraInfo: 0,
+            dwExtraInfo: TEMPO_SYNTHETIC_INPUT_TAG,
         };
         inputs.push(move_in);
     }
@@ -3053,7 +3073,7 @@ fn send_mouse_click_once(
         mouseData: 0,
         dwFlags: down_flag | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
         time: 0,
-        dwExtraInfo: 0,
+        dwExtraInfo: TEMPO_SYNTHETIC_INPUT_TAG,
     };
     inputs.push(down_in);
 
@@ -3065,7 +3085,7 @@ fn send_mouse_click_once(
         mouseData: 0,
         dwFlags: up_flag | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
         time: 0,
-        dwExtraInfo: 0,
+        dwExtraInfo: TEMPO_SYNTHETIC_INPUT_TAG,
     };
     inputs.push(up_in);
 
@@ -3136,7 +3156,7 @@ pub fn release_all_inputs() {
             wScan: 0,
             dwFlags: KEYEVENTF_KEYUP,
             time: 0,
-            dwExtraInfo: 0,
+            dwExtraInfo: TEMPO_SYNTHETIC_INPUT_TAG,
         };
         inputs.push(inp);
     }
@@ -3149,7 +3169,7 @@ pub fn release_all_inputs() {
             mouseData: 0,
             dwFlags: flag,
             time: 0,
-            dwExtraInfo: 0,
+            dwExtraInfo: TEMPO_SYNTHETIC_INPUT_TAG,
         };
         inputs.push(inp);
     }
@@ -3187,7 +3207,7 @@ pub(super) fn send_mouse_click_here(button: Button, count: u8) -> Result<(), Liv
             mouseData: 0,
             dwFlags: down_flag,
             time: 0,
-            dwExtraInfo: 0,
+            dwExtraInfo: TEMPO_SYNTHETIC_INPUT_TAG,
         };
         inputs.push(down_in);
 
@@ -3199,7 +3219,7 @@ pub(super) fn send_mouse_click_here(button: Button, count: u8) -> Result<(), Liv
             mouseData: 0,
             dwFlags: up_flag,
             time: 0,
-            dwExtraInfo: 0,
+            dwExtraInfo: TEMPO_SYNTHETIC_INPUT_TAG,
         };
         inputs.push(up_in);
     }
@@ -3258,7 +3278,7 @@ fn send_mouse_scroll(dx: i32, dy: i32) -> Result<(), LiveError> {
             mouseData: (dy * 120) as u32,
             dwFlags: MOUSEEVENTF_WHEEL,
             time: 0,
-            dwExtraInfo: 0,
+            dwExtraInfo: TEMPO_SYNTHETIC_INPUT_TAG,
         };
         inputs.push(input);
     }
@@ -3271,7 +3291,7 @@ fn send_mouse_scroll(dx: i32, dy: i32) -> Result<(), LiveError> {
             mouseData: (dx * 120) as u32,
             dwFlags: MOUSEEVENTF_HWHEEL,
             time: 0,
-            dwExtraInfo: 0,
+            dwExtraInfo: TEMPO_SYNTHETIC_INPUT_TAG,
         };
         inputs.push(input);
     }

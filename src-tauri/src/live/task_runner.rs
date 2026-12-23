@@ -10,7 +10,10 @@ use super::types::{
     bound_text, emit_job, route_tool_call, AccessLevel, LiveJobEvent, LiveJobKind, LiveJobRecord,
     LiveJobStatus, OutboundMsg,
 };
-use super::{dispatch, fs_tools, git_tools, hermes, mcp, obsidian, os, paseo, self_config, LiveManager};
+use super::{
+    desktop_act, dispatch, fs_tools, git_tools, hermes, mcp, obsidian, os, paseo, planner,
+    self_config, LiveManager,
+};
 use serde_json::{json, Value};
 use std::sync::{atomic::AtomicBool, Arc};
 use std::time::Duration;
@@ -19,8 +22,9 @@ use tokio::sync::mpsc;
 
 pub(super) fn kind(name: &str) -> Option<Kind> {
     Some(match name {
-        "os_shell" => Kind::Shell,
+        "os_shell" | "desktop_act" => Kind::Shell,
         "obsidian_vault" => Kind::Fs,
+        "smart_agent_run" => Kind::Hermes,
         _ if name.starts_with("fs_") => Kind::Fs,
         _ if name.starts_with("git_") => Kind::Git,
         _ if name.starts_with("hermes_") => Kind::Hermes,
@@ -309,10 +313,23 @@ pub(super) async fn schedule(
             return;
         }
         if let Some(tx) = reply {
+            let inline_img = result
+                .as_object_mut()
+                .and_then(|obj| obj.remove("_inlineImageB64"))
+                .and_then(|v| v.as_str().map(str::to_string));
             if let Some(obj) = result.as_object_mut() {
                 obj.insert("taskId".into(), json!(id));
             }
-            dispatch::respond_tool(&tx, &app, id, &request.name, result).await;
+            dispatch::respond_tool_rich(
+                &tx,
+                &app,
+                id,
+                &request.name,
+                result,
+                inline_img.map(|img| (img, epoch)),
+                false,
+            )
+            .await;
         }
     })
     .await;
@@ -344,6 +361,32 @@ async fn run(
         let res = tokio::task::spawn_blocking(move || obsidian::execute_obsidian_tool(&c_args))
             .await
             .map_err(|_| "obsidian_task_panicked")??;
+        return finish(mgr, call, res, None);
+    }
+    if name == "desktop_act" {
+        let lines: Vec<String> = args
+            .get("lines")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let (mut res, inline_b64) = desktop_act::execute_desktop_act(mgr, &lines, epoch).await?;
+        if let (Some(img), Some(obj)) = (inline_b64, res.as_object_mut()) {
+            obj.insert("_inlineImageB64".into(), json!(img));
+        }
+        return finish(mgr, call, res, None);
+    }
+    if name == "smart_agent_run" {
+        let goal = args
+            .get("goal")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let context = args.get("context").and_then(Value::as_str).map(str::to_string);
+        let res = planner::run_smart_agent(mgr, &goal, context.as_deref(), epoch, id).await?;
         return finish(mgr, call, res, None);
     }
     if self_config::is_self_config_tool(name) {

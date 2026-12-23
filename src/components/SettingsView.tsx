@@ -470,6 +470,12 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
   const [mcpImportSummary, setMcpImportSummary] = useState<string | null>(null);
   const [mcpTestingName, setMcpTestingName] = useState<string | null>(null);
   const [mcpTestStatus, setMcpTestStatus] = useState<Record<string, { ok: boolean; text: string }>>({});
+  const [doctorRunning, setDoctorRunning] = useState(false);
+  const [doctorReport, setDoctorReport] = useState<{
+    ok: boolean;
+    problems: number;
+    checks: Array<{ id: string; label: string; ok: boolean; detail: string }>;
+  } | null>(null);
   const mcpSyncedSigRef = useRef<string>('');
 
   useEffect(() => {
@@ -583,6 +589,30 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
       }));
     } finally {
       setMcpTestingName(null);
+    }
+  };
+
+  const handleRunLiveDoctor = async () => {
+    if (doctorRunning || typeof LiveVoice.doctor !== 'function') return;
+    setDoctorRunning(true);
+    try {
+      const report = await LiveVoice.doctor();
+      setDoctorReport(report);
+    } catch (err: unknown) {
+      setDoctorReport({
+        ok: false,
+        problems: 1,
+        checks: [
+          {
+            id: 'doctor',
+            label: 'Live Doctor',
+            ok: false,
+            detail: err instanceof Error ? err.message : String(err),
+          },
+        ],
+      });
+    } finally {
+      setDoctorRunning(false);
     }
   };
 
@@ -2881,6 +2911,54 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
                   <p data-testid="voice-mcp-error" role="alert" className="text-xs font-medium" style={{ color: 'var(--danger)' }}>
                     {mcpError}
                   </p>
+                )}
+              </div>
+
+              {/* Live Agent Self-Diagnostics (Freefall Doctor parity) */}
+              <div
+                data-testid="voice-doctor-card"
+                className="space-y-2.5 pt-3 border-t border-[var(--border)]"
+              >
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <div className="text-xs font-semibold" style={{ color: 'var(--text)' }}>
+                      Диагностика Live-агента (Doctor)
+                    </div>
+                    <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                      Проверяет API-ключ, микрофон, Obsidian Vault, умный планировщик, память, MCP-серверы и паузу VAD.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="voice-doctor-btn"
+                    disabled={doctorRunning}
+                    onClick={() => void handleRunLiveDoctor()}
+                    className="px-3 py-1.5 rounded-md border border-[var(--border)] bg-[var(--elevated)] text-xs font-medium hover:border-[var(--accent)] cursor-pointer disabled:opacity-50 shrink-0"
+                  >
+                    {doctorRunning ? 'Проверка…' : 'Проверить всё'}
+                  </button>
+                </div>
+                {doctorReport && (
+                  <div
+                    data-testid="voice-doctor-report"
+                    className="rounded-lg border p-2.5 space-y-1.5 text-xs"
+                    style={{ backgroundColor: 'var(--elevated)', borderColor: 'var(--border)' }}
+                  >
+                    {doctorReport.checks.map((chk) => (
+                      <div key={chk.id} className="flex items-start justify-between gap-2">
+                        <span className="font-medium shrink-0" style={{ color: 'var(--text)' }}>
+                          {chk.ok ? '✓' : '⚠'} {chk.label}
+                        </span>
+                        <span
+                          className={`text-right font-mono text-[11px] ${
+                            chk.ok ? 'text-emerald-400' : 'text-amber-400'
+                          }`}
+                        >
+                          {chk.detail}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
                 )}
               </div>
             </div>

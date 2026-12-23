@@ -47,6 +47,8 @@ pub fn is_reserved_tool_name(name: &str) -> bool {
         || name.starts_with("session_")
         || name.starts_with("cli_")
         || name.starts_with("obsidian_")
+        || name.starts_with("desktop_")
+        || name.starts_with("smart_")
 }
 
 /// Validates webview-hosted tool declarations: each needs a string `name`
@@ -667,6 +669,33 @@ fn extensions_tool_declarations() -> Vec<serde_json::Value> {
 
 fn fs_and_git_tool_declarations() -> Vec<serde_json::Value> {
     serde_json::json!([
+        {
+            "name": "desktop_act",
+            "description": "Главный универсальный инструмент управления ПК (как в Skydive/Freefall): выполняет 1–12 команд по порядку. Используй семантические цели `@\"описание элемента\"` вместо пикселей — система сама найдёт элемент через Windows UI Automation / OCR / Vision. Примеры строк: `open \"chrome\"`, `open \"downloads\"`, `open \"obsidian\"`, `click @\"Поиск\"`, `double @\"Файл\"`, `right @\"Элемент\"`, `type \"текст\"`, `press primary+l`, `press enter`, `scroll 0 -5`, `wait 300`.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "lines": {
+                        "type": "ARRAY",
+                        "items": { "type": "STRING" },
+                        "description": "Массив команд (1–12), например [\"click @\\\"Поиск\\\"\", \"type \\\"привет\\\"\", \"press enter\"]"
+                    }
+                },
+                "required": ["lines"]
+            }
+        },
+        {
+            "name": "smart_agent_run",
+            "description": "Передать сложную многошаговую задачу на ПК сильному итеративному планировщику (Two-Brain Planner Loop: до 8 шагов с доступом к Obsidian Vault, файлам, PowerShell, MCP-серверам и desktop_act). Вызывай, когда нужно выполнить цепочку шагов (прочитать/найти -> обработать -> записать в Obsidian или файл -> проверить результат).",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "goal": { "type": "STRING", "description": "Чёткая цель задачи на русском или английском" },
+                    "context": { "type": "STRING", "description": "Необязательный дополнительный контекст от пользователя" }
+                },
+                "required": ["goal"]
+            }
+        },
         {
             "name": "obsidian_vault",
             "description": "Прямая работа с реальным Obsidian Vault пользователя (D:\\OBSIDIAN SPACE и др.) — мгновенно и без ошибок путей. Используй ВСЕГДА, когда пользователь просит записать, дополнить, найти, прочитать или просмотреть заметки/папки в Obsidian (Обсидиан/волт), если mcp__obsidian__* недоступен. Путь `path` всегда задавай ОТНОСИТЕЛЬНО корня vault (например `1. Projects/Идея.md` или `Journal/2026-12-23.md`), расширение .md добавляется автоматически.",
@@ -1653,8 +1682,10 @@ pub(crate) fn filter_session_tools(
             if name.starts_with("mcp__") || name.starts_with("plugin__") {
                 return true;
             }
-            // Drop redundant legacy/meta wrappers that confuse voice tool routing
-            // (their backend dispatchers remain intact for direct/legacy calls).
+            // Drop redundant legacy/fragmented wrappers so the voice model focuses
+            // on ~25 crisp super-tools (`desktop_act`, `smart_agent_run`, `obsidian_vault`,
+            // `fs_*`, `os_shell`, `web_*`, `tempo_*`, + all connected `mcp__*`).
+            // Every legacy backend handler stays intact for direct/test calls.
             if matches!(
                 name,
                 "hermes_dispatch"
@@ -1674,6 +1705,16 @@ pub(crate) fn filter_session_tools(
                     | "git_show"
                     | "git_branches"
                     | "git_clone"
+                    | "os_move_mouse"
+                    | "os_scroll"
+                    | "os_type_text"
+                    | "os_press_keys"
+                    | "os_click_element"
+                    | "os_fill_field"
+                    | "os_gui_batch"
+                    | "os_find_element"
+                    | "os_list_apps"
+                    | "os_window_action"
             ) {
                 return false;
             }
@@ -1683,20 +1724,11 @@ pub(crate) fn filter_session_tools(
             if name == "os_annotate" && !is_guide && !vision_on {
                 return false;
             }
-            // Hide raw screen/pixel GUI tools until screen sharing is actually active
-            // (high-level os_launch_app, os_list_windows, os_focus_window, os_shell,
-            // os_get_context, os_ui_tree, os_fill_field, os_click_element stay available).
+            // Hide raw screen/pixel tools until screen sharing is active
             if !vision_on
                 && matches!(
                     name,
-                    "os_click"
-                        | "os_move_mouse"
-                        | "os_scroll"
-                        | "os_click_mark"
-                        | "os_look_marked"
-                        | "os_find_element"
-                        | "os_gui_batch"
-                        | "os_look_at_screen"
+                    "os_click" | "os_click_mark" | "os_look_marked" | "os_look_at_screen"
                 )
             {
                 return false;
@@ -3009,6 +3041,160 @@ pub async fn live_test_mcp_server(
     }
 }
 
+/// Comprehensive Live Agent readiness & diagnostics report (Freefall `doctor` parity).
+/// Never exposes secret values — only boolean presence, paths, latency, and actionable hints.
+#[tauri::command]
+pub async fn live_doctor(manager: State<'_, LiveManager>) -> Result<serde_json::Value, String> {
+    let cfg = manager.settings.read().unwrap().clone();
+    let mut checks: Vec<serde_json::Value> = Vec::new();
+
+    // 1. Google Live API key
+    let has_google_key = crate::credentials::get_live()
+        .is_some_and(|k| !k.trim().is_empty());
+    checks.push(serde_json::json!({
+        "id": "google_key",
+        "label": "Google Gemini Live API Key",
+        "ok": has_google_key,
+        "detail": if has_google_key { "Ключ сохранён в системном хранилище" } else { "Нет ключа Google API — добавьте в Настройки → Голос" },
+    }));
+
+    // 2. Microphone availability
+    let has_mic = tokio::task::spawn_blocking(|| {
+        use cpal::traits::HostTrait;
+        cpal::default_host().default_input_device().is_some()
+            || crate::stt::capture::input_devices()
+                .map(|d| !d.is_empty())
+                .unwrap_or(false)
+    })
+    .await
+    .unwrap_or(false);
+    checks.push(serde_json::json!({
+        "id": "microphone",
+        "label": "Микрофон",
+        "ok": has_mic,
+        "detail": if has_mic { "Аудиовход доступен" } else { "Микрофон не найден" },
+    }));
+
+    // 3. Obsidian Vault discovery
+    let vaults = super::obsidian::discover_vaults();
+    let primary_vault = vaults.first().cloned();
+    checks.push(serde_json::json!({
+        "id": "obsidian_vault",
+        "label": "Obsidian Vault (нативный доступ)",
+        "ok": primary_vault.is_some(),
+        "detail": match &primary_vault {
+            Some(v) => format!("Найден «{}» ({}) · папок: {}", v.name, v.path, v.folders.len()),
+            None => "Obsidian vault не найден в obsidian.json".to_string(),
+        },
+    }));
+
+    // 4. Smart Planner / Executor key
+    let planner_ok = super::executor::resolve_executor_key(
+        cfg.executor_provider,
+        &cfg.executor_base_url,
+    )
+    .is_ok();
+    checks.push(serde_json::json!({
+        "id": "smart_planner",
+        "label": "Умный планировщик (Two-Brain)",
+        "ok": planner_ok,
+        "detail": if planner_ok {
+            format!("Готов ({})", if cfg.executor_model.trim().is_empty() { "gemini-2.5-flash" } else { cfg.executor_model.trim() })
+        } else {
+            "Нет API-ключа для планировщика".to_string()
+        },
+    }));
+
+    // 5. External Memory (Hindsight / local_file / custom)
+    let mem_provider = cfg.memory_provider.trim().to_ascii_lowercase();
+    let (mem_ok, mem_detail) = match mem_provider.as_str() {
+        "local_file" => {
+            let p = cfg.local_memory_file_path.trim();
+            if !p.is_empty() && std::path::Path::new(p).is_file() {
+                (true, format!("Локальный файл подключён: {p}"))
+            } else {
+                (false, "Файл памяти не найден — выберите MEMORY.md в Память и контекст".into())
+            }
+        }
+        "hindsight" => {
+            let h_cfg = HindsightConfig::from_settings(&cfg);
+            let h_key = crate::credentials::get_live_hindsight();
+            match memory::check_stats(&h_cfg, h_key.as_deref()).await {
+                Ok(st) => (true, format!("Hindsight доступен: банк «{}» ({})", st.bank_id, st.base_url)),
+                Err(e) => (false, format!("Hindsight недоступен ({e}) — нажмите «Авто-импорт из Hermes»")),
+            }
+        }
+        "custom" => {
+            let c_cfg = memory::CustomMemoryConfig::from_settings(&cfg);
+            let h_key = crate::credentials::get_live_hindsight();
+            match memory::custom_check_health(&c_cfg, h_key.as_deref()).await {
+                Ok(st) => (true, format!("Кастомная память доступна ({})", st.base_url)),
+                Err(e) => (false, format!("Кастомная память недоступна: {e}")),
+            }
+        }
+        _ => (true, "Используется встроенная память Tempo (можно подключить Hindsight)".into()),
+    };
+    checks.push(serde_json::json!({
+        "id": "memory",
+        "label": "Память и контекст",
+        "ok": mem_ok,
+        "detail": mem_detail,
+    }));
+
+    // 6. MCP fleet & Hermes importable hint
+    let hermes_mcp_count = super::mcp::load_hermes_mcp_servers()
+        .map(|(_, v)| v.iter().filter(|s| !s.name.eq_ignore_ascii_case("hindsight")).count())
+        .unwrap_or(0);
+    let mcp_status = manager.mcp_status.read().unwrap().clone();
+    let mcp_total = cfg.mcp_servers.len();
+    let mcp_ok_cnt = mcp_status.values().filter(|r| r.is_ok()).count();
+    let mcp_failed: Vec<String> = mcp_status
+        .iter()
+        .filter_map(|(k, v)| v.as_ref().err().map(|e| format!("{k}: {e}")))
+        .collect();
+    checks.push(serde_json::json!({
+        "id": "mcp",
+        "label": "MCP-серверы",
+        "ok": mcp_failed.is_empty(),
+        "detail": if mcp_total == 0 {
+            if hermes_mcp_count > 0 {
+                format!("Не настроены (в Hermes найдено {hermes_mcp_count} серверов — можно импортировать в 1 клик)")
+            } else {
+                "Нет настроенных MCP-серверов".into()
+            }
+        } else if !mcp_failed.is_empty() {
+            format!("Настроено {mcp_total}, ошибки: {}", mcp_failed.join("; "))
+        } else {
+            format!("Настроено {mcp_total} (активно проверено: {mcp_ok_cnt})")
+        },
+        "hermesAvailable": hermes_mcp_count,
+    }));
+
+    // 7. VAD silence sanity
+    let vad_ok = cfg.vad_silence_ms >= 600;
+    checks.push(serde_json::json!({
+        "id": "vad",
+        "label": "Пауза речи (VAD)",
+        "ok": vad_ok,
+        "detail": if vad_ok {
+            format!("{} мс (комфортно для живой речи)", cfg.vad_silence_ms)
+        } else {
+            format!("{} мс — слишком короткая пауза, агент может перебивать на полуслове (рекомендуется 900–1100 мс)", cfg.vad_silence_ms)
+        },
+    }));
+
+    let problems = checks
+        .iter()
+        .filter(|c| c["ok"].as_bool() == Some(false))
+        .count();
+
+    Ok(serde_json::json!({
+        "ok": problems == 0,
+        "problems": problems,
+        "checks": checks,
+    }))
+}
+
 /// Tests connectivity to the configured Custom HTTP memory provider.
 #[tauri::command]
 pub async fn live_custom_memory_test(
@@ -3541,8 +3727,10 @@ mod tests {
             .collect();
 
         // Must drastically reduce tool bloat compared to full 100+ catalog
-        assert!(pruned_no_vision.len() < all.len() - 25);
-        // Must always preserve Obsidian native tool, MCP tools, and custom extensions
+        assert!(pruned_no_vision.len() < all.len() - 30);
+        // Must always preserve super-tools, Obsidian native tool, MCP tools, and custom extensions
+        assert!(names_no_vis.contains(&"desktop_act"));
+        assert!(names_no_vis.contains(&"smart_agent_run"));
         assert!(names_no_vis.contains(&"obsidian_vault"));
         assert!(names_no_vis.contains(&"mcp__obsidian__create_note"));
         assert!(names_no_vis.contains(&"custom_ext"));
@@ -3550,6 +3738,7 @@ mod tests {
         assert!(!names_no_vis.contains(&"hermes_dispatch"));
         assert!(!names_no_vis.contains(&"tempo_command"));
         assert!(!names_no_vis.contains(&"os_click"));
+        assert!(!names_no_vis.contains(&"os_fill_field"));
         assert!(!names_no_vis.contains(&"memory_recall"));
 
         // Enabling vision brings back screen interaction tools

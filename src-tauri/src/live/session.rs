@@ -187,25 +187,36 @@ pub fn build_setup_payload_with_thinking(
         setup_obj["generationConfig"]["speechConfig"]["languageCode"] = serde_json::json!(language);
     }
 
+    let supports_thinking = matches!(
+        model_full.as_str(),
+        "models/gemini-live-1"
+            | "models/gemini-4-live"
+            | "models/gemini-3.8-live"
+            | "models/gemini-3.8-live-extended-thinking"
+    ) || model_full.contains("gemini-3.");
+
     // Enable lightweight internal reasoning (`thinkingLevel: "LOW"`) on Gemini 3+
     // / Live-1 models so tool selection, path resolution, and multi-step planning
     // stop hallucinating without adding noticeable voice latency.
-    if include_thinking
-        && (matches!(
-            model_full.as_str(),
-            "models/gemini-live-1"
-                | "models/gemini-4-live"
-                | "models/gemini-3.8-live"
-                | "models/gemini-3.8-live-extended-thinking"
-        ) || model_full.contains("gemini-3."))
-    {
+    if include_thinking && supports_thinking {
         setup_obj["generationConfig"]["thinkingConfig"] = serde_json::json!({
             "thinkingLevel": "LOW"
         });
     }
 
-    if let Some(t) = tools {
+    if let Some(mut t) = tools {
         if !t.is_empty() {
+            // Opensky `gemini-wire.js` & Google Live API parity: mark tools NON_BLOCKING
+            // on Gemini 3+/Live-1 models so audio stays responsive while tools execute
+            // and `thinkingLevel` is accepted without stalling.
+            if include_thinking && supports_thinking {
+                for decl in &mut t {
+                    if let Some(obj) = decl.as_object_mut() {
+                        obj.entry("behavior".to_string())
+                            .or_insert_with(|| serde_json::json!("NON_BLOCKING"));
+                    }
+                }
+            }
             setup_obj["tools"] = serde_json::json!([
                 {
                     "functionDeclarations": t
@@ -477,7 +488,8 @@ async fn connect_internal(
         Ok(res) => Ok(res),
         Err(err)
             if err.code == LiveErrorCode::Protocol
-                && err.message.to_ascii_lowercase().contains("thinking") =>
+                && (err.message.to_ascii_lowercase().contains("thinking")
+                    || err.message.to_ascii_lowercase().contains("behavior")) =>
         {
             connect_once(api_key, cfg, tools, resumption_handle, false).await
         }

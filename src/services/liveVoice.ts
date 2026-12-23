@@ -182,6 +182,20 @@ export interface HermesMcpImportResult {
   servers: McpServerProbeResult[];
 }
 
+export interface LiveDoctorCheck {
+  id: string;
+  label: string;
+  ok: boolean;
+  detail: string;
+  hermesAvailable?: number;
+}
+
+export interface LiveDoctorReport {
+  ok: boolean;
+  problems: number;
+  checks: LiveDoctorCheck[];
+}
+
 export interface AmbientContextSnapshot {
   foregroundTitle?: string | null;
   foregroundProcess?: string | null;
@@ -623,6 +637,14 @@ export class LiveVoice {
       return { ok: false, name, error: 'Desktop runtime required' };
     }
     return invoke<McpServerProbeResult>('live_test_mcp_server', { name });
+  }
+
+  /** Runs a comprehensive Live Agent readiness diagnostic (API key, mic, Obsidian, Planner, Memory, MCP, VAD). */
+  static async doctor(): Promise<LiveDoctorReport> {
+    if (!isTauri()) {
+      return { ok: false, problems: 1, checks: [] };
+    }
+    return invoke<LiveDoctorReport>('live_doctor');
   }
 
   /** Reads the saved global Live Agent invoke hotkey from the OS backend. */
