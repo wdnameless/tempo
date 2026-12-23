@@ -1951,7 +1951,7 @@ pub async fn live_send_text(
         if let Some(action) = fast_commands::parse_fast_command(&text) {
             let fg = os::get_foreground_window_info();
             let class = os::classify_action(&action, fg.as_ref());
-            let allowed = match class {
+            let class_allowed = match class {
                 ActionClass::Safe => true,
                 ActionClass::Armed => {
                     manager.os_armed.load(Ordering::SeqCst)
@@ -1959,6 +1959,19 @@ pub async fn live_send_text(
                 }
                 ActionClass::Confirm => false,
             };
+            let policy = if manager.modes.read().unwrap().control_mode
+                == super::modes::ControlMode::Guide
+            {
+                super::safety::RiskPolicy::Guide
+            } else {
+                settings_snap.risk_policy
+            };
+            let risk_ctx = super::safety::RiskContext::from_foreground(fg.as_ref());
+            let safety_allow = super::safety::assess_os_action(&action, policy, &risk_ctx).decision
+                == super::safety::Decision::Allow;
+            let scope = manager.scope.lock().unwrap().clone();
+            let scope_allow = super::scope::violation(&action, &scope, None).is_none();
+            let allowed = class_allowed && safety_allow && scope_allow;
             if allowed {
                 let started = std::time::Instant::now();
                 let _esc = EscapeHookGuard::arm(
@@ -2403,6 +2416,13 @@ pub async fn live_settings_set(
         .and_then(|v| v.as_str())
     {
         current.access_level = AccessLevel::parse(al)?;
+    }
+    if let Some(rp) = patch
+        .get("riskPolicy")
+        .or_else(|| patch.get("risk_policy"))
+        .and_then(|v| v.as_str())
+    {
+        current.risk_policy = super::safety::RiskPolicy::parse(rp)?;
     }
     if let Some(ms) = patch
         .get("endpointingMs")
@@ -3230,6 +3250,64 @@ pub async fn live_doctor(manager: State<'_, LiveManager>) -> Result<serde_json::
     }))
 }
 
+/// Returns diagnostic Flight Recorder log paths and file statistics.
+#[tauri::command]
+pub async fn live_diag_info() -> Result<serde_json::Value, String> {
+    let dir = super::flight_log::log_dir();
+    let file = super::flight_log::current_log_path();
+    let size_bytes = std::fs::metadata(&file).map(|m| m.len()).unwrap_or(0);
+    Ok(serde_json::json!({
+        "ok": true,
+        "logDir": dir.to_string_lossy(),
+        "currentLogFile": file.to_string_lossy(),
+        "exists": file.is_file(),
+        "sizeBytes": size_bytes,
+    }))
+}
+
+/// Returns the most recent `limit` (default 120, max 500) structured JSONL diagnostic
+/// log entries from the Live Agent Flight Recorder.
+#[tauri::command]
+pub async fn live_diag_recent(limit: Option<usize>) -> Result<serde_json::Value, String> {
+    let max_items = limit.unwrap_or(120).clamp(1, 500);
+    let file = super::flight_log::current_log_path();
+    let entries = super::flight_log::read_recent_entries(max_items)?;
+    Ok(serde_json::json!({
+        "ok": true,
+        "file": file.to_string_lossy(),
+        "count": entries.len(),
+        "entries": entries,
+    }))
+}
+
+/// Opens the Flight Recorder logs directory in Windows Explorer (or system file manager).
+#[tauri::command]
+pub async fn live_diag_open_folder() -> Result<serde_json::Value, String> {
+    let dir = super::flight_log::log_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    #[cfg(windows)]
+    {
+        let _ = std::process::Command::new("explorer.exe")
+            .arg(&dir)
+            .spawn()
+            .map_err(|e| format!("open_logs_folder_failed: {e}"))?;
+    }
+    Ok(serde_json::json!({
+        "ok": true,
+        "logDir": dir.to_string_lossy(),
+    }))
+}
+
+/// Clears all saved Live Agent Flight Recorder log files.
+#[tauri::command]
+pub async fn live_diag_clear() -> Result<serde_json::Value, String> {
+    let removed = super::flight_log::clear_logs()?;
+    Ok(serde_json::json!({
+        "ok": true,
+        "removed": removed,
+    }))
+}
+
 /// Tests connectivity to the configured Custom HTTP memory provider.
 #[tauri::command]
 pub async fn live_custom_memory_test(
@@ -3492,6 +3570,11 @@ pub(super) async fn begin_intent(app: &AppHandle, text: &str) -> bool {
     manager.desktop_stopped.store(false, Ordering::SeqCst);
     manager.refusals.lock().unwrap().reset();
     manager.action_dedup.lock().unwrap().reset();
+    if !text.starts_with("Пользователь отклонил") {
+        manager.scope.lock().unwrap().merge_from(text);
+    }
+    manager.progress.lock().unwrap().reset();
+    manager.action_seq.store(0, Ordering::SeqCst);
     true
 }
 
@@ -3500,6 +3583,8 @@ pub(super) async fn interrupt_live(app: &AppHandle) {
     manager.desktop_stopped.store(true, Ordering::SeqCst);
     manager.gui_epoch.fetch_add(1, Ordering::SeqCst);
     manager.action_dedup.lock().unwrap().reset();
+    manager.progress.lock().unwrap().reset();
+    manager.action_seq.store(0, Ordering::SeqCst);
     manager.som_cache.lock().unwrap().clear();
     annotate::clear_annotations(app);
     super::vision::drop_cached_frame();

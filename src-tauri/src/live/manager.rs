@@ -178,6 +178,11 @@ pub struct LiveManager {
     pub(crate) completed_tool_results: Arc<StdMutex<VecDeque<(String, serde_json::Value)>>>,
     /// Set-of-Mark (SoM) snapshot cache bound to `gui_epoch` for `os_look_marked` / `os_click_mark`.
     pub(crate) som_cache: Arc<StdMutex<super::som::SomCache>>,
+    /// Scope parsed from the current request (read-only / no-submit / selection-only).
+    pub(crate) scope: Arc<StdMutex<super::scope::TaskScope>>,
+    /// Settled pointer attempts without observable change, plus monotonic step counter.
+    pub(crate) progress: Arc<StdMutex<super::progress::PointerProgress>>,
+    pub(crate) action_seq: Arc<AtomicU64>,
 }
 
 impl LiveManager {
@@ -234,6 +239,9 @@ impl LiveManager {
             paused: Arc::new(AtomicBool::new(false)),
             completed_tool_results: Arc::new(StdMutex::new(VecDeque::with_capacity(128))),
             som_cache: Arc::new(StdMutex::new(super::som::SomCache::default())),
+            scope: Arc::new(StdMutex::new(super::scope::TaskScope::default())),
+            progress: Arc::new(StdMutex::new(super::progress::PointerProgress::default())),
+            action_seq: Arc::new(AtomicU64::new(0)),
         }
     }
 
@@ -913,9 +921,27 @@ impl LiveManager {
 
         let now_ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .unwrap()
+            .unwrap_or_default()
             .as_millis() as u64;
         self.since_ms.store(now_ms, Ordering::SeqCst);
+        let diag_sid: String = uuid::Uuid::new_v4().to_string().chars().take(8).collect();
+        super::flight_log::set_session_id(&diag_sid);
+        super::flight_log::info(
+            "session",
+            "start",
+            serde_json::json!({
+                "model": cfg_snap.model,
+                "voice": cfg_snap.voice,
+                "accessLevel": format!("{:?}", cfg_snap.access_level),
+                "osArmed": start_armed,
+                "vision": format!("{:?}", start_vision),
+                "speechGatedVision": cfg_snap.speech_gated_vision,
+                "memoryProvider": cfg_snap.memory_provider,
+                "mcpServers": cfg_snap.mcp_servers.len(),
+                "executorMode": format!("{:?}", cfg_snap.executor_mode),
+                "executorModel": cfg_snap.executor_model,
+            }),
+        );
         self.set_state(LiveState::Connecting);
 
         let effective_resume_context = if cfg_snap.private_mode {

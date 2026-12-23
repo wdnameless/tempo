@@ -386,6 +386,53 @@ pub(crate) fn annotate_gui_verification(
     }
 }
 
+/// Feeds a settled GUI action into the per-revision pointer-progress tracker
+/// and annotates the tool result when two pointer attempts in a row left the
+/// observable state unchanged.
+pub(crate) fn note_pointer_progress(
+    app: &AppHandle,
+    action: &OsAction,
+    result: &mut serde_json::Value,
+    revision: u64,
+) {
+    if !super::safety::is_pointer_action(action) {
+        return;
+    }
+    let Some(manager) = app.try_state::<super::manager::LiveManager>() else {
+        return;
+    };
+    let changed = result
+        .get("verification")
+        .and_then(|v| v.get("stateUnchanged"))
+        .and_then(|v| v.as_bool())
+        .map(|unchanged| !unchanged);
+    let step = manager.action_seq.fetch_add(1, Ordering::SeqCst) + 1;
+    let mut progress = manager.progress.lock().unwrap();
+    let streak = progress.observe(
+        revision,
+        step,
+        true,
+        changed,
+        super::progress::ControlReadback::Unknown,
+    );
+    let stalled = progress.stalled(revision);
+    drop(progress);
+    if let Some(obj) = result.as_object_mut() {
+        if streak > 0 {
+            obj.insert("unchangedPointerAttempts".into(), serde_json::json!(streak));
+        }
+        if stalled {
+            obj.insert("stalled".into(), serde_json::json!(true));
+            obj.insert(
+                "stalledHint".into(),
+                serde_json::json!(
+                    "Два подряд указательных действия не изменили состояние. Верните управление пользователю: остановитесь, объясните, что не изменилось, и спросите, что делать дальше."
+                ),
+            );
+        }
+    }
+}
+
 /// Answers a tool call with an optional inline post-action JPEG screenshot and
 /// optional `SILENT` scheduling (suppresses redundant model chatter on completed
 /// one-shot actions).
@@ -540,6 +587,7 @@ async fn stage_confirm(
     cancel: CancelScope,
     kind: &str,
     command: String,
+    safety: Option<&super::safety::RiskVerdict>,
 ) -> oneshot::Receiver<bool> {
     let (tx, rx) = oneshot::channel();
     pending_os.lock().await.insert(
@@ -555,7 +603,15 @@ async fn stage_confirm(
     );
     let _ = app.emit(
         "live://confirm",
-        serde_json::json!({ "id": call_id, "kind": kind, "command": command }),
+        serde_json::json!({
+            "id": call_id,
+            "kind": kind,
+            "command": command,
+            "category": safety.map(|v| v.category.as_str()).unwrap_or(kind),
+            "reason": safety.map(|v| v.reason.as_str()).unwrap_or(""),
+            "describe": command,
+            "alternatives": ["reobserve", "point", "clarify"],
+        }),
     );
     rx
 }
@@ -2932,8 +2988,93 @@ pub(crate) async fn handle_incoming_tool_calls(
                 ensure_external_foreground(app).await;
             }
             let fg = os::get_foreground_window_info();
-            let class = classify_action(&action, fg.as_ref());
             let settings_snap = settings.read().unwrap().clone();
+            let manager_state = app.state::<super::manager::LiveManager>();
+            let label = args
+                .get("target")
+                .or_else(|| args.get("label"))
+                .or_else(|| args.get("query"))
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_string);
+            let mut risk_ctx = super::safety::RiskContext::from_foreground(fg.as_ref());
+            risk_ctx.point_context = label.clone();
+            risk_ctx.label = label;
+            let scope = manager_state.scope.lock().unwrap().clone();
+            if !scope.source_text.is_empty() {
+                risk_ctx.task = Some(scope.source_text.clone());
+            }
+            if let Some(violation) =
+                super::scope::violation(&action, &scope, risk_ctx.label.as_deref())
+            {
+                respond_tool(
+                    outbound_tx,
+                    app,
+                    &call_id,
+                    &name,
+                    serde_json::json!({
+                        "ok": false,
+                        "error": "scope_blocked",
+                        "code": violation.code,
+                        "hint": violation.hint,
+                    }),
+                )
+                .await;
+                continue;
+            }
+            let mut class = classify_action(&action, fg.as_ref());
+            let active_policy = if manager_state.modes.read().unwrap().control_mode
+                == super::modes::ControlMode::Guide
+            {
+                super::safety::RiskPolicy::Guide
+            } else {
+                settings_snap.risk_policy
+            };
+            let mut safety_verdict =
+                super::safety::assess_os_action(&action, active_policy, &risk_ctx);
+            if safety_verdict.decision == super::safety::Decision::Confirm
+                && settings_snap.executor_mode == super::types::ExecutorMode::External
+                && (class != ActionClass::Armed || os_armed.load(Ordering::SeqCst))
+            {
+                let user_prompt = super::safety::monitor_prompt(&action, &risk_ctx);
+                let tier2 = tokio::time::timeout(
+                    Duration::from_secs(8),
+                    super::executor::call_planner_json(
+                        &settings_snap,
+                        super::safety::MONITOR_SYSTEM_PROMPT,
+                        &user_prompt,
+                    ),
+                )
+                .await
+                .ok()
+                .and_then(|result| result.ok())
+                .and_then(|raw| super::safety::parse_monitor_verdict(&raw));
+                safety_verdict = super::safety::apply_monitor(safety_verdict, tier2);
+            }
+            let safety_decision = safety_verdict.decision;
+            if safety_decision == super::safety::Decision::Block {
+                manager_state.desktop_stopped.store(true, Ordering::SeqCst);
+                respond_tool(
+                    outbound_tx,
+                    app,
+                    &call_id,
+                    &name,
+                    serde_json::json!({
+                        "ok": false,
+                        "error": "safety_blocked",
+                        "category": safety_verdict.category,
+                        "reason": safety_verdict.reason,
+                    }),
+                )
+                .await;
+                continue;
+            }
+            if safety_decision == super::safety::Decision::Confirm
+                && class != ActionClass::Confirm
+                && (class != ActionClass::Armed || os_armed.load(Ordering::SeqCst))
+            {
+                class = ActionClass::Confirm;
+            }
             let target_mon = *vision_target.read().unwrap();
             let mut exec_opts = build_execute_options(&settings_snap, target_mon, gui_epoch);
             exec_opts.expected_epoch = batch_epoch;
@@ -2992,6 +3133,7 @@ pub(crate) async fn handle_incoming_tool_calls(
                             );
                             annotate_gui_verification(&mut exec_res, &before_snap, &after_snap);
                         }
+                        note_pointer_progress(&app_h, &action, &mut exec_res, batch_epoch);
                         respond_tool_rich(&out_tx, &app_h, &c_id, &c_name, exec_res, post_img, false)
                             .await;
                     })
@@ -3075,6 +3217,7 @@ pub(crate) async fn handle_incoming_tool_calls(
                                 );
                                 annotate_gui_verification(&mut exec_res, &before_snap, &after_snap);
                             }
+                            note_pointer_progress(&app_h, &action, &mut exec_res, batch_epoch);
                             respond_tool_rich(
                                 &out_tx,
                                 &app_h,
@@ -3090,14 +3233,18 @@ pub(crate) async fn handle_incoming_tool_calls(
                     }
                 }
                 ActionClass::Confirm => {
-                    let kind_str = match &action {
-                        OsAction::Shell { .. } => "shell",
-                        OsAction::WindowAction {
-                            action: WindowAction::Close,
-                            ..
-                        } => "window-close",
-                        OsAction::RecycleFile { .. } => "recycle-file",
-                        _ => "shell",
+                    let kind_str = if safety_decision == super::safety::Decision::Confirm {
+                        safety_verdict.category.as_str()
+                    } else {
+                        match &action {
+                            OsAction::Shell { .. } => "shell",
+                            OsAction::WindowAction {
+                                action: WindowAction::Close,
+                                ..
+                            } => "window-close",
+                            OsAction::RecycleFile { .. } => "recycle-file",
+                            _ => "shell",
+                        }
                     };
                     let cmd_str = match &action {
                         OsAction::Shell { command, .. } => command.clone(),
@@ -3106,7 +3253,7 @@ pub(crate) async fn handle_incoming_tool_calls(
                         OsAction::TypeText { text } => text.clone(),
                         OsAction::PressKeys { keys } => keys.join("+"),
                         OsAction::GuiBatch { steps } => format!("GUI batch ({} steps)", steps.len()),
-                        _ => String::new(),
+                        _ => super::safety::describe_action(&action),
                     };
                     let rx = stage_confirm(
                         app,
@@ -3117,6 +3264,8 @@ pub(crate) async fn handle_incoming_tool_calls(
                         cancel,
                         kind_str,
                         cmd_str,
+                        (safety_decision == super::safety::Decision::Confirm)
+                            .then_some(&safety_verdict),
                     )
                     .await;
                     let out_tx = outbound_tx.clone();
@@ -3133,6 +3282,7 @@ pub(crate) async fn handle_incoming_tool_calls(
                         };
                         drop_pending_confirm(&pending_cleanup, &c_id).await;
                         let res = if approved {
+                            ensure_external_foreground(&app_h).await;
                             let app_bg = app_h.clone();
                             let exec_task = tokio::task::spawn_blocking(move || {
                                 os::execute_with_options(action, &app_bg, mon.as_ref(), &exec_opts)

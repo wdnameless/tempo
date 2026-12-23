@@ -2055,6 +2055,10 @@ pub fn run() {
             live::live_import_mcp_file,
             live::live_test_mcp_server,
             live::live_doctor,
+            live::live_diag_info,
+            live::live_diag_recent,
+            live::live_diag_open_folder,
+            live::live_diag_clear,
             live::live_hindsight_recall,
             live::live_hindsight_retain,
             live::live_hindsight_reflect,
@@ -2277,6 +2281,7 @@ pub fn run() {
             app.manage(coordinator);
             let capture_state = std::sync::Arc::clone(&stt_state.capture_state);
             app.manage(stt_state);
+            live::flight_log::init(app.handle());
             let live_manager = live::LiveManager::new(
                 app.handle().clone(),
                 capture_state,

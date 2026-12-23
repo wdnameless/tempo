@@ -9,6 +9,7 @@ use tokio::sync::oneshot;
 use crate::live::audio::Playback;
 use crate::live::mcp::McpServerSpec;
 use crate::live::os::OsAction;
+use crate::live::safety::RiskPolicy;
 use crate::live::vision::VisionMode;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -277,6 +278,9 @@ pub struct LiveSettings {
     /// What the agent may touch without asking. Serde-defaulted to `ask`.
     #[serde(default)]
     pub access_level: AccessLevel,
+    /// Semantic safety stance for computer control (`guide` | `strict` | `balanced` | `permissive`).
+    #[serde(default)]
+    pub risk_policy: RiskPolicy,
     /// Silence (ms) after TurnComplete before the model turn seals. Covers
     /// Gemini 3.x reasoning past turn_complete (LiveKit deferral parity).
     #[serde(default = "default_endpointing_ms")]
@@ -554,6 +558,7 @@ impl Default for LiveSettings {
             vision_default: VisionMode::Off,
             volume: 1.0,
             access_level: AccessLevel::Ask,
+            risk_policy: RiskPolicy::Balanced,
             endpointing_ms: default_endpointing_ms(),
             interruption_mode: InterruptionMode::Server,
             mcp_servers: Vec::new(),
@@ -655,6 +660,7 @@ pub fn route_tool_call(name: &str) -> (Tier, CancelScope) {
         || name == "hermes_status"
         || name == "hermes_cli"
         || name == "paseo_cli"
+        || name == "smart_agent_run"
     {
         return (Tier::Internal, CancelScope::Survive);
     }

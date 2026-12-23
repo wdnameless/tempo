@@ -344,6 +344,59 @@ describe('LiveHud', () => {
     expect(screen.getByTestId('live-hud-orb').getAttribute('data-state-icon')).toBe('recording');
   });
 
+  it('shows inline confirm in the orb and resolves approve, reject, and alternatives', async () => {
+    render(<LiveHud />);
+    await waitFor(() => expect(listeners.has('live://confirm')).toBe(true));
+
+    act(() => {
+      listeners.get('live://confirm')?.({
+        payload: {
+          id: 'confirm-1',
+          kind: 'shell',
+          command: 'rm -rf build',
+          category: 'destructive',
+          reason: 'Typing a risky command needs confirmation before it runs.',
+          describe: 'rm -rf build',
+          alternatives: ['reobserve', 'point', 'clarify'],
+        },
+      });
+    });
+    expect(screen.getByTestId('live-hud-confirm').textContent).toContain('rm -rf build');
+    fireEvent.click(screen.getByTestId('live-hud-confirm-yes'));
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith('live_confirm', { id: 'confirm-1', approved: true }),
+    );
+    expect(screen.queryByTestId('live-hud-confirm')).toBeNull();
+
+    invokeMock.mockClear();
+    act(() => {
+      listeners.get('live://confirm')?.({
+        payload: { id: 'confirm-2', kind: 'destructive', describe: 'Delete file' },
+      });
+    });
+    fireEvent.click(screen.getByTestId('live-hud-confirm-reobserve'));
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith('live_confirm', { id: 'confirm-2', approved: false }),
+    );
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith('live_send_text', {
+        text: expect.stringContaining('Сохрани все прежние ограничения пользователя'),
+      }),
+    );
+  });
+
+  it('resolves the inline confirm with Y/N keys', async () => {
+    render(<LiveHud />);
+    await waitFor(() => expect(listeners.has('live://confirm')).toBe(true));
+    act(() => {
+      listeners.get('live://confirm')?.({ payload: { id: 'key-confirm', kind: 'shell', command: 'shutdown' } });
+    });
+    fireEvent.keyDown(screen.getByTestId('live-hud-root'), { key: 'y' });
+    await waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith('live_confirm', { id: 'key-confirm', approved: true }),
+    );
+  });
+
   it('clears in-flight tempo_switch_voice immediately when live://voice-switched arrives', async () => {
     render(<LiveHud />);
     await waitFor(() => expect(listeners.has('live://voice-switched')).toBe(true));

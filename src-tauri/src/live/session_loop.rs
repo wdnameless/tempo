@@ -710,8 +710,13 @@ pub(crate) fn spawn_session_loop(
         ) {
             let now_ms = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
-                .unwrap()
+                .unwrap_or_default()
                 .as_millis() as u64;
+            super::flight_log::info(
+                "transcript",
+                "model_progress",
+                serde_json::json!({ "text": text, "tag": tag }),
+            );
             crate::live::hud::emit_transcript(
                 app,
                 serde_json::json!({
@@ -849,8 +854,13 @@ pub(crate) fn spawn_session_loop(
             push_history_turn(conversation_history, "model", model_turn_text);
             let now_ms = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
-                .unwrap()
+                .unwrap_or_default()
                 .as_millis() as u64;
+            super::flight_log::info(
+                "transcript",
+                "model",
+                serde_json::json!({ "text": model_turn_text }),
+            );
             crate::live::hud::emit_transcript(
                 app,
                 serde_json::json!({
@@ -895,7 +905,14 @@ pub(crate) fn spawn_session_loop(
             let frames = if duplex {
                 match super::duplex::outbound(&message) {
                     Ok(frames) => frames,
-                    Err(_) => return Ok(()),
+                    Err(reason) => {
+                        super::flight_log::warn(
+                            "duplex",
+                            "outbound_dropped",
+                            serde_json::json!({ "reason": reason }),
+                        );
+                        return Ok(());
+                    }
                 }
             } else {
                 message.to_json().into_iter().collect()
@@ -1247,7 +1264,13 @@ pub(crate) fn spawn_session_loop(
                                 Some(429) => LiveErrorCode::Quota,
                                 _ => LiveErrorCode::Protocol,
                             };
-                            disconnect_reason = Some((code, session::redact_secret(message)));
+                            let redacted = session::redact_secret(message);
+                            super::flight_log::error(
+                                "ws",
+                                "server_error",
+                                serde_json::json!({ "code": format!("{code:?}"), "message": redacted }),
+                            );
+                            disconnect_reason = Some((code, redacted));
                         }
                         let events = if duplex { decoder.parse(&v) } else { session::parse_server_message(&v) };
                         for event in events {
@@ -1303,6 +1326,11 @@ pub(crate) fn spawn_session_loop(
                                     }
                                 }
                                 ServerEvent::Interrupted => {
+                                    super::flight_log::info(
+                                        "voice",
+                                        "interrupted",
+                                        serde_json::json!({ "activeWorkers": workers.lock().await.len() }),
+                                    );
                                     if let Some(sess) = inner.lock().await.as_ref() {
                                         sess.playback.end_turn();
                                     }
@@ -1472,6 +1500,34 @@ pub(crate) fn spawn_session_loop(
                                                     &sealed_text,
                                                 );
                                             if !skip_noise {
+                                                if super::scope::hold_reason(&sealed_text).is_some() {
+                                                    crate::live::hud::emit_transcript(
+                                                        &app,
+                                                        serde_json::json!({
+                                                            "id": id,
+                                                            "role": "user",
+                                                            "text": sealed_text,
+                                                            "final": true,
+                                                            "at": now_ms
+                                                        }),
+                                                    );
+                                                    crate::live::hud::emit_transcript(
+                                                        &app,
+                                                        serde_json::json!({
+                                                            "id": format!("hold:{}", uuid::Uuid::new_v4()),
+                                                            "role": "model",
+                                                            "text": "Фраза неполная — не выполняю. Повторите команду целиком.",
+                                                            "final": true,
+                                                            "at": SystemTime::now()
+                                                                .duration_since(UNIX_EPOCH)
+                                                                .unwrap_or_default()
+                                                                .as_millis() as u64
+                                                        }),
+                                                    );
+                                                    model_turn_text.clear();
+                                                    seal_at = None;
+                                                    continue;
+                                                }
                                                 if !super::commands::begin_intent(&app, &sealed_text).await {
                                                     model_turn_text.clear();
                                                     seal_at = None;
@@ -1491,6 +1547,11 @@ pub(crate) fn spawn_session_loop(
                                                     }
                                                 }
                                                 push_history_turn(&mut conversation_history, "user", &sealed_text);
+                                                super::flight_log::info(
+                                                    "transcript",
+                                                    "user",
+                                                    serde_json::json!({ "text": sealed_text }),
+                                                );
                                                 crate::live::hud::emit_transcript(
                                                     &app,
                                                     serde_json::json!({

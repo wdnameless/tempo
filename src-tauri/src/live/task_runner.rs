@@ -218,6 +218,7 @@ pub(super) async fn schedule(
     let reply = reply.cloned();
     let (_, scope) = route_tool_call(&call.name);
     dispatch::spawn_tool_worker(&manager.workers, &call.id, group, scope, async move {
+        let tool_started = std::time::Instant::now();
         let mgr = active.app.state::<LiveManager>();
         let ledger = &mgr.task_ledger;
         let id = &request.id;
@@ -286,6 +287,20 @@ pub(super) async fn schedule(
             .get("ok")
             .and_then(Value::as_bool)
             .unwrap_or_else(|| result.get("error").is_none());
+        super::flight_log::timed(
+            "tool",
+            if ok { "done" } else { "error" },
+            if ok { "info" } else { "warn" },
+            tool_started.elapsed().as_millis() as u64,
+            json!({
+                "id": id,
+                "name": request.name,
+                "args": request.args,
+                "ok": ok,
+                "error": result.get("error").cloned().unwrap_or(Value::Null),
+                "verified": result.get("verified").cloned().unwrap_or(Value::Null),
+            }),
+        );
         if ledger.get(id).is_some_and(|t| t.job_id.is_none() && !t.status.is_terminal()) {
             let (status, level, msg) = if ok {
                 (Status::Completed, "info", "Выполнено")

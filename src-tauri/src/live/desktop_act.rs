@@ -87,30 +87,32 @@ fn unescape_quoted(s: &str) -> String {
 
 fn extract_quoted(rest: &str) -> Option<(String, &str)> {
     let trimmed = rest.trim_start();
-    let quote = trimmed.chars().next()?;
-    if quote != '"' && quote != '\'' {
-        return None;
-    }
-    let bytes = trimmed.as_bytes();
-    let mut i = 1usize;
+    let open = trimmed.chars().next()?;
+    let close = match open {
+        '"' => '"',
+        '\'' => '\'',
+        '«' => '»',
+        '“' => '”',
+        '‘' => '’',
+        _ => return None,
+    };
+    let open_len = open.len_utf8();
+    let after_open = &trimmed[open_len..];
     let mut escaped = false;
-    while i < bytes.len() {
-        let ch = bytes[i] as char;
+    for (byte_idx, ch) in after_open.char_indices() {
         if escaped {
             escaped = false;
-            i += 1;
             continue;
         }
-        if ch == '\\' && quote == '"' {
+        if ch == '\\' && open == '"' {
             escaped = true;
-            i += 1;
             continue;
         }
-        if ch == quote {
-            let inner = &trimmed[1..i];
-            return Some((unescape_quoted(inner), trimmed[i + 1..].trim()));
+        if ch == close {
+            let inner = &after_open[..byte_idx];
+            let tail = after_open[byte_idx + ch.len_utf8()..].trim();
+            return Some((unescape_quoted(inner), tail));
         }
-        i += 1;
     }
     None
 }
@@ -413,23 +415,44 @@ async fn resolve_semantic_target(
     try_invoke_uia: bool,
 ) -> Result<ResolvedTarget, String> {
     let mon_override = *mgr.last_monitor.read().unwrap();
+    let t_uia = std::time::Instant::now();
 
     // 1. Multi-window UIA ($0, exact physical GetClickablePoint)
-    if let Some((node, mon, _hwnd)) =
+    if let Some((node, mon, hwnd)) =
         uia::click_target_via_uia_smart(mon_override, target.to_string(), try_invoke_uia).await
     {
+        let uia_ms = t_uia.elapsed().as_millis() as u64;
         *mgr.last_monitor.write().unwrap() = Some(mon);
         mgr.telemetry.inc_uia_hit();
+        let via = if node.activated_via_uia { "uia_native" } else { "uia" };
+        super::flight_log::timed(
+            "desktop_act",
+            "resolve_hit",
+            "info",
+            uia_ms,
+            json!({
+                "target": target,
+                "via": via,
+                "uiaMs": uia_ms,
+                "hwnd": hwnd,
+                "controlName": node.name,
+                "controlType": node.control_type,
+                "phys": [node.phys_x, node.phys_y],
+                "grid": [node.x, node.y],
+                "monitor": [mon.x, mon.y, mon.w, mon.h],
+            }),
+        );
         return Ok(ResolvedTarget {
             phys_x: node.phys_x,
             phys_y: node.phys_y,
             grid_x: node.x,
             grid_y: node.y,
             monitor: mon,
-            via: if node.activated_via_uia { "uia_native" } else { "uia" },
+            via,
             already_activated: node.activated_via_uia,
         });
     }
+    let uia_ms = t_uia.elapsed().as_millis() as u64;
 
     // Reuse already-captured raw RGBA frame (or capture once if absent) — ZERO redundant xcap calls
     if raw_cache.is_none() {
@@ -448,7 +471,9 @@ async fn resolve_semantic_target(
     let settings = mgr.settings.read().unwrap().clone();
 
     // 2. Full-resolution native WinRT OCR ($0, sharp text + homoglyph/fuzzy + physical coords)
+    let mut ocr_ms = 0u64;
     if settings.ocr_grounding {
+        let t_ocr = std::time::Instant::now();
         if let Some(hit) = grounding::locate_label_on_raw_rgba(
             raw.rgba.clone(),
             mon,
@@ -457,7 +482,23 @@ async fn resolve_semantic_target(
         )
         .await
         {
+            ocr_ms = t_ocr.elapsed().as_millis() as u64;
             mgr.telemetry.inc_ocr_hit();
+            super::flight_log::timed(
+                "desktop_act",
+                "resolve_hit",
+                "info",
+                uia_ms + ocr_ms,
+                json!({
+                    "target": target,
+                    "via": "ocr",
+                    "uiaMs": uia_ms,
+                    "ocrMs": ocr_ms,
+                    "phys": [hit.phys_x, hit.phys_y],
+                    "grid": [hit.grid_x, hit.grid_y],
+                    "monitor": [mon.x, mon.y, mon.w, mon.h],
+                }),
+            );
             return Ok(ResolvedTarget {
                 phys_x: hit.phys_x,
                 phys_y: hit.phys_y,
@@ -468,29 +509,82 @@ async fn resolve_semantic_target(
                 already_activated: false,
             });
         }
+        ocr_ms = t_ocr.elapsed().as_millis() as u64;
     }
 
     // 3. Vision Executor grounding fallback (icon-only / custom canvas UI)
+    let t_vis = std::time::Instant::now();
     let raw_for_jpeg = raw.clone();
     let frame = tokio::task::spawn_blocking(move || vision::raw_to_jpeg_frame(&raw_for_jpeg))
         .await
         .map_err(|_| "jpeg_encode_panicked".to_string())?
         .map_err(|e| format!("jpeg_encode_failed: {}", e.message))?;
 
-    if let Ok(Some(pt)) =
-        executor::locate_element_with_executor(&settings, target, &frame.jpeg).await
-    {
-        mgr.telemetry.inc_executor_call();
-        let (px, py) = os::grid_to_physical_pixel(pt.x, pt.y, &mon);
-        return Ok(ResolvedTarget {
-            phys_x: px,
-            phys_y: py,
-            grid_x: pt.x,
-            grid_y: pt.y,
-            monitor: mon,
-            via: "vision_grounder",
-            already_activated: false,
-        });
+    match executor::locate_element_with_executor(&settings, target, &frame.jpeg).await {
+        Ok(Some(pt)) => {
+            let vis_ms = t_vis.elapsed().as_millis() as u64;
+            mgr.telemetry.inc_executor_call();
+            let (px, py) = os::grid_to_physical_pixel(pt.x, pt.y, &mon);
+            super::flight_log::timed(
+                "desktop_act",
+                "resolve_hit",
+                "info",
+                uia_ms + ocr_ms + vis_ms,
+                json!({
+                    "target": target,
+                    "via": "vision_grounder",
+                    "uiaMs": uia_ms,
+                    "ocrMs": ocr_ms,
+                    "visionMs": vis_ms,
+                    "phys": [px, py],
+                    "grid": [pt.x, pt.y],
+                    "monitor": [mon.x, mon.y, mon.w, mon.h],
+                }),
+            );
+            return Ok(ResolvedTarget {
+                phys_x: px,
+                phys_y: py,
+                grid_x: pt.x,
+                grid_y: pt.y,
+                monitor: mon,
+                via: "vision_grounder",
+                already_activated: false,
+            });
+        }
+        Ok(None) => {
+            let vis_ms = t_vis.elapsed().as_millis() as u64;
+            super::flight_log::timed(
+                "desktop_act",
+                "resolve_miss",
+                "warn",
+                uia_ms + ocr_ms + vis_ms,
+                json!({
+                    "target": target,
+                    "uiaMs": uia_ms,
+                    "ocrMs": ocr_ms,
+                    "visionMs": vis_ms,
+                    "visionResult": "not_found",
+                    "monitor": [mon.x, mon.y, mon.w, mon.h],
+                }),
+            );
+        }
+        Err(err) => {
+            let vis_ms = t_vis.elapsed().as_millis() as u64;
+            super::flight_log::timed(
+                "desktop_act",
+                "resolve_miss",
+                "warn",
+                uia_ms + ocr_ms + vis_ms,
+                json!({
+                    "target": target,
+                    "uiaMs": uia_ms,
+                    "ocrMs": ocr_ms,
+                    "visionMs": vis_ms,
+                    "visionError": err,
+                    "monitor": [mon.x, mon.y, mon.w, mon.h],
+                }),
+            );
+        }
     }
 
     Err(format!("target_not_found: \"{target}\""))
@@ -505,6 +599,7 @@ pub async fn execute_desktop_act(
     lines: &[String],
     epoch: u64,
 ) -> Result<(Value, Option<String>), String> {
+    let act_started = std::time::Instant::now();
     let cmds = parse_act_lines(lines)?;
     let settings = mgr.settings.read().unwrap().clone();
     let vision_on = *mgr.vision_mode.read().unwrap() == VisionMode::Continuous;
@@ -1145,6 +1240,25 @@ pub async fn execute_desktop_act(
             payload["visibleControls"] = json!(table);
         }
     }
+    super::flight_log::timed(
+        "desktop_act",
+        if overall_ok { "complete" } else { "no_effect" },
+        if overall_ok { "info" } else { "warn" },
+        act_started.elapsed().as_millis() as u64,
+        json!({
+            "lines": lines,
+            "ok": overall_ok,
+            "verified": verified,
+            "retried": retried,
+            "retryVia": retry_via,
+            "foregroundChanged": foreground_changed,
+            "screenChanged": screen_changed,
+            "patchChanged": patch_changed,
+            "foregroundTitle": after_fg.as_ref().map(|f| f.title.clone()),
+            "foregroundProcess": after_fg.as_ref().map(|f| f.process.clone()),
+            "stepResults": step_results,
+        }),
+    );
     Ok((payload, inline_b64))
 }
 
@@ -1243,6 +1357,40 @@ mod tests {
             ActCmd::ScrollUntil {
                 target: "Top".into(),
                 dy: 5,
+            }
+        );
+    }
+
+    #[test]
+    fn parses_russian_and_curly_typographic_quotes() {
+        let lines = vec![
+            "click @«Новая задача»".to_string(),
+            "click @“Save changes”".to_string(),
+            "click @‘Open file’".to_string(),
+        ];
+        let cmds = parse_act_lines(&lines).unwrap();
+        assert_eq!(
+            cmds[0],
+            ActCmd::Click {
+                target: ActTarget::Semantic("Новая задача".into()),
+                button: Button::Left,
+                count: 1,
+            }
+        );
+        assert_eq!(
+            cmds[1],
+            ActCmd::Click {
+                target: ActTarget::Semantic("Save changes".into()),
+                button: Button::Left,
+                count: 1,
+            }
+        );
+        assert_eq!(
+            cmds[2],
+            ActCmd::Click {
+                target: ActTarget::Semantic("Open file".into()),
+                button: Button::Left,
+                count: 1,
             }
         );
     }

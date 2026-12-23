@@ -471,6 +471,7 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
   const [mcpTestingName, setMcpTestingName] = useState<string | null>(null);
   const [mcpTestStatus, setMcpTestStatus] = useState<Record<string, { ok: boolean; text: string }>>({});
   const [doctorRunning, setDoctorRunning] = useState(false);
+  const [diagStatus, setDiagStatus] = useState<string | null>(null);
   const [doctorReport, setDoctorReport] = useState<{
     ok: boolean;
     problems: number;
@@ -2968,6 +2969,80 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
                     ))}
                   </div>
                 )}
+
+                <div
+                  data-testid="voice-diag-logs-card"
+                  className="pt-2.5 border-t border-[var(--border)]/60 flex flex-col gap-2"
+                >
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div>
+                      <div className="text-xs font-medium" style={{ color: 'var(--text)' }}>
+                        Журнал диагностики агента (JSONL Flight Recorder)
+                      </div>
+                      <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                        Пишет действия, тайминги UIA/OCR/кликов и ошибки (без ключей и паролей) для точной отладки.
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <button
+                        type="button"
+                        data-testid="voice-diag-open-folder"
+                        onClick={() => {
+                          if (typeof LiveVoice.diagOpenFolder !== 'function') return;
+                          void LiveVoice.diagOpenFolder()
+                            .then((res) => setDiagStatus(`Папка открыта: ${res.logDir}`))
+                            .catch((e) => setDiagStatus(String(e)));
+                        }}
+                        className="px-2.5 py-1 rounded-md border border-[var(--border)] bg-[var(--elevated)] text-[11px] font-medium hover:border-[var(--accent)] cursor-pointer"
+                      >
+                        Открыть папку логов
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="voice-diag-copy-recent"
+                        onClick={() => {
+                          if (typeof LiveVoice.diagRecent !== 'function') return;
+                          void LiveVoice.diagRecent(60)
+                            .then(async (res) => {
+                              const text = res.entries.map((e) => JSON.stringify(e)).join('\n');
+                              if (!text) {
+                                setDiagStatus(`Логов пока нет (${res.file})`);
+                                return;
+                              }
+                              await navigator.clipboard.writeText(text);
+                              setDiagStatus(`Скопировано ${res.count} событий из ${res.file}`);
+                            })
+                            .catch((e) => setDiagStatus(String(e)));
+                        }}
+                        className="px-2.5 py-1 rounded-md border border-[var(--border)] bg-[var(--elevated)] text-[11px] font-medium hover:border-[var(--accent)] cursor-pointer"
+                      >
+                        Копировать последние 60
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="voice-diag-clear"
+                        onClick={() => {
+                          if (typeof LiveVoice.diagClear !== 'function') return;
+                          void LiveVoice.diagClear()
+                            .then((res) => setDiagStatus(`Очищено файлов логов: ${res.removed}`))
+                            .catch((e) => setDiagStatus(String(e)));
+                        }}
+                        className="px-2.5 py-1 rounded-md border border-[var(--border)] bg-[var(--elevated)] text-[11px] font-medium hover:border-red-500/60 cursor-pointer"
+                      >
+                        Очистить
+                      </button>
+                    </div>
+                  </div>
+                  {diagStatus && (
+                    <div
+                      data-testid="voice-diag-status"
+                      className="text-[11px] font-mono break-all"
+                      style={{ color: 'var(--text-muted)' }}
+                    >
+                      {diagStatus}
+                    </div>
+                  )}
+                </div>
               </div>
             </div>
           </section>

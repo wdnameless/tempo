@@ -36,10 +36,18 @@ fn is_ignored_dir(name: &str) -> bool {
     IGNORED_DIRS.iter().any(|d| d.eq_ignore_ascii_case(name))
 }
 
-/// Blocks reading, editing, or searching secret/credential files so the live
-/// voice operator cannot accidentally exfiltrate `.env` secrets or private keys
-/// into the remote Gemini Live session.
-pub fn is_sensitive_path(path: &Path) -> bool {
+fn is_sensitive_path_raw(path: &Path) -> bool {
+    // Block sensitive credential/key directories anywhere in the path
+    for comp in path.components() {
+        let part = comp.as_os_str().to_string_lossy().to_ascii_lowercase();
+        if matches!(
+            part.as_str(),
+            ".ssh" | ".aws" | ".gnupg" | ".kube" | ".tempo-keys"
+        ) {
+            return true;
+        }
+    }
+
     let Some(file_name) = path.file_name().and_then(|n| n.to_str()) else {
         return false;
     };
@@ -56,6 +64,7 @@ pub fn is_sensitive_path(path: &Path) -> bool {
         ".npmrc"
             | ".netrc"
             | ".pypirc"
+            | ".git-credentials"
             | "id_rsa"
             | "id_ed25519"
             | "id_ecdsa"
@@ -65,6 +74,9 @@ pub fn is_sensitive_path(path: &Path) -> bool {
             | "secrets.yaml"
             | "secrets.yml"
             | "secrets.toml"
+            | "token.json"
+            | "auth.json"
+            | "tempo.key"
     ) {
         return true;
     }
@@ -76,8 +88,23 @@ pub fn is_sensitive_path(path: &Path) -> bool {
             .and_then(|e| e.to_str())
             .map(|e| e.to_ascii_lowercase())
             .as_deref(),
-        Some("pem" | "key" | "p12" | "pfx" | "jks")
+        Some("pem" | "key" | "p12" | "pfx" | "jks" | "kdbx" | "ppk" | "jwk" | "keystore")
     )
+}
+
+/// Blocks reading, editing, or searching secret/credential files so the live
+/// voice operator cannot accidentally exfiltrate `.env` secrets or private keys
+/// into the remote Gemini Live session (also resolves symlinks/junctions).
+pub fn is_sensitive_path(path: &Path) -> bool {
+    if is_sensitive_path_raw(path) {
+        return true;
+    }
+    if let Ok(canon) = fs::canonicalize(path) {
+        if is_sensitive_path_raw(&canon) {
+            return true;
+        }
+    }
+    false
 }
 
 fn looks_binary(bytes: &[u8]) -> bool {

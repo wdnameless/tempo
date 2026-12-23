@@ -1117,6 +1117,7 @@ fn emit_abort(
     if let Some(completed) = completed_steps {
         value["completedSteps"] = serde_json::json!(completed);
     }
+    super::flight_log::warn("takeover", "aborted", value.clone());
     let _ = app.emit("live://takeover", &value);
     value
 }
@@ -1391,6 +1392,11 @@ pub(super) fn prepare_click_target_window(px: i32, py: i32) -> Result<bool, Stri
             return Ok(false);
         }
         if is_pid_uipi_elevated(pid) {
+            super::flight_log::error(
+                "os",
+                "uipi_elevated_blocked",
+                serde_json::json!({ "px": px, "py": py, "pid": pid }),
+            );
             return Err(
                 "target_window_elevated_uipi: target application runs as Administrator; Windows UIPI blocks synthetic clicks from non-elevated Tempo".into(),
             );
@@ -1404,6 +1410,11 @@ pub(super) fn prepare_click_target_window(px: i32, py: i32) -> Result<bool, Stri
                 class_name.as_str(),
                 "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
             ) {
+                super::flight_log::info(
+                    "os",
+                    "focus_before_click",
+                    serde_json::json!({ "px": px, "py": py, "pid": pid, "class": class_name }),
+                );
                 let _ = BringWindowToTop(root);
                 let _ = SetForegroundWindow(root);
                 std::thread::sleep(Duration::from_millis(40));
@@ -1449,6 +1460,15 @@ pub(crate) fn is_sensitive_typing_window(process: &str, title: &str) -> bool {
             | "taskmgr"
             | "winlogon"
             | "werfaultsecure"
+            | "1password"
+            | "bitwarden"
+            | "keepass"
+            | "keepassxc"
+            | "dashlane"
+            | "lastpass"
+            | "nordpass"
+            | "protonpass"
+            | "enpass"
     ) {
         return true;
     }
@@ -1464,6 +1484,12 @@ pub(crate) fn is_sensitive_typing_window(process: &str, title: &str) -> bool {
         "windows security",
         "безопасность windows",
         "экран блокировки",
+        "1password",
+        "bitwarden",
+        "keepass",
+        "proton pass",
+        "credential manager",
+        "диспетчер учетных данных",
     ];
     SENSITIVE_TITLES.iter().any(|needle| title_norm.contains(needle))
 }

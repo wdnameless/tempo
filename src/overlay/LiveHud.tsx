@@ -634,6 +634,16 @@ interface HudJobEvent {
   toolName?: string;
 }
 
+interface HudConfirmRequest {
+  id: string;
+  kind?: string;
+  command?: string;
+  category?: string;
+  reason?: string;
+  describe?: string;
+  alternatives?: string[];
+}
+
 function isTaskActiveStatus(status?: string): boolean {
   const s = (status || '').toLowerCase();
   return (
@@ -659,6 +669,7 @@ export const LiveHud: React.FC = () => {
   const [micMuted, setMicMuted] = useState(false);
   const [hudVisible, setHudVisible] = useState(true);
   const [narration, setNarration] = useState<{ active: boolean; topic: string; segment: number } | null>(null);
+  const [confirmReq, setConfirmReq] = useState<HudConfirmRequest | null>(null);
   const { replyMode, inputMode, setReplyMode, busy: modesBusy, error: modesError } = useLiveModes();
   const [modeError, setModeError] = useState<string | null>(null);
   const keyboardOnly = inputMode === 'keyboard';
@@ -917,6 +928,12 @@ export const LiveHud: React.FC = () => {
       recomputeActiveDisplay();
     }).then((u) => (mounted ? unsubs.push(u) : u()));
 
+    void listen<HudConfirmRequest>('live://confirm', (ev) => {
+      if (!mounted || !ev.payload?.id) return;
+      setConfirmReq(ev.payload);
+      lastRequestedHeightRef.current = null;
+    }).then((u) => (mounted ? unsubs.push(u) : u()));
+
     void listen<HudJobEvent>('live://job', (ev) => {
       if (!mounted || !ev.payload?.id) return;
       const job = ev.payload;
@@ -1021,7 +1038,31 @@ export const LiveHud: React.FC = () => {
     await invoke('focus_main_window', { tab: 'live', maximize: true }).catch(() => {});
   };
 
+  const resolveConfirm = async (approved: boolean, alternate?: string) => {
+    const current = confirmReq;
+    if (!current) return;
+    setConfirmReq(null);
+    lastRequestedHeightRef.current = null;
+    await invoke('live_confirm', { id: current.id, approved }).catch(() => {});
+    if (!approved && alternate) {
+      const prompts: Record<string, string> = {
+        reobserve:
+          'Пользователь отклонил предложенное действие. Сохрани все прежние ограничения пользователя. Пересмотри актуальный экран в переданном кадре и предложи безопасный способ.',
+        point:
+          'Пользователь отклонил предложенное действие. Сохрани все прежние ограничения пользователя. Спроси, на какой элемент или точку нужно указать, и покажи вариант.',
+        clarify:
+          'Пользователь отклонил предложенное действие. Сохрани все прежние ограничения пользователя. Коротко уточни, что именно он хочет сделать.',
+      };
+      const prompt = prompts[alternate] ?? prompts.clarify;
+      void invoke('live_send_text', { text: prompt }).catch(() => {});
+    }
+  };
+
   const handleEscape = async () => {
+    if (confirmReq) {
+      void resolveConfirm(false);
+      return;
+    }
     if (ctxMenu) {
       setCtxMenu(null);
       return;
@@ -1341,6 +1382,19 @@ export const LiveHud: React.FC = () => {
         userSelect: 'none',
       }}
       onKeyDown={(e) => {
+        if (confirmReq && !e.ctrlKey && !e.metaKey && !e.altKey) {
+          const key = e.key.toLowerCase();
+          if (key === 'y' || key === 'н') {
+            e.preventDefault();
+            void resolveConfirm(true);
+            return;
+          }
+          if (key === 'n' || key === 'т') {
+            e.preventDefault();
+            void resolveConfirm(false);
+            return;
+          }
+        }
         if (e.key === 'Escape') {
           e.preventDefault();
           void handleEscape();
@@ -1662,6 +1716,71 @@ export const LiveHud: React.FC = () => {
                 {entry.text}
               </div>
             ))}
+          </div>
+        )}
+
+        {confirmReq && (
+          <div
+            data-testid="live-hud-confirm"
+            data-no-drag
+            onMouseDown={(e) => e.stopPropagation()}
+            style={{
+              marginTop: 8,
+              width: 'auto',
+              maxWidth: 348,
+              padding: '10px 12px',
+              borderRadius: 14,
+              background: '#000000',
+              boxShadow: '0 6px 18px rgba(0, 0, 0, 0.55)',
+              border: '1px solid rgba(255, 255, 255, 0.16)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 6,
+              cursor: 'default',
+            }}
+          >
+            <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: '0.06em', color: '#fbbf24', textTransform: 'uppercase' }}>
+              {confirmReq.category || confirmReq.kind || 'confirm'}
+            </div>
+            <div style={{ fontSize: 13, lineHeight: 1.35, color: '#fafafa', wordBreak: 'break-word' }}>
+              {confirmReq.describe || confirmReq.command || confirmReq.kind || 'Требуется подтверждение'}
+            </div>
+            {confirmReq.reason && (
+              <div style={{ fontSize: 11.5, lineHeight: 1.35, color: '#a1a1aa', wordBreak: 'break-word' }}>
+                {confirmReq.reason}
+              </div>
+            )}
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                data-testid="live-hud-confirm-yes"
+                onClick={() => void resolveConfirm(true)}
+                style={{ flex: 1, minWidth: 96, padding: '5px 8px', borderRadius: 8, border: 'none', background: '#fafafa', color: '#09090b', fontSize: 12, fontWeight: 600, cursor: 'pointer' }}
+              >
+                Подтвердить (Y)
+              </button>
+              <button
+                type="button"
+                data-testid="live-hud-confirm-no"
+                onClick={() => void resolveConfirm(false)}
+                style={{ flex: 1, minWidth: 96, padding: '5px 8px', borderRadius: 8, border: '1px solid rgba(255,255,255,0.24)', background: 'transparent', color: '#fafafa', fontSize: 12, fontWeight: 500, cursor: 'pointer' }}
+              >
+                Отклонить (N)
+              </button>
+            </div>
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+              {(['reobserve', 'point', 'clarify'] as const).map((alt) => (
+                <button
+                  key={alt}
+                  type="button"
+                  data-testid={`live-hud-confirm-${alt}`}
+                  onClick={() => void resolveConfirm(false, alt)}
+                  style={{ flex: 1, minWidth: 84, padding: '4px 6px', borderRadius: 8, border: '1px solid rgba(255,255,255,0.16)', background: 'transparent', color: '#a1a1aa', fontSize: 11, cursor: 'pointer' }}
+                >
+                  {alt === 'reobserve' ? 'Пересмотреть' : alt === 'point' ? 'Указать' : 'Уточнить'}
+                </button>
+              ))}
+            </div>
           </div>
         )}
 

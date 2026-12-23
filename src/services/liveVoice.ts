@@ -62,8 +62,12 @@ export interface LiveStatus {
 
 export interface LiveConfirmRequest {
   id: string;
-  kind: 'shell' | 'window-close' | 'recycle-file' | 'dev_task' | 'dev_followup' | 'dev_stop';
+  kind: string;
   command: string;
+  category?: string;
+  reason?: string;
+  describe?: string;
+  alternatives?: string[];
 }
 
 export interface LiveToolCall {
@@ -653,6 +657,41 @@ export class LiveVoice {
       return { ok: false, problems: 1, checks: [] };
     }
     return invoke<LiveDoctorReport>('live_doctor');
+  }
+
+  static async diagInfo(): Promise<{
+    ok: boolean;
+    logDir: string;
+    currentLogFile: string;
+    exists: boolean;
+    sizeBytes: number;
+  }> {
+    if (!isTauri()) {
+      return { ok: false, logDir: '', currentLogFile: '', exists: false, sizeBytes: 0 };
+    }
+    return invoke('live_diag_info');
+  }
+
+  static async diagRecent(limit = 100): Promise<{
+    ok: boolean;
+    file: string;
+    count: number;
+    entries: Array<Record<string, unknown>>;
+  }> {
+    if (!isTauri()) {
+      return { ok: false, file: '', count: 0, entries: [] };
+    }
+    return invoke('live_diag_recent', { limit });
+  }
+
+  static async diagOpenFolder(): Promise<{ ok: boolean; logDir: string }> {
+    if (!isTauri()) return { ok: false, logDir: '' };
+    return invoke('live_diag_open_folder');
+  }
+
+  static async diagClear(): Promise<{ ok: boolean; removed: number }> {
+    if (!isTauri()) return { ok: false, removed: 0 };
+    return invoke('live_diag_clear');
   }
 
   /** Reads the saved global Live Agent invoke hotkey from the OS backend. */

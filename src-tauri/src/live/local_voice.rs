@@ -595,6 +595,14 @@ pub fn spawn_local_voice_loop(
                         true,
                     );
                     emit_transcript(&ctx.app, "user", &clean);
+                    if super::scope::hold_reason(&clean).is_some() {
+                        emit_transcript(
+                            &ctx.app,
+                            "model",
+                            "Фраза неполная — не выполняю. Повторите команду целиком.",
+                        );
+                        continue;
+                    }
                     if !turns.is_empty() {
                         ctx.gui_epoch.fetch_add(1, Ordering::SeqCst);
                         turns.abort_all();

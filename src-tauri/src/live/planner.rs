@@ -379,15 +379,30 @@ pub async fn run_smart_agent(
             },
         );
 
+        let step_started = std::time::Instant::now();
         let result = execute_planner_action(mgr, &step, epoch, job_id).await;
         if step.action == "desktop_act" {
             need_screen_context = true;
         }
+        let step_ok = result.get("ok").and_then(Value::as_bool).unwrap_or(false);
+        super::flight_log::timed(
+            "planner",
+            "step",
+            if step_ok { "info" } else { "warn" },
+            step_started.elapsed().as_millis() as u64,
+            json!({
+                "step": step_idx,
+                "action": step.action,
+                "ok": step_ok,
+                "hasScreen": step_jpeg.is_some(),
+                "error": result.get("error").cloned().unwrap_or(Value::Null),
+            }),
+        );
         let result_str = bound_text(&result.to_string(), 2400);
         executed_steps.push(json!({
             "step": step_idx,
             "action": step.action,
-            "ok": result.get("ok").and_then(Value::as_bool).unwrap_or(false),
+            "ok": step_ok,
         }));
         transcript.push_str(&format!(
             "\nStep {step_idx} action={} result={result_str}",

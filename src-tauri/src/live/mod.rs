@@ -13,6 +13,7 @@ mod duplex;
 pub mod escape_hook;
 pub mod executor;
 pub mod fast_commands;
+pub mod flight_log;
 pub mod fs_tools;
 pub mod git_tools;
 pub mod grounding;
@@ -31,6 +32,9 @@ mod verify;
 pub mod os;
 pub mod paseo;
 pub mod planner;
+pub mod progress;
+pub mod safety;
+pub mod scope;
 pub mod self_config;
 pub mod session;
 pub mod session_loop;
@@ -42,6 +46,7 @@ pub mod telemetry;
 pub mod types;
 pub mod uia;
 pub mod vision;
+pub mod virtual_stand;
 pub mod web;
 
 pub use ambient_filter::AmbientFilterMode;
@@ -51,6 +56,7 @@ pub use commands::{
     live_has_hindsight_key, live_hindsight_recall, live_hindsight_reflect, live_hindsight_retain,
     live_hindsight_test, live_custom_memory_test, live_memory_import_and_test, live_pick_memory_file,
     live_pick_mcp_config_file, live_import_mcp_file, live_test_mcp_server, live_doctor,
+    live_diag_info, live_diag_recent, live_diag_open_folder, live_diag_clear,
     live_hud_clear_transcripts, live_hud_move_by, live_hud_resize,
     live_hud_transcripts,
     live_inject_context, live_list_executor_models,
