@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import * as platform from '../platform';
 import {
   listSources,
   captureSource,
@@ -33,7 +34,8 @@ describe('screenshots service', () => {
   });
 
   describe('captureSource', () => {
-    it('returns a Uint8Array containing PNG magic bytes', async () => {
+    it('returns a PNG in the web preview', async () => {
+      vi.spyOn(platform, 'isTauri').mockReturnValueOnce(false);
       const png = await captureSource(0, { x: 10, y: 10, w: 100, h: 100 });
       expect(png).toBeInstanceOf(Uint8Array);
       expect(png.length).toBeGreaterThan(8);
@@ -42,6 +44,10 @@ describe('screenshots service', () => {
       expect(png[1]).toBe(80);
       expect(png[2]).toBe(78);
       expect(png[3]).toBe(71);
+    });
+
+    it('does not replace a failed native capture with a synthetic screenshot', async () => {
+      await expect(captureSource(0)).rejects.toThrow('Пустой снимок экрана');
     });
   });
 

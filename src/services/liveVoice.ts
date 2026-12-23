@@ -8,7 +8,7 @@ import { applyBackendLiveSettingsSnapshot, pushLiveSettingsToBackend } from './l
 import { buildPreviousSessionContext } from './liveSessions';
 import { buildUserRulesPromptBlock } from './userRules';
 
-export type LiveState = 'idle' | 'connecting' | 'listening' | 'thinking' | 'speaking' | 'reconnecting' | 'error';
+export type LiveState = 'idle' | 'connecting' | 'listening' | 'thinking' | 'speaking' | 'reconnecting' | 'paused' | 'error';
 export type LiveErrorCode = 'no_key' | 'no_mic' | 'auth' | 'quota' | 'network' | 'protocol' | 'busy' | 'unknown';
 
 export interface LiveTurn {
@@ -268,6 +268,20 @@ export class LiveVoice {
     // SAFETY: In browser dev mode without Tauri IPC, return default idle status
     if (!isTauri()) return DEV_IDLE_STATUS;
     const s = await invoke<LiveStatus>('live_stop');
+    cachedStatus = s;
+    return s;
+  }
+
+  static async pause(): Promise<LiveStatus> {
+    if (!isTauri()) return DEV_IDLE_STATUS;
+    const s = await invoke<LiveStatus>('live_pause');
+    cachedStatus = s;
+    return s;
+  }
+
+  static async resume(): Promise<LiveStatus> {
+    if (!isTauri()) return DEV_IDLE_STATUS;
+    const s = await invoke<LiveStatus>('live_resume');
     cachedStatus = s;
     return s;
   }
@@ -552,7 +566,13 @@ export class LiveVoice {
   }
 
   static subscribeTranscript(cb: (t: LiveTurn) => void): () => void {
-    return bindListener<LiveTurn>('live://transcript', cb);
+    return bindListener<LiveTurn>('live://transcript', (turn) => {
+      if (!turn.id || !turn.at) {
+        cb({ ...turn, id: turn.id || crypto.randomUUID(), at: turn.at || Date.now() });
+      } else {
+        cb(turn);
+      }
+    });
   }
 
   static subscribeTools(cb: (c: LiveToolCall) => void): () => void {

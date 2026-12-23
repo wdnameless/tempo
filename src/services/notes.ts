@@ -34,6 +34,38 @@ export interface CreateNoteInput {
   path?: string;
 }
 
+export type NoteFailureStage = 'file' | 'db';
+
+/**
+ * Structured error distinguishing whether the Markdown file was written on disk
+ * before a subsequent DB failure. Callers must NEVER delete existing files for
+ * compensation; instead check by `noteId` / `filePath` before retrying.
+ */
+export class NotePersistenceError extends Error {
+  readonly stage: NoteFailureStage;
+  readonly fileWritten: boolean;
+  readonly noteId?: string;
+  readonly filePath?: string;
+
+  constructor(
+    message: string,
+    opts: { stage: NoteFailureStage; fileWritten: boolean; noteId?: string; filePath?: string; cause?: unknown },
+  ) {
+    super(message, { cause: opts.cause });
+    this.name = 'NotePersistenceError';
+    this.stage = opts.stage;
+    this.fileWritten = opts.fileWritten;
+    this.noteId = opts.noteId;
+    this.filePath = opts.filePath;
+  }
+}
+
+export interface NoteCreateDetailedResult {
+  note: NoteItem;
+  indexStatus: 'ok' | 'stale';
+  warnings: Array<'links_failed' | 'index_failed'>;
+}
+
 const noteRepo = repo<NoteRow>('notes');
 interface NoteRepoWithId {
   insert(data: Omit<NoteRow, 'updated_at' | 'deleted_at'>): Promise<NoteRow>;
@@ -166,9 +198,14 @@ export async function noteByPath(path: string): Promise<NoteItem | null> {
 }
 
 /**
- * Creates a new note, writes the file to the vault, syncs its outgoing links, and reindexes.
+ * Creates a new note with explicit stage-level diagnostics:
+ * - File write failure -> throws `NotePersistenceError(stage: 'file', fileWritten: false)`.
+ * - DB write failure after file write -> keeps file intact (no destructive rollback),
+ *   throws `NotePersistenceError(stage: 'db', fileWritten: true, noteId, filePath)`.
+ * - Link sync or search index failure after file + DB succeeded -> returns persisted note
+ *   with `indexStatus: 'stale'` and explicit `warnings` so callers never retry and duplicate.
  */
-export async function createNote(input: CreateNoteInput = {}): Promise<NoteItem> {
+export async function createNoteDetailed(input: CreateNoteInput = {}): Promise<NoteCreateDetailedResult> {
   const title = input.title ?? '';
   const body = input.body ?? '';
   const pinned = Boolean(input.pinned);
@@ -195,7 +232,13 @@ export async function createNote(input: CreateNoteInput = {}): Promise<NoteItem>
           }
           // R05: a real file-write failure is visible to the caller — the
           // draft text must not be silently kept only in the DB.
-          throw new Error(`Не удалось создать файл заметки «${filePath}»: ${msg}`, { cause: err });
+          throw new NotePersistenceError(`Не удалось создать файл заметки «${filePath}»: ${msg}`, {
+            stage: 'file',
+            fileWritten: false,
+            noteId: id,
+            filePath,
+            cause: err,
+          });
         }
       } else {
         filePath = `${base} ${counter}.md`;
@@ -211,7 +254,13 @@ export async function createNote(input: CreateNoteInput = {}): Promise<NoteItem>
         await writeNoteFile(filePath, body);
       } else {
         // R05: propagate — the caller surfaces the error and keeps the draft.
-        throw new Error(`Не удалось создать файл заметки «${filePath}»: ${msg}`, { cause: err });
+        throw new NotePersistenceError(`Не удалось создать файл заметки «${filePath}»: ${msg}`, {
+          stage: 'file',
+          fileWritten: false,
+          noteId: `file:${filePath}`,
+          filePath,
+          cause: err,
+        });
       }
     }
   }
@@ -219,40 +268,75 @@ export async function createNote(input: CreateNoteInput = {}): Promise<NoteItem>
   const id = `file:${filePath}`;
   let row: NoteRow;
 
-  const existing = await noteRepo.byId(id);
-  if (existing) {
-    row = await noteRepoWithId.update(id, {
-      title,
-      body_md: body,
-      pinned: pinned ? 1 : 0,
-      path: filePath,
-      deleted_at: null,
-    });
-  } else {
-    try {
-      row = await noteRepoWithId.insert({
-        id,
+  try {
+    const existing = await noteRepo.byId(id);
+    if (existing) {
+      row = await noteRepoWithId.update(id, {
         title,
         body_md: body,
         pinned: pinned ? 1 : 0,
         path: filePath,
+        deleted_at: null,
       });
-    } catch {
-      row = await noteRepo.insert({
-        title,
-        body_md: body,
-        pinned: pinned ? 1 : 0,
-        path: filePath,
-      });
+    } else {
+      try {
+        row = await noteRepoWithId.insert({
+          id,
+          title,
+          body_md: body,
+          pinned: pinned ? 1 : 0,
+          path: filePath,
+        });
+      } catch {
+        row = await noteRepo.insert({
+          title,
+          body_md: body,
+          pinned: pinned ? 1 : 0,
+          path: filePath,
+        });
+      }
     }
+  } catch (err) {
+    // File is already on disk — NEVER delete it for compensation. Surface exact stage + ID.
+    throw new NotePersistenceError(
+      `Файл заметки «${filePath}» создан, но запись в базу не подтверждена: ${String(err)}`,
+      {
+        stage: 'db',
+        fileWritten: true,
+        noteId: id,
+        filePath,
+        cause: err,
+      },
+    );
   }
 
   const note = noteFromRow(row);
   note.path = filePath;
 
-  await syncOutgoingLinks(note.id, body);
-  await reindex('note');
+  const warnings: Array<'links_failed' | 'index_failed'> = [];
+  try {
+    await syncOutgoingLinks(note.id, body);
+  } catch {
+    warnings.push('links_failed');
+  }
+  try {
+    await reindex('note');
+  } catch {
+    warnings.push('index_failed');
+  }
 
+  return {
+    note,
+    indexStatus: warnings.length === 0 ? 'ok' : 'stale',
+    warnings,
+  };
+}
+
+/**
+ * Creates a new note, writes the file to the vault, syncs its outgoing links, and reindexes.
+ */
+export async function createNote(input: CreateNoteInput = {}): Promise<NoteItem> {
+  const { note } = await createNoteDetailed(input);
   return note;
 }
 

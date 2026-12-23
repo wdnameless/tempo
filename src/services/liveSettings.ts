@@ -135,6 +135,20 @@ export interface LiveSettings {
   hindsightAutoRetain: boolean;
   /** Bypass speaker echo-gate attenuation when wearing headphones for instant barge-in. */
   headphonesMode: boolean;
+  /** B1 Private mode: disables session transcript saving, previous-context injection, and automatic Hindsight recall/retain (explicit note creation still works). */
+  privateMode: boolean;
+  /** Two-Brain micro-judge toggle for fast/cheap screen checks. */
+  microJudgeEnabled: boolean;
+  /** Two-Brain micro-judge model ID. */
+  microJudgeModel: string;
+  /** Opt-in local-only (127.0.0.1) TEMPO desktop MCP server. */
+  mcpServerEnabled: boolean;
+  /** Port for opt-in local TEMPO MCP server (1024..65535). */
+  mcpServerPort: number;
+  /** Local Chrome/Edge DevTools Protocol port (1024..65535). */
+  cdpPort: number;
+  /** Continuous long-form narration mode without early 1-2 sentence truncation. */
+  narrationMode: boolean;
 }
 
 export const DEFAULT_LIVE_SETTINGS: LiveSettings = {
@@ -175,6 +189,13 @@ export const DEFAULT_LIVE_SETTINGS: LiveSettings = {
   hindsightAutoRecall: true,
   hindsightAutoRetain: true,
   headphonesMode: false,
+  privateMode: false,
+  microJudgeEnabled: false,
+  microJudgeModel: 'gemini-2.5-flash-lite',
+  mcpServerEnabled: false,
+  mcpServerPort: 47832,
+  cdpPort: 9222,
+  narrationMode: false,
 };
 
 const FIELD_TO_PREF: Record<keyof LiveSettings, string> = {
@@ -215,6 +236,13 @@ const FIELD_TO_PREF: Record<keyof LiveSettings, string> = {
   hindsightAutoRecall: 'tempo_live_hindsight_auto_recall',
   hindsightAutoRetain: 'tempo_live_hindsight_auto_retain',
   headphonesMode: 'tempo_live_headphones_mode',
+  privateMode: 'tempo_live_private_mode',
+  microJudgeEnabled: 'tempo_live_micro_judge_enabled',
+  microJudgeModel: 'tempo_live_micro_judge_model',
+  mcpServerEnabled: 'tempo_live_mcp_server_enabled',
+  mcpServerPort: 'tempo_live_mcp_server_port',
+  cdpPort: 'tempo_live_cdp_port',
+  narrationMode: 'tempo_live_narration_mode',
 };
 
 /** Full prebuilt voice library for Gemini 2.5/3.x Live models (30 voices).
@@ -338,6 +366,11 @@ function parseVoiceTransport(val: unknown, fallback: VoiceTransport): VoiceTrans
 
 function parseOptionalString(val: unknown, fallback: string): string {
   return typeof val === 'string' ? val.trim() : fallback;
+}
+
+function parseLocalPort(val: unknown, fallback: number): number {
+  const n = typeof val === 'number' ? val : typeof val === 'string' ? Number(val) : NaN;
+  return Number.isFinite(n) ? Math.max(1024, Math.min(65535, Math.round(n))) : fallback;
 }
 
 export function loadLiveSettings(): LiveSettings {
@@ -484,6 +517,34 @@ export function loadLiveSettings(): LiveSettings {
       getPref(FIELD_TO_PREF.headphonesMode, DEFAULT_LIVE_SETTINGS.headphonesMode),
       DEFAULT_LIVE_SETTINGS.headphonesMode,
     ),
+    privateMode: parseBoolean(
+      getPref(FIELD_TO_PREF.privateMode, DEFAULT_LIVE_SETTINGS.privateMode),
+      DEFAULT_LIVE_SETTINGS.privateMode,
+    ),
+    microJudgeEnabled: parseBoolean(
+      getPref(FIELD_TO_PREF.microJudgeEnabled, DEFAULT_LIVE_SETTINGS.microJudgeEnabled),
+      DEFAULT_LIVE_SETTINGS.microJudgeEnabled,
+    ),
+    microJudgeModel: parseString(
+      getPref(FIELD_TO_PREF.microJudgeModel, DEFAULT_LIVE_SETTINGS.microJudgeModel),
+      DEFAULT_LIVE_SETTINGS.microJudgeModel,
+    ),
+    mcpServerEnabled: parseBoolean(
+      getPref(FIELD_TO_PREF.mcpServerEnabled, DEFAULT_LIVE_SETTINGS.mcpServerEnabled),
+      DEFAULT_LIVE_SETTINGS.mcpServerEnabled,
+    ),
+    mcpServerPort: parseLocalPort(
+      getPref(FIELD_TO_PREF.mcpServerPort, DEFAULT_LIVE_SETTINGS.mcpServerPort),
+      DEFAULT_LIVE_SETTINGS.mcpServerPort,
+    ),
+    cdpPort: parseLocalPort(
+      getPref(FIELD_TO_PREF.cdpPort, DEFAULT_LIVE_SETTINGS.cdpPort),
+      DEFAULT_LIVE_SETTINGS.cdpPort,
+    ),
+    narrationMode: parseBoolean(
+      getPref(FIELD_TO_PREF.narrationMode, DEFAULT_LIVE_SETTINGS.narrationMode),
+      DEFAULT_LIVE_SETTINGS.narrationMode,
+    ),
   };
 }
 
@@ -617,6 +678,34 @@ export async function saveLiveSettings(patch: Partial<LiveSettings>): Promise<Li
       patch.headphonesMode !== undefined
         ? parseBoolean(patch.headphonesMode, current.headphonesMode)
         : current.headphonesMode,
+    privateMode:
+      patch.privateMode !== undefined
+        ? parseBoolean(patch.privateMode, current.privateMode)
+        : current.privateMode,
+    microJudgeEnabled:
+      patch.microJudgeEnabled !== undefined
+        ? parseBoolean(patch.microJudgeEnabled, current.microJudgeEnabled)
+        : current.microJudgeEnabled,
+    microJudgeModel:
+      patch.microJudgeModel !== undefined
+        ? parseString(patch.microJudgeModel, current.microJudgeModel)
+        : current.microJudgeModel,
+    mcpServerEnabled:
+      patch.mcpServerEnabled !== undefined
+        ? parseBoolean(patch.mcpServerEnabled, current.mcpServerEnabled)
+        : current.mcpServerEnabled,
+    mcpServerPort:
+      patch.mcpServerPort !== undefined
+        ? parseLocalPort(patch.mcpServerPort, current.mcpServerPort)
+        : current.mcpServerPort,
+    cdpPort:
+      patch.cdpPort !== undefined
+        ? parseLocalPort(patch.cdpPort, current.cdpPort)
+        : current.cdpPort,
+    narrationMode:
+      patch.narrationMode !== undefined
+        ? parseBoolean(patch.narrationMode, current.narrationMode)
+        : current.narrationMode,
   };
 
   // Backend owns `volume` (not `agentVolume`) and rejects `mcpServers` while
@@ -656,6 +745,13 @@ export async function saveLiveSettings(patch: Partial<LiveSettings>): Promise<Li
   if (patch.hindsightAutoRecall !== undefined) backendPatch.hindsightAutoRecall = merged.hindsightAutoRecall;
   if (patch.hindsightAutoRetain !== undefined) backendPatch.hindsightAutoRetain = merged.hindsightAutoRetain;
   if (patch.headphonesMode !== undefined) backendPatch.headphonesMode = merged.headphonesMode;
+  if (patch.privateMode !== undefined) backendPatch.privateMode = merged.privateMode;
+  if (patch.microJudgeEnabled !== undefined) backendPatch.microJudgeEnabled = merged.microJudgeEnabled;
+  if (patch.microJudgeModel !== undefined) backendPatch.microJudgeModel = merged.microJudgeModel;
+  if (patch.mcpServerEnabled !== undefined) backendPatch.mcpServerEnabled = merged.mcpServerEnabled;
+  if (patch.mcpServerPort !== undefined) backendPatch.mcpServerPort = merged.mcpServerPort;
+  if (patch.cdpPort !== undefined) backendPatch.cdpPort = merged.cdpPort;
+  if (patch.narrationMode !== undefined) backendPatch.narrationMode = merged.narrationMode;
 
   let result = merged;
   let invokeFailed = false;
@@ -702,6 +798,13 @@ export async function saveLiveSettings(patch: Partial<LiveSettings>): Promise<Li
           hindsightAutoRecall: parseBoolean(back.hindsightAutoRecall, merged.hindsightAutoRecall),
           hindsightAutoRetain: parseBoolean(back.hindsightAutoRetain, merged.hindsightAutoRetain),
           headphonesMode: parseBoolean(back.headphonesMode, merged.headphonesMode),
+          privateMode: parseBoolean(back.privateMode, merged.privateMode),
+          microJudgeEnabled: parseBoolean(back.microJudgeEnabled, merged.microJudgeEnabled),
+          microJudgeModel: parseString(back.microJudgeModel, merged.microJudgeModel),
+          mcpServerEnabled: parseBoolean(back.mcpServerEnabled, merged.mcpServerEnabled),
+          mcpServerPort: parseLocalPort(back.mcpServerPort, merged.mcpServerPort),
+          cdpPort: parseLocalPort(back.cdpPort, merged.cdpPort),
+          narrationMode: parseBoolean(back.narrationMode, merged.narrationMode),
         };
       }
     } catch (err) {
@@ -749,6 +852,13 @@ export async function saveLiveSettings(patch: Partial<LiveSettings>): Promise<Li
       setPref(FIELD_TO_PREF.hindsightAutoRecall, result.hindsightAutoRecall),
       setPref(FIELD_TO_PREF.hindsightAutoRetain, result.hindsightAutoRetain),
       setPref(FIELD_TO_PREF.headphonesMode, result.headphonesMode),
+      setPref(FIELD_TO_PREF.privateMode, result.privateMode),
+      setPref(FIELD_TO_PREF.microJudgeEnabled, result.microJudgeEnabled),
+      setPref(FIELD_TO_PREF.microJudgeModel, result.microJudgeModel),
+      setPref(FIELD_TO_PREF.mcpServerEnabled, result.mcpServerEnabled),
+      setPref(FIELD_TO_PREF.mcpServerPort, result.mcpServerPort),
+      setPref(FIELD_TO_PREF.cdpPort, result.cdpPort),
+      setPref(FIELD_TO_PREF.narrationMode, result.narrationMode),
     ]);
   }
 
@@ -833,6 +943,13 @@ export async function applyBackendLiveSettingsSnapshot(back: Record<string, unkn
       back.headphonesMode ?? back.headphones_mode,
       current.headphonesMode,
     ),
+    privateMode: parseBoolean(back.privateMode ?? back.private_mode, current.privateMode),
+    microJudgeEnabled: parseBoolean(back.microJudgeEnabled ?? back.micro_judge_enabled, current.microJudgeEnabled),
+    microJudgeModel: parseString(back.microJudgeModel ?? back.micro_judge_model, current.microJudgeModel),
+    mcpServerEnabled: parseBoolean(back.mcpServerEnabled ?? back.mcp_server_enabled, current.mcpServerEnabled),
+    mcpServerPort: parseLocalPort(back.mcpServerPort ?? back.mcp_server_port, current.mcpServerPort),
+    cdpPort: parseLocalPort(back.cdpPort ?? back.cdp_port, current.cdpPort),
+    narrationMode: parseBoolean(back.narrationMode ?? back.narration_mode, current.narrationMode),
   };
 
   await Promise.all([
@@ -869,6 +986,13 @@ export async function applyBackendLiveSettingsSnapshot(back: Record<string, unkn
     setPref(FIELD_TO_PREF.hindsightAutoRecall, next.hindsightAutoRecall),
     setPref(FIELD_TO_PREF.hindsightAutoRetain, next.hindsightAutoRetain),
     setPref(FIELD_TO_PREF.headphonesMode, next.headphonesMode),
+    setPref(FIELD_TO_PREF.privateMode, next.privateMode),
+    setPref(FIELD_TO_PREF.microJudgeEnabled, next.microJudgeEnabled),
+    setPref(FIELD_TO_PREF.microJudgeModel, next.microJudgeModel),
+    setPref(FIELD_TO_PREF.mcpServerEnabled, next.mcpServerEnabled),
+    setPref(FIELD_TO_PREF.mcpServerPort, next.mcpServerPort),
+    setPref(FIELD_TO_PREF.cdpPort, next.cdpPort),
+    setPref(FIELD_TO_PREF.narrationMode, next.narrationMode),
   ]);
 
   return next;

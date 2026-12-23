@@ -1,6 +1,7 @@
 //! Screen capture and coordinate normalization for Gemini Live vision.
 
-use std::sync::Mutex;
+use std::collections::HashMap;
+use std::sync::{Arc, Condvar, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
@@ -53,6 +54,21 @@ pub struct MonitorInfo {
     pub is_primary: bool,
 }
 
+/// Diagnostic summary of available screen capture backends on the current OS.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CaptureBackendInfo {
+    pub active: &'static str,
+    pub wgc_available: bool,
+}
+
+pub fn capture_backend_info() -> CaptureBackendInfo {
+    CaptureBackendInfo {
+        active: "xcap",
+        wgc_available: cfg!(windows),
+    }
+}
+
 /// Enumerates all attached displays so the user (or agent) can pick a specific
 /// monitor for screen sharing instead of only following the cursor.
 pub fn list_monitors() -> Result<Vec<MonitorInfo>, String> {
@@ -90,6 +106,17 @@ pub fn list_monitors() -> Result<Vec<MonitorInfo>, String> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FrameFingerprint {
     pub samples: [u8; 144],
+}
+
+/// Summary of per-tile visual differences between two 16x9 frame fingerprints.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TileDiffReport {
+    pub changed_tiles: usize,
+    pub total_tiles: usize,
+    pub change_ratio: f32,
+    pub max_delta: u8,
+    /// Bounding box `(cx, cy, w, h)` in `[0..1000]` monitor grid covering all changed tiles.
+    pub roi_grid: Option<(i32, i32, i32, i32)>,
 }
 
 impl FrameFingerprint {
@@ -141,6 +168,59 @@ impl FrameFingerprint {
             .unwrap_or(0);
         max_tile >= 18 || self.mean_abs_diff(other) >= 2.5
     }
+
+    /// Computes a fast per-tile diff report (< 1 us on CPU) including the changed
+    /// bounding region in `[0..1000]` monitor grid coordinates for targeted ROI zoom.
+    pub fn diff_report(&self, other: &Self, tile_threshold: u8) -> TileDiffReport {
+        const GW: usize = 16;
+        const GH: usize = 9;
+        let mut changed_tiles = 0usize;
+        let mut max_delta = 0u8;
+        let mut min_x = GW;
+        let mut min_y = GH;
+        let mut max_x = 0usize;
+        let mut max_y = 0usize;
+
+        for gy in 0..GH {
+            for gx in 0..GW {
+                let idx = gy * GW + gx;
+                let d = self.samples[idx].abs_diff(other.samples[idx]);
+                if d > max_delta {
+                    max_delta = d;
+                }
+                if d >= tile_threshold {
+                    changed_tiles += 1;
+                    min_x = min_x.min(gx);
+                    min_y = min_y.min(gy);
+                    max_x = max_x.max(gx);
+                    max_y = max_y.max(gy);
+                }
+            }
+        }
+
+        let roi_grid = if changed_tiles > 0 {
+            let left = (min_x as f64 / GW as f64) * 1000.0;
+            let right = ((max_x + 1) as f64 / GW as f64) * 1000.0;
+            let top = (min_y as f64 / GH as f64) * 1000.0;
+            let bottom = ((max_y + 1) as f64 / GH as f64) * 1000.0;
+            let cx = ((left + right) * 0.5).round() as i32;
+            let cy = ((top + bottom) * 0.5).round() as i32;
+            let w = (right - left).round().clamp(1.0, 1000.0) as i32;
+            let h = (bottom - top).round().clamp(1.0, 1000.0) as i32;
+            Some((cx, cy, w, h))
+        } else {
+            None
+        };
+
+        let total_tiles = GW * GH;
+        TileDiffReport {
+            changed_tiles,
+            total_tiles,
+            change_ratio: changed_tiles as f32 / total_tiles as f32,
+            max_delta,
+            roi_grid,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -152,7 +232,192 @@ pub struct Frame {
     pub fingerprint: FrameFingerprint,
 }
 
-static LAST_FRAME: Mutex<Option<(Instant, Frame)>> = Mutex::new(None);
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct CacheKey {
+    requested: Option<u32>,
+    resolved: Option<u32>,
+}
+
+impl CacheKey {
+    fn direct(target: Option<u32>) -> Self {
+        Self {
+            requested: target,
+            resolved: target,
+        }
+    }
+}
+
+struct CacheEntry {
+    captured_at: Instant,
+    seq: u64,
+    frame: Arc<Frame>,
+}
+
+struct InFlight {
+    generation: u64,
+    outcome: Mutex<Option<Result<Arc<Frame>, LiveError>>>,
+    ready: Condvar,
+}
+
+impl InFlight {
+    fn wait(&self) -> Result<Arc<Frame>, LiveError> {
+        let mut slot = self.outcome.lock().unwrap();
+        while slot.is_none() {
+            slot = self.ready.wait(slot).unwrap();
+        }
+        slot.as_ref().unwrap().clone()
+    }
+}
+
+struct CacheState {
+    generation: u64,
+    next_seq: u64,
+    entries: HashMap<CacheKey, CacheEntry>,
+    in_flight: HashMap<CacheKey, Arc<InFlight>>,
+}
+
+struct FrameCache {
+    state: Mutex<CacheState>,
+}
+
+impl FrameCache {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(CacheState {
+                generation: 0,
+                next_seq: 1,
+                entries: HashMap::new(),
+                in_flight: HashMap::new(),
+            }),
+        }
+    }
+
+    fn observe_with<F>(
+        &self,
+        target: CacheKey,
+        max_age: Duration,
+        capture: F,
+    ) -> Result<Arc<Frame>, LiveError>
+    where
+        F: FnOnce() -> Result<Frame, LiveError>,
+    {
+        let (flight, generation, seq) = {
+            let mut state = self.state.lock().unwrap();
+            if max_age > Duration::ZERO {
+                if let Some(entry) = state.entries.get(&target) {
+                    if entry.captured_at.elapsed() < max_age {
+                        return Ok(Arc::clone(&entry.frame));
+                    }
+                }
+            }
+            let generation = state.generation;
+            let join = state
+                .in_flight
+                .get(&target)
+                .filter(|flight| flight.generation == generation)
+                .cloned();
+            if let Some(flight) = join {
+                drop(state);
+                return flight.wait();
+            }
+            let seq = state.next_seq;
+            state.next_seq = state.next_seq.wrapping_add(1);
+            let flight = Arc::new(InFlight {
+                generation,
+                outcome: Mutex::new(None),
+                ready: Condvar::new(),
+            });
+            state.in_flight.insert(target, Arc::clone(&flight));
+            (flight, generation, seq)
+        };
+
+        let result = capture().map(Arc::new);
+        self.finish(target, flight, generation, seq, result)
+    }
+
+    fn fresh_with<F>(&self, target: CacheKey, capture: F) -> Result<Arc<Frame>, LiveError>
+    where
+        F: FnOnce() -> Result<Frame, LiveError>,
+    {
+        let (generation, seq) = {
+            let mut state = self.state.lock().unwrap();
+            let seq = state.next_seq;
+            state.next_seq = state.next_seq.wrapping_add(1);
+            (state.generation, seq)
+        };
+        let frame = Arc::new(capture()?);
+        let mut state = self.state.lock().unwrap();
+        if state.generation == generation {
+            let publish = state
+                .entries
+                .get(&target)
+                .is_none_or(|entry| entry.seq < seq);
+            if publish {
+                state.entries.insert(
+                    target,
+                    CacheEntry {
+                        captured_at: Instant::now(),
+                        seq,
+                        frame: Arc::clone(&frame),
+                    },
+                );
+            }
+        }
+        Ok(frame)
+    }
+
+    fn finish(
+        &self,
+        target: CacheKey,
+        flight: Arc<InFlight>,
+        generation: u64,
+        seq: u64,
+        result: Result<Arc<Frame>, LiveError>,
+    ) -> Result<Arc<Frame>, LiveError> {
+        {
+            let mut state = self.state.lock().unwrap();
+            if state.generation == generation {
+                if let Ok(frame) = &result {
+                    let publish = state
+                        .entries
+                        .get(&target)
+                        .is_none_or(|entry| entry.seq < seq);
+                    if publish {
+                        state.entries.insert(
+                            target,
+                            CacheEntry {
+                                captured_at: Instant::now(),
+                                seq,
+                                frame: Arc::clone(frame),
+                            },
+                        );
+                    }
+                }
+            }
+            if state
+                .in_flight
+                .get(&target)
+                .is_some_and(|current| Arc::ptr_eq(current, &flight))
+            {
+                state.in_flight.remove(&target);
+            }
+        }
+        let mut slot = flight.outcome.lock().unwrap();
+        *slot = Some(result.clone());
+        drop(slot);
+        flight.ready.notify_all();
+        result
+    }
+
+    fn invalidate(&self) {
+        let mut state = self.state.lock().unwrap();
+        state.generation = state.generation.wrapping_add(1);
+        state.entries.clear();
+        state.in_flight.clear();
+    }
+}
+
+static FRAME_CACHE: LazyLock<FrameCache> = LazyLock::new(FrameCache::new);
 
 /// Projects an exact physical screen pixel `(px, py)` into Windows `SendInput`
 /// `MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK` coordinates `[0..65535]`
@@ -236,9 +501,35 @@ pub fn normalize_click(
     project_to_desktop(px, py, virtual_desktop)
 }
 
-/// Captures a screen frame from the monitor containing the cursor (or specific monitor_id),
-/// resizes to <=1280 px wide while preserving aspect ratio, and encodes as JPEG q=70.
-pub fn capture_frame(monitor_id: Option<u32>) -> Result<Frame, LiveError> {
+fn monitor_rect_for(monitor: &xcap::Monitor) -> Result<MonitorRect, LiveError> {
+    let mon_x = monitor.x().map_err(|e| LiveError {
+        code: LiveErrorCode::Unknown,
+        message: format!("Failed to get monitor x: {e}"),
+    })?;
+    let mon_y = monitor.y().map_err(|e| LiveError {
+        code: LiveErrorCode::Unknown,
+        message: format!("Failed to get monitor y: {e}"),
+    })?;
+    let mon_w = monitor.width().map_err(|e| LiveError {
+        code: LiveErrorCode::Unknown,
+        message: format!("Failed to get monitor width: {e}"),
+    })?;
+    let mon_h = monitor.height().map_err(|e| LiveError {
+        code: LiveErrorCode::Unknown,
+        message: format!("Failed to get monitor height: {e}"),
+    })?;
+    let scale = monitor.scale_factor().unwrap_or(1.0);
+    Ok(MonitorRect {
+        x: mon_x,
+        y: mon_y,
+        w: mon_w,
+        h: mon_h,
+        scale,
+    })
+}
+
+/// Selects the target monitor and reads its geometry without capturing pixels.
+fn select_monitor(monitor_id: Option<u32>) -> Result<(xcap::Monitor, MonitorRect), LiveError> {
     let mut pt = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
     unsafe {
         windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt);
@@ -260,40 +551,33 @@ pub fn capture_frame(monitor_id: Option<u32>) -> Result<Frame, LiveError> {
         monitors
             .into_iter()
             .find(|m| m.id().map(|id| id == target_id).unwrap_or(false))
-            .or_else(|| xcap::Monitor::from_point(pt.x, pt.y).ok())
+            .ok_or_else(|| LiveError {
+                code: LiveErrorCode::Unknown,
+                message: format!("Monitor {target_id} not found"),
+            })?
     } else {
-        xcap::Monitor::from_point(pt.x, pt.y).ok().or_else(|| monitors.into_iter().next())
-    }
-    .ok_or_else(|| LiveError {
-        code: LiveErrorCode::Unknown,
-        message: "No monitor found under cursor".into(),
-    })?;
-
-    let mon_x = monitor.x().map_err(|e| LiveError {
-        code: LiveErrorCode::Unknown,
-        message: format!("Failed to get monitor x: {e}"),
-    })?;
-    let mon_y = monitor.y().map_err(|e| LiveError {
-        code: LiveErrorCode::Unknown,
-        message: format!("Failed to get monitor y: {e}"),
-    })?;
-    let mon_w = monitor.width().map_err(|e| LiveError {
-        code: LiveErrorCode::Unknown,
-        message: format!("Failed to get monitor width: {e}"),
-    })?;
-    let mon_h = monitor.height().map_err(|e| LiveError {
-        code: LiveErrorCode::Unknown,
-        message: format!("Failed to get monitor height: {e}"),
-    })?;
-    let scale = monitor.scale_factor().unwrap_or(1.0);
-
-    let monitor_rect = MonitorRect {
-        x: mon_x,
-        y: mon_y,
-        w: mon_w,
-        h: mon_h,
-        scale,
+        xcap::Monitor::from_point(pt.x, pt.y)
+            .ok()
+            .or_else(|| monitors.into_iter().next())
+            .ok_or_else(|| LiveError {
+                code: LiveErrorCode::Unknown,
+                message: "No monitor found under cursor".into(),
+            })?
     };
+
+    let rect = monitor_rect_for(&monitor)?;
+    Ok((monitor, rect))
+}
+
+/// Returns the geometry of the monitor `capture_frame` would use, without capturing pixels.
+pub fn target_monitor_rect(monitor_id: Option<u32>) -> Result<MonitorRect, LiveError> {
+    select_monitor(monitor_id).map(|(_, rect)| rect)
+}
+
+/// Captures a screen frame from the monitor containing the cursor (or specific monitor_id),
+/// resizes to <=1280 px wide while preserving aspect ratio, and encodes as JPEG q=70.
+pub fn capture_frame(monitor_id: Option<u32>) -> Result<Frame, LiveError> {
+    let (monitor, monitor_rect) = select_monitor(monitor_id)?;
 
     let raw_img = monitor.capture_image().map_err(|e| LiveError {
         code: LiveErrorCode::Unknown,
@@ -351,13 +635,43 @@ pub fn capture_frame(monitor_id: Option<u32>) -> Result<Frame, LiveError> {
     })
 }
 
+fn resolve_cache_key(target: Option<u32>) -> (CacheKey, Option<u32>) {
+    match target {
+        Some(id) => (CacheKey::direct(Some(id)), Some(id)),
+        None => {
+            let resolved = select_monitor(None)
+                .ok()
+                .and_then(|(monitor, _)| monitor.id().ok());
+            (
+                CacheKey {
+                    requested: None,
+                    resolved,
+                },
+                resolved,
+            )
+        }
+    }
+}
+
+pub fn observe_frame(
+    target: Option<u32>,
+    max_age: Duration,
+) -> Result<Arc<Frame>, LiveError> {
+    let (key, capture_target) = resolve_cache_key(target);
+    FRAME_CACHE.observe_with(key, max_age, || capture_frame(capture_target))
+}
+
+/// Captures a frame reusing the recent throttle cache (1 s window).
+pub fn capture_frame_throttled(monitor_id: Option<u32>) -> Result<Arc<Frame>, LiveError> {
+    observe_frame(monitor_id, super::observation::RECENT)
+}
+
 /// Captures a guaranteed-fresh frame bypassing the 1 s throttle cache,
 /// updating the cache so subsequent throttled reads stay consistent.
 pub fn capture_frame_fresh(monitor_id: Option<u32>) -> Result<Frame, LiveError> {
-    let frame = capture_frame(monitor_id)?;
-    let mut guard = LAST_FRAME.lock().unwrap();
-    *guard = Some((Instant::now(), frame.clone()));
-    Ok(frame)
+    let (key, capture_target) = resolve_cache_key(monitor_id);
+    let frame = FRAME_CACHE.fresh_with(key, || capture_frame(capture_target))?;
+    Ok((*frame).clone())
 }
 
 /// Validates and maps a `[0..1000]` crop rectangle onto pixel dimensions.
@@ -397,22 +711,7 @@ pub fn copy_region_to_clipboard(
     w: i32,
     h: i32,
 ) -> Result<(u32, u32), String> {
-    let mut pt = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
-    unsafe {
-        windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt);
-    }
-    let monitors = xcap::Monitor::all().map_err(|e| format!("Failed to list monitors: {e}"))?;
-    let monitor = if let Some(target_id) = monitor_id {
-        monitors
-            .into_iter()
-            .find(|m| m.id().map(|id| id == target_id).unwrap_or(false))
-            .or_else(|| xcap::Monitor::from_point(pt.x, pt.y).ok())
-    } else {
-        xcap::Monitor::from_point(pt.x, pt.y)
-            .ok()
-            .or_else(|| monitors.into_iter().next())
-    }
-    .ok_or_else(|| "No monitor found".to_string())?;
+    let (monitor, _) = select_monitor(monitor_id).map_err(|e| e.message)?;
 
     let raw_img = monitor
         .capture_image()
@@ -435,26 +734,12 @@ pub fn copy_region_to_clipboard(
     Ok((pw, ph))
 }
 
-/// Throttled capture: at most 1 frame per second. If invoked again within 1 second,
-/// returns a clone of the previously captured frame.
-pub fn capture_frame_throttled(monitor_id: Option<u32>) -> Result<Frame, LiveError> {
-    let mut guard = LAST_FRAME.lock().unwrap();
-    if let Some((instant, ref frame)) = *guard {
-        if instant.elapsed() < Duration::from_millis(1000) {
-            return Ok(frame.clone());
-        }
-    }
-
-    let frame = capture_frame(monitor_id)?;
-    *guard = Some((Instant::now(), frame.clone()));
-    Ok(frame)
-}
-
-/// Drops the throttled-cache frame. Called on vision-target switch so the
+/// Drops all cached frames and invalidates in-flight captures so their
+/// results cannot repopulate the cache. Called on vision-target switch so the
 /// next capture re-reads the newly selected monitor instead of serving the
 /// stale screen for up to a second.
 pub fn drop_cached_frame() {
-    *LAST_FRAME.lock().unwrap() = None;
+    FRAME_CACHE.invalidate();
 }
 
 #[cfg(test)]
@@ -566,10 +851,9 @@ mod tests {
         );
     }
 
-    #[test]
-    fn test_throttled_cache_logic() {
-        let dummy_frame = Frame {
-            jpeg: vec![1, 2, 3],
+    fn test_frame(tag: u8) -> Frame {
+        Frame {
+            jpeg: vec![tag],
             monitor: MonitorRect {
                 x: 0,
                 y: 0,
@@ -580,15 +864,232 @@ mod tests {
             width: 100,
             height: 100,
             fingerprint: FrameFingerprint { samples: [0u8; 144] },
-        };
-        {
-            let mut guard = LAST_FRAME.lock().unwrap();
-            *guard = Some((Instant::now(), dummy_frame.clone()));
         }
-        let res = capture_frame_throttled(None);
-        assert!(res.is_ok());
-        let frame = res.unwrap();
-        assert_eq!(frame.jpeg, vec![1, 2, 3]);
+    }
+
+    fn key(target: Option<u32>) -> CacheKey {
+        CacheKey::direct(target)
+    }
+
+    #[test]
+    fn test_throttled_cache_logic() {
+        let cache = FrameCache::new();
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let first = cache
+            .observe_with(key(None), Duration::from_secs(1), || {
+                calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(test_frame(1))
+            })
+            .unwrap();
+        let cached = cache
+            .observe_with(key(None), Duration::from_secs(1), || {
+                calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(test_frame(2))
+            })
+            .unwrap();
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(Arc::ptr_eq(&first, &cached));
+        assert_eq!(cached.jpeg, vec![1]);
+    }
+
+    #[test]
+    fn cache_is_keyed_by_monitor_including_none() {
+        let cache = FrameCache::new();
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let none_frame = cache
+            .observe_with(key(None), Duration::from_secs(1), || {
+                calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(test_frame(0))
+            })
+            .unwrap();
+        let some_frame = cache
+            .observe_with(key(Some(7)), Duration::from_secs(1), || {
+                calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(test_frame(7))
+            })
+            .unwrap();
+        assert_eq!(none_frame.jpeg, vec![0]);
+        assert_eq!(some_frame.jpeg, vec![7]);
+        let again_none = cache
+            .observe_with(key(None), Duration::from_secs(1), || {
+                calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(test_frame(9))
+            })
+            .unwrap();
+        assert!(Arc::ptr_eq(&none_frame, &again_none));
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn stale_entry_is_recaptured_after_max_age() {
+        let cache = FrameCache::new();
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let first = cache
+            .observe_with(key(None), Duration::from_secs(1), || {
+                calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(test_frame(1))
+            })
+            .unwrap();
+        assert_eq!(first.jpeg, vec![1]);
+        {
+            let mut state = cache.state.lock().unwrap();
+            state.entries.get_mut(&key(None)).unwrap().captured_at =
+                Instant::now() - Duration::from_millis(200);
+        }
+        let fresh = cache
+            .observe_with(key(None), Duration::from_millis(50), || {
+                calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(test_frame(2))
+            })
+            .unwrap();
+        assert_eq!(fresh.jpeg, vec![2]);
+        let forced = cache
+            .observe_with(key(None), Duration::ZERO, || {
+                calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(test_frame(3))
+            })
+            .unwrap();
+        assert_eq!(forced.jpeg, vec![3]);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 3);
+    }
+
+    #[test]
+    fn fresh_capture_bypasses_cache_and_publishes_result() {
+        let cache = FrameCache::new();
+        let cached = cache
+            .observe_with(key(None), Duration::from_secs(1), || Ok(test_frame(1)))
+            .unwrap();
+        assert_eq!(cached.jpeg, vec![1]);
+        let fresh = cache.fresh_with(key(None), || Ok(test_frame(2))).unwrap();
+        assert_eq!(fresh.jpeg, vec![2]);
+        let after = cache
+            .observe_with(key(None), Duration::from_secs(1), || {
+                panic!("fresh result must be cached")
+            })
+            .unwrap();
+        assert_eq!(after.jpeg, vec![2]);
+    }
+
+    #[test]
+    fn concurrent_identical_requests_are_coalesced() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::mpsc;
+
+        let cache = Arc::new(FrameCache::new());
+        let calls = Arc::new(AtomicUsize::new(0));
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+
+        let leader_cache = Arc::clone(&cache);
+        let leader_calls = Arc::clone(&calls);
+        let leader = std::thread::spawn(move || {
+            leader_cache.observe_with(key(Some(1)), Duration::from_secs(10), move || {
+                leader_calls.fetch_add(1, Ordering::SeqCst);
+                started_tx.send(()).unwrap();
+                release_rx.recv().unwrap();
+                Ok(test_frame(1))
+            })
+        });
+        started_rx.recv().unwrap();
+
+        let waiter_cache = Arc::clone(&cache);
+        let waiter_calls = Arc::clone(&calls);
+        let waiter = std::thread::spawn(move || {
+            waiter_cache.observe_with(key(Some(1)), Duration::from_secs(10), move || {
+                waiter_calls.fetch_add(1, Ordering::SeqCst);
+                Ok(test_frame(9))
+            })
+        });
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let joined = {
+                let state = cache.state.lock().unwrap();
+                state
+                    .in_flight
+                    .get(&key(Some(1)))
+                    .is_some_and(|flight| Arc::strong_count(flight) >= 3)
+            };
+            if joined || Instant::now() >= deadline {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        release_tx.send(()).unwrap();
+
+        let a = leader.join().unwrap().unwrap();
+        let b = waiter.join().unwrap().unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(Arc::ptr_eq(&a, &b));
+        assert_eq!(a.jpeg, vec![1]);
+    }
+
+    #[test]
+    fn concurrent_requests_for_different_monitors_do_not_coalesce() {
+        use std::sync::mpsc;
+
+        let cache = Arc::new(FrameCache::new());
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+
+        let leader_cache = Arc::clone(&cache);
+        let leader = std::thread::spawn(move || {
+            leader_cache.observe_with(key(Some(1)), Duration::from_secs(10), move || {
+                started_tx.send(()).unwrap();
+                release_rx.recv().unwrap();
+                Ok(test_frame(1))
+            })
+        });
+        started_rx.recv().unwrap();
+
+        let other = cache
+            .observe_with(key(Some(2)), Duration::from_secs(10), || Ok(test_frame(2)))
+            .unwrap();
+        assert_eq!(other.jpeg, vec![2]);
+
+        release_tx.send(()).unwrap();
+        let first = leader.join().unwrap().unwrap();
+        assert_eq!(first.jpeg, vec![1]);
+    }
+
+    #[test]
+    fn invalidation_while_in_flight_does_not_publish_stale_result() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::mpsc;
+
+        let cache = Arc::new(FrameCache::new());
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+
+        let leader_cache = Arc::clone(&cache);
+        let leader = std::thread::spawn(move || {
+            leader_cache.observe_with(key(Some(1)), Duration::from_secs(10), move || {
+                started_tx.send(()).unwrap();
+                release_rx.recv().unwrap();
+                Ok(test_frame(1))
+            })
+        });
+        started_rx.recv().unwrap();
+        cache.invalidate();
+        release_tx.send(()).unwrap();
+        let stale = leader.join().unwrap().unwrap();
+        assert_eq!(stale.jpeg, vec![1]);
+
+        {
+            let state = cache.state.lock().unwrap();
+            assert!(state.entries.is_empty());
+            assert!(state.in_flight.is_empty());
+        }
+
+        let calls = AtomicUsize::new(0);
+        let current = cache
+            .observe_with(key(Some(1)), Duration::from_secs(10), || {
+                calls.fetch_add(1, Ordering::SeqCst);
+                Ok(test_frame(2))
+            })
+            .unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(current.jpeg, vec![2]);
     }
 
     #[test]

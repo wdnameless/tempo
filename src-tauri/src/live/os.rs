@@ -4,10 +4,13 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
+use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 pub use crate::live::annotate::AnnotateKind;
-use crate::live::takeover::{current_cursor_pos, TakeoverGuard};
+use crate::live::takeover::{
+    current_cursor_pos, epoch_stale, TakeoverGuard, TakeoverReason,
+};
 use crate::live::vision::{
     copy_region_to_clipboard, physical_pixel_to_sendinput, MonitorRect, VisionMode,
 };
@@ -758,7 +761,7 @@ pub fn load_allowlist(app: &tauri::AppHandle) -> HashMap<String, String> {
     map
 }
 
-fn is_inside_home(path_str: &str) -> bool {
+pub(super) fn is_inside_home(path_str: &str) -> bool {
     let p = Path::new(path_str);
     if !p.is_absolute() {
         return false;
@@ -1048,13 +1051,45 @@ struct WindowParkGuard {
     parked_hwnds: Vec<Hwnd>,
 }
 
+fn user_took_control_value(reason: TakeoverReason) -> serde_json::Value {
+    serde_json::json!({
+        "ok": false,
+        "error": "user_took_control",
+        "reason": reason.as_str()
+    })
+}
+
+fn emit_abort(
+    app: &tauri::AppHandle,
+    value: serde_json::Value,
+    completed_steps: Option<usize>,
+) -> serde_json::Value {
+    let mut value = value;
+    if let Some(completed) = completed_steps {
+        value["completedSteps"] = serde_json::json!(completed);
+    }
+    let _ = app.emit("live://takeover", &value);
+    value
+}
+
 impl WindowParkGuard {
-    fn maybe_park(app: &tauri::AppHandle, enabled: bool, phys_x: i32, phys_y: i32) -> Self {
+    fn maybe_park(
+        app: &tauri::AppHandle,
+        enabled: bool,
+        phys_x: i32,
+        phys_y: i32,
+        guard: Option<&TakeoverGuard>,
+    ) -> Result<Self, TakeoverReason> {
         if !enabled {
-            return Self {
+            return Ok(Self {
                 parked_hwnds: Vec::new(),
-            };
+            });
         }
+        if let Some(guard) = guard {
+            guard.check(false)?;
+        }
+        // Skydive Auto-Dodge: smoothly glide `live-hud` away if the click lands under it.
+        super::hud::dodge_hud_for_point(app, phys_x, phys_y);
         let mut parked_hwnds = Vec::new();
         for label in ["live-hud", "live-annotate", "main"] {
             let Some(win) = app.get_webview_window(label) else {
@@ -1091,9 +1126,23 @@ impl WindowParkGuard {
             parked_hwnds.push(hwnd);
         }
         if !parked_hwnds.is_empty() {
-            std::thread::sleep(std::time::Duration::from_millis(35));
+            if let Some(guard) = guard {
+                if let Err(reason) = guard.wait(Duration::from_millis(35), false) {
+                    for hwnd in parked_hwnds.drain(..) {
+                        unsafe {
+                            windows_sys::Win32::UI::WindowsAndMessaging::ShowWindow(
+                                hwnd,
+                                windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNOACTIVATE,
+                            );
+                        }
+                    }
+                    return Err(reason);
+                }
+            } else {
+                std::thread::sleep(std::time::Duration::from_millis(35));
+            }
         }
-        Self { parked_hwnds }
+        Ok(Self { parked_hwnds })
     }
 }
 
@@ -1110,12 +1159,37 @@ impl Drop for WindowParkGuard {
     }
 }
 
-fn grid_to_physical_pixel(x01k: i32, y01k: i32, rect: &MonitorRect) -> (i32, i32) {
+pub(super) fn grid_to_physical_pixel(x01k: i32, y01k: i32, rect: &MonitorRect) -> (i32, i32) {
     let fx = (x01k.clamp(0, 1000) as f64) / 1000.0;
     let fy = (y01k.clamp(0, 1000) as f64) / 1000.0;
     let px = (rect.x as f64 + fx * rect.w as f64).round() as i32;
     let py = (rect.y as f64 + fy * rect.h as f64).round() as i32;
     (px, py)
+}
+
+fn key_release_actions(actions: &[KeyAction]) -> Vec<KeyAction> {
+    actions
+        .iter()
+        .rev()
+        .filter_map(|action| match *action {
+            KeyAction::KeyDown(vk) => Some(KeyAction::KeyUp(vk)),
+            KeyAction::UnicodeDown(code) => Some(KeyAction::UnicodeUp(code)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn send_key_actions_cleanup(actions: &[KeyAction]) -> Result<(), String> {
+    match send_key_actions(actions) {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            let releases = key_release_actions(actions);
+            if !releases.is_empty() {
+                let _ = send_key_actions(&releases);
+            }
+            Err(e)
+        }
+    }
 }
 
 fn move_mouse_physical(
@@ -1130,18 +1204,16 @@ fn move_mouse_physical(
         const FRAMES: i32 = 14;
         for i in 1..=FRAMES {
             if let Err(reason) = guard.check(true) {
-                return Err(serde_json::json!({
-                    "ok": false,
-                    "error": "user_took_control",
-                    "reason": reason.as_str()
-                }));
+                return Err(user_took_control_value(reason));
             }
             let cur_x = start_x + ((target_px - start_x) * i) / FRAMES;
             let cur_y = start_y + ((target_py - start_y) * i) / FRAMES;
             let (nx, ny) = physical_pixel_to_sendinput(cur_x, cur_y, vd);
             let _ = send_mouse_move(nx, ny);
             guard.record_agent_cursor();
-            std::thread::sleep(std::time::Duration::from_millis(10));
+            if let Err(reason) = guard.wait(Duration::from_millis(10), true) {
+                return Err(user_took_control_value(reason));
+            }
         }
     } else {
         let (nx, ny) = physical_pixel_to_sendinput(target_px, target_py, vd);
@@ -1156,6 +1228,9 @@ fn move_mouse_physical(
         unsafe {
             windows_sys::Win32::UI::WindowsAndMessaging::SetCursorPos(target_px, target_py);
         }
+    }
+    if let Err(reason) = guard.check(true) {
+        return Err(user_took_control_value(reason));
     }
     guard.record_agent_cursor();
     Ok(())
@@ -1263,15 +1338,12 @@ fn type_text_chunked(
     check_foreground_sensitive(initial_fg)?;
 
     let chars: Vec<char> = text.chars().collect();
-    const CHUNK_LEN: usize = 12;
+    const CHUNK_LEN: usize = 48;
+    let total_chunks = chars.len().div_ceil(CHUNK_LEN);
     for (idx, chunk) in chars.chunks(CHUNK_LEN).enumerate() {
         // Check cursor drift / Esc / epoch cancellation (skip key state check after our own typing)
         if let Err(reason) = guard.check(idx == 0) {
-            return Err(serde_json::json!({
-                "ok": false,
-                "error": "user_took_control",
-                "reason": reason.as_str()
-            }));
+            return Err(user_took_control_value(reason));
         }
         let current_fg =
             unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
@@ -1280,19 +1352,27 @@ fn type_text_chunked(
         }
         let s: String = chunk.iter().collect();
         let seq = build_direct_sequence(&s);
-        send_key_actions(&seq).map_err(|e| {
+        send_key_actions_cleanup(&seq).map_err(|e| {
             serde_json::json!({ "ok": false, "error": format!("SendInput failed: {e}") })
         })?;
-        if idx + 1 < chars.len().div_ceil(CHUNK_LEN) {
-            std::thread::sleep(std::time::Duration::from_millis(15));
+        if idx + 1 < total_chunks {
+            if let Err(reason) = guard.wait(Duration::from_millis(12), false) {
+                return Err(user_took_control_value(reason));
+            }
         }
     }
     Ok(())
 }
 
-fn press_keys_native(keys: &[String]) -> Result<(), serde_json::Value> {
+fn press_keys_native(
+    keys: &[String],
+    guard: &TakeoverGuard,
+) -> Result<(), serde_json::Value> {
     if is_chord_denylisted(keys) {
         return Err(serde_json::json!({ "ok": false, "error": "chord_not_allowed" }));
+    }
+    if let Err(reason) = guard.check(true) {
+        return Err(user_took_control_value(reason));
     }
     let initial_fg =
         unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
@@ -1311,23 +1391,38 @@ fn press_keys_native(keys: &[String]) -> Result<(), serde_json::Value> {
         }
     }
 
-    let mut actions = Vec::with_capacity(vk_codes.len() * 2);
-    for &vk in &vk_codes {
-        actions.push(KeyAction::KeyDown(vk));
-    }
-    for &vk in vk_codes.iter().rev() {
-        actions.push(KeyAction::KeyUp(vk));
-    }
-
     let current_fg =
         unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
     if current_fg != initial_fg {
         return Err(serde_json::json!({ "ok": false, "error": "focus_changed" }));
     }
 
-    send_key_actions(&actions).map_err(|e| {
-        serde_json::json!({ "ok": false, "error": format!("SendInput failed: {e}") })
-    })?;
+    let downs: Vec<KeyAction> = vk_codes.iter().copied().map(KeyAction::KeyDown).collect();
+    let ups: Vec<KeyAction> = vk_codes
+        .iter()
+        .rev()
+        .copied()
+        .map(KeyAction::KeyUp)
+        .collect();
+
+    if let Err(e) = send_key_actions(&downs) {
+        let _ = send_key_actions(&ups);
+        return Err(serde_json::json!({
+            "ok": false,
+            "error": format!("SendInput failed: {e}")
+        }));
+    }
+    if let Err(reason) = guard.check(false) {
+        let _ = send_key_actions(&ups);
+        return Err(user_took_control_value(reason));
+    }
+    if let Err(e) = send_key_actions(&ups) {
+        let _ = send_key_actions(&ups);
+        return Err(serde_json::json!({
+            "ok": false,
+            "error": format!("SendInput failed: {e}")
+        }));
+    }
     Ok(())
 }
 
@@ -1339,7 +1434,56 @@ pub fn execute_with_options(
     last_monitor: Option<&MonitorRect>,
     opts: &ExecuteOptions,
 ) -> Result<serde_json::Value, LiveError> {
+    let manager = app.state::<super::LiveManager>();
+    let epoch = if opts.epoch.is_some() {
+        opts.expected_epoch
+    } else {
+        manager.gui_epoch.load(std::sync::atomic::Ordering::SeqCst)
+    };
+    let _lease = match manager.acquire_desktop(epoch) {
+        Ok(guard) => guard,
+        Err(error) => return Ok(serde_json::json!({"ok":false,"error":error,"verification":"failed","verificationReason":error})),
+    };
+    if !matches!(action, OsAction::Wait { .. } | OsAction::LookAtScreen { .. } | OsAction::Annotate { .. } | OsAction::CopyRegion { .. }) {
+        use super::takeover::DedupVerdict;
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut hash = DefaultHasher::new();
+        format!("{action:?}").hash(&mut hash);
+        let verdict = manager.action_dedup.lock().unwrap()
+            .check_and_record(&hash.finish().to_string(), std::time::Instant::now());
+        let error = match verdict {
+            DedupVerdict::Allow => None,
+            DedupVerdict::SkipDuplicate => Some("duplicate_action"),
+            DedupVerdict::PauseLoop => Some("repeated_action_paused"),
+        };
+        if let Some(error) = error {
+            return Ok(serde_json::json!({"ok":false,"skipped":true,"error":error,"verification":"failed","verificationReason":error}));
+        }
+    }
+    let expectation = super::verify::Expectation::before(&action, app, last_monitor);
+    let mut result = execute_inner(action, app, last_monitor, opts)?;
+    if matches!(result["reason"].as_str(), Some("user_moved_mouse" | "user_pressed_key" | "escape_pressed")) {
+        let _ = manager.pause();
+    }
+    expectation.check(&mut result);
+    Ok(result)
+}
+
+fn execute_inner(
+    action: OsAction,
+    app: &tauri::AppHandle,
+    last_monitor: Option<&MonitorRect>,
+    opts: &ExecuteOptions,
+) -> Result<serde_json::Value, LiveError> {
     let full_access = opts.full_access;
+    if epoch_stale(&opts.epoch, opts.expected_epoch) {
+        let mut err = user_took_control_value(TakeoverReason::Cancelled);
+        if matches!(action, OsAction::GuiBatch { .. }) {
+            err["completedSteps"] = serde_json::json!(0);
+        }
+        let _ = app.emit("live://takeover", &err);
+        return Ok(err);
+    }
     match action {
         OsAction::LaunchApp { name, args } => {
             let allowlist = load_allowlist(app);
@@ -1535,10 +1679,19 @@ pub fn execute_with_options(
             }
         }
 
-        OsAction::PressKeys { keys } => match press_keys_native(&keys) {
-            Ok(()) => Ok(serde_json::json!({ "ok": true })),
-            Err(err_val) => Ok(err_val),
-        },
+        OsAction::PressKeys { keys } => {
+            let guard =
+                TakeoverGuard::new(opts.takeover_guard, opts.epoch.clone(), opts.expected_epoch);
+            match press_keys_native(&keys, &guard) {
+                Ok(()) => Ok(serde_json::json!({ "ok": true })),
+                Err(err_val) => {
+                    if err_val.get("error").and_then(|v| v.as_str()) == Some("user_took_control") {
+                        let _ = app.emit("live://takeover", &err_val);
+                    }
+                    Ok(err_val)
+                }
+            }
+        }
 
         OsAction::Click {
             x,
@@ -1554,27 +1707,86 @@ pub fn execute_with_options(
             };
             let mut guard =
                 TakeoverGuard::new(opts.takeover_guard, opts.epoch.clone(), opts.expected_epoch);
+            if let Err(reason) = guard.check(true) {
+                return Ok(emit_abort(
+                    app,
+                    user_took_control_value(reason),
+                    None,
+                ));
+            }
             let (px, py) = grid_to_physical_pixel(x, y, rect);
-            let _park = WindowParkGuard::maybe_park(app, opts.park_window_on_click, px, py);
+            let _park = match WindowParkGuard::maybe_park(
+                app,
+                opts.park_window_on_click,
+                px,
+                py,
+                Some(&guard),
+            ) {
+                Ok(park) => park,
+                Err(reason) => {
+                    return Ok(emit_abort(
+                        app,
+                        user_took_control_value(reason),
+                        None,
+                    ))
+                }
+            };
             if let Err(err_val) = move_mouse_grid(x, y, rect, opts, &mut guard) {
-                let _ = app.emit("live://takeover", &err_val);
-                return Ok(err_val);
+                return Ok(emit_abort(app, err_val, None));
             }
             std::thread::sleep(std::time::Duration::from_millis(15));
             let clicks = count.clamp(1, 3);
             send_mouse_click_here(button, clicks)?;
-            let _ = app.emit(
-                "live://cursor",
-                serde_json::json!({ "x": x, "y": y, "action": if clicks >= 2 { "double_click" } else { "click" } }),
+            super::annotate::emit_cursor_presence(
+                app,
+                Some(rect),
+                x,
+                y,
+                if clicks >= 2 { "double_click" } else { "click" },
+                None,
             );
             Ok(serde_json::json!({ "ok": true, "count": clicks }))
         }
 
         OsAction::ClickAtCursor { button, count } => {
+            let guard =
+                TakeoverGuard::new(opts.takeover_guard, opts.epoch.clone(), opts.expected_epoch);
+            if let Err(reason) = guard.check(true) {
+                return Ok(emit_abort(
+                    app,
+                    user_took_control_value(reason),
+                    None,
+                ));
+            }
             let (cx, cy) = current_cursor_pos();
-            let _park = WindowParkGuard::maybe_park(app, opts.park_window_on_click, cx, cy);
-            send_mouse_click_here(button, count.clamp(1, 3))?;
-            Ok(serde_json::json!({ "ok": true, "count": count.clamp(1, 3) }))
+            let _park = match WindowParkGuard::maybe_park(
+                app,
+                opts.park_window_on_click,
+                cx,
+                cy,
+                Some(&guard),
+            ) {
+                Ok(park) => park,
+                Err(reason) => {
+                    return Ok(emit_abort(
+                        app,
+                        user_took_control_value(reason),
+                        None,
+                    ))
+                }
+            };
+            let clicks = count.clamp(1, 3);
+            match send_mouse_click_at_cursor_guarded(button, clicks, &guard, true)? {
+                ClickOutcome::Sent => {}
+                ClickOutcome::Aborted(reason) => {
+                    return Ok(emit_abort(
+                        app,
+                        user_took_control_value(reason),
+                        None,
+                    ))
+                }
+            }
+            Ok(serde_json::json!({ "ok": true, "count": clicks }))
         }
 
         OsAction::MoveMouse { x, y } => {
@@ -1587,8 +1799,7 @@ pub fn execute_with_options(
             let mut guard =
                 TakeoverGuard::new(opts.takeover_guard, opts.epoch.clone(), opts.expected_epoch);
             if let Err(err_val) = move_mouse_grid(x, y, rect, opts, &mut guard) {
-                let _ = app.emit("live://takeover", &err_val);
-                return Ok(err_val);
+                return Ok(emit_abort(app, err_val, None));
             }
             let _ = app.emit(
                 "live://cursor",
@@ -1598,15 +1809,54 @@ pub fn execute_with_options(
         }
 
         OsAction::Scroll { dx, dy } => {
+            let guard =
+                TakeoverGuard::new(opts.takeover_guard, opts.epoch.clone(), opts.expected_epoch);
+            if let Err(reason) = guard.check(true) {
+                return Ok(emit_abort(
+                    app,
+                    user_took_control_value(reason),
+                    None,
+                ));
+            }
             let (cx, cy) = current_cursor_pos();
-            let _park = WindowParkGuard::maybe_park(app, opts.park_window_on_click, cx, cy);
+            let _park = match WindowParkGuard::maybe_park(
+                app,
+                opts.park_window_on_click,
+                cx,
+                cy,
+                Some(&guard),
+            ) {
+                Ok(park) => park,
+                Err(reason) => {
+                    return Ok(emit_abort(
+                        app,
+                        user_took_control_value(reason),
+                        None,
+                    ))
+                }
+            };
+            if let Err(reason) = guard.check(false) {
+                return Ok(emit_abort(
+                    app,
+                    user_took_control_value(reason),
+                    None,
+                ));
+            }
             send_mouse_scroll(dx, dy)?;
             Ok(serde_json::json!({ "ok": true }))
         }
 
         OsAction::Wait { ms } => {
             let clamped = ms.clamp(50, 5000);
-            std::thread::sleep(std::time::Duration::from_millis(clamped));
+            let guard =
+                TakeoverGuard::new(opts.takeover_guard, opts.epoch.clone(), opts.expected_epoch);
+            if let Err(reason) = guard.wait(Duration::from_millis(clamped), true) {
+                return Ok(emit_abort(
+                    app,
+                    user_took_control_value(reason),
+                    None,
+                ));
+            }
             Ok(serde_json::json!({ "ok": true, "waitedMs": clamped }))
         }
 
@@ -1680,17 +1930,15 @@ pub fn execute_with_options(
                         | GuiStep::CopyRegion { .. }
                         | GuiStep::Wait { .. }
                 );
-                if !is_passive {
-                    if let Err(reason) = guard.check(completed == 0) {
-                        let ev = serde_json::json!({
-                            "ok": false,
-                            "error": "user_took_control",
-                            "reason": reason.as_str(),
-                            "completedSteps": completed
-                        });
-                        let _ = app.emit("live://takeover", &ev);
-                        return Ok(ev);
-                    }
+                if let Err(reason) = guard.check(completed == 0) {
+                    let ev = serde_json::json!({
+                        "ok": false,
+                        "error": "user_took_control",
+                        "reason": reason.as_str(),
+                        "completedSteps": completed
+                    });
+                    let _ = app.emit("live://takeover", &ev);
+                    return Ok(ev);
                 }
 
                 match step {
@@ -1714,18 +1962,44 @@ pub fn execute_with_options(
                     } => {
                         let rect = last_monitor.unwrap();
                         let (px, py) = grid_to_physical_pixel(x, y, rect);
-                        let _park = WindowParkGuard::maybe_park(app, opts.park_window_on_click, px, py);
-                        if let Err(mut err_val) = move_mouse_grid(x, y, rect, opts, &mut guard) {
-                            err_val["completedSteps"] = serde_json::json!(completed);
-                            let _ = app.emit("live://takeover", &err_val);
-                            return Ok(err_val);
+                        let _park = match WindowParkGuard::maybe_park(
+                            app,
+                            opts.park_window_on_click,
+                            px,
+                            py,
+                            Some(&guard),
+                        ) {
+                            Ok(park) => park,
+                            Err(reason) => {
+                                return Ok(emit_abort(
+                                    app,
+                                    user_took_control_value(reason),
+                                    Some(completed),
+                                ))
+                            }
+                        };
+                        if let Err(err_val) = move_mouse_grid(x, y, rect, opts, &mut guard) {
+                            return Ok(emit_abort(app, err_val, Some(completed)));
                         }
-                        std::thread::sleep(std::time::Duration::from_millis(15));
+                        if let Err(reason) = guard.wait(
+                            Duration::from_millis(15),
+                            completed == 0,
+                        ) {
+                            return Ok(emit_abort(
+                                app,
+                                user_took_control_value(reason),
+                                Some(completed),
+                            ));
+                        }
                         send_mouse_click_here(button, count.clamp(1, 3))?;
                         guard.record_agent_cursor();
-                        let _ = app.emit(
-                            "live://cursor",
-                            serde_json::json!({ "x": x, "y": y, "action": if count >= 2 { "double_click" } else { "click" } }),
+                        super::annotate::emit_cursor_presence(
+                            app,
+                            Some(rect),
+                            x,
+                            y,
+                            if count >= 2 { "double_click" } else { "click" },
+                            None,
                         );
                     }
                     GuiStep::ClickPhysical {
@@ -1736,7 +2010,22 @@ pub fn execute_with_options(
                         button,
                         count,
                     } => {
-                        let _park = WindowParkGuard::maybe_park(app, opts.park_window_on_click, px, py);
+                        let _park = match WindowParkGuard::maybe_park(
+                            app,
+                            opts.park_window_on_click,
+                            px,
+                            py,
+                            Some(&guard),
+                        ) {
+                            Ok(park) => park,
+                            Err(reason) => {
+                                return Ok(emit_abort(
+                                    app,
+                                    user_took_control_value(reason),
+                                    Some(completed),
+                                ))
+                            }
+                        };
                         if let Err(mut err_val) = move_mouse_physical(px, py, opts, &mut guard) {
                             err_val["completedSteps"] = serde_json::json!(completed);
                             let _ = app.emit("live://takeover", &err_val);
@@ -1760,54 +2049,132 @@ pub fn execute_with_options(
                     GuiStep::DoubleClick { x, y } => {
                         let rect = last_monitor.unwrap();
                         let (px, py) = grid_to_physical_pixel(x, y, rect);
-                        let _park = WindowParkGuard::maybe_park(app, opts.park_window_on_click, px, py);
-                        if let Err(mut err_val) = move_mouse_grid(x, y, rect, opts, &mut guard) {
-                            err_val["completedSteps"] = serde_json::json!(completed);
-                            let _ = app.emit("live://takeover", &err_val);
-                            return Ok(err_val);
+                        let _park = match WindowParkGuard::maybe_park(
+                            app,
+                            opts.park_window_on_click,
+                            px,
+                            py,
+                            Some(&guard),
+                        ) {
+                            Ok(park) => park,
+                            Err(reason) => {
+                                return Ok(emit_abort(
+                                    app,
+                                    user_took_control_value(reason),
+                                    Some(completed),
+                                ))
+                            }
+                        };
+                        if let Err(err_val) = move_mouse_grid(x, y, rect, opts, &mut guard) {
+                            return Ok(emit_abort(app, err_val, Some(completed)));
                         }
-                        std::thread::sleep(std::time::Duration::from_millis(15));
+                        if let Err(reason) = guard.wait(
+                            Duration::from_millis(15),
+                            completed == 0,
+                        ) {
+                            return Ok(emit_abort(
+                                app,
+                                user_took_control_value(reason),
+                                Some(completed),
+                            ));
+                        }
                         send_mouse_click_here(Button::Left, 2)?;
                         guard.record_agent_cursor();
-                        let _ = app.emit(
-                            "live://cursor",
-                            serde_json::json!({ "x": x, "y": y, "action": "double_click" }),
-                        );
+                        super::annotate::emit_cursor_presence(app, Some(rect), x, y, "double_click", None);
                     }
                     GuiStep::RightClick { x, y } => {
                         let rect = last_monitor.unwrap();
                         let (px, py) = grid_to_physical_pixel(x, y, rect);
-                        let _park = WindowParkGuard::maybe_park(app, opts.park_window_on_click, px, py);
-                        if let Err(mut err_val) = move_mouse_grid(x, y, rect, opts, &mut guard) {
-                            err_val["completedSteps"] = serde_json::json!(completed);
-                            let _ = app.emit("live://takeover", &err_val);
-                            return Ok(err_val);
+                        let _park = match WindowParkGuard::maybe_park(
+                            app,
+                            opts.park_window_on_click,
+                            px,
+                            py,
+                            Some(&guard),
+                        ) {
+                            Ok(park) => park,
+                            Err(reason) => {
+                                return Ok(emit_abort(
+                                    app,
+                                    user_took_control_value(reason),
+                                    Some(completed),
+                                ))
+                            }
+                        };
+                        if let Err(err_val) = move_mouse_grid(x, y, rect, opts, &mut guard) {
+                            return Ok(emit_abort(app, err_val, Some(completed)));
                         }
-                        std::thread::sleep(std::time::Duration::from_millis(15));
+                        if let Err(reason) = guard.wait(
+                            Duration::from_millis(15),
+                            completed == 0,
+                        ) {
+                            return Ok(emit_abort(
+                                app,
+                                user_took_control_value(reason),
+                                Some(completed),
+                            ));
+                        }
                         send_mouse_click_here(Button::Right, 1)?;
                         guard.record_agent_cursor();
-                        let _ = app.emit(
-                            "live://cursor",
-                            serde_json::json!({ "x": x, "y": y, "action": "right_click" }),
-                        );
+                        super::annotate::emit_cursor_presence(app, Some(rect), x, y, "right_click", None);
                     }
                     GuiStep::Scroll { dx, dy, x, y } => {
                         if let (Some(gx), Some(gy), Some(rect)) = (x, y, last_monitor) {
                             let (px, py) = grid_to_physical_pixel(gx, gy, rect);
-                            let _park =
-                                WindowParkGuard::maybe_park(app, opts.park_window_on_click, px, py);
-                            if let Err(mut err_val) =
+                            let _park = match WindowParkGuard::maybe_park(
+                                app,
+                                opts.park_window_on_click,
+                                px,
+                                py,
+                                Some(&guard),
+                            ) {
+                                Ok(park) => park,
+                                Err(reason) => {
+                                    return Ok(emit_abort(
+                                        app,
+                                        user_took_control_value(reason),
+                                        Some(completed),
+                                    ))
+                                }
+                            };
+                            if let Err(err_val) =
                                 move_mouse_grid(gx, gy, rect, opts, &mut guard)
                             {
-                                err_val["completedSteps"] = serde_json::json!(completed);
-                                let _ = app.emit("live://takeover", &err_val);
-                                return Ok(err_val);
+                                return Ok(emit_abort(app, err_val, Some(completed)));
+                            }
+                            if let Err(reason) = guard.check(completed == 0) {
+                                return Ok(emit_abort(
+                                    app,
+                                    user_took_control_value(reason),
+                                    Some(completed),
+                                ));
                             }
                             send_mouse_scroll(dx, dy)?;
                         } else {
                             let (cx, cy) = current_cursor_pos();
-                            let _park =
-                                WindowParkGuard::maybe_park(app, opts.park_window_on_click, cx, cy);
+                            let _park = match WindowParkGuard::maybe_park(
+                                app,
+                                opts.park_window_on_click,
+                                cx,
+                                cy,
+                                Some(&guard),
+                            ) {
+                                Ok(park) => park,
+                                Err(reason) => {
+                                    return Ok(emit_abort(
+                                        app,
+                                        user_took_control_value(reason),
+                                        Some(completed),
+                                    ))
+                                }
+                            };
+                            if let Err(reason) = guard.check(completed == 0) {
+                                return Ok(emit_abort(
+                                    app,
+                                    user_took_control_value(reason),
+                                    Some(completed),
+                                ));
+                            }
                             send_mouse_scroll(dx, dy)?;
                         }
                     }
@@ -1823,13 +2190,27 @@ pub fn execute_with_options(
                         }
                     }
                     GuiStep::Press { keys } => {
-                        if let Err(mut err_val) = press_keys_native(&keys) {
+                        if let Err(mut err_val) = press_keys_native(&keys, &guard) {
                             err_val["completedSteps"] = serde_json::json!(completed);
+                            if err_val.get("error").and_then(|v| v.as_str())
+                                == Some("user_took_control")
+                            {
+                                let _ = app.emit("live://takeover", &err_val);
+                            }
                             return Ok(err_val);
                         }
                     }
                     GuiStep::Wait { ms } => {
-                        std::thread::sleep(std::time::Duration::from_millis(ms.clamp(50, 5000)));
+                        if let Err(reason) = guard.wait(
+                            Duration::from_millis(ms.clamp(50, 5000)),
+                            completed == 0,
+                        ) {
+                            return Ok(emit_abort(
+                                app,
+                                user_took_control_value(reason),
+                                Some(completed),
+                            ));
+                        }
                     }
                     GuiStep::Label { x, y, text } => {
                         let _ = crate::live::annotate::show_annotation(
@@ -1890,7 +2271,15 @@ pub fn execute_with_options(
                 completed += 1;
                 if !is_passive {
                     let pause = if opts.smooth_mouse { 140 } else { 55 };
-                    std::thread::sleep(std::time::Duration::from_millis(pause));
+                    if let Err(reason) =
+                        guard.wait(Duration::from_millis(pause), false)
+                    {
+                        return Ok(emit_abort(
+                            app,
+                            user_took_control_value(reason),
+                            Some(completed),
+                        ));
+                    }
                 }
             }
 
@@ -1901,6 +2290,15 @@ pub fn execute_with_options(
         }
 
         OsAction::Volume { delta } => {
+            let guard =
+                TakeoverGuard::new(opts.takeover_guard, opts.epoch.clone(), opts.expected_epoch);
+            if let Err(reason) = guard.check(true) {
+                return Ok(emit_abort(
+                    app,
+                    user_took_control_value(reason),
+                    None,
+                ));
+            }
             let vk = if delta > 0 {
                 VK_VOLUME_UP
             } else {
@@ -1912,7 +2310,7 @@ pub fn execute_with_options(
                 actions.push(KeyAction::KeyDown(vk));
                 actions.push(KeyAction::KeyUp(vk));
             }
-            send_key_actions(&actions).map_err(|e| LiveError {
+            send_key_actions_cleanup(&actions).map_err(|e| LiveError {
                 code: LiveErrorCode::Unknown,
                 message: format!("Volume SendInput failed: {e}"),
             })?;
@@ -2104,6 +2502,16 @@ pub(crate) struct WindowCandidate {
     pub minimized: bool,
     pub cloaked: bool,
     pub is_taskbar: bool,
+}
+
+/// Tempo alias → Tauri «main» HWND exclusively (works tray-hidden/minimized,
+/// fail-closed if absent). Other titles → external enumeration.
+pub(super) fn resolve_window_hwnd(app: &tauri::AppHandle, title: &str) -> Option<Hwnd> {
+    if is_tempo_alias(title) {
+        let win = app.get_webview_window("main")?;
+        return win.hwnd().ok().map(|h| h.0 as Hwnd);
+    }
+    find_window_by_title(title)
 }
 
 /// Expands Russian / colloquial app names into process stems & title aliases so
@@ -2570,6 +2978,190 @@ fn send_mouse_move(norm_x: i32, norm_y: i32) -> Result<(), LiveError> {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ClickOutcome {
+    Sent,
+    Aborted(TakeoverReason),
+}
+
+fn release_mouse_button(button: Button) {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        SendInput, INPUT, INPUT_MOUSE, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEUP,
+        MOUSEEVENTF_RIGHTUP, MOUSEINPUT,
+    };
+    let up_flag = match button {
+        Button::Left => MOUSEEVENTF_LEFTUP,
+        Button::Right => MOUSEEVENTF_RIGHTUP,
+        Button::Middle => MOUSEEVENTF_MIDDLEUP,
+    };
+    let mut up: INPUT = unsafe { std::mem::zeroed() };
+    up.r#type = INPUT_MOUSE;
+    up.Anonymous.mi = MOUSEINPUT {
+        dx: 0,
+        dy: 0,
+        mouseData: 0,
+        dwFlags: up_flag,
+        time: 0,
+        dwExtraInfo: 0,
+    };
+    unsafe {
+        SendInput(1, &up, std::mem::size_of::<INPUT>() as i32);
+    }
+}
+
+#[cfg(test)]
+fn send_mouse_click_once(
+    norm_x: i32,
+    norm_y: i32,
+    button: Button,
+    move_first: bool,
+) -> Result<(), LiveError> {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        SendInput, INPUT, INPUT_MOUSE, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN,
+        MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE,
+        MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEINPUT,
+    };
+
+    let (down_flag, up_flag) = match button {
+        Button::Left => (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP),
+        Button::Right => (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP),
+        Button::Middle => (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP),
+    };
+
+    let mut inputs: Vec<INPUT> = Vec::with_capacity(3);
+    if move_first {
+        let mut move_in: INPUT = unsafe { std::mem::zeroed() };
+        move_in.r#type = INPUT_MOUSE;
+        move_in.Anonymous.mi = MOUSEINPUT {
+            dx: norm_x,
+            dy: norm_y,
+            mouseData: 0,
+            dwFlags: MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+            time: 0,
+            dwExtraInfo: 0,
+        };
+        inputs.push(move_in);
+    }
+
+    let mut down_in: INPUT = unsafe { std::mem::zeroed() };
+    down_in.r#type = INPUT_MOUSE;
+    down_in.Anonymous.mi = MOUSEINPUT {
+        dx: norm_x,
+        dy: norm_y,
+        mouseData: 0,
+        dwFlags: down_flag | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+        time: 0,
+        dwExtraInfo: 0,
+    };
+    inputs.push(down_in);
+
+    let mut up_in: INPUT = unsafe { std::mem::zeroed() };
+    up_in.r#type = INPUT_MOUSE;
+    up_in.Anonymous.mi = MOUSEINPUT {
+        dx: norm_x,
+        dy: norm_y,
+        mouseData: 0,
+        dwFlags: up_flag | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+        time: 0,
+        dwExtraInfo: 0,
+    };
+    inputs.push(up_in);
+
+    let expected = inputs.len() as u32;
+    let sent = unsafe {
+        SendInput(
+            expected,
+            inputs.as_mut_ptr(),
+            std::mem::size_of::<INPUT>() as i32,
+        )
+    };
+    if sent == expected {
+        Ok(())
+    } else {
+        release_mouse_button(button);
+        Err(LiveError {
+            code: LiveErrorCode::Unknown,
+            message: "SendInput mouse click failed".into(),
+        })
+    }
+}
+
+#[cfg(test)]
+fn send_mouse_click_count_guarded(
+    norm_x: i32,
+    norm_y: i32,
+    button: Button,
+    count: u8,
+    guard: &TakeoverGuard,
+    check_keys: bool,
+) -> Result<ClickOutcome, LiveError> {
+    let clicks = count.clamp(1, 3);
+    for i in 0..clicks {
+        if let Err(reason) = guard.check(check_keys) {
+            return Ok(ClickOutcome::Aborted(reason));
+        }
+        send_mouse_click_once(norm_x, norm_y, button, i == 0)?;
+        if i + 1 < clicks {
+            if let Err(reason) = guard.wait(Duration::from_millis(10), check_keys) {
+                return Ok(ClickOutcome::Aborted(reason));
+            }
+        }
+    }
+    Ok(ClickOutcome::Sent)
+}
+
+/// Emergency release of all common keyboard modifiers and mouse buttons (used by
+/// `Esc ×2` / `EscapeHookGuard` so aborting mid-drag or mid-chord never leaves stuck keys).
+#[cfg(windows)]
+pub fn release_all_inputs() {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        SendInput, INPUT, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP,
+        MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_RIGHTUP, MOUSEINPUT, VK_CONTROL,
+        VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN, VK_MENU, VK_RCONTROL, VK_RMENU, VK_RSHIFT,
+        VK_RWIN, VK_SHIFT,
+    };
+
+    let modifier_vks: [u16; 11] = [
+        VK_SHIFT, VK_LSHIFT, VK_RSHIFT, VK_CONTROL, VK_LCONTROL, VK_RCONTROL, VK_MENU, VK_LMENU,
+        VK_RMENU, VK_LWIN, VK_RWIN,
+    ];
+    let mut inputs: Vec<INPUT> = Vec::with_capacity(modifier_vks.len() + 3);
+    for vk in modifier_vks {
+        let mut inp: INPUT = unsafe { std::mem::zeroed() };
+        inp.r#type = INPUT_KEYBOARD;
+        inp.Anonymous.ki = KEYBDINPUT {
+            wVk: vk,
+            wScan: 0,
+            dwFlags: KEYEVENTF_KEYUP,
+            time: 0,
+            dwExtraInfo: 0,
+        };
+        inputs.push(inp);
+    }
+    for flag in [MOUSEEVENTF_LEFTUP, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_MIDDLEUP] {
+        let mut inp: INPUT = unsafe { std::mem::zeroed() };
+        inp.r#type = INPUT_MOUSE;
+        inp.Anonymous.mi = MOUSEINPUT {
+            dx: 0,
+            dy: 0,
+            mouseData: 0,
+            dwFlags: flag,
+            time: 0,
+            dwExtraInfo: 0,
+        };
+        inputs.push(inp);
+    }
+    unsafe {
+        SendInput(
+            inputs.len() as u32,
+            inputs.as_mut_ptr(),
+            std::mem::size_of::<INPUT>() as i32,
+        );
+    }
+}
+
+#[cfg(not(windows))]
+pub fn release_all_inputs() {}
 fn send_mouse_click_here(button: Button, count: u8) -> Result<(), LiveError> {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         SendInput, INPUT, INPUT_MOUSE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
@@ -2620,11 +3212,33 @@ fn send_mouse_click_here(button: Button, count: u8) -> Result<(), LiveError> {
     if sent == expected {
         Ok(())
     } else {
+        release_mouse_button(button);
         Err(LiveError {
             code: LiveErrorCode::Unknown,
             message: "SendInput mouse click at cursor failed".into(),
         })
     }
+}
+
+fn send_mouse_click_at_cursor_guarded(
+    button: Button,
+    count: u8,
+    guard: &TakeoverGuard,
+    check_keys: bool,
+) -> Result<ClickOutcome, LiveError> {
+    let clicks = count.clamp(1, 3);
+    for i in 0..clicks {
+        if let Err(reason) = guard.check(check_keys) {
+            return Ok(ClickOutcome::Aborted(reason));
+        }
+        send_mouse_click_here(button, 1)?;
+        if i + 1 < clicks {
+            if let Err(reason) = guard.wait(Duration::from_millis(10), check_keys) {
+                return Ok(ClickOutcome::Aborted(reason));
+            }
+        }
+    }
+    Ok(ClickOutcome::Sent)
 }
 
 fn send_mouse_scroll(dx: i32, dy: i32) -> Result<(), LiveError> {
@@ -3098,6 +3712,66 @@ mod tests {
     }
 
     #[test]
+    fn test_user_took_control_abort_json_shape() {
+        assert_eq!(
+            user_took_control_value(TakeoverReason::Cancelled),
+            serde_json::json!({
+                "ok": false,
+                "error": "user_took_control",
+                "reason": "cancelled"
+            })
+        );
+        assert_eq!(
+            user_took_control_value(TakeoverReason::KeyPressed),
+            serde_json::json!({
+                "ok": false,
+                "error": "user_took_control",
+                "reason": "user_pressed_key"
+            })
+        );
+    }
+
+    #[test]
+    fn test_key_release_actions_undo_every_held_key() {
+        let seq = vec![
+            KeyAction::KeyDown(17),
+            KeyAction::KeyDown(86),
+            KeyAction::UnicodeDown(65),
+            KeyAction::KeyUp(86),
+        ];
+        assert_eq!(
+            key_release_actions(&seq),
+            vec![
+                KeyAction::UnicodeUp(65),
+                KeyAction::KeyUp(86),
+                KeyAction::KeyUp(17),
+            ]
+        );
+    }
+
+    #[test]
+    fn test_stale_epoch_aborts_repeated_clicks_before_any_input() {
+        let epoch = Arc::new(AtomicU64::new(3));
+        let guard =
+            TakeoverGuard::new(false, Some(Arc::clone(&epoch)), 3);
+        epoch.store(4, std::sync::atomic::Ordering::SeqCst);
+        match send_mouse_click_count_guarded(10, 20, Button::Left, 3, &guard, true) {
+            Ok(ClickOutcome::Aborted(reason)) => {
+                assert_eq!(reason, TakeoverReason::Cancelled)
+            }
+            Ok(ClickOutcome::Sent) => panic!("stale epoch must not click"),
+            Err(e) => panic!("stale epoch must abort without IO: {}", e.message),
+        }
+        match send_mouse_click_at_cursor_guarded(Button::Left, 3, &guard, true) {
+            Ok(ClickOutcome::Aborted(reason)) => {
+                assert_eq!(reason, TakeoverReason::Cancelled)
+            }
+            Ok(ClickOutcome::Sent) => panic!("stale epoch must not click"),
+            Err(e) => panic!("stale epoch must abort without IO: {}", e.message),
+        }
+    }
+
+    #[test]
     fn test_annotate_and_copy_region_are_safe() {
         assert_eq!(
             classify_action(
@@ -3237,5 +3911,35 @@ mod tests {
         let good = run_ps("Write-Output 'tempo-verified-ok'");
         assert!(good.status.success());
         assert!(String::from_utf8_lossy(&good.stdout).contains("tempo-verified-ok"));
+    }
+
+    #[test]
+    fn mixed_dpi_and_negative_monitor_grid_mapping_stays_within_physical_bounds() {
+        // Left secondary display at negative X with 150% DPI (physical 2560x1440)
+        let left_hidpi = MonitorRect {
+            x: -2560,
+            y: 0,
+            w: 2560,
+            h: 1440,
+            scale: 1.5,
+        };
+        let (cx, cy) = grid_to_physical_pixel(500, 500, &left_hidpi);
+        assert_eq!((cx, cy), (-1280, 720));
+
+        // Clamping out-of-range coordinates stays strictly inside target monitor
+        let (lx, ly) = grid_to_physical_pixel(-50, 1200, &left_hidpi);
+        assert_eq!(lx, -2560);
+        assert!((1439..=1440).contains(&ly));
+
+        // Primary 4K display at 200% DPI
+        let primary_4k = MonitorRect {
+            x: 0,
+            y: 0,
+            w: 3840,
+            h: 2160,
+            scale: 2.0,
+        };
+        let (px, py) = grid_to_physical_pixel(250, 750, &primary_4k);
+        assert_eq!((px, py), (960, 1620));
     }
 }

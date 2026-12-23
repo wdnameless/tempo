@@ -7,8 +7,9 @@
 
 use chrono::{Datelike, Local, NaiveDate, NaiveDateTime, Timelike};
 use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::{Emitter, Manager};
 
 /// How many minutes late an alarm may still ring.
@@ -115,20 +116,131 @@ struct Snooze {
     minutes: u32,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct PersistedSnooze {
+    id: String,
+    due_at_epoch_ms: u64,
+    minutes: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct PersistedHandled {
+    id: String,
+    date: String,
+    minute: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct PersistedSchedulerState {
+    #[serde(default = "default_schema_version")]
+    schema_version: u32,
+    #[serde(default)]
+    snoozed: Vec<PersistedSnooze>,
+    #[serde(default)]
+    handled: Vec<PersistedHandled>,
+}
+
+fn default_schema_version() -> u32 {
+    1
+}
+
 #[derive(Default, Debug)]
 struct SchedulerState {
     alarms: Vec<ScheduledAlarm>,
     snoozed: Vec<Snooze>,
-    /// `(alarm_id, local date)` already handled today, so nothing rings twice —
-    /// including after the user acknowledges it mid-minute.
     /// `(alarm_id, local date, minute_of_day)` already handled today, so nothing rings twice —
-    /// including after the user acknowledges it mid-minute.
+    /// including after the user acknowledges it mid-minute or restarts the app.
     handled: Vec<(String, NaiveDate, i64)>,
     /// Today's skipped alarms, for the "missed" surface.
     missed: Vec<(NaiveDate, MissedAlarm)>,
     /// False until the first sync, which carries restored state rather than a
     /// newly created alarm and therefore keeps its catch-up chance.
     synced_once: bool,
+    /// Optional disk file for atomic persistence of `snoozed` + `handled` across restarts (C0).
+    state_path: Option<PathBuf>,
+}
+
+fn system_time_to_epoch_ms(t: SystemTime) -> u64 {
+    t.duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+fn epoch_ms_to_system_time(ms: u64) -> SystemTime {
+    UNIX_EPOCH + Duration::from_millis(ms)
+}
+
+/// Atomically persists minimal scheduler runtime state (`snoozed` + `handled`)
+/// via temp-file + rename so mid-write crashes never corrupt alarm bookkeeping.
+fn persist_state_to_path(state: &SchedulerState, path: &Path) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let payload = PersistedSchedulerState {
+        schema_version: 1,
+        snoozed: state
+            .snoozed
+            .iter()
+            .map(|s| PersistedSnooze {
+                id: s.id.clone(),
+                due_at_epoch_ms: system_time_to_epoch_ms(s.due_at),
+                minutes: s.minutes,
+            })
+            .collect(),
+        handled: state
+            .handled
+            .iter()
+            .map(|(id, day, minute)| PersistedHandled {
+                id: id.clone(),
+                date: day.format("%Y-%m-%d").to_string(),
+                minute: *minute,
+            })
+            .collect(),
+    };
+    let json = serde_json::to_string_pretty(&payload).map_err(|e| e.to_string())?;
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, json).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, path).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Restores persisted `snoozed` + `handled` entries into `state` (idempotent on
+/// missing/corrupt files; prunes `handled` entries older than `today - 1 day`).
+fn restore_state_from_path(state: &mut SchedulerState, path: &Path, today: NaiveDate) {
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return;
+    };
+    let Ok(parsed) = serde_json::from_str::<PersistedSchedulerState>(&raw) else {
+        return;
+    };
+    let min_day = today.pred_opt().unwrap_or(today);
+    for s in parsed.snoozed {
+        if !state.snoozed.iter().any(|existing| existing.id == s.id) {
+            state.snoozed.push(Snooze {
+                id: s.id,
+                due_at: epoch_ms_to_system_time(s.due_at_epoch_ms),
+                minutes: s.minutes,
+            });
+        }
+    }
+    for h in parsed.handled {
+        if let Ok(day) = NaiveDate::parse_from_str(&h.date, "%Y-%m-%d") {
+            if day >= min_day
+                && !state
+                    .handled
+                    .iter()
+                    .any(|(id, d, m)| id == &h.id && *d == day && *m == h.minute)
+            {
+                state.handled.push((h.id, day, h.minute));
+            }
+        }
+    }
+}
+
+fn persist_if_configured(state: &SchedulerState) {
+    if let Some(ref path) = state.state_path {
+        let _ = persist_state_to_path(state, path);
+    }
 }
 
 static STATE: Mutex<Option<SchedulerState>> = Mutex::new(None);
@@ -245,6 +357,7 @@ pub fn sync(alarms: Vec<ScheduledAlarm>) {
         state.missed.retain(|(_, m)| ids.contains(&m.id));
         let mut ringing = ACTIVE_RINGING.lock().unwrap_or_else(|e| e.into_inner());
         ringing.retain(|id| ids.contains(id));
+        persist_if_configured(state);
     });
 }
 
@@ -258,11 +371,13 @@ pub fn snooze(id: &str, minutes: u32) {
         crate::hourglass::stop();
     }
     with_state(|state| {
+        state.snoozed.retain(|s| s.id != id);
         state.snoozed.push(Snooze {
             id: id.to_string(),
             due_at: SystemTime::now() + Duration::from_secs(minutes as u64 * 60),
             minutes,
         });
+        persist_if_configured(state);
     });
 }
 
@@ -276,7 +391,10 @@ pub fn dismiss(id: &str) {
     if !is_any_alarm_ringing() {
         crate::hourglass::stop();
     }
-    with_state(|state| state.snoozed.retain(|s| s.id != id));
+    with_state(|state| {
+        state.snoozed.retain(|s| s.id != id);
+        persist_if_configured(state);
+    });
 }
 
 /// Records a ring and returns the event to broadcast.
@@ -319,8 +437,18 @@ fn find_alarm(state: &SchedulerState, id: &str) -> Option<ScheduledAlarm> {
 /// Extracted from the polling loop so both outcomes can be tested without a
 /// Tauri runtime.
 fn tick(state: &mut SchedulerState, now: NaiveDateTime) -> (Vec<AlarmFiredEvent>, Vec<MissedAlarm>) {
+    tick_at(state, now, SystemTime::now())
+}
+
+fn tick_at(
+    state: &mut SchedulerState,
+    now: NaiveDateTime,
+    wall_now: SystemTime,
+) -> (Vec<AlarmFiredEvent>, Vec<MissedAlarm>) {
     let today = now.date();
     let minute_of_day = now.hour() as i64 * 60 + now.minute() as i64;
+    let prev_snooze_len = state.snoozed.len();
+    let prev_handled_len = state.handled.len();
 
     // Yesterday's bookkeeping says nothing about today.
     state.handled.retain(|(_, day, _)| *day == today);
@@ -329,20 +457,36 @@ fn tick(state: &mut SchedulerState, now: NaiveDateTime) -> (Vec<AlarmFiredEvent>
     let mut fired = Vec::new();
     let mut missed = Vec::new();
 
-    // Snoozed alarms are due purely by elapsed wall-clock time.
+    // Snoozed alarms are due purely by elapsed wall-clock time. If the app was
+    // closed past `due_at`, honor the same CATCH_UP_MINUTES window as scheduled
+    // slots: ring within 5 min with `late_by_minutes`, otherwise mark missed.
     let due: Vec<Snooze> = state
         .snoozed
         .iter()
-        .filter(|s| s.due_at <= SystemTime::now())
+        .filter(|s| s.due_at <= wall_now)
         .cloned()
         .collect();
 
     for entry in due {
         state.snoozed.retain(|s| s.id != entry.id);
+        let late_secs = wall_now
+            .duration_since(entry.due_at)
+            .unwrap_or_default()
+            .as_secs();
+        let late_mins = (late_secs / 60) as i64;
         if let Some(alarm) = find_alarm(state, &entry.id) {
             let is_consumed = alarm.repeat == Repeat::Once || alarm.repeat == Repeat::Date;
             if alarm.enabled || is_consumed {
-                fired.push(ring(state, &alarm, &alarm.time, entry.minutes, 0));
+                if late_mins <= CATCH_UP_MINUTES {
+                    fired.push(ring(state, &alarm, &alarm.time, entry.minutes, late_mins as u32));
+                } else {
+                    missed.push(MissedAlarm {
+                        id: alarm.id.clone(),
+                        label: alarm.label.clone(),
+                        time: alarm.time.clone(),
+                        late_by_minutes: late_mins as u32,
+                    });
+                }
                 if alarm.repeat == Repeat::Interval {
                     let slots = firing_minutes_today(&alarm, today);
                     for at in slots {
@@ -403,6 +547,14 @@ fn tick(state: &mut SchedulerState, now: NaiveDateTime) -> (Vec<AlarmFiredEvent>
 
     for alarm in &missed {
         state.missed.push((today, alarm.clone()));
+    }
+
+    if !fired.is_empty()
+        || !missed.is_empty()
+        || state.snoozed.len() != prev_snooze_len
+        || state.handled.len() != prev_handled_len
+    {
+        persist_if_configured(state);
     }
 
     (fired, missed)
@@ -500,6 +652,14 @@ pub fn unmark_alarm_ringing(id: &str) {
 }
 /// Starts the polling loop. Runs for the lifetime of the process.
 pub fn spawn(app: tauri::AppHandle) {
+    if let Ok(dir) = app.path().app_data_dir() {
+        let state_path = dir.join("scheduler_state.json");
+        let today = Local::now().naive_local().date();
+        with_state(|state| {
+            restore_state_from_path(state, &state_path, today);
+            state.state_path = Some(state_path);
+        });
+    }
     tauri::async_runtime::spawn(async move {
         let mut ticker = tokio::time::interval(TICK_INTERVAL);
         loop {
@@ -1112,5 +1272,73 @@ mod tests {
         let json_no_note = r#"{"id":"note2","label":"No Note","time":"08:00","repeat":"daily","enabled":true}"#;
         let alarm2: ScheduledAlarm = serde_json::from_str(json_no_note).unwrap();
         assert_eq!(alarm2.note, None);
+    }
+
+    #[test]
+    fn persisted_snooze_and_handled_survive_restart_without_loss_or_double_ring() {
+        let dir = std::env::temp_dir().join(format!("tempo_sched_c0_{}", uuid::Uuid::new_v4()));
+        let path = dir.join("scheduler_state.json");
+        let base_wall = UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+        let a = ScheduledAlarm {
+            repeat: Repeat::Daily,
+            ..alarm("s1", "08:00", Vec::new())
+        };
+
+        // 1. Alarm fires at 08:00, gets snoozed for 10 min, persisted to disk.
+        let mut s1 = state_with(vec![a.clone()]);
+        s1.state_path = Some(path.clone());
+        let (fired, _) = tick_at(&mut s1, wednesday(8, 0), base_wall);
+        assert_eq!(fired.len(), 1);
+        s1.snoozed.push(Snooze {
+            id: "s1".into(),
+            due_at: base_wall + Duration::from_secs(600),
+            minutes: 10,
+        });
+        persist_state_to_path(&s1, &path).unwrap();
+
+        // 2. Restart mid-minute (08:00) -> must NOT double-ring scheduled slot, snooze still pending.
+        let mut restarted = state_with(vec![a.clone()]);
+        restarted.state_path = Some(path.clone());
+        restore_state_from_path(&mut restarted, &path, wednesday(8, 0).date());
+        let (fired_same_min, missed_same_min) =
+            tick_at(&mut restarted, wednesday(8, 0), base_wall + Duration::from_secs(15));
+        assert!(fired_same_min.is_empty(), "must not double-ring after mid-minute restart");
+        assert!(missed_same_min.is_empty());
+
+        // 3. Restart 2 minutes after snooze deadline -> rings with late_by_minutes = 2.
+        let (fired_snooze, missed_snooze) = tick_at(
+            &mut restarted,
+            wednesday(8, 12),
+            base_wall + Duration::from_secs(600 + 120),
+        );
+        assert_eq!(fired_snooze.len(), 1);
+        assert_eq!(fired_snooze[0].snoozed_for, 10);
+        assert_eq!(fired_snooze[0].late_by_minutes, 2);
+        assert!(missed_snooze.is_empty());
+
+        // 4. Snooze overdue by 2 hours on restart -> reported as missed, never rings hours late.
+        let mut overdue = state_with(vec![a]);
+        overdue.handled.push(("s1".into(), wednesday(8, 0).date(), 8 * 60));
+        overdue.snoozed.push(Snooze {
+            id: "s1".into(),
+            due_at: base_wall + Duration::from_secs(600),
+            minutes: 10,
+        });
+        persist_state_to_path(&overdue, &path).unwrap();
+        let mut after_long_offline = state_with(vec![ScheduledAlarm {
+            repeat: Repeat::Daily,
+            ..alarm("s1", "08:00", Vec::new())
+        }]);
+        restore_state_from_path(&mut after_long_offline, &path, wednesday(10, 10).date());
+        let (fired_late, missed_late) = tick_at(
+            &mut after_long_offline,
+            wednesday(10, 10),
+            base_wall + Duration::from_secs(600 + 7200),
+        );
+        assert!(fired_late.is_empty(), "hours-late snooze must not ring");
+        assert_eq!(missed_late.len(), 1);
+        assert_eq!(missed_late[0].id, "s1");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

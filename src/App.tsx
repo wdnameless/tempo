@@ -79,6 +79,7 @@ import { onDataChanged } from './services/appEvents';
 import { listAlarms, toggleAlarm } from './services/alarms';
 import { listTasks } from './services/tasks';
 import { listNotes } from './services/notes';
+import { startBackgroundSyncLoop } from './services/sync';
 import { TimerService } from './services/timer';
 
 interface StoredChatShape {
@@ -561,7 +562,7 @@ function MainShell() {
     });
   }, []);
 
-  // Startup assets pruning, and carrying preferences over from the previous name.
+  // Startup assets pruning, preference migration, and opt-in background folder sync.
   useEffect(() => {
     void pruneOnStartup().catch((err) => {
       console.warn('Startup assets pruning failed:', err);
@@ -570,6 +571,12 @@ function MainShell() {
     // keep two copies of the same setting, one of them under a name we no longer read.
     void migrateLegacyPreferences().catch((err) => {
       console.warn('Preference migration failed:', err);
+    });
+    if (!isTauri()) return;
+    return startBackgroundSyncLoop({
+      onError: (err) => {
+        console.warn('Background sync skipped/failed:', err.kind, err.message);
+      },
     });
   }, []);
 

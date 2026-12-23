@@ -2,6 +2,7 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { AIChat, formatChatTimestamp } from '../AIChat';
 import { StoreService } from '../../services/store';
+import { AICompilerService, type AIActionPlan } from '../../services/aiCompiler';
 import type { ChatMessage, AISettings } from '../../types';
 
 vi.mock('../../services/sound', () => ({
@@ -95,6 +96,50 @@ describe('AIChat & formatChatTimestamp', () => {
   });
 
   describe('«Новый чат» and conversations split by sessions', () => {
+    it('keeps unsent conversations selectable and clears only the selected draft', () => {
+      render(<AIChat aiSettings={mockAiSettings} messages={[]} onSendMessage={vi.fn()} onResetChat={vi.fn()} initialSessionId="default" />);
+      const input = screen.getByRole('textbox') as HTMLInputElement;
+      fireEvent.change(input, { target: { value: 'первый' } });
+      fireEvent.click(screen.getByTestId('new-chat-button'));
+      expect(input.value).toBe('');
+      fireEvent.change(input, { target: { value: 'второй' } });
+      const second = screen.getAllByTestId(/^chat-sidebar-item-session_/)[0];
+      fireEvent.click(screen.getByTestId('chat-sidebar-item-default'));
+      expect(input.value).toBe('первый');
+      fireEvent.click(screen.getByTestId('clear-chat-button'));
+      expect(input.value).toBe('');
+      fireEvent.click(second);
+      expect(input.value).toBe('второй');
+      fireEvent.click(screen.getByTestId(/^chat-sidebar-delete-session_/));
+      expect(input.value).toBe('');
+      expect(second.isConnected).toBe(false);
+    });
+
+    it('keeps a late proposal in the conversation that requested it', async () => {
+      const request = Promise.withResolvers<AIActionPlan>();
+      const compile = vi.spyOn(AICompilerService, 'compileIntent').mockReturnValueOnce(request.promise);
+      const send = vi.fn();
+      try {
+        render(<AIChat aiSettings={mockAiSettings} messages={[]} onSendMessage={send} initialSessionId="default" />);
+        const input = screen.getByRole('textbox') as HTMLInputElement;
+        fireEvent.change(input, { target: { value: 'Будильник на 08:00' } });
+        fireEvent.submit(input.form!);
+        fireEvent.click(screen.getByTestId('new-chat-button'));
+        expect(input.disabled).toBe(false);
+        fireEvent.change(input, { target: { value: 'другая задача' } });
+        request.resolve({ action: 'create_alarms', alarms: [{ time: '08:00', label: 'Утро' }] } as AIActionPlan);
+        await waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+        expect(screen.queryByTestId('ai-plan-preview')).toBeNull();
+        expect(input.value).toBe('другая задача');
+        fireEvent.click(screen.getByTestId('chat-sidebar-item-default'));
+        expect(screen.getByTestId('ai-plan-preview')).toBeDefined();
+        expect(input.value).toBe('');
+        fireEvent.click(screen.getByTestId('ai-plan-cancel'));
+        expect(send.mock.calls.every(([msg]) => msg.sessionId === 'default')).toBe(true);
+      } finally {
+        compile.mockRestore();
+      }
+    });
     it('«Новый чат» starts an empty conversation while previous remains reachable', async () => {
       const messages: ChatMessage[] = [
         {

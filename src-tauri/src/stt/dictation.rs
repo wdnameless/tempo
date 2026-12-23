@@ -431,6 +431,145 @@ fn similarity(a: &str, b: &str) -> f64 {
     levenshtein(&a, &b) as f64 / longest as f64
 }
 
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PhraseExpansion {
+    pub trigger: String,
+    pub replacement: String,
+}
+
+use crate::interview::store::VocabRecord;
+
+pub fn capitalize_sentences(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut at_start = true;
+    for (i, &c) in chars.iter().enumerate() {
+        if at_start && c.is_alphabetic() {
+            out.extend(c.to_uppercase());
+            at_start = false;
+            continue;
+        }
+        out.push(c);
+        if c.is_alphanumeric() {
+            at_start = false;
+        } else if matches!(c, '.' | '!' | '?' | '…') {
+            if chars.get(i + 1).is_none_or(|next| next.is_whitespace()) {
+                at_start = true;
+            }
+        } else if c == '\n' {
+            at_start = true;
+        }
+    }
+    out
+}
+
+fn push_fixed_word(word: &mut Vec<char>, out: &mut String) {
+    if word.len() >= 3
+        && word[0].is_uppercase()
+        && word[1].is_uppercase()
+        && word[2].is_lowercase()
+    {
+        if let Some(lower) = word[1].to_lowercase().next() {
+            word[1] = lower;
+        }
+    }
+    out.extend(word.iter());
+    word.clear();
+}
+
+pub fn fix_double_initial_capitals(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut word: Vec<char> = Vec::new();
+    for c in text.chars() {
+        if c.is_alphabetic() {
+            word.push(c);
+        } else {
+            push_fixed_word(&mut word, &mut out);
+            out.push(c);
+        }
+    }
+    push_fixed_word(&mut word, &mut out);
+    out
+}
+
+fn replace_at_word_boundaries(text: &str, pairs: &[(Vec<char>, &str)]) -> String {
+    if text.is_empty() || pairs.is_empty() {
+        return text.to_string();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < chars.len() {
+        let mut best: Option<(usize, &str)> = None;
+        for (trigger, replacement) in pairs {
+            let n = trigger.len();
+            if n == 0 || i + n > chars.len() {
+                continue;
+            }
+            if best.as_ref().is_some_and(|(best_len, _)| n <= *best_len) {
+                continue;
+            }
+            if trigger[0].is_alphanumeric()
+                && i > 0
+                && chars[i - 1].is_alphanumeric()
+            {
+                continue;
+            }
+            if trigger[n - 1].is_alphanumeric()
+                && i + n < chars.len()
+                && chars[i + n].is_alphanumeric()
+            {
+                continue;
+            }
+            let matched = &chars[i..i + n];
+            let is_match = matched
+                .iter()
+                .zip(trigger.iter())
+                .all(|(a, b)| a.to_lowercase().eq(b.to_lowercase()));
+            if is_match {
+                best = Some((n, replacement));
+            }
+        }
+        match best {
+            Some((n, replacement)) => {
+                let matched: String = chars[i..i + n].iter().collect();
+                out.push_str(&preserve_case(&matched, replacement));
+                i += n;
+            }
+            None => {
+                out.push(chars[i]);
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
+fn boundary_pairs<'a>(items: impl Iterator<Item = (&'a str, &'a str)>) -> Vec<(Vec<char>, &'a str)> {
+    items.map(|(trigger, replacement)| (trigger.trim().chars().collect::<Vec<_>>(), replacement))
+        .filter(|(trigger, _)| !trigger.is_empty())
+        .collect()
+}
+
+pub fn apply_phrase_expansions(text: &str, expansions: &[PhraseExpansion]) -> String {
+    let pairs = boundary_pairs(
+        expansions
+            .iter()
+            .map(|e| (e.trigger.as_str(), e.replacement.as_str())),
+    );
+    replace_at_word_boundaries(text, &pairs)
+}
+
+pub fn apply_vocabulary_corrections(text: &str, corrections: &[VocabRecord]) -> String {
+    let pairs = boundary_pairs(
+        corrections
+            .iter()
+            .map(|c| (c.wrong.as_str(), c.right.as_str())),
+    );
+    replace_at_word_boundaries(text, &pairs)
+}
+
 fn levenshtein(a: &[char], b: &[char]) -> usize {
     if a.is_empty() {
         return b.len();
@@ -1430,6 +1569,57 @@ mod tests {
             apply_custom_words("Charge B, che please", &words, 0.25),
             "ChargeBee, che please"
         );
+    }
+
+    #[test]
+    fn capitalize_sentences_caps_starts_and_after_terminators() {
+        assert_eq!(
+            capitalize_sentences("hello world. this is fine! ok? yes\nnext line"),
+            "Hello world. This is fine! Ok? Yes\nNext line"
+        );
+        assert_eq!(capitalize_sentences("3.14 is pi. lower"), "3.14 is pi. Lower");
+        assert_eq!(capitalize_sentences("\"quoted start\""), "\"Quoted start\"");
+        assert_eq!(capitalize_sentences(""), "");
+        assert_eq!(capitalize_sentences("Already. Fine"), "Already. Fine");
+    }
+
+    #[test]
+    fn fix_double_initial_capitals_preserves_acronyms() {
+        assert_eq!(
+            fix_double_initial_capitals("HEllo NASA API McDonald IN THis ПРивет iPhone"),
+            "Hello NASA API McDonald IN This Привет iPhone"
+        );
+        assert_eq!(fix_double_initial_capitals("NASA launched"), "NASA launched");
+        assert_eq!(fix_double_initial_capitals(""), "");
+    }
+
+    #[test]
+    fn phrase_expansions_respect_word_boundaries_and_longest_match() {
+        let expansions = vec![
+            PhraseExpansion { trigger: "new".to_string(), replacement: "old".to_string() },
+            PhraseExpansion { trigger: "new york".to_string(), replacement: "NYC".to_string() },
+            PhraseExpansion { trigger: "omw".to_string(), replacement: "on my way".to_string() },
+            PhraseExpansion { trigger: "cat".to_string(), replacement: "dog".to_string() },
+        ];
+        assert_eq!(
+            apply_phrase_expansions("Omw to new york, new cat concatenate catty OMW!", &expansions),
+            "On my way to NYC, old dog concatenate catty ON MY WAY!"
+        );
+        assert_eq!(apply_phrase_expansions("omwxyz", &expansions), "omwxyz");
+        assert_eq!(apply_phrase_expansions("anything", &[]), "anything");
+    }
+
+    #[test]
+    fn vocabulary_corrections_respect_word_boundaries() {
+        let corrections = vec![
+            VocabRecord { id: "1".into(), updated_at: 0, wrong: "бд".into(), right: "БД".into() },
+            VocabRecord { id: "2".into(), updated_at: 0, wrong: "charge b".into(), right: "ChargeBee".into() },
+        ];
+        assert_eq!(
+            apply_vocabulary_corrections("бд работает, абд нет, charge B!", &corrections),
+            "БД работает, абд нет, ChargeBee!"
+        );
+        assert_eq!(apply_vocabulary_corrections("бд", &[]), "бд");
     }
 
     #[test]

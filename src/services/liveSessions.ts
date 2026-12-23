@@ -7,6 +7,7 @@ import { getPref, setPref, subscribePrefs } from './settings';
 import { loadLiveSettings } from './liveSettings';
 import { loadLiveHistory } from './liveHistory';
 import type { LiveTurn } from './liveVoice';
+import { recentConversation } from './agentConversation';
 
 export interface LiveSessionTurn {
   id: string;
@@ -31,7 +32,6 @@ export interface SessionRetentionPolicy {
 const SESSIONS_PREF_KEY = 'tempo_live_sessions_v1';
 const ACTIVE_SESSION_PREF_KEY = 'tempo_live_active_session_v1';
 const MAX_TURNS_PER_SESSION = 150;
-const CONTEXT_MAX_TURNS = 12;
 const CONTEXT_MAX_CHARS = 2400;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -151,7 +151,7 @@ export function createLiveSession(title = 'Новая сессия', now: number
     updatedAt: now,
     turns: [],
   };
-  if (cfg.saveSessions) {
+  if (cfg.saveSessions && !cfg.privateMode) {
     const existing = loadLiveSessions(now);
     const next = pruneLiveSessions(
       [record, ...existing],
@@ -160,7 +160,9 @@ export function createLiveSession(title = 'Новая сессия', now: number
     );
     persistSessions(next);
   }
-  setActiveLiveSessionId(id);
+  if (!cfg.privateMode) {
+    setActiveLiveSessionId(id);
+  }
   return record;
 }
 
@@ -172,7 +174,7 @@ export function appendTurnToLiveSession(
 ): LiveSessionRecord[] {
   if (!turn.final || !turn.text.trim()) return loadLiveSessions(now);
   const cfg = loadLiveSettings();
-  if (!cfg.saveSessions) return loadLiveSessions(now);
+  if (!cfg.saveSessions || cfg.privateMode) return loadLiveSessions(now);
 
   const sessions = loadLiveSessions(now);
   const idx = sessions.findIndex((s) => s.id === sessionId);
@@ -251,24 +253,18 @@ export function pruneExpiredLiveSessionsNow(
   };
 }
 
-/** Formats the active session's recent turns — or if empty, the most recent
- *  previous non-empty session — as a bounded memory block for Gemini Live. */
 export function buildPreviousSessionContext(
   activeSessionId?: string | null,
   now: number = Date.now(),
+  conversation?: LiveSessionRecord,
 ): string | undefined {
   const cfg = loadLiveSettings();
-  if (!cfg.injectPreviousContext) return undefined;
-
-  const sessions = loadLiveSessions(now);
-  if (sessions.length === 0) return undefined;
-
+  if (cfg.privateMode || !cfg.injectPreviousContext) return undefined;
   const targetId = activeSessionId ?? getActiveLiveSessionId();
-  const active = targetId ? sessions.find((s) => s.id === targetId && s.turns.length > 0) : undefined;
-  const source = active ?? sessions.find((s) => s.turns.length > 0);
-  if (!source || source.turns.length === 0) return undefined;
-
-  const recent = source.turns.slice(-CONTEXT_MAX_TURNS);
+  if (!targetId) return undefined;
+  const source = conversation ?? loadLiveSessions(now).find((s) => s.id === targetId);
+  if (!source || source.id !== targetId || !source.turns.length) return undefined;
+  const recent = recentConversation(source.turns);
   const lines = recent.map((t) => `${t.role === 'user' ? 'Пользователь' : 'Ассистент'}: ${t.text}`);
   let joined = `Сессия «${source.title}»:\n${lines.join('\n')}`;
   if (joined.length > CONTEXT_MAX_CHARS) {
@@ -279,7 +275,7 @@ export function buildPreviousSessionContext(
 
 export function subscribeLiveSessions(cb: (sessions: LiveSessionRecord[]) => void): () => void {
   return subscribePrefs((key) => {
-    if (key === SESSIONS_PREF_KEY || key === ACTIVE_SESSION_PREF_KEY || key.startsWith('tempo_live_')) {
+    if (key === SESSIONS_PREF_KEY || key === 'tempo_live_auto_cleanup_days' || key === 'tempo_live_max_saved_sessions') {
       cb(loadLiveSessions());
     }
   });

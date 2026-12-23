@@ -2,6 +2,8 @@ import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react'
 import { Brain, MessageSquare, MessageSquarePlus, Trash2 } from 'lucide-react';
 import { applyAlarmDrafts } from '../services/alarmIntents';
 import { AIGateway } from '../services/aiGateway';
+import { recentConversation } from '../services/agentConversation';
+import type { LiveSessionRecord } from '../services/liveSessions';
 import type { AISettings, AlarmItem } from '../types';
 import { subscribePrefs } from '../services/settings';
 import { soundService } from '../services/sound';
@@ -304,6 +306,22 @@ function getConfirmImpactDetails(plan: AIActionPlan): Array<{ label: string; val
 }
 
 
+interface ChatTurnState {
+  inputText: string;
+  isCompiling: boolean;
+  pendingAlarms: AlarmDraft[] | null;
+  pendingConfirm: ConfirmPreviewProps | null;
+  applying: boolean;
+}
+
+const emptyTurn: ChatTurnState = {
+  inputText: '',
+  isCompiling: false,
+  pendingAlarms: null,
+  pendingConfirm: null,
+  applying: false,
+};
+
 export interface ChatSessionMeta {
   id: string;
   title: string;
@@ -321,6 +339,10 @@ export interface AIChatProps {
   onSendMessage: (msg: ChatMessage) => void;
   onResetChat?: (sessionId?: string) => void;
   initialSessionId?: string;
+  conversation?: LiveSessionRecord;
+  onSelectConversation?: (id: string) => void;
+  sessionLocked?: boolean;
+  includeHistory?: boolean;
   onOpenAISettings?: () => void;
 }
 
@@ -334,17 +356,19 @@ export const AIChat: React.FC<AIChatProps> = ({
   onSendMessage,
   onResetChat,
   initialSessionId,
+  conversation,
+  onSelectConversation,
+  sessionLocked = false,
+  includeHistory = true,
   onOpenAISettings,
 }) => {
-  const [inputText, setInputText] = useState('');
-  const [isCompiling, setIsCompiling] = useState(false);
-  const [pendingAlarms, setPendingAlarms] = useState<AlarmDraft[] | null>(null);
-  const [isApplyingAlarms, setIsApplyingAlarms] = useState(false);
+  const [turns, setTurns] = useState(() => new Map<string, ChatTurnState>());
   const [hasRemoteKey, setHasRemoteKey] = useState<boolean>(Boolean(aiSettings.apiKey));
   const messagesEndRef = useRef<HTMLDivElement>(null);
-  const [currentSessionId, setCurrentSessionId] = useState<string>(() =>
+  const [localSessionId, setLocalSessionId] = useState<string>(() =>
     initialSessionId || StoreService.getPreference<string>('tempo_current_chat_session', 'default'),
   );
+  const currentSessionId = conversation?.id ?? localSessionId;
   const [showSessionsMenu, setShowSessionsMenu] = useState(false);
   const sendAssistantMsg = useCallback(
     (text: string, prefix = 'asst') => {
@@ -375,8 +399,19 @@ export const AIChat: React.FC<AIChatProps> = ({
   const [fetchedModelsList, setFetchedModelsList] = useState<string[]>([]);
   const [showModelMenu, setShowModelMenu] = useState(false);
   const [customModelInput, setCustomModelInput] = useState('');
-  const [pendingConfirm, setPendingConfirm] = useState<ConfirmPreviewProps | null>(null);
-  const [isApplyingConfirm, setIsApplyingConfirm] = useState(false);
+  const { inputText, isCompiling, pendingAlarms, pendingConfirm, applying } = turns.get(currentSessionId) ?? emptyTurn;
+  const updateTurn = (patch: Partial<ChatTurnState>) => {
+    setTurns((prev) => {
+      const turn = { ...(prev.get(currentSessionId) ?? emptyTurn), ...patch };
+      const next = new Map(prev);
+      if (turn.inputText || turn.isCompiling || turn.pendingAlarms || turn.pendingConfirm || turn.applying) {
+        next.set(currentSessionId, turn);
+      } else {
+        next.delete(currentSessionId);
+      }
+      return next;
+    });
+  };
   const lang = I18nService.getLang();
   const t = I18nService.t();
   const handleOpenAISettings = () => {
@@ -428,7 +463,7 @@ export const AIChat: React.FC<AIChatProps> = ({
   }, [messages, pendingAlarms, pendingConfirm, currentSessionId, scrollToBottom]);
 
   // Build sessions list
-  const sessions = useMemo((): ChatSessionMeta[] => {
+  const history = useMemo(() => {
     const sessionMap = new Map<string, ChatMessage[]>();
     for (const msg of messages) {
       const sid = msg.sessionId || 'default';
@@ -437,11 +472,7 @@ export const AIChat: React.FC<AIChatProps> = ({
       sessionMap.set(sid, existing);
     }
 
-    if (!sessionMap.has(currentSessionId)) {
-      sessionMap.set(currentSessionId, []);
-    }
-
-    const result: ChatSessionMeta[] = [];
+    const result = new Map<string, ChatSessionMeta & { count: number }>();
     for (const [sid, msgs] of sessionMap.entries()) {
       const firstUser = msgs.find((m) => m.sender === 'user');
       let title = t.chatUntitled;
@@ -455,11 +486,18 @@ export const AIChat: React.FC<AIChatProps> = ({
       }
 
       const lastTimestamp = msgs.length > 0 ? msgs[msgs.length - 1]?.timestamp || '' : '';
-      result.push({ id: sid, title, lastTimestamp });
+      result.set(sid, { id: sid, title, lastTimestamp, count: msgs.length });
     }
 
     return result;
-  }, [messages, currentSessionId, lang, t.chatUntitled]);
+  }, [messages, lang, t.chatUntitled]);
+
+  const sessions = [...history.values()];
+  for (const id of new Set([currentSessionId, ...turns.keys()])) {
+    if (history.has(id)) continue;
+    const title = id === 'default' ? (lang === 'ru' ? 'Основной чат' : 'Main chat') : t.chatUntitled;
+    sessions.push({ id, title, lastTimestamp: '', count: 0 });
+  }
 
   // Current session messages
   const currentMessages = useMemo(() => {
@@ -477,25 +515,30 @@ export const AIChat: React.FC<AIChatProps> = ({
   );
 
   const handleSelectSession = (sid: string) => {
-    setCurrentSessionId(sid);
-    StoreService.setPreference('tempo_current_chat_session', sid);
+    if (sessionLocked) return;
+    if (onSelectConversation) onSelectConversation(sid);
+    else {
+      setLocalSessionId(sid);
+      StoreService.setPreference('tempo_current_chat_session', sid);
+    }
     setShowSessionsMenu(false);
   };
 
-  const handleNewChat = () => {
-    const nextSid = createChatSessionId();
-    setCurrentSessionId(nextSid);
-    StoreService.setPreference('tempo_current_chat_session', nextSid);
-    setShowSessionsMenu(false);
+  const handleNewChat = () => handleSelectSession(createChatSessionId());
+
+  const resetSession = (sid: string) => {
+    setTurns((prev) => {
+      if (!prev.has(sid)) return prev;
+      const next = new Map(prev);
+      next.delete(sid);
+      return next;
+    });
+    onResetChat?.(sid);
   };
 
   const handleDeleteSession = (sid: string) => {
-    onResetChat?.(sid);
-    if (sid === currentSessionId) {
-      const nextSid = createChatSessionId();
-      setCurrentSessionId(nextSid);
-      StoreService.setPreference('tempo_current_chat_session', nextSid);
-    }
+    resetSession(sid);
+    if (sid === currentSessionId) handleNewChat();
     setShowSessionsMenu(false);
   };
 
@@ -521,8 +564,8 @@ export const AIChat: React.FC<AIChatProps> = ({
 
 
   const handleConfirmAlarms = async () => {
-    if (!pendingAlarms || pendingAlarms.length === 0 || isApplyingAlarms) return;
-    setIsApplyingAlarms(true);
+    if (!pendingAlarms || pendingAlarms.length === 0 || applying) return;
+    updateTurn({ applying: true });
     try {
       const created = await applyAlarmDrafts(pendingAlarms);
       emitDataChanged('alarms', created.map((a) => a.id));
@@ -542,7 +585,7 @@ export const AIChat: React.FC<AIChatProps> = ({
         sessionId: currentSessionId,
       };
       onSendMessage(assistantMsg);
-      setPendingAlarms(null);
+      updateTurn({ pendingAlarms: null });
     } catch (err: unknown) {
       const errorMsg = err instanceof Error ? err.message : 'Неизвестная ошибка';
       const assistantMsg: ChatMessage = {
@@ -554,12 +597,12 @@ export const AIChat: React.FC<AIChatProps> = ({
       };
       onSendMessage(assistantMsg);
     } finally {
-      setIsApplyingAlarms(false);
+      updateTurn({ applying: false });
     }
   };
 
   const handleCancelAlarms = () => {
-    setPendingAlarms(null);
+    updateTurn({ pendingAlarms: null });
     const cancelMsg: ChatMessage = {
       id: createMessageId('asst'),
       sender: 'assistant',
@@ -573,10 +616,10 @@ export const AIChat: React.FC<AIChatProps> = ({
 
   const handleSend = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
-    if (!inputText.trim() || isCompiling) return;
+    if (!inputText.trim() || isCompiling || applying) return;
 
     const textToSend = inputText.trim();
-    setInputText('');
+    updateTurn({ inputText: '', isCompiling: true });
 
     soundService.playCountdownTick();
     const userMsg: ChatMessage = {
@@ -588,7 +631,6 @@ export const AIChat: React.FC<AIChatProps> = ({
     };
     onSendMessage(userMsg);
 
-    setIsCompiling(true);
 
     try {
       // 1. Check for timer intent if user asked
@@ -614,14 +656,18 @@ export const AIChat: React.FC<AIChatProps> = ({
       }
 
       // 2. Query compiler with active model
-      const actionPlan = await AICompilerService.compileIntent(textToSend, {
-        ...aiSettings,
-        model: activeModel,
-      });
+      const settings = { ...aiSettings, model: activeModel };
+      const history = includeHistory && conversation && recentConversation(conversation.turns).map((turn) => ({
+        role: turn.role === 'model' ? 'assistant' as const : 'user' as const,
+        content: turn.text,
+      }));
+      const actionPlan = history && history.length
+        ? await AICompilerService.compileIntent(textToSend, settings, new Date(), history)
+        : await AICompilerService.compileIntent(textToSend, settings);
 
       // 3. Alarms intent: proposal renders as preview card, nothing written before confirm
       if (actionPlan.action === 'create_alarms' && actionPlan.alarms && actionPlan.alarms.length > 0) {
-        setPendingAlarms(actionPlan.alarms);
+        updateTurn({ pendingAlarms: actionPlan.alarms });
         const explanationText =
           actionPlan.explanation || actionPlan.reply || 'Предлагаю настроить следующие будильники:';
         sendAssistantMsg(explanationText);
@@ -637,26 +683,25 @@ export const AIChat: React.FC<AIChatProps> = ({
           impactDetails: getConfirmImpactDetails(actionPlan),
           isDestructive: true,
           onConfirm: async () => {
-            if (isApplyingConfirm) return;
-            setIsApplyingConfirm(true);
+            updateTurn({ applying: true });
             try {
               const outcome = await AICompilerService.executeAction(actionPlan);
-              setPendingConfirm(null);
+              updateTurn({ pendingConfirm: null });
               sendAssistantMsg(outcome.explanation || 'Действие успешно выполнено.');
             } catch (err: unknown) {
               const errorMsg = err instanceof Error ? err.message : 'Неизвестная ошибка';
               sendAssistantMsg(`Ошибка выполнения: ${errorMsg}.`, 'err');
             } finally {
-              setIsApplyingConfirm(false);
+              updateTurn({ applying: false });
             }
           },
           onCancel: () => {
-            setPendingConfirm(null);
+            updateTurn({ pendingConfirm: null });
             sendAssistantMsg(`Действие «${actionPlan.action}» отменено.`);
           },
         };
 
-        setPendingConfirm(confirmProps);
+        updateTurn({ pendingConfirm: confirmProps });
         const explanationText =
           actionPlan.explanation || `Требуется подтверждение для опасного действия (${actionPlan.action}).`;
         sendAssistantMsg(explanationText);
@@ -672,7 +717,7 @@ export const AIChat: React.FC<AIChatProps> = ({
       const errorMsg = err instanceof Error ? err.message : 'Неизвестная ошибка';
       sendAssistantMsg(`Произошла ошибка при обработке запроса: ${errorMsg}. Чат остаётся доступен.`, 'err');
     } finally {
-      setIsCompiling(false);
+      updateTurn({ isCompiling: false });
     }
   };
 
@@ -711,7 +756,7 @@ export const AIChat: React.FC<AIChatProps> = ({
           ) : (
             sessions.map((s) => {
               const selected = s.id === currentSessionId;
-              const count = messages.filter((m) => (m.sessionId || 'default') === s.id).length;
+              const { count } = s;
               return (
                 <div
                   key={s.id}
@@ -742,6 +787,7 @@ export const AIChat: React.FC<AIChatProps> = ({
                     <button
                       type="button"
                       data-testid={`chat-sidebar-delete-${s.id}`}
+                      disabled={sessionLocked || turns.get(s.id)?.isCompiling || turns.get(s.id)?.applying}
                       aria-label={t.chatClearTitle}
                       title={t.chatClearTitle}
                       onClick={(e) => {
@@ -763,7 +809,8 @@ export const AIChat: React.FC<AIChatProps> = ({
             <button
               type="button"
               data-testid="clear-chat-button"
-              onClick={() => onResetChat(currentSessionId)}
+              disabled={sessionLocked || isCompiling || applying}
+              onClick={() => resetSession(currentSessionId)}
               title={t.chatClearTitle}
               className="w-full px-2 py-1.5 rounded-md text-[11px] text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--elevated)]/50 transition-all text-center"
             >
@@ -1015,18 +1062,18 @@ export const AIChat: React.FC<AIChatProps> = ({
               <button
                 type="button"
                 data-testid="ai-plan-confirm"
-                disabled={isApplyingAlarms}
+                disabled={applying}
                 onClick={handleConfirmAlarms}
                 className="flex-1 py-1.5 px-3 rounded-xl bg-[var(--accent)] text-[var(--accent-fg)] text-xs font-medium hover:opacity-90 active:scale-95 transition-all disabled:opacity-50 cursor-pointer"
               >
-                {isApplyingAlarms
+                {applying
                   ? 'Создаю...'
                   : `Создать ${pendingAlarms.length} ${formatAlarmCountNoun(pendingAlarms.length)}`}
               </button>
               <button
                 type="button"
                 data-testid="ai-plan-cancel"
-                disabled={isApplyingAlarms}
+                disabled={applying}
                 onClick={handleCancelAlarms}
                 className="py-1.5 px-3 rounded-xl border border-[var(--border)] text-xs text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface-hover)] transition-all cursor-pointer"
               >
@@ -1037,15 +1084,9 @@ export const AIChat: React.FC<AIChatProps> = ({
         )}
         {/* Universal ConfirmPreview card for danger actions (R04) */}
         {pendingConfirm && (
-          <ConfirmPreview
-            actionPlan={pendingConfirm.actionPlan}
-            title={pendingConfirm.title}
-            description={pendingConfirm.description}
-            impactDetails={pendingConfirm.impactDetails}
-            isDestructive={pendingConfirm.isDestructive}
-            onConfirm={pendingConfirm.onConfirm}
-            onCancel={pendingConfirm.onCancel}
-          />
+          <fieldset disabled={applying} key={currentSessionId}>
+            <ConfirmPreview {...pendingConfirm} />
+          </fieldset>
         )}
 
         {isCompiling && (
@@ -1068,14 +1109,14 @@ export const AIChat: React.FC<AIChatProps> = ({
           <input
             type="text"
             value={inputText}
-            onChange={(e) => setInputText(e.target.value)}
+            onChange={(e) => updateTurn({ inputText: e.target.value })}
             placeholder={t.chatInputPlaceholder}
             disabled={isCompiling}
             className="w-full bg-[var(--surface)] text-[var(--text)] placeholder-[var(--text-muted)] text-sm rounded-2xl pl-4 pr-12 py-3.5 border border-[var(--border)] focus:outline-none focus:border-[var(--accent)]"
           />
           <button
             type="submit"
-            disabled={!hasRemoteKey || !inputText.trim() || isCompiling}
+            disabled={!hasRemoteKey || !inputText.trim() || isCompiling || applying}
             className="absolute right-1.5 p-1.5 rounded-lg bg-[var(--accent)] text-[var(--accent-fg)] disabled:opacity-40 disabled:hover:bg-[var(--accent)] hover:opacity-90 transition-all cursor-pointer disabled:cursor-not-allowed"
             style={{ color: 'var(--accent-fg, #000)' }}
             aria-label={t.chatSend}

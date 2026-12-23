@@ -21,7 +21,50 @@ pub enum LiveState {
     Thinking,
     Speaking,
     Reconnecting,
+    Paused,
     Error,
+}
+
+/// Pause/resume transitions, kept pure so unit tests cover them without a
+/// Tauri runtime. Pause freezes input (mic + vision) but keeps the session;
+/// resume returns to Listening — never to a stale Speaking/Thinking.
+pub fn pause_transition(state: LiveState) -> Option<LiveState> {
+    match state {
+        LiveState::Listening | LiveState::Thinking | LiveState::Speaking | LiveState::Reconnecting => {
+            Some(LiveState::Paused)
+        }
+        _ => None,
+    }
+}
+
+pub fn resume_transition(state: LiveState) -> Option<LiveState> {
+    match state {
+        LiveState::Paused => Some(LiveState::Listening),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod pause_tests {
+    use super::*;
+
+    #[test]
+    fn pause_freezes_running_states_only() {
+        for s in [LiveState::Listening, LiveState::Thinking, LiveState::Speaking, LiveState::Reconnecting] {
+            assert_eq!(pause_transition(s), Some(LiveState::Paused));
+        }
+        for s in [LiveState::Idle, LiveState::Connecting, LiveState::Paused, LiveState::Error] {
+            assert_eq!(pause_transition(s), None);
+        }
+    }
+
+    #[test]
+    fn resume_returns_to_listening_from_paused_only() {
+        assert_eq!(resume_transition(LiveState::Paused), Some(LiveState::Listening));
+        for s in [LiveState::Idle, LiveState::Listening, LiveState::Thinking, LiveState::Speaking, LiveState::Error] {
+            assert_eq!(resume_transition(s), None);
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -298,7 +341,7 @@ pub struct LiveSettings {
     #[serde(default)]
     pub coder_model: String,
     /// When true in Continuous vision mode, only uploads frames on speech onset or post-action (80-90% cost cut).
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub speech_gated_vision: bool,
     /// Dynamically bind global `Escape` key during active GUI execution for instant emergency stop.
     #[serde(default = "default_true")]
@@ -328,6 +371,27 @@ pub struct LiveSettings {
     /// when the user is wearing headphones.
     #[serde(default)]
     pub headphones_mode: bool,
+    /// B1 Private mode: disables previous-context injection and automatic Hindsight recall/retain.
+    #[serde(default)]
+    pub private_mode: bool,
+    /// Two-Brain micro-judge: use a fast/cheap model for binary UI state checks before heavy planning.
+    #[serde(default)]
+    pub micro_judge_enabled: bool,
+    /// Optional model ID for the Two-Brain micro-judge (defaults to `gemini-2.5-flash-lite`).
+    #[serde(default = "default_micro_judge_model")]
+    pub micro_judge_model: String,
+    /// Opt-in local-only (`127.0.0.1`) MCP server exposing TEMPO's guarded desktop primitives.
+    #[serde(default)]
+    pub mcp_server_enabled: bool,
+    /// Port for TEMPO's opt-in local MCP server (default `47832`).
+    #[serde(default = "default_mcp_server_port")]
+    pub mcp_server_port: u16,
+    /// Local loopback port for Chrome/Edge DevTools Protocol (`--remote-debugging-port`, default `9222`).
+    #[serde(default = "default_cdp_port")]
+    pub cdp_port: u16,
+    /// Continuous long-form narration mode (stories, reading books/articles without early truncation).
+    #[serde(default)]
+    pub narration_mode: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -384,6 +448,18 @@ fn default_hindsight_bank_id() -> String {
     "tempo-user".into()
 }
 
+fn default_micro_judge_model() -> String {
+    "gemini-2.5-flash-lite".into()
+}
+
+fn default_mcp_server_port() -> u16 {
+    super::mcp_server::DEFAULT_MCP_SERVER_PORT
+}
+
+fn default_cdp_port() -> u16 {
+    super::cdp::DEFAULT_CDP_PORT
+}
+
 impl Default for LiveSettings {
     fn default() -> Self {
         Self {
@@ -413,7 +489,7 @@ impl Default for LiveSettings {
             voice_transport: VoiceTransport::GeminiLive,
             coder_provider: default_coder_provider(),
             coder_model: String::new(),
-            speech_gated_vision: false,
+            speech_gated_vision: true,
             global_escape_stop: true,
             auto_open_hud: true,
             custom_instructions: String::new(),
@@ -423,6 +499,13 @@ impl Default for LiveSettings {
             hindsight_auto_recall: true,
             hindsight_auto_retain: true,
             headphones_mode: false,
+            private_mode: false,
+            micro_judge_enabled: false,
+            micro_judge_model: default_micro_judge_model(),
+            mcp_server_enabled: false,
+            mcp_server_port: default_mcp_server_port(),
+            cdp_port: default_cdp_port(),
+            narration_mode: false,
         }
     }
 }
@@ -785,20 +868,22 @@ pub fn emit_job(app: &AppHandle, event: &LiveJobEvent) {
 
 pub enum OutboundMsg {
     Audio(String),
-    Video(String),
+    Video(String, u64),
+    OneShotVideo(String, u64),
     Text(String),
     /// Ordered user turn pairing a fresh screenshot with text so Gemini Live
     /// cannot reorder video and text streams.
     TextWithImage {
         text: String,
         image_b64: String,
+        epoch: u64,
     },
     ToolResponse {
         id: String,
         name: String,
         result: serde_json::Value,
         /// Optional fresh post-action JPEG attached inline to the tool response.
-        image_b64: Option<String>,
+        image_b64: Option<(String, u64)>,
         /// When true, sets `scheduling: "SILENT"` so one-shot actions don't force chatter.
         silent: bool,
     },
@@ -811,6 +896,22 @@ pub enum OutboundMsg {
 }
 
 impl OutboundMsg {
+    pub(super) fn authorized(mut self, current: u64, mode: VisionMode, paused: bool) -> Option<Self> {
+        let continuous = mode == VisionMode::Continuous && !paused;
+        match &mut self {
+            Self::Video(_, epoch) if !continuous || *epoch != current => None,
+            Self::OneShotVideo(_, epoch) if paused || *epoch != current => None,
+            Self::TextWithImage { epoch, .. } if !continuous || *epoch != current => None,
+            Self::ToolResponse { image_b64, .. } => {
+                if image_b64.as_ref().is_some_and(|(_, epoch)| !continuous || *epoch != current) {
+                    *image_b64 = None;
+                }
+                Some(self)
+            }
+            _ => Some(self),
+        }
+    }
+
     /// Wire frame for this message. Returns `None` for variants that produce
     /// nothing to send. Extracted from the writer task so the reader loop can
     /// write inline (and therefore swap both socket halves on reconnect).
@@ -824,7 +925,7 @@ impl OutboundMsg {
                     }
                 }
             })),
-            OutboundMsg::Video(b64) => Some(serde_json::json!({
+            OutboundMsg::Video(b64, _) | OutboundMsg::OneShotVideo(b64, _) => Some(serde_json::json!({
                 "realtimeInput": {
                     "video": {
                         "data": b64,
@@ -847,7 +948,7 @@ impl OutboundMsg {
                     "turnComplete": true
                 }
             })),
-            OutboundMsg::TextWithImage { text, image_b64 } => Some(serde_json::json!({
+            OutboundMsg::TextWithImage { text, image_b64, .. } => Some(serde_json::json!({
                 "clientContent": {
                     "turns": [
                         {
@@ -880,7 +981,7 @@ impl OutboundMsg {
                         "output": result
                     }
                 });
-                if let Some(data) = image_b64.as_deref().filter(|s| !s.is_empty()) {
+                if let Some((data, _)) = image_b64.as_ref().filter(|(s, _)| !s.is_empty()) {
                     fr["parts"] = serde_json::json!([
                         {
                             "inlineData": {
@@ -953,7 +1054,7 @@ mod tests {
             id: "call-2".into(),
             name: "os_click".into(),
             result: serde_json::json!({ "ok": true }),
-            image_b64: Some("QUJD".into()),
+            image_b64: Some(("QUJD".into(), 1)),
             silent: true,
         };
         let wire = msg.to_json().expect("wire frame");
@@ -964,10 +1065,30 @@ mod tests {
     }
 
     #[test]
+    fn stale_frames_do_not_cross_permission_or_monitor_changes() {
+        let video = || OutboundMsg::Video("old".into(), 1);
+        assert!(video().authorized(1, VisionMode::Continuous, false).is_some());
+        assert!(video().authorized(2, VisionMode::Continuous, false).is_none());
+        assert!(video().authorized(1, VisionMode::Off, false).is_none());
+        assert!(video().authorized(1, VisionMode::Continuous, true).is_none());
+        let once = || OutboundMsg::OneShotVideo("one".into(), 1);
+        assert!(once().authorized(1, VisionMode::Off, false).is_some());
+        assert!(once().authorized(2, VisionMode::Off, false).is_none());
+        let reply = OutboundMsg::ToolResponse {
+            id: "action".into(), name: "os_click".into(), result: serde_json::json!({"ok":true}),
+            image_b64: Some(("old".into(), 1)), silent: false,
+        }.authorized(2, VisionMode::Continuous, false).unwrap().to_json().unwrap();
+        let response = &reply["toolResponse"]["functionResponses"][0];
+        assert!(response.get("parts").is_none());
+        assert_eq!(response["response"]["output"]["ok"], true);
+    }
+
+    #[test]
     fn test_text_with_image_wire_orders_image_and_text_in_one_turn() {
         let msg = OutboundMsg::TextWithImage {
             text: "click save".into(),
             image_b64: "R0lG".into(),
+            epoch: 1,
         };
         let wire = msg.to_json().expect("wire frame");
         assert_eq!(wire["clientContent"]["turnComplete"], true);

@@ -38,16 +38,17 @@ describe('liveSessions persistent memory and auto-cleanup', () => {
     expect(list[0].title).toContain('Проверь ветку master');
     expect(list[0].turns.length).toBe(2);
 
-    // Starting a fresh empty session pulls context from the previous non-empty session!
     const s2 = createLiveSession('Новая сессия', t0 + 10_000);
-    const ctx = buildPreviousSessionContext(s2.id, t0 + 10_000);
+    expect(buildPreviousSessionContext(s2.id, t0 + 10_000)).toBeUndefined();
+    expect(buildPreviousSessionContext('deleted', t0 + 10_000)).toBeUndefined();
+    const ctx = buildPreviousSessionContext(s1.id, t0 + 10_000);
     expect(ctx).toBeDefined();
     expect(ctx).toContain('Проверь ветку master');
     expect(ctx).toContain('fcaa5e7');
 
     // Disabling injectPreviousContext suppresses injection
     await saveLiveSettings({ injectPreviousContext: false });
-    expect(buildPreviousSessionContext(s2.id, t0 + 10_000)).toBeUndefined();
+    expect(buildPreviousSessionContext(s1.id, t0 + 10_000)).toBeUndefined();
   });
 
   it('auto-prunes expired sessions based on autoCleanupDays and caps maxSavedSessions', async () => {
@@ -101,5 +102,31 @@ describe('liveSessions persistent memory and auto-cleanup', () => {
     createLiveSession('Two', 4001);
     clearAllLiveSessions();
     expect(loadLiveSessions(4002).length).toBe(0);
+  });
+
+  it('B1 privateMode suppresses session saving and previous-context injection', async () => {
+    const t0 = 1_760_000_000_000;
+    const saved = createLiveSession('Public Session', t0);
+    appendTurnToLiveSession(
+      saved.id,
+      { id: 'pub-1', role: 'user', text: 'Обычный диалог до приватного режима', final: true, at: t0 + 100 },
+      t0 + 100,
+    );
+    expect(buildPreviousSessionContext(saved.id, t0 + 200)).toContain('Обычный диалог');
+
+    await saveLiveSettings({ privateMode: true, saveSessions: true, injectPreviousContext: true });
+    // Previous context injection must be disabled in private mode.
+    expect(buildPreviousSessionContext(saved.id, t0 + 300)).toBeUndefined();
+
+    // Creating a session or appending turns in private mode must not persist anything new.
+    const priv = createLiveSession('Private', t0 + 400);
+    appendTurnToLiveSession(
+      priv.id,
+      { id: 'priv-1', role: 'user', text: 'Секретный разговор', final: true, at: t0 + 500 },
+      t0 + 500,
+    );
+    const all = loadLiveSessions(t0 + 600);
+    expect(all.map((s) => s.id)).toEqual([saved.id]);
+    expect(all[0].turns.some((t) => t.text.includes('Секретный разговор'))).toBe(false);
   });
 });

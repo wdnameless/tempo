@@ -24,6 +24,7 @@ dist-ssr
 *.sw?
 .opencode
 .codegraph
+.hermes/
 
 # Tool state, not project code: archmap writes a generated report and the
 # workflow tool keeps its lane bookkeeping here.

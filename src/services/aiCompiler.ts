@@ -1,6 +1,6 @@
 import { AISettings, TaskItem, NoteItem, ListItem } from '../types';
 import { asString, isRecord } from '../types/guards';
-import { AIGateway } from './aiGateway';
+import { AIGateway, type ChatMessage as ModelMessage } from './aiGateway';
 import { listTasks, createTask, listLists, createList, updateTask, deleteTask, deleteList, moveTask, type UpdateTaskPatch } from './tasks';
 import { listNotes, createNote, deleteNote, updateNote } from './notes';
 import { buildDay, dayKey } from './day';
@@ -1957,6 +1957,7 @@ export class AICompilerService {
     prompt: string,
     settings: AISettings,
     now: Date = new Date(),
+    history?: readonly ModelMessage[],
   ): Promise<AIActionPlan> {
     const trimmed = prompt.trim();
     if (!trimmed) {
@@ -1978,7 +1979,7 @@ export class AICompilerService {
           system += `\n\nСправочный раздел базы знаний:\n${kbSection}`;
         }
 
-        const response = await AIGateway.generateCompletion(system, trimmed, settings);
+        const response = await AIGateway.generateCompletion(system, trimmed, settings, history);
         return this.parseActionJson(response);
       } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : String(err);

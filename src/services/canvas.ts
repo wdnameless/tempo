@@ -9,7 +9,7 @@
 import { toBlobPart } from './screenshots';
 
 
-export type ToolId = 'pen' | 'marker' | 'text' | 'arrow' | 'line' | 'rect' | 'ellipse' | 'pixelate' | 'crop' | 'eraser';
+export type ToolId = 'pen' | 'marker' | 'text' | 'arrow' | 'line' | 'rect' | 'ellipse' | 'pixelate' | 'blur' | 'crop' | 'eraser';
 
 export interface StrokePoint {
   x: number;
@@ -403,6 +403,7 @@ export function sceneToSvg(scene: Scene): string {
         );
         break;
       }
+      case 'blur':
       case 'pixelate': {
         const p1 = pts[0];
         const p2 = pts[pts.length - 1];
@@ -495,6 +496,7 @@ export function parseScene(json: string): Scene {
       text: true,
       arrow: true,
       pixelate: true,
+      blur: true,
       crop: true,
     };
     const validStrokes: Stroke[] = [];
@@ -541,270 +543,288 @@ export function parseScene(json: string): Scene {
   }
 }
 
-/**
- * Flattens a base PNG image and a Scene of annotations into a single PNG byte array.
- * Respects pixelate and crop strokes.
- */
-export async function flattenScene(png: Uint8Array, scene: Scene): Promise<Uint8Array> {
-  if (typeof document === 'undefined') {
-    return png;
-  }
-
-  return new Promise<Uint8Array>((resolve) => {
-    try {
-      const blob = new Blob([toBlobPart(png)], { type: 'image/png' });
-      const url = URL.createObjectURL(blob);
-      const img = new Image();
-
-      img.onload = () => {
-        try {
-          const width = img.naturalWidth || img.width || 800;
-          const height = img.naturalHeight || img.height || 600;
-
-          const canvas = document.createElement('canvas');
-          canvas.width = width;
-          canvas.height = height;
-          const ctx = canvas.getContext('2d');
-
-          if (!ctx) {
-            URL.revokeObjectURL(url);
-            resolve(png);
-            return;
-          }
-
-          ctx.drawImage(img, 0, 0);
-          URL.revokeObjectURL(url);
-
-          // Apply pixelate strokes
-          for (const stroke of scene.strokes) {
-            if (stroke.tool === 'pixelate' && stroke.points.length >= 2) {
-              const p1 = stroke.points[0];
-              const p2 = stroke.points[stroke.points.length - 1];
-              const px = Math.max(0, Math.floor(Math.min(p1.x, p2.x)));
-              const py = Math.max(0, Math.floor(Math.min(p1.y, p2.y)));
-              const pw = Math.min(width - px, Math.floor(Math.abs(p2.x - p1.x)));
-              const ph = Math.min(height - py, Math.floor(Math.abs(p2.y - p1.y)));
-
-              if (pw > 0 && ph > 0) {
-                const blockSize = Math.max(8, Math.floor(Math.min(pw, ph) / 8));
-                try {
-                  const imgData = ctx.getImageData(px, py, pw, ph);
-                  const data = imgData.data;
-                  for (let by = 0; by < ph; by += blockSize) {
-                    for (let bx = 0; bx < pw; bx += blockSize) {
-                      const bw = Math.min(blockSize, pw - bx);
-                      const bh = Math.min(blockSize, ph - by);
-                      let r = 0, g = 0, b = 0, a = 0, count = 0;
-                      for (let dy = 0; dy < bh; dy++) {
-                        for (let dx = 0; dx < bw; dx++) {
-                          const idx = ((by + dy) * pw + (bx + dx)) * 4;
-                          r += data[idx];
-                          g += data[idx + 1];
-                          b += data[idx + 2];
-                          a += data[idx + 3];
-                          count++;
-                        }
-                      }
-                      if (count > 0) {
-                        r = Math.round(r / count);
-                        g = Math.round(g / count);
-                        b = Math.round(b / count);
-                        a = Math.round(a / count);
-                        for (let dy = 0; dy < bh; dy++) {
-                          for (let dx = 0; dx < bw; dx++) {
-                            const idx = ((by + dy) * pw + (bx + dx)) * 4;
-                            data[idx] = r;
-                            data[idx + 1] = g;
-                            data[idx + 2] = b;
-                            data[idx + 3] = a;
-                          }
-                        }
-                      }
-                    }
-                  }
-                  ctx.putImageData(imgData, px, py);
-                } catch {
-                  ctx.fillStyle = '#6b7280';
-                  ctx.fillRect(px, py, pw, ph);
-                }
-              }
-            }
-          }
-
-          // Draw annotations
-          for (const stroke of scene.strokes) {
-            if (stroke.tool === 'crop' || stroke.tool === 'pixelate') {
-              continue;
-            }
-            const pts = stroke.points;
-            if (!pts || pts.length === 0) continue;
-
-            const color = stroke.color || '#ff0000';
-            const strokeWidth = stroke.width || 2;
-
-            ctx.save();
-            ctx.strokeStyle = color;
-            ctx.fillStyle = color;
-            ctx.lineWidth = strokeWidth;
-            ctx.lineCap = 'round';
-            ctx.lineJoin = 'round';
-
-            switch (stroke.tool) {
-              case 'pen': {
-                ctx.beginPath();
-                ctx.moveTo(pts[0].x, pts[0].y);
-                for (let i = 1; i < pts.length; i++) {
-                  ctx.lineTo(pts[i].x, pts[i].y);
-                }
-                ctx.stroke();
-                break;
-              }
-              case 'marker': {
-                ctx.globalAlpha = 0.4;
-                ctx.beginPath();
-                ctx.moveTo(pts[0].x, pts[0].y);
-                for (let i = 1; i < pts.length; i++) {
-                  ctx.lineTo(pts[i].x, pts[i].y);
-                }
-                ctx.stroke();
-                break;
-              }
-              case 'line': {
-                const p1 = pts[0];
-                const p2 = pts[pts.length - 1];
-                ctx.beginPath();
-                ctx.moveTo(p1.x, p1.y);
-                ctx.lineTo(p2.x, p2.y);
-                ctx.stroke();
-                break;
-              }
-              case 'arrow': {
-                const p1 = pts[0];
-                const p2 = pts[pts.length - 1];
-                const headLen = Math.max(12, strokeWidth * 3);
-                const angle = Math.atan2(p2.y - p1.y, p2.x - p1.x);
-
-                ctx.beginPath();
-                ctx.moveTo(p1.x, p1.y);
-                ctx.lineTo(p2.x, p2.y);
-                ctx.stroke();
-
-                ctx.beginPath();
-                ctx.moveTo(p2.x, p2.y);
-                ctx.lineTo(
-                  p2.x - headLen * Math.cos(angle - Math.PI / 6),
-                  p2.y - headLen * Math.sin(angle - Math.PI / 6),
-                );
-                ctx.lineTo(
-                  p2.x - headLen * Math.cos(angle + Math.PI / 6),
-                  p2.y - headLen * Math.sin(angle + Math.PI / 6),
-                );
-                ctx.closePath();
-                ctx.fill();
-                break;
-              }
-              case 'rect': {
-                const p1 = pts[0];
-                const p2 = pts[pts.length - 1];
-                const rx = Math.min(p1.x, p2.x);
-                const ry = Math.min(p1.y, p2.y);
-                const rw = Math.abs(p2.x - p1.x);
-                const rh = Math.abs(p2.y - p1.y);
-                ctx.strokeRect(rx, ry, rw, rh);
-                break;
-              }
-              case 'ellipse': {
-                const p1 = pts[0];
-                const p2 = pts[pts.length - 1];
-                const cx = (p1.x + p2.x) / 2;
-                const cy = (p1.y + p2.y) / 2;
-                const rx = Math.abs(p2.x - p1.x) / 2;
-                const ry = Math.abs(p2.y - p1.y) / 2;
-                ctx.beginPath();
-                ctx.ellipse(cx, cy, rx, ry, 0, 0, 2 * Math.PI);
-                ctx.stroke();
-                break;
-              }
-              case 'text': {
-                if (stroke.text) {
-                  const p = pts[0];
-                  ctx.font = `${strokeWidth || 16}px sans-serif`;
-                  ctx.fillText(stroke.text, p.x, p.y);
-                }
-                break;
-              }
-              default:
-                break;
-            }
-            ctx.restore();
-          }
-
-          // Apply crop if exists
-          let finalCanvas = canvas;
-          const cropStroke = [...scene.strokes].reverse().find((s) => s.tool === 'crop' && s.points.length >= 2);
-          if (cropStroke) {
-            const p1 = cropStroke.points[0];
-            const p2 = cropStroke.points[cropStroke.points.length - 1];
-            const cx = Math.max(0, Math.floor(Math.min(p1.x, p2.x)));
-            const cy = Math.max(0, Math.floor(Math.min(p1.y, p2.y)));
-            const cw = Math.min(width - cx, Math.floor(Math.abs(p2.x - p1.x)));
-            const ch = Math.min(height - cy, Math.floor(Math.abs(p2.y - p1.y)));
-
-            if (cw > 0 && ch > 0) {
-              const croppedCanvas = document.createElement('canvas');
-              croppedCanvas.width = cw;
-              croppedCanvas.height = ch;
-              const croppedCtx = croppedCanvas.getContext('2d');
-              if (croppedCtx) {
-                croppedCtx.drawImage(canvas, cx, cy, cw, ch, 0, 0, cw, ch);
-                finalCanvas = croppedCanvas;
-              }
-            }
-          }
-
-          if (typeof finalCanvas.toBlob === 'function') {
-            finalCanvas.toBlob((b) => {
-              if (b) {
-                b.arrayBuffer()
-                  .then((buf) => resolve(new Uint8Array(buf)))
-                  .catch(() => resolve(png));
-              } else {
-                resolve(png);
-              }
-            }, 'image/png');
-          } else if (typeof finalCanvas.toDataURL === 'function') {
-            try {
-              const dataUrl = finalCanvas.toDataURL('image/png');
-              const base64 = dataUrl.split(',')[1];
-              if (base64) {
-                const bin = atob(base64);
-                const bytes = new Uint8Array(bin.length);
-                for (let i = 0; i < bin.length; i++) {
-                  bytes[i] = bin.charCodeAt(i);
-                }
-                resolve(bytes);
-                return;
-              }
-            } catch {
-              // fallback to png
-            }
-            resolve(png);
-          } else {
-            resolve(png);
-          }
-        } catch {
-          resolve(png);
-        }
-      };
-
-      img.onerror = () => {
-        URL.revokeObjectURL(url);
-        resolve(png);
-      };
-
-      img.src = url;
-    } catch {
-      resolve(png);
+export function paintScene(ctx: CanvasRenderingContext2D, scene: Scene) {
+  const { canvas } = ctx;
+  const { width, height } = canvas;
+  for (const stroke of scene.strokes) {
+    if (stroke.tool === 'blur' && stroke.points.length >= 2) {
+      const [a, b] = stroke.points;
+      const radius = Math.max(4, stroke.width * 2);
+      const pad = radius * 3;
+      const x = Math.min(a.x, b.x);
+      const y = Math.min(a.y, b.y);
+      const w = Math.abs(b.x - a.x);
+      const h = Math.abs(b.y - a.y);
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(x, y, w, h);
+      ctx.clip();
+      if ('filter' in CanvasRenderingContext2D.prototype) {
+        ctx.filter = `blur(${radius}px)`;
+        ctx.drawImage(
+          canvas,
+          x - pad,
+          y - pad,
+          w + 2 * pad,
+          h + 2 * pad,
+          x - pad,
+          y - pad,
+          w + 2 * pad,
+          h + 2 * pad
+        );
+      } else {
+        ctx.fillStyle = '#475569';
+        ctx.fillRect(x, y, w, h);
+      }
+      ctx.restore();
+      continue;
     }
-  });
+    if (stroke.tool === 'pixelate' && stroke.points.length >= 2) {
+      const p1 = stroke.points[0];
+      const p2 = stroke.points[stroke.points.length - 1];
+      const px = Math.max(0, Math.floor(Math.min(p1.x, p2.x)));
+      const py = Math.max(0, Math.floor(Math.min(p1.y, p2.y)));
+      const pw = Math.min(width, Math.ceil(Math.max(p1.x, p2.x))) - px;
+      const ph = Math.min(height, Math.ceil(Math.max(p1.y, p2.y))) - py;
+
+      if (pw > 0 && ph > 0) {
+        const blockSize = Math.max(8, Math.floor(Math.min(pw, ph) / 8));
+        try {
+          const imgData = ctx.getImageData(px, py, pw, ph);
+          const data = imgData.data;
+          for (let by = 0; by < ph; by += blockSize) {
+            for (let bx = 0; bx < pw; bx += blockSize) {
+              const bw = Math.min(blockSize, pw - bx);
+              const bh = Math.min(blockSize, ph - by);
+              let r = 0,
+                g = 0,
+                b = 0,
+                a = 0,
+                count = 0;
+              for (let dy = 0; dy < bh; dy++) {
+                for (let dx = 0; dx < bw; dx++) {
+                  const idx = ((by + dy) * pw + (bx + dx)) * 4;
+                  r += data[idx];
+                  g += data[idx + 1];
+                  b += data[idx + 2];
+                  a += data[idx + 3];
+                  count++;
+                }
+              }
+              if (count > 0) {
+                r = Math.round(r / count);
+                g = Math.round(g / count);
+                b = Math.round(b / count);
+                a = Math.round(a / count);
+                for (let dy = 0; dy < bh; dy++) {
+                  for (let dx = 0; dx < bw; dx++) {
+                    const idx = ((by + dy) * pw + (bx + dx)) * 4;
+                    data[idx] = r;
+                    data[idx + 1] = g;
+                    data[idx + 2] = b;
+                    data[idx + 3] = a;
+                  }
+                }
+              }
+            }
+          }
+          ctx.putImageData(imgData, px, py);
+        } catch {
+          ctx.fillStyle = '#6b7280';
+          ctx.fillRect(px, py, pw, ph);
+        }
+      }
+    }
+    if (stroke.tool === 'crop' || stroke.tool === 'pixelate') {
+      continue;
+    }
+    const pts = stroke.points;
+    if (!pts || pts.length === 0) continue;
+
+    const color = stroke.color || '#ff0000';
+    const strokeWidth = stroke.width || 2;
+
+    ctx.save();
+    ctx.strokeStyle = color;
+    ctx.fillStyle = color;
+    ctx.lineWidth = strokeWidth;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+
+    switch (stroke.tool) {
+      case 'pen': {
+        ctx.beginPath();
+        ctx.moveTo(pts[0].x, pts[0].y);
+        for (let i = 1; i < pts.length; i++) {
+          ctx.lineTo(pts[i].x, pts[i].y);
+        }
+        ctx.stroke();
+        break;
+      }
+      case 'marker': {
+        ctx.globalAlpha = 0.4;
+        ctx.lineWidth = strokeWidth * 3;
+        ctx.beginPath();
+        ctx.moveTo(pts[0].x, pts[0].y);
+        for (let i = 1; i < pts.length; i++) {
+          ctx.lineTo(pts[i].x, pts[i].y);
+        }
+        ctx.stroke();
+        break;
+      }
+      case 'line': {
+        const p1 = pts[0];
+        const p2 = pts[pts.length - 1];
+        ctx.beginPath();
+        ctx.moveTo(p1.x, p1.y);
+        ctx.lineTo(p2.x, p2.y);
+        ctx.stroke();
+        break;
+      }
+      case 'arrow': {
+        const p1 = pts[0];
+        const p2 = pts[pts.length - 1];
+        const headLen = Math.max(12, strokeWidth * 3);
+        const angle = Math.atan2(p2.y - p1.y, p2.x - p1.x);
+
+        ctx.beginPath();
+        ctx.moveTo(p1.x, p1.y);
+        ctx.lineTo(p2.x, p2.y);
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.moveTo(p2.x, p2.y);
+        ctx.lineTo(
+          p2.x - headLen * Math.cos(angle - Math.PI / 6),
+          p2.y - headLen * Math.sin(angle - Math.PI / 6)
+        );
+        ctx.lineTo(
+          p2.x - headLen * Math.cos(angle + Math.PI / 6),
+          p2.y - headLen * Math.sin(angle + Math.PI / 6)
+        );
+        ctx.closePath();
+        ctx.fill();
+        break;
+      }
+      case 'rect': {
+        const p1 = pts[0];
+        const p2 = pts[pts.length - 1];
+        const rx = Math.min(p1.x, p2.x);
+        const ry = Math.min(p1.y, p2.y);
+        const rw = Math.abs(p2.x - p1.x);
+        const rh = Math.abs(p2.y - p1.y);
+        ctx.strokeRect(rx, ry, rw, rh);
+        break;
+      }
+      case 'ellipse': {
+        const p1 = pts[0];
+        const p2 = pts[pts.length - 1];
+        const cx = (p1.x + p2.x) / 2;
+        const cy = (p1.y + p2.y) / 2;
+        const rx = Math.abs(p2.x - p1.x) / 2;
+        const ry = Math.abs(p2.y - p1.y) / 2;
+        ctx.beginPath();
+        ctx.ellipse(cx, cy, rx, ry, 0, 0, 2 * Math.PI);
+        ctx.stroke();
+        break;
+      }
+      case 'text': {
+        if (stroke.text) {
+          const p = pts[0];
+          ctx.font = `bold ${strokeWidth * 5}px sans-serif`;
+          ctx.fillText(stroke.text, p.x, p.y);
+        }
+        break;
+      }
+      default:
+        break;
+    }
+    ctx.restore();
+  }
+}
+
+export async function flattenScene(png: Uint8Array, scene: Scene, comments = ''): Promise<Uint8Array> {
+  const image = await createImageBitmap(new Blob([toBlobPart(png)], { type: 'image/png' }));
+  const canvas = document.createElement('canvas');
+  canvas.width = image.width;
+  canvas.height = image.height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    image.close();
+    throw new Error('Canvas unavailable');
+  }
+  ctx.drawImage(image, 0, 0);
+  image.close();
+  paintScene(ctx, scene);
+  const crop = scene.strokes.findLast((s) => s.tool === 'crop' && s.points.length >= 2);
+  const [a, b] = crop?.points ?? [
+    { x: 0, y: 0 },
+    { x: canvas.width, y: canvas.height },
+  ];
+  const x = Math.max(0, Math.floor(Math.min(a.x, b.x)));
+  const y = Math.max(0, Math.floor(Math.min(a.y, b.y)));
+  const w = Math.min(canvas.width, Math.ceil(Math.max(a.x, b.x))) - x;
+  const h = Math.min(canvas.height, Math.ceil(Math.max(a.y, b.y))) - y;
+  if (w <= 0 || h <= 0) throw new Error('Empty crop');
+
+  let output = canvas;
+  if (crop || comments.trim()) {
+    output = document.createElement('canvas');
+    const notes = comments
+      .trim()
+      .split(/\n+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const font = Math.max(15, Math.min(32, Math.round(w / 75)));
+    const column = 22 * font;
+    const rows: { label: string; text: string }[] = [];
+    ctx.font = `${font}px sans-serif`;
+    for (const [index, note] of notes.entries()) {
+      let label = `${index + 1}.`;
+      let text = '';
+      for (const word of note.split(/\s+/)) {
+        if (text && ctx.measureText(`${text} ${word}`).width > column - 5 * font) {
+          rows.push({ label, text });
+          label = '';
+          text = '';
+        }
+        if (text) text += ' ';
+        for (const char of word) {
+          if (ctx.measureText(text + char).width > column - 5 * font) {
+            rows.push({ label, text });
+            label = '';
+            text = '';
+          }
+          text += char;
+        }
+      }
+      rows.push({ label, text });
+    }
+    output.width = w + (notes.length ? column : 0);
+    output.height = notes.length
+      ? Math.max(h, Math.ceil((rows.length * 1.5 + notes.length * 0.5 + 2) * font))
+      : h;
+    const out = output.getContext('2d');
+    if (!out) throw new Error('Canvas unavailable');
+    if (notes.length) {
+      out.fillStyle = '#171717';
+      out.fillRect(0, 0, output.width, output.height);
+      out.font = ctx.font;
+      let top = font * 1.5;
+      for (const row of rows) {
+        if (row.label) {
+          top += font * 0.5;
+          out.fillStyle = '#fbbf24';
+          out.fillText(row.label, w + font, top);
+        }
+        out.fillStyle = '#fafafa';
+        out.fillText(row.text, w + font * 3.5, top);
+        top += font * 1.5;
+      }
+    }
+    out.drawImage(canvas, x, y, w, h, 0, 0, w, h);
+  }
+  const { promise, resolve, reject } = Promise.withResolvers<Blob>();
+  output.toBlob((b) => (b ? resolve(b) : reject(new Error('PNG encoding failed'))), 'image/png');
+  return new Uint8Array(await (await promise).arrayBuffer());
 }

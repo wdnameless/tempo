@@ -886,7 +886,7 @@ mod live_smoke_probe {
             .map_err(|_| "encode:jpeg".to_string())?;
         let b64 = base64::engine::general_purpose::STANDARD.encode(&jpeg);
 
-        let frame = crate::live::OutboundMsg::Video(b64).to_json().unwrap();
+        let frame = crate::live::OutboundMsg::Video(b64, 0).to_json().unwrap();
         send(&mut ws, &frame).await?;
         // Gemini 3.1: explicit user clientContent turn (turnComplete=true).
         send(&mut ws, &serde_json::json!({"clientContent": {"turns": [{"role": "user", "parts": [{"text": format!("Isolated synthetic probe, no real user data. Call {FN} exactly once with value \"{VAL}\". When the tool result returns, say the returned value aloud.")}]}], "turnComplete": true}})).await?;

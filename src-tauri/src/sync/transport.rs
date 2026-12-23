@@ -3,11 +3,11 @@
 // Folder transport for cross-device sync.
 // Exports outbox journal to files, reads peer files, copies media if flag is enabled.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use crate::storage::assets::verify_path_inside_assets;
-use rusqlite::Connection;
+use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 
 use super::journal::{self, JournalEntry};
@@ -98,6 +98,54 @@ fn media_paths(entries: &mut [JournalEntry], root: &Path, exporting: bool) -> Re
     Ok(paths)
 }
 
+fn ensure_processed_files_table(conn: &Connection) -> Result<(), String> {
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS sync_processed_files (
+            filename TEXT PRIMARY KEY,
+            media_synced INTEGER NOT NULL DEFAULT 0,
+            processed_at TEXT NOT NULL
+        )",
+        [],
+    )
+    .map_err(|e| format!("Failed to ensure sync_processed_files table: {e}"))?;
+    Ok(())
+}
+
+fn load_processed_files(conn: &Connection) -> Result<HashMap<String, bool>, String> {
+    ensure_processed_files_table(conn)?;
+    let mut stmt = conn
+        .prepare("SELECT filename, media_synced FROM sync_processed_files")
+        .map_err(|e| format!("Failed to prepare sync_processed_files query: {e}"))?;
+    let rows = stmt
+        .query_map([], |row| {
+            let name: String = row.get(0)?;
+            let media_synced: i64 = row.get(1)?;
+            Ok((name, media_synced != 0))
+        })
+        .map_err(|e| format!("Failed to read sync_processed_files: {e}"))?;
+
+    let mut out = HashMap::new();
+    for r in rows {
+        let (name, media_synced) = r.map_err(|e| e.to_string())?;
+        out.insert(name, media_synced);
+    }
+    Ok(out)
+}
+
+fn mark_file_processed(conn: &Connection, filename: &str, media_synced: bool) -> Result<(), String> {
+    let now = chrono::Utc::now().to_rfc3339();
+    conn.execute(
+        "INSERT INTO sync_processed_files (filename, media_synced, processed_at)
+         VALUES (?1, ?2, ?3)
+         ON CONFLICT(filename) DO UPDATE SET
+           media_synced = CASE WHEN excluded.media_synced = 1 THEN 1 ELSE sync_processed_files.media_synced END,
+           processed_at = excluded.processed_at",
+        params![filename, i64::from(media_synced), now],
+    )
+    .map_err(|e| format!("Failed to record processed sync file {filename}: {e}"))?;
+    Ok(())
+}
+
 pub fn perform_folder_sync(
     conn: &Connection,
     sync_dir: &Path,
@@ -107,6 +155,7 @@ pub fn perform_folder_sync(
     fs::create_dir_all(sync_dir)
         .map_err(|e| format!("Failed to create sync directory: {e}"))?;
 
+    let processed_files = load_processed_files(conn)?;
     let local_device_id = repo::pref_device_id(conn)?;
     let mut outcome = SyncOutcome::default();
 
@@ -143,20 +192,32 @@ pub fn perform_folder_sync(
     let dir_entries = fs::read_dir(sync_dir)
         .map_err(|e| format!("Failed to read sync directory: {e}"))?;
 
-    let mut peer_files: Vec<SyncBatchFile> = Vec::new();
+    let mut peer_files: Vec<(String, SyncBatchFile)> = Vec::new();
 
     for entry in dir_entries {
         let path = entry.map_err(|e| e.to_string())?.path();
         if !path.is_dir() {
             let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
             if fname.starts_with("journal_") && fname.ends_with(".json") {
+                if let Some(&already_media_synced) = processed_files.get(fname) {
+                    // C1 durable packet cursor: skip already-processed peer files
+                    // without deleting shared files. Re-visit only if media sync
+                    // was newly turned on for a file previously synced metadata-only.
+                    if already_media_synced || !media_enabled {
+                        continue;
+                    }
+                }
                 // Read and parse
                 match fs::read_to_string(&path) {
                     Ok(content) => match serde_json::from_str::<SyncBatchFile>(&content) {
                         Ok(batch) => {
                             // Don't import our own files
                             if batch.device_id != local_device_id {
-                                peer_files.push(batch);
+                                // If we already processed metadata and the peer exported no media, skip.
+                                if processed_files.contains_key(fname) && batch.media == Some(false) {
+                                    continue;
+                                }
+                                peer_files.push((fname.to_string(), batch));
                             }
                         }
                         Err(e) => {
@@ -173,9 +234,12 @@ pub fn perform_folder_sync(
     }
 
     // Sort peer files by timestamp so changes apply chronologically
-    peer_files.sort_by(|a, b| a.timestamp.cmp(&b.timestamp));
+    peer_files.sort_by(|a, b| a.1.timestamp.cmp(&b.1.timestamp).then_with(|| a.0.cmp(&b.0)));
 
-    for mut batch in peer_files {
+    let mut newly_processed: Vec<(String, bool)> = Vec::new();
+
+    for (fname, mut batch) in peer_files {
+        let mut batch_failed = false;
         outcome.received += batch.entries.len() as u32;
         let paths = match media_paths(&mut batch.entries, app_data_dir, false) {
             Ok(paths) => paths,
@@ -191,7 +255,10 @@ pub fn perform_folder_sync(
                 }
                 match copy_recording(&media_dir, app_data_dir, &rel) {
                     Ok(copied) => outcome.media_copied += u32::from(copied),
-                    Err(e) => failures.push(e),
+                    Err(e) => {
+                        failures.push(e);
+                        batch_failed = true;
+                    }
                 }
             }
         }
@@ -201,12 +268,24 @@ pub fn perform_folder_sync(
                     outcome.applied += u32::from(applied);
                     outcome.conflicts += u32::from(conflict);
                 }
-                Err(e) => failures.push(format!("{} {}: {e}", entry.table_name, entry.row_id)),
+                Err(e) => {
+                    failures.push(format!("{} {}: {e}", entry.table_name, entry.row_id));
+                    batch_failed = true;
+                }
             }
+        }
+        if !batch_failed {
+            let media_complete = media_enabled || batch.media == Some(false);
+            newly_processed.push((fname, media_complete));
         }
     }
     if !failures.is_empty() {
         return Err(format!("Partial sync ({}): {}", failures.len(), failures[0]));
+    }
+    // Commit processed peer filenames ONLY after the entire sync succeeds with
+    // zero failures, so partial runs or mid-sync crashes safely retry.
+    for (fname, media_complete) in newly_processed {
+        mark_file_processed(conn, &fname, media_complete)?;
     }
     Ok(outcome)
 }

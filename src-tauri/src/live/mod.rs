@@ -2,6 +2,7 @@
 
 pub mod annotate;
 pub mod audio;
+pub mod cdp;
 pub mod checkpoints;
 pub mod commands;
 pub mod context;
@@ -17,13 +18,18 @@ pub mod hud;
 pub mod local_voice;
 pub mod manager;
 pub mod mcp;
+pub mod mcp_server;
 pub mod memory;
 pub mod models;
+pub mod modes;
+mod observation;
+mod verify;
 pub mod os;
 pub mod paseo;
 pub mod self_config;
 pub mod session;
 pub mod session_loop;
+pub mod som;
 pub mod takeover;
 pub mod task_ledger;
 mod task_runner;

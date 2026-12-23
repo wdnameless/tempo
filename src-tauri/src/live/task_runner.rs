@@ -148,6 +148,7 @@ pub(super) async fn schedule(
     call: &FunctionCall,
     reply: Option<&mpsc::Sender<OutboundMsg>>,
 ) -> Result<AgentTaskRecord, String> {
+    let epoch = manager.gui_epoch.load(std::sync::atomic::Ordering::SeqCst);
     let mut input = task_input(call)?;
     apply_full_access(
         &mut input,
@@ -211,7 +212,7 @@ pub(super) async fn schedule(
                 let mutation = tokio::spawn(async move {
                     let mgr = app.state::<LiveManager>();
                     let _lock = lock;
-                    let result = run(&mgr, &call, channel.as_ref()).await;
+                    let result = run(&mgr, &call, channel.as_ref(), epoch).await;
                     let (status, level, msg) = match &result {
                         Ok(v) if v.get("ok").and_then(Value::as_bool).unwrap_or_else(|| v.get("error").is_none()) => {
                             (Status::Completed, "info", "Выполнено")
@@ -233,7 +234,7 @@ pub(super) async fn schedule(
                 active.finished = true;
                 mutation.await.unwrap_or_else(|_| Err("mutation_panicked".into()))
             } else {
-                run(&mgr, &request, reply.as_ref()).await
+                run(&mgr, &request, reply.as_ref(), epoch).await
             };
             result.unwrap_or_else(|e| json!({"ok":false,"error":e}))
         } else {
@@ -287,12 +288,14 @@ async fn run(
     mgr: &LiveManager,
     call: &FunctionCall,
     tx: Option<&mpsc::Sender<OutboundMsg>>,
+    epoch: u64,
 ) -> Result<Value, String> {
     let name = call.name.as_str();
     let args = &call.args;
     let id = &call.id;
     let app = &mgr.app;
     let mutating = checkpointed(name);
+    mgr.check_desktop(epoch)?;
     if !allowed(mgr, name) {
         return Err("access_denied_apps_only".into());
     }
@@ -537,8 +540,14 @@ async fn run(
         let action = dispatch::parse_os_action(name, args, &mgr.vision_mode)?;
         let full = mgr.settings.read().unwrap().access_level == AccessLevel::Full;
         let app = app.clone();
+        let options = os::ExecuteOptions {
+            full_access: full,
+            epoch: Some(Arc::clone(&mgr.gui_epoch)),
+            expected_epoch: epoch,
+            ..Default::default()
+        };
         let shell = tokio::task::spawn_blocking(move || {
-            os::execute_with_access(action, &app, None, full).map_err(|e| e.message)
+            os::execute_with_options(action, &app, None, &options).map_err(|e| e.message)
         });
         return tokio::time::timeout(Duration::from_secs(30), shell).await
             .map_err(|_| "shell_timeout_30s")?.map_err(|_| "shell_task_panicked")?;
@@ -1065,6 +1074,9 @@ async fn run(
         let mcp = &mgr.mcp;
         let jobs = &mgr.jobs;
         let call_id = id;
+        let read_only = mcp.lock().unwrap().is_tool_read_only(server, tool);
+        let lease = if read_only { None } else { Some(mgr.acquire_desktop(epoch)?) };
+        let owner = app.clone();
         let timeout = mcp.lock().unwrap().call_timeout();
         let mcp_pool = Arc::clone(mcp);
         let server_name = server.to_string();
@@ -1100,6 +1112,10 @@ async fn run(
         // A missing binary answers `mcp_unavailable` from the thread.
         let call_key = id.clone();
         let call_res = tokio::task::spawn_blocking(move || {
+            let _lease = lease;
+            if let Err(error) = owner.state::<LiveManager>().check_desktop(epoch) {
+                return Err(json!({"ok":false,"error":error}));
+            }
             match mcp::call_with_key(&mcp_pool, &call_key, &server_name, &tool_name, args_clone) {
                 Ok(content) => Ok(content),
                 Err(mcp::McpError::Protocol(e)) if e.starts_with("unknown server") => Err(

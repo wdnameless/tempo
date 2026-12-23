@@ -17,7 +17,15 @@ import type {
 import { asString, isRecord } from '../types/guards';
 import { repo, type EntityMeta } from './db';
 import { DEFAULT_DYNAMIC_UI, type DynamicUIConfig } from '../types/dynamicUi';
-import { getPref, setPref, subscribePrefs, resetSettingsCacheForTesting } from './settings';
+import {
+  exportAllowedPreferences,
+  getPref,
+  isExportablePreferenceKey,
+  isRedZoneKey,
+  resetSettingsCacheForTesting,
+  setPref,
+  subscribePrefs,
+} from './settings';
 import { alarmFromRow as alarmFromRowEntity, alarmToRow as alarmToRowEntity, removeStoredAlarm, type AlarmRepeat } from './alarms';
 
 export interface TaskRow extends EntityMeta {
@@ -556,7 +564,7 @@ export const StoreService = {
         aiSettings: settings.aiSettings,
         dynamicUi: settings.dynamicUi,
         chatMessages: live.chatMessages,
-        preferences: {},
+        preferences: exportAllowedPreferences(),
         notes: live.notes,
       };
 
@@ -713,8 +721,8 @@ export const StoreService = {
   },
 
   async exportJson(): Promise<string> {
-    // R04: read live repos + prefs, never the cached snapshot — the snapshot
-    // may predate writes made through repos/AI actions since the last hydrate.
+    // R04 + C0: read live repos + allowed live preferences (never the empty/stale snapshot
+    // and never Red Zone / secret / history / nested-backup keys).
     const live = await readLiveEntities();
     const settings = readLiveSettings();
     const exportData = {
@@ -724,7 +732,7 @@ export const StoreService = {
       aiSettings: settings.aiSettings,
       dynamicUi: settings.dynamicUi,
       chatMessages: live.chatMessages,
-      preferences: this.snapshot().preferences,
+      preferences: exportAllowedPreferences(),
       notes: live.notes,
     };
     return JSON.stringify(exportData, null, 2);
@@ -781,8 +789,27 @@ export const StoreService = {
     await this.persist(patch);
     if (isRecord(payload.preferences)) {
       for (const [k, v] of Object.entries(payload.preferences)) {
-        await setPref(k, v);
+        // C0: never import secrets or Red Zone keys from backups, while still
+        // preserving backwards compatibility with legacy `alarmer_*` preferences.
+        if (isRedZoneKey(k)) continue;
+        const lower = k.toLowerCase();
+        if (
+          lower.includes('secret') ||
+          lower.includes('token') ||
+          lower.includes('password') ||
+          lower.includes('apikey') ||
+          lower.includes('api_key') ||
+          lower.includes('api-key') ||
+          lower.includes('credential')
+        ) {
+          continue;
+        }
+        const canonical = k.startsWith('alarmer_') ? k.replace(/^alarmer_/, 'tempo_') : k;
+        if (isExportablePreferenceKey(canonical) || !canonical.startsWith('tempo_')) {
+          await setPref(canonical, v);
+        }
       }
+      cachedSnapshot.preferences = exportAllowedPreferences();
     }
     return this.snapshot();
   },

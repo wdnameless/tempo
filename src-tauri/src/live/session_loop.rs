@@ -157,6 +157,7 @@ pub(crate) fn spawn_session_loop(
         let vision_capture_clone = Arc::clone(&capture);
         let vision_speech_until = Arc::clone(&speech_active_until_ms);
         let vision_telemetry = Arc::clone(&telemetry);
+        let vision_gui_epoch = Arc::clone(&gui_epoch);
         let vision_app = app.clone();
         let vision_pump = tauri::async_runtime::spawn(async move {
             let mut interval = tokio::time::interval(Duration::from_millis(1000));
@@ -200,9 +201,12 @@ pub(crate) fn spawn_session_loop(
                             }
                         }
                         let b64 = base64::engine::general_purpose::STANDARD.encode(&frame.jpeg);
-                        match vision_pump_tx.try_send(OutboundMsg::Video(b64)) {
+                        match vision_pump_tx.try_send(OutboundMsg::Video(
+                            b64,
+                            vision_gui_epoch.load(Ordering::SeqCst),
+                        )) {
                             Ok(()) => {
-                                last_sent_fp = Some(frame.fingerprint);
+                                last_sent_fp = Some(frame.fingerprint.clone());
                                 vision_telemetry.inc_frame_sent();
                                 vision_telemetry.emit(&vision_app, true);
                             }
@@ -791,7 +795,12 @@ pub(crate) fn spawn_session_loop(
                                 Ok(ctrl_msg) => Some(ctrl_msg),
                                 Err(_) => Some(media_msg),
                             };
-                            if let Some(payload) = to_send.and_then(|m| OutboundMsg::to_json(&m)) {
+                            let cur_epoch = gui_epoch.load(Ordering::SeqCst);
+                            let cur_vision = *vision_mode.read().unwrap();
+                            if let Some(payload) = to_send
+                                .and_then(|m| m.authorized(cur_epoch, cur_vision, false))
+                                .and_then(|m| OutboundMsg::to_json(&m))
+                            {
                                 let text = payload.to_string();
                                 let send_res = tokio::time::timeout(
                                     Duration::from_secs(8),
@@ -1318,7 +1327,6 @@ pub(crate) fn spawn_session_loop(
                                         &extra_tools,
                                         &vision_target,
                                         &gui_epoch,
-                                        &action_dedup,
                                     )
                                     .await;
                                 }

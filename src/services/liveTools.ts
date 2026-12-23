@@ -8,6 +8,9 @@ import { AICompilerService, type AIActionPlan, type ExecutionOutcome } from './a
 import { AIGateway } from './aiGateway';
 import { applyAlarmDrafts } from './alarmIntents';
 import { listAlarms, computeLocalAlarmPreview } from './alarms';
+import { emitDataChanged } from './appEvents';
+import { createNoteDetailed, NotePersistenceError } from './notes';
+import { executeDirectTempoTool, isDirectTempoTool } from './tempoTools';
 import { getPref } from './settings';
 import { DEFAULT_AI_SETTINGS } from './store';
 import type { TimerSnapshot } from './timer';
@@ -33,6 +36,36 @@ export type LiveToolHandler = (args: Record<string, unknown>) => Promise<unknown
 
 const dynamicHandlers = new Map<string, LiveToolHandler>();
 
+interface ToolWirePayload {
+  ok: boolean;
+  result?: unknown;
+  error?: string;
+  stage?: string;
+  persisted?: boolean | 'file_only';
+  explanation: string;
+  [key: string]: unknown;
+}
+
+const MAX_CALL_CACHE = 128;
+const inFlightCallIds = new Set<string>();
+const completedCallCache = new Map<string, ToolWirePayload>();
+
+function cacheCompletedCall(id: string, payload: ToolWirePayload): void {
+  if (!id) return;
+  if (completedCallCache.has(id)) return;
+  if (completedCallCache.size >= MAX_CALL_CACHE) {
+    const oldest = completedCallCache.keys().next().value;
+    if (oldest !== undefined) completedCallCache.delete(oldest);
+  }
+  completedCallCache.set(id, payload);
+}
+
+/** Clears the per-session call-id idempotency cache (on session reset or in tests). */
+export function resetLiveToolCallCache(): void {
+  inFlightCallIds.clear();
+  completedCallCache.clear();
+}
+
 /** Registers a handler for a Slice D dynamic tool (paired with `live_tools_register`). */
 export function registerLiveToolHandler(name: string, handler: LiveToolHandler): void {
   dynamicHandlers.set(name, handler);
@@ -42,7 +75,7 @@ export function registerLiveToolHandler(name: string, handler: LiveToolHandler):
 export function unregisterLiveToolHandler(name: string): void {
   dynamicHandlers.delete(name);
 }
-/** Full application context: active screen, timer state, and nearest future alarm. */
+/** Application context: active screen, timer state, and nearest future alarm. */
 export async function readTempoContext(): Promise<TempoContext> {
   const screen: string | null = currentScreen;
 
@@ -114,10 +147,31 @@ export async function handleLiveToolCall(call: LiveToolCall, opts: LiveToolHostO
     return;
   }
 
+  // Idempotency guard (A0): a redelivered call.id while in-flight is ignored,
+  // and a redelivered call.id after completion replays the exact cached result
+  // without re-running side effects (never creates duplicate notes/alarms).
+  if (call.id && inFlightCallIds.has(call.id)) {
+    return;
+  }
+  if (call.id && completedCallCache.has(call.id)) {
+    const cached = completedCallCache.get(call.id)!;
+    try {
+      await invoke('live_tool_result', { id: call.id, result: cached });
+    } catch {
+      // Ignore outside desktop runtime
+    }
+    return;
+  }
+
+  if (call.id) inFlightCallIds.add(call.id);
+
   let answered = false;
-  const sendResult = async (payload: { ok: boolean; result?: unknown; error?: string; explanation: string }) => {
+  const sendResult = async (payload: ToolWirePayload) => {
     if (answered) return;
     answered = true;
+    if (call.id) {
+      cacheCompletedCall(call.id, payload);
+    }
     try {
       await invoke('live_tool_result', {
         id: call.id,
@@ -136,6 +190,91 @@ export async function handleLiveToolCall(call: LiveToolCall, opts: LiveToolHostO
         ...ctx,
         explanation: 'Контекст приложения получен.',
       });
+      return;
+    }
+
+    if (isDirectTempoTool(call.name)) {
+      const outcome = await executeDirectTempoTool(call.name, call.args ?? {}, {
+        confirm: opts.confirm,
+        getCurrentScreen: () => currentScreen,
+        setCurrentScreen,
+      });
+      await sendResult({
+        ok: outcome.ok,
+        ...(outcome.result !== undefined ? { result: outcome.result } : {}),
+        ...(outcome.error ? { error: outcome.error } : {}),
+        explanation: outcome.explanation,
+      });
+      if (outcome.outcome) {
+        opts.onOutcome?.(outcome.outcome);
+      }
+      return;
+    }
+
+    const commandText = call.name === 'tempo_command' && typeof call.args?.command === 'string'
+      ? call.args.command.trim() : '';
+    const dictation = commandText.match(/^(?:пожалуйста[,\s]+)?(?:(?:запиши|записать|добавь|сохрани)\s+в\s+(?:заметки|ноутсы|ноутс|notes)|(?:создай|создать|добавь)\s+заметку|create\s+(?:a\s+)?note|(?:save|add|write)\s+(?:to|in)\s+notes)(?=$|[\s:,.!—–])\s*[:,.!—–]?\s*/iu);
+    if (call.name === 'tempo_create_note' || dictation) {
+      const body = dictation ? commandText.slice(dictation[0].length) : call.args?.body;
+      const title = dictation ? undefined : call.args?.title;
+      if (typeof body !== 'string' || !body.trim() || (title !== undefined && typeof title !== 'string')) {
+        await sendResult({ ok: false, error: 'invalid_note', explanation: 'Что записать в заметки?' });
+        return;
+      }
+      const heading = title?.trim() || 'Голосовая заметка';
+      const safeTitle = Array.from(heading.split(/\r?\n/, 1)[0]).slice(0, 64).join('');
+      try {
+        const detailed = await createNoteDetailed({ title: safeTitle, body });
+        const note = detailed.note;
+        if (!note?.id) {
+          await sendResult({
+            ok: false,
+            error: 'note_save_failed',
+            stage: 'unknown',
+            explanation: 'Не удалось подтвердить сохранение заметки. Проверьте раздел «Заметки».',
+          });
+          return;
+        }
+        emitDataChanged('notes', [note.id]);
+        const explanation =
+          detailed.indexStatus === 'stale'
+            ? `Заметка «${note.title}» сохранена, но поиск/ссылки не обновились.`
+            : `Заметка «${note.title}» сохранена.`;
+        const resultObj: Record<string, unknown> = { id: note.id, title: note.title };
+        if (detailed.indexStatus === 'stale') {
+          resultObj.indexStatus = 'stale';
+          resultObj.warnings = detailed.warnings;
+        }
+        await sendResult({
+          ok: true,
+          result: resultObj,
+          explanation,
+        });
+        opts.onOutcome?.({
+          action: 'create_note',
+          explanation,
+          createdNote: note,
+        });
+      } catch (err: unknown) {
+        if (err instanceof NotePersistenceError && err.stage === 'db' && err.fileWritten) {
+          await sendResult({
+            ok: false,
+            error: 'note_save_partial',
+            stage: 'db',
+            persisted: 'file_only',
+            result: { id: err.noteId, path: err.filePath },
+            explanation: `Файл заметки создан (${err.filePath ?? ''}), но запись в базу не подтверждена. Проверьте раздел «Заметки» перед повтором.`,
+          });
+          return;
+        }
+        await sendResult({
+          ok: false,
+          error: 'note_save_failed',
+          stage: err instanceof NotePersistenceError ? err.stage : 'file',
+          persisted: false,
+          explanation: 'Не удалось подтвердить сохранение заметки. Проверьте раздел «Заметки».',
+        });
+      }
       return;
     }
 
@@ -293,6 +432,8 @@ export async function handleLiveToolCall(call: LiveToolCall, opts: LiveToolHostO
       error: err instanceof Error ? err.message : String(err),
       explanation: 'Внутренняя ошибка обработки инструмента.',
     });
+  } finally {
+    if (call.id) inFlightCallIds.delete(call.id);
   }
 }
 

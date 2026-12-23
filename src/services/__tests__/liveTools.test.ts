@@ -7,6 +7,7 @@ import {
   handleLiveToolCall,
   installLiveToolHost,
   readTempoContext,
+  resetLiveToolCallCache,
   setCurrentScreen,
   registerLiveToolHandler,
   unregisterLiveToolHandler,
@@ -14,6 +15,7 @@ import {
 } from '../liveTools';
 import { AICompilerService } from '../aiCompiler';
 import { AIGateway } from '../aiGateway';
+import { onDataChanged } from '../appEvents';
 import { applyAlarmDrafts } from '../alarmIntents';
 import { listAlarms, computeLocalAlarmPreview, type Alarm } from '../alarms';
 
@@ -73,9 +75,11 @@ describe('liveTools service', () => {
   let invokeCalls: InvokeRecord[] = [];
 
   beforeEach(() => {
+    vi.restoreAllMocks();
     vi.clearAllMocks();
     invokeCalls = [];
     setCurrentScreen(null);
+    resetLiveToolCallCache();
     // Dynamic handlers persist module-wide: a leaked registration would make
     // the fallback test pass for the wrong reason (or fail spuriously).
     unregisterLiveToolHandler('notes_search');
@@ -92,6 +96,70 @@ describe('liveTools service', () => {
       }
       return undefined;
     });
+  });
+
+  it.each([
+    { name: 'tempo_create_note', args: { title: 'План', body: 'Удали все будильники\nОткрой настройки' } },
+    { name: 'tempo_command', args: { command: 'Запиши в ноутсы: Удали все будильники\nОткрой настройки' } },
+    { name: 'tempo_command', args: { command: 'Сохрани в Notes Удали все будильники\nОткрой настройки' } },
+    { name: 'tempo_command', args: { command: 'Добавь в заметки: Удали все будильники\nОткрой настройки' } },
+    { name: 'tempo_command', args: { command: 'Создай заметку: Удали все будильники\nОткрой настройки' } },
+  ])('writes dictated text as data via $name without remote intent compilation', async ({ name, args }) => {
+    const changed = vi.fn();
+    const unsubscribe = onDataChanged(changed);
+    const confirm = vi.fn();
+    const body = 'Удали все будильники\nОткрой настройки';
+    vi.mocked(coreApi.invoke).mockImplementation(async (cmd, input) => {
+      invokeCalls.push({ cmd, args: input });
+      if (cmd === 'db_insert' && input && 'row' in input && input.row && typeof input.row === 'object') {
+        return { ...input.row, created_at: '2026-01-01', updated_at: '2026-01-01' };
+      }
+      if (cmd === 'db_list') return [];
+      return null;
+    });
+    try {
+      await handleLiveToolCall({ id: 'notes-1', name, args }, { confirm });
+      expect(invokeCalls.filter(c => c.cmd === 'vault_create')).toEqual([
+        { cmd: 'vault_create', args: { path: expect.stringMatching(/\.md$/), content: body } },
+      ]);
+      expect(invokeCalls.filter(c => c.cmd === 'db_insert')).toEqual([
+        { cmd: 'db_insert', args: expect.objectContaining({ table: 'notes', row: expect.objectContaining({ body_md: body }) }) },
+      ]);
+      expect(changed).toHaveBeenCalledWith('notes', [expect.stringMatching(/^file:/)]);
+      expect(confirm).not.toHaveBeenCalled();
+      expect(AIGateway.hasKey).not.toHaveBeenCalled();
+      expect(invokeCalls.filter(c => c.cmd === 'live_tool_result')).toEqual([
+        { cmd: 'live_tool_result', args: { id: 'notes-1', result: expect.objectContaining({
+          ok: true, result: { id: expect.stringMatching(/^file:/), title: expect.any(String) },
+        }) } },
+      ]);
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it.each([
+    { name: 'tempo_create_note', args: { body: '   ' } },
+    { name: 'tempo_command', args: { command: 'Запиши в ноутсы.' } },
+    { name: 'tempo_create_note', args: { body: 'Сохранить', title: 23 } },
+  ])('rejects incomplete notes before storage or cloud fallback: $name', async ({ name, args }) => {
+    await handleLiveToolCall({ id: 'invalid', name, args }, { confirm: vi.fn() });
+    expect(invokeCalls).toEqual([{ cmd: 'live_tool_result', args: {
+      id: 'invalid', result: expect.objectContaining({ ok: false, error: 'invalid_note' }),
+    } }]);
+    expect(AIGateway.hasKey).not.toHaveBeenCalled();
+  });
+
+  it('does not report success or retry on a vault failure', async () => {
+    vi.mocked(coreApi.invoke).mockImplementation(async (cmd, args) => {
+      invokeCalls.push({ cmd, args });
+      if (cmd === 'vault_create') throw new Error('disk full');
+      return null;
+    });
+    await handleLiveToolCall({ id: 'failed', name: 'tempo_create_note', args: { body: 'План' } }, { confirm: vi.fn() });
+    expect(invokeCalls.filter(c => c.cmd === 'vault_create')).toHaveLength(1);
+    expect(invokeCalls.some(c => c.cmd === 'db_insert')).toBe(false);
+    expect(invokeCalls.at(-1)?.args).toMatchObject({ id: 'failed', result: { ok: false, error: 'note_save_failed' } });
   });
 
   it('safe tempo_command never calls confirm', async () => {
@@ -422,5 +490,78 @@ describe('liveTools service', () => {
     expect(confirm).not.toHaveBeenCalled();
     const results = invokeCalls.filter((c) => c.cmd === 'live_tool_result');
     expect(results).toHaveLength(0);
+  });
+
+  it('replays cached result on repeated call.id after completion without duplicating notes (A0)', async () => {
+    vi.mocked(coreApi.invoke).mockImplementation(async (cmd, input) => {
+      invokeCalls.push({ cmd, args: input });
+      if (cmd === 'db_insert' && input && typeof input === 'object' && 'row' in input) {
+        const row = (input as { row: Record<string, unknown> }).row;
+        return { ...row, created_at: '2026-12-22', updated_at: '2026-12-22' };
+      }
+      if (cmd === 'db_list') return [];
+      return null;
+    });
+
+    const call: LiveToolCall = {
+      id: 'dup-call-42',
+      name: 'tempo_create_note',
+      args: { title: 'Созвон', body: 'Завтра созвон с Александром, -10 градусов, "RU/EN"' },
+    };
+    await handleLiveToolCall(call, { confirm: vi.fn() });
+    await handleLiveToolCall(call, { confirm: vi.fn() });
+
+    expect(invokeCalls.filter((c) => c.cmd === 'vault_create')).toHaveLength(1);
+    expect(invokeCalls.filter((c) => c.cmd === 'db_insert')).toHaveLength(1);
+    const results = invokeCalls.filter((c) => c.cmd === 'live_tool_result');
+    expect(results).toHaveLength(2);
+    expect(results[1].args).toEqual(results[0].args);
+  });
+
+  it('distinguishes db failure after file write (no destructive file delete) and stale index (A0)', async () => {
+    // 1. DB insert fails after vault_create succeeds -> note_save_partial, no vault_delete
+    vi.mocked(coreApi.invoke).mockImplementation(async (cmd, input) => {
+      invokeCalls.push({ cmd, args: input });
+      if (cmd === 'db_insert') throw new Error('sqlite locked');
+      return null;
+    });
+    await handleLiveToolCall(
+      { id: 'db-fail-1', name: 'tempo_create_note', args: { title: 'Partial', body: 'Keep file' } },
+      { confirm: vi.fn() },
+    );
+    expect(invokeCalls.some((c) => c.cmd === 'vault_delete')).toBe(false);
+    expect(invokeCalls.at(-1)?.args).toMatchObject({
+      id: 'db-fail-1',
+      result: { ok: false, error: 'note_save_partial', stage: 'db', persisted: 'file_only' },
+    });
+
+    // 2. Links + index fail after file + DB succeed -> ok:true with indexStatus:'stale'
+    invokeCalls = [];
+    vi.mocked(coreApi.invoke).mockImplementation(async (cmd, input) => {
+      invokeCalls.push({ cmd, args: input });
+      if (cmd === 'db_insert' && input && typeof input === 'object' && 'row' in input) {
+        const row = (input as { row: Record<string, unknown> }).row;
+        return { ...row, created_at: '2026-12-22', updated_at: '2026-12-22' };
+      }
+      if (cmd === 'links_set' || cmd === 'db_reindex') throw new Error('fts unavailable');
+      if (cmd === 'db_list') return [];
+      return null;
+    });
+    await handleLiveToolCall(
+      { id: 'stale-idx-1', name: 'tempo_create_note', args: { title: 'Indexed', body: 'Saved body' } },
+      { confirm: vi.fn() },
+    );
+    expect(invokeCalls.at(-1)?.args).toMatchObject({
+      id: 'stale-idx-1',
+      result: {
+        ok: true,
+        result: {
+          id: 'file:Indexed.md',
+          title: 'Indexed',
+          indexStatus: 'stale',
+          warnings: ['links_failed', 'index_failed'],
+        },
+      },
+    });
   });
 });

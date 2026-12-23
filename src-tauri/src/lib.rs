@@ -507,6 +507,110 @@ fn overlay_exstyle(style: i32) -> i32 {
     (style & !0x0004_0000) | 0x0800_0000 | 0x0080 | 0x0008
 }
 
+/// Interactive floating overlay exstyle: `WS_EX_TOOLWINDOW | WS_EX_TOPMOST`
+/// without `WS_EX_NOACTIVATE` so clicking and typing into the Live HUD works,
+/// while still staying out of Alt-Tab and the taskbar.
+fn interactive_overlay_exstyle(style: i32) -> i32 {
+    (style & !0x0004_0000) | 0x0080 | 0x0008
+}
+
+/// Pure Win32 non-client message filter used by our overlay subclass so
+/// `DefWindowProcW` can NEVER allocate or paint the legacy pale-blue Windows Basic
+/// caption strip behind transparent WebView2 pixels.
+/// - `WM_NCCALCSIZE (0x0083)` -> `Some(0)`: 0px non-client area on all edges.
+/// - `WM_NCPAINT (0x0085)` -> `Some(0)`: suppress all legacy GDI NC painting.
+/// - `WM_NCACTIVATE (0x0086)` -> `Some(1)`: suppress NC caption repaint on focus change.
+fn swallow_overlay_nc_message(msg: u32) -> Option<isize> {
+    match msg {
+        0x0083 => Some(0), // WM_NCCALCSIZE
+        0x0085 => Some(0), // WM_NCPAINT
+        0x0086 => Some(1), // WM_NCACTIVATE
+        _ => None,
+    }
+}
+#[cfg(windows)]
+static OVERLAY_ORIG_WNDPROCS: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<isize, isize>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+#[cfg(windows)]
+unsafe extern "system" fn overlay_frameless_wndproc(
+    hwnd: windows_sys::Win32::Foundation::HWND,
+    msg: u32,
+    wparam: usize,
+    lparam: isize,
+) -> isize {
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::Graphics::Gdi::{PatBlt, BLACKNESS, HDC};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        CallWindowProcW, DefWindowProcW, GetClientRect, WM_ERASEBKGND, WM_NCDESTROY,
+    };
+
+    if let Some(handled) = swallow_overlay_nc_message(msg) {
+        return handled;
+    }
+    if msg == WM_ERASEBKGND {
+        let hdc = wparam as HDC;
+        if !hdc.is_null() {
+            let mut rc: RECT = std::mem::zeroed();
+            if GetClientRect(hwnd, &mut rc) != 0 {
+                PatBlt(
+                    hdc,
+                    0,
+                    0,
+                    rc.right - rc.left,
+                    rc.bottom - rc.top,
+                    BLACKNESS,
+                );
+            }
+        }
+        return 1;
+    }
+
+    let key = hwnd as isize;
+    let orig = if msg == WM_NCDESTROY {
+        OVERLAY_ORIG_WNDPROCS
+            .lock()
+            .ok()
+            .and_then(|mut map| map.remove(&key))
+    } else {
+        OVERLAY_ORIG_WNDPROCS
+            .lock()
+            .ok()
+            .and_then(|map| map.get(&key).copied())
+    };
+
+    if let Some(proc_ptr) = orig.filter(|&p| p != 0) {
+        let orig_fn: unsafe extern "system" fn(
+            windows_sys::Win32::Foundation::HWND,
+            u32,
+            usize,
+            isize,
+        ) -> isize = std::mem::transmute(proc_ptr);
+        CallWindowProcW(Some(orig_fn), hwnd, msg, wparam, lparam)
+    } else {
+        DefWindowProcW(hwnd, msg, wparam, lparam)
+    }
+}
+
+#[cfg(windows)]
+fn install_overlay_frameless_subclass(hwnd: windows_sys::Win32::Foundation::HWND) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SetWindowLongPtrW, GWLP_WNDPROC};
+
+    let key = hwnd as isize;
+    let Ok(mut map) = OVERLAY_ORIG_WNDPROCS.lock() else {
+        return;
+    };
+    if map.contains_key(&key) {
+        return;
+    }
+    let new_proc = overlay_frameless_wndproc as *const () as usize as isize;
+    let prev = unsafe { SetWindowLongPtrW(hwnd, GWLP_WNDPROC, new_proc) };
+    if prev != 0 && prev != new_proc {
+        map.insert(key, prev);
+    }
+}
+
 #[cfg(windows)]
 fn configure_dwm_transparent_overlay_win32(hwnd: windows_sys::Win32::Foundation::HWND) {
     #[repr(C)]
@@ -529,11 +633,8 @@ fn configure_dwm_transparent_overlay_win32(hwnd: windows_sys::Win32::Foundation:
             p_mar_inset: *const Margins,
         ) -> i32;
     }
-    // IMPORTANT: Never set DWMWA_NCRENDERING_POLICY = DWMNCRP_DISABLED here!
-    // Disabling DWM NC rendering forces Windows 10/11 to fall back to legacy GDI
-    // "Windows Basic" painting, which draws a pale-blue titlebar strip across the
-    // top of transparent WebView2 overlays. Instead, keep DWM active with
-    // BORDER_COLOR = NONE, DONOTROUND, and full-sheet glass margins (-1).
+    // Keep DWM active (never DWMNCRP_DISABLED which falls back to legacy GDI Basic
+    // painting) with DONOTROUND, BORDER_COLOR = NONE, and full-sheet glass margins (-1).
     const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
     const DWMWCP_DONOTROUND: u32 = 1;
     const DWMWA_BORDER_COLOR: u32 = 34;
@@ -563,19 +664,19 @@ fn configure_dwm_transparent_overlay_win32(hwnd: windows_sys::Win32::Foundation:
     }
 }
 
-/// One-time Win32 setup for frameless floating overlays (STT pill, Live HUD):
-/// strip every caption / border bit, mark as non-activating topmost tool-window,
-/// keep DWM alpha composition active with border-none + full-sheet margins,
-/// and flush with `SWP_FRAMECHANGED`.
 #[cfg(windows)]
-pub fn configure_overlay_window_win32(window: &tauri::WebviewWindow) {
+fn apply_overlay_win32_chrome(window: &tauri::WebviewWindow, interactive: bool) {
     use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::Graphics::Gdi::{
+        RedrawWindow, RDW_ALLCHILDREN, RDW_ERASE, RDW_FRAME, RDW_INVALIDATE,
+    };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         GetWindowLongPtrW, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, GWL_STYLE, HWND_TOPMOST,
         SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
     };
     let Ok(hwnd) = window.hwnd() else { return };
     let hwnd = hwnd.0 as HWND;
+    install_overlay_frameless_subclass(hwnd);
     unsafe {
         let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as i32;
         let next = frameless_overlay_style(style);
@@ -583,7 +684,11 @@ pub fn configure_overlay_window_win32(window: &tauri::WebviewWindow) {
             SetWindowLongPtrW(hwnd, GWL_STYLE, next as isize);
         }
         let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as i32;
-        let next_ex = overlay_exstyle(ex);
+        let next_ex = if interactive {
+            interactive_overlay_exstyle(ex)
+        } else {
+            overlay_exstyle(ex)
+        };
         if next_ex != ex {
             SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next_ex as isize);
         }
@@ -597,11 +702,34 @@ pub fn configure_overlay_window_win32(window: &tauri::WebviewWindow) {
             0,
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED,
         );
+        let _ = RedrawWindow(
+            hwnd,
+            std::ptr::null(),
+            std::ptr::null_mut(),
+            RDW_ERASE | RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN,
+        );
     }
+}
+
+/// One-time Win32 setup for non-activating overlays (`stt-overlay`, `live-captions`, `live-annotate`).
+#[cfg(windows)]
+pub fn configure_overlay_window_win32(window: &tauri::WebviewWindow) {
+    apply_overlay_win32_chrome(window, false);
 }
 
 #[cfg(not(windows))]
 pub fn configure_overlay_window_win32(_window: &tauri::WebviewWindow) {}
+
+/// One-time Win32 setup for interactive floating overlays (`live-hud`, `mini-overlay`):
+/// strips all caption/border chrome and installs the NC-swallow subclass while keeping
+/// keyboard/mouse focusability intact.
+#[cfg(windows)]
+pub fn configure_interactive_overlay_win32(window: &tauri::WebviewWindow) {
+    apply_overlay_win32_chrome(window, true);
+}
+
+#[cfg(not(windows))]
+pub fn configure_interactive_overlay_win32(_window: &tauri::WebviewWindow) {}
 
 /// Real Win32 visibility check (never relies on `tao`'s cached WindowFlags).
 pub fn is_overlay_visible_native(window: &tauri::WebviewWindow) -> bool {
@@ -1772,6 +1900,8 @@ pub fn run() {
             screenshot::screenshot_save_png,
             live::live_start,
             live::live_stop,
+            live::live_pause,
+            live::live_resume,
             live::live_send_text,
             live::live_cancel_job,
             live::live_tasks_list,
@@ -1784,6 +1914,10 @@ pub fn run() {
             live::live_mic_level,
             live::live_agent_level,
             live::live_set_volume,
+            live::modes::live_modes_get,
+            live::modes::live_modes_set,
+            live::modes::live_caption_snapshot,
+            live::modes::live_caption_rendered,
             live::live_set_vision,
             live::live_arm_os,
             live::live_tool_result,
@@ -2032,6 +2166,7 @@ pub fn run() {
                 capture_state,
             );
             app.manage(live_manager);
+            live::modes::listen_for_captions(app.handle());
 
             let speech_cfg = stt::load_speech_config(app.handle());
             if speech_cfg.enabled {
@@ -2134,6 +2269,17 @@ mod overlay_style_tests {
         assert!(cleaned & 0x8000_0000u32 as i32 != 0, "WS_POPUP must be set");
         // Idempotent.
         assert_eq!(frameless_overlay_style(cleaned), cleaned);
+        // Non-client paint/activation/calcsize messages must be swallowed so Windows
+        // never draws the pale-blue Basic caption strip behind transparent overlays.
+        assert_eq!(swallow_overlay_nc_message(0x0083), Some(0)); // WM_NCCALCSIZE
+        assert_eq!(swallow_overlay_nc_message(0x0085), Some(0)); // WM_NCPAINT
+        assert_eq!(swallow_overlay_nc_message(0x0086), Some(1)); // WM_NCACTIVATE
+        assert_eq!(swallow_overlay_nc_message(0x000F), None);    // WM_PAINT passes through
+        // Interactive overlay keeps TOOLWINDOW|TOPMOST without WS_EX_NOACTIVATE.
+        let ex = interactive_overlay_exstyle(0x0004_0000);
+        assert_eq!(ex & 0x0004_0000, 0);
+        assert_eq!(ex & 0x0800_0000, 0);
+        assert_ne!(ex & 0x0088, 0);
     }
 
     #[test]

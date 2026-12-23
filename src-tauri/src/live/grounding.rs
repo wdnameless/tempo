@@ -7,6 +7,8 @@
 //! Safety invariant: returns a `[0..1000]` coordinate ONLY when an unambiguous
 //! single match is found — never guesses between duplicate buttons.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use serde::Serialize;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -31,6 +33,25 @@ pub struct GroundedPoint {
     pub y: i32,
     pub w: i32,
     pub h: i32,
+}
+
+static OCR_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+
+struct OcrInFlight(&'static AtomicBool);
+
+impl OcrInFlight {
+    fn try_acquire() -> Option<Self> {
+        OCR_IN_FLIGHT
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .ok()
+            .map(|_| Self(&OCR_IN_FLIGHT))
+    }
+}
+
+impl Drop for OcrInFlight {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
 }
 
 /// Normalizes UI text across Russian and English, stripping punctuation and
@@ -278,7 +299,9 @@ pub async fn locate_label_on_frame(
     jpeg_bytes: Vec<u8>,
     target: String,
 ) -> Option<GroundedPoint> {
+    let slot = OcrInFlight::try_acquire()?;
     let task = tokio::task::spawn_blocking(move || {
+        let _slot = slot;
         let (w, h, lines) = recognize_image_bytes(&jpeg_bytes).ok()?;
         match_ocr_target(&lines, &target, w, h)
     });
@@ -361,6 +384,46 @@ mod tests {
             words: vec![word("X", 900.0, 10.0, 20.0, 20.0)],
         }];
         assert_eq!(match_ocr_target(&lines, "X", 1000, 1000), None);
+    }
+
+    #[test]
+    fn match_ocr_target_rejects_ambiguous_partial_and_repeated_word() {
+        let partial_lines = vec![
+            OcrLineBox {
+                text: "Settings".into(),
+                words: vec![word("Settings", 100.0, 100.0, 80.0, 20.0)],
+            },
+            OcrLineBox {
+                text: "Open settings".into(),
+                words: vec![
+                    word("Open", 400.0, 300.0, 40.0, 20.0),
+                    word("settings", 450.0, 300.0, 80.0, 20.0),
+                ],
+            },
+        ];
+        assert_eq!(match_ocr_target(&partial_lines, "sett", 1000, 1000), None);
+        let unique = vec![OcrLineBox {
+            text: "Settings".into(),
+            words: vec![word("Settings", 100.0, 100.0, 80.0, 20.0)],
+        }];
+        assert!(match_ocr_target(&unique, "sett", 1000, 1000).is_some());
+
+        let repeated = vec![OcrLineBox {
+            text: "Save Save".into(),
+            words: vec![
+                word("Save", 100.0, 100.0, 60.0, 20.0),
+                word("Save", 800.0, 100.0, 60.0, 20.0),
+            ],
+        }];
+        assert_eq!(match_ocr_target(&repeated, "Save", 1000, 1000), None);
+    }
+
+    #[test]
+    fn ocr_in_flight_gate_is_single_slot() {
+        let first = OcrInFlight::try_acquire().unwrap();
+        assert!(OcrInFlight::try_acquire().is_none());
+        drop(first);
+        assert!(OcrInFlight::try_acquire().is_some());
     }
 
     /// Manual grounding bench (7-controls style, cf. docs/benchmarks/grounding.md).

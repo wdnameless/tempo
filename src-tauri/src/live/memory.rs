@@ -32,8 +32,8 @@ impl HindsightConfig {
             enabled: s.hindsight_enabled,
             base_url: s.hindsight_base_url.clone(),
             bank_id: s.hindsight_bank_id.clone(),
-            auto_recall: s.hindsight_auto_recall,
-            auto_retain: s.hindsight_auto_retain,
+            auto_recall: !s.private_mode && s.hindsight_auto_recall,
+            auto_retain: !s.private_mode && s.hindsight_auto_retain,
         }
     }
 }
