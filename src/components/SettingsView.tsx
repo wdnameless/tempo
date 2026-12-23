@@ -466,7 +466,7 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
   );
   const [mcpError, setMcpError] = useState<string | null>(null);
   const [mcpSaved, setMcpSaved] = useState(false);
-  const [mcpImportingHermes, setMcpImportingHermes] = useState(false);
+  const [mcpImportingFile, setMcpImportingFile] = useState(false);
   const [mcpImportSummary, setMcpImportSummary] = useState<string | null>(null);
   const [mcpTestingName, setMcpTestingName] = useState<string | null>(null);
   const [mcpTestStatus, setMcpTestStatus] = useState<Record<string, { ok: boolean; text: string }>>({});
@@ -543,13 +543,21 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
     }
   };
 
-  const handleImportHermesMcp = async () => {
-    if (mcpImportingHermes || typeof LiveVoice.importHermesMcp !== 'function') return;
-    setMcpImportingHermes(true);
+  const handleImportMcpFile = async () => {
+    if (
+      mcpImportingFile ||
+      typeof LiveVoice.pickMcpConfigFile !== 'function' ||
+      typeof LiveVoice.importMcpConfigFile !== 'function'
+    ) {
+      return;
+    }
     setMcpError(null);
     setMcpImportSummary(null);
     try {
-      const res = await LiveVoice.importHermesMcp();
+      const picked = await LiveVoice.pickMcpConfigFile();
+      if (!picked) return;
+      setMcpImportingFile(true);
+      const res = await LiveVoice.importMcpConfigFile(picked);
       const nextStatus: Record<string, { ok: boolean; text: string }> = {};
       for (const s of res.servers) {
         nextStatus[s.name] = s.ok
@@ -558,13 +566,13 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
       }
       setMcpTestStatus((prev) => ({ ...prev, ...nextStatus }));
       setMcpImportSummary(
-        `Импортировано из Hermes: ${res.importedCount} (готово к работе: ${res.readyCount})`,
+        `Импортировано MCP-серверов: ${res.importedCount} (готово к работе: ${res.readyCount})`,
       );
       setLiveSettings(loadLiveSettings());
     } catch (err: unknown) {
       setMcpError(err instanceof Error ? err.message : String(err));
     } finally {
-      setMcpImportingHermes(false);
+      setMcpImportingFile(false);
     }
   };
 
@@ -2880,12 +2888,12 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
                   </button>
                   <button
                     type="button"
-                    data-testid="voice-mcp-import-hermes"
-                    disabled={mcpImportingHermes}
-                    onClick={() => void handleImportHermesMcp()}
+                    data-testid="voice-mcp-import-file"
+                    disabled={mcpImportingFile}
+                    onClick={() => void handleImportMcpFile()}
                     className="px-3 py-1.5 rounded-md border border-indigo-500/40 bg-indigo-500/15 text-indigo-300 hover:bg-indigo-500/25 text-xs font-medium transition-colors cursor-pointer disabled:opacity-50"
                   >
-                    {mcpImportingHermes ? 'Импорт и проверка…' : 'Импортировать MCP из Hermes'}
+                    {mcpImportingFile ? 'Импорт и проверка…' : 'Импортировать MCP из файла…'}
                   </button>
                   <button
                     type="button"

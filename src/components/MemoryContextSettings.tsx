@@ -315,7 +315,7 @@ export const MemoryContextSettings: React.FC<MemoryContextSettingsProps> = ({
         ok: false,
         verified: false,
         provider: provider,
-        source: explicitPath ?? 'hermes',
+        source: explicitPath ?? 'config',
         error: msg,
         detail: msg,
       });
@@ -552,7 +552,7 @@ export const MemoryContextSettings: React.FC<MemoryContextSettingsProps> = ({
         </div>
       </div>
 
-      {/* Card 1.5: 1-Click Quick Connect (Hermes Auto-Import or File Path + Auto-Verify) */}
+      {/* Card 1.5: 1-Click Quick Connect from Config File or Local MEMORY.md + Auto-Verify */}
       <div
         data-testid="memory-quick-connect-card"
         className="rounded-xl border p-4 space-y-3"
@@ -563,31 +563,31 @@ export const MemoryContextSettings: React.FC<MemoryContextSettingsProps> = ({
             <div className="text-sm font-semibold flex items-center gap-1.5" style={{ color: 'var(--text)' }}>
               <Sparkles className="w-4 h-4 text-indigo-400 shrink-0" />
               <span>
-                {isRu ? 'Быстрое подключение без ручного ввода токенов' : 'Quick connect without manual tokens'}
+                {isRu ? 'Быстрое подключение из файла без ручного ввода токенов' : 'Quick connect from file without manual tokens'}
               </span>
             </div>
             <p className="text-xs mt-0.5 leading-relaxed" style={{ color: 'var(--text-muted)' }}>
               {isRu
-                ? 'Импортируйте настройки Hindsight напрямую из Hermes (~/.hermes/config.yaml) либо укажите путь к файлу конфига (.yaml, .toml, .env, .json) или файлу памяти (MEMORY.md). Соединение проверяется автоматически.'
-                : 'Auto-import Hindsight settings directly from Hermes (~/.hermes/config.yaml), or point to any config file (.yaml, .toml, .env, .json) or memory file (MEMORY.md). Connection is tested and verified automatically.'}
+                ? 'Укажите или выберите файл конфигурации внешней памяти (.toml, .json, .yaml, .env) либо локальный файл знаний (MEMORY.md). Ключи сохраняются в системное хранилище, а соединение проверяется автоматически.'
+                : 'Select an external memory config file (.toml, .json, .yaml, .env) or a local Markdown memory file (MEMORY.md). Credentials are stored in the OS keychain and verified automatically.'}
             </p>
           </div>
           <button
             type="button"
-            data-testid="memory-auto-import-hermes-btn"
+            data-testid="memory-pick-file-primary-btn"
             disabled={importing}
-            onClick={() => void handleImportAndTest()}
+            onClick={() => void handlePickFileAndConnect(true)}
             className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold bg-indigo-500 hover:bg-indigo-400 text-white transition-colors cursor-pointer disabled:opacity-55 shrink-0"
           >
-            {importing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
+            {importing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FolderOpen className="w-3.5 h-3.5" />}
             <span>
               {importing
                 ? isRu
                   ? 'Импорт и проверка…'
                   : 'Importing & verifying…'
                 : isRu
-                  ? 'Авто-импорт из Hermes и проверить'
-                  : 'Auto-import from Hermes & verify'}
+                  ? 'Выбрать файл и подключить'
+                  : 'Pick file & connect'}
             </span>
           </button>
         </div>
@@ -608,8 +608,8 @@ export const MemoryContextSettings: React.FC<MemoryContextSettingsProps> = ({
             onKeyUp={stopShortcutBubble}
             placeholder={
               isRu
-                ? 'Путь к config.yaml / .hindsight/config.toml / .env или MEMORY.md'
-                : 'Path to config.yaml / .hindsight/config.toml / .env or MEMORY.md'
+                ? 'Путь к конфигу (.toml / .json / .yaml / .env) или MEMORY.md'
+                : 'Path to config (.toml / .json / .yaml / .env) or MEMORY.md'
             }
             className="flex-1 min-w-0 px-3 py-1.5 rounded-lg border text-xs font-mono"
             style={{ backgroundColor: 'var(--elevated)', borderColor: 'var(--border)', color: 'var(--text)' }}
@@ -622,7 +622,7 @@ export const MemoryContextSettings: React.FC<MemoryContextSettingsProps> = ({
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--elevated)] text-xs font-medium hover:border-[var(--accent)] transition-colors cursor-pointer disabled:opacity-50 shrink-0"
           >
             <FolderOpen className="w-3.5 h-3.5" />
-            <span>{isRu ? 'Выбрать файл…' : 'Browse…'}</span>
+            <span>{isRu ? 'Обзор…' : 'Browse…'}</span>
           </button>
           <button
             type="button"
@@ -845,8 +845,8 @@ export const MemoryContextSettings: React.FC<MemoryContextSettingsProps> = ({
                   </div>
                   <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
                     {isRu
-                      ? 'Например: C:\\Users\\...\\.hermes\\memories\\MEMORY.md или ваш Markdown-файл с правилами и фактами.'
-                      : 'e.g. ~/.hermes/memories/MEMORY.md or any personal Markdown knowledge file.'}
+                      ? 'Например: ~/Documents/MEMORY.md или любой ваш Markdown-файл с правилами и фактами.'
+                      : 'e.g. ~/Documents/MEMORY.md or any personal Markdown knowledge file.'}
                   </p>
                   <div className="flex items-center gap-2">
                     <input
@@ -1245,7 +1245,7 @@ export const MemoryContextSettings: React.FC<MemoryContextSettingsProps> = ({
                         }
                       }}
                       onKeyUp={stopShortcutBubble}
-                      placeholder="D:\WORK"
+                      placeholder="~/Projects"
                       className="w-64 px-2.5 py-1.5 rounded-lg border text-xs font-mono"
                       style={{ backgroundColor: 'var(--elevated)', borderColor: 'var(--border)', color: 'var(--text)' }}
                     />

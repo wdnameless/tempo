@@ -936,8 +936,9 @@ pub fn format_local_memory_for_prompt(path: &str, content: &str, max_chars: usiz
     ))
 }
 
-/// Imports external Hindsight config from Hermes (`~/.hermes/config.yaml` + `.env`)
-/// or from a user-selected config/memory file path.
+/// Imports external Hindsight config from a user-selected config/memory file path
+/// (`.toml`, `.json`, `.yaml`, `.env`, or local `.md`/`.txt` memory file), or from
+/// Hindsight's standard `~/.hindsight/config.toml` when no explicit path is provided.
 pub fn import_memory_config(path: Option<&str>) -> Result<ImportedMemoryConfig, String> {
     if let Some(raw_path) = path.map(str::trim).filter(|s| !s.is_empty()) {
         let p = std::path::Path::new(raw_path);
@@ -974,55 +975,22 @@ pub fn import_memory_config(path: Option<&str>) -> Result<ImportedMemoryConfig, 
         });
     }
 
-    // Auto-discover Hermes config on this machine (`~/.hermes/config.yaml`, `~/.hermes/.env`, `~/.hindsight/config.toml`).
+    // Standard Hindsight default config location (`~/.hindsight/config.toml`).
     let home = std::env::var("USERPROFILE")
         .or_else(|_| std::env::var("HOME"))
         .map(std::path::PathBuf::from)
         .map_err(|_| "home_dir_not_found".to_string())?;
-    let candidates = [
-        home.join(".hermes").join("config.yaml"),
-        home.join(".hermes").join(".env"),
-        home.join(".hindsight").join("config.toml"),
-    ];
-    let mut url: Option<String> = None;
-    let mut key: Option<String> = None;
-    let mut bank: Option<String> = None;
-    let mut budget: Option<String> = None;
-    let mut sources: Vec<String> = Vec::new();
-
-    for cand in &candidates {
-        if let Ok(body) = std::fs::read_to_string(cand) {
-            let (u, k, b, rb) = parse_hindsight_config_text(&body);
-            let mut hit = false;
-            if url.is_none() && u.is_some() {
-                url = u;
-                hit = true;
-            }
-            if key.is_none() && k.is_some() {
-                key = k;
-                hit = true;
-            }
-            if bank.is_none() && b.is_some() {
-                bank = b;
-                hit = true;
-            }
-            if budget.is_none() && rb.is_some() {
-                budget = rb;
-                hit = true;
-            }
-            if hit {
-                sources.push(cand.display().to_string());
-            }
-        }
-    }
-
-    if url.is_none() && key.is_none() {
-        return Err("hermes_hindsight_config_not_found".into());
+    let default_cfg = home.join(".hindsight").join("config.toml");
+    let body = std::fs::read_to_string(&default_cfg)
+        .map_err(|_| "hindsight_config_not_found: select a config or MEMORY.md file".to_string())?;
+    let (url, key, bank, budget) = parse_hindsight_config_text(&body);
+    if url.is_none() && key.is_none() && bank.is_none() {
+        return Err("no_hindsight_config_found_in_file".into());
     }
 
     Ok(ImportedMemoryConfig {
         provider: "hindsight".into(),
-        source: sources.join(" + "),
+        source: default_cfg.display().to_string(),
         base_url: url,
         bank_id: bank.or_else(|| Some("main".into())),
         api_key: key,

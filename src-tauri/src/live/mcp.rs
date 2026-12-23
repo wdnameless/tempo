@@ -1402,10 +1402,99 @@ fn unquote_yaml_scalar(raw: &str) -> String {
     t.to_string()
 }
 
-/// Parses the `mcp_servers:` block from Hermes `~/.hermes/config.yaml` into
-/// Tempo `McpServerSpec` entries. Skips entries with `enabled: false`, entries
-/// lacking `command`, and names containing `__`.
-pub fn parse_hermes_mcp_servers(yaml_text: &str) -> Vec<McpServerSpec> {
+/// Parses standard JSON (`mcpServers` / `servers` / array) or YAML (`mcp_servers:`)
+/// MCP configuration files into Tempo `McpServerSpec` entries.
+/// Supports Claude Desktop, Cursor, VS Code, Windsurf, and generic `mcp.json` / `.yaml` files.
+pub fn parse_mcp_servers_config(raw: &str) -> Result<Vec<McpServerSpec>, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("empty_mcp_config".into());
+    }
+    if trimmed.starts_with('{') || trimmed.starts_with('[') {
+        let val: serde_json::Value =
+            serde_json::from_str(trimmed).map_err(|e| format!("invalid_mcp_json: {e}"))?;
+        let mut specs = Vec::new();
+        let mut push_entry = |name: &str, obj: &serde_json::Map<String, serde_json::Value>| {
+            if obj.get("enabled").and_then(|v| v.as_bool()) == Some(false)
+                || obj.get("disabled").and_then(|v| v.as_bool()) == Some(true)
+            {
+                return;
+            }
+            let clean_name = name.trim();
+            let program = obj
+                .get("command")
+                .or_else(|| obj.get("program"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .unwrap_or("");
+            if clean_name.is_empty() || clean_name.contains("__") || program.is_empty() {
+                return;
+            }
+            let args: Vec<String> = obj
+                .get("args")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|a| a.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let cwd = obj
+                .get("cwd")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            let mut env = HashMap::new();
+            if let Some(env_map) = obj.get("env").and_then(|v| v.as_object()) {
+                for (k, v) in env_map {
+                    if let Some(s) = v.as_str() {
+                        env.insert(k.trim().to_string(), s.to_string());
+                    }
+                }
+            }
+            specs.push(McpServerSpec {
+                name: clean_name.to_string(),
+                program: program.to_string(),
+                args,
+                cwd,
+                env,
+                read_only_tools: Vec::new(),
+            });
+        };
+
+        if let Some(arr) = val.as_array() {
+            for item in arr {
+                if let Some(obj) = item.as_object() {
+                    if let Some(name) = obj.get("name").and_then(|v| v.as_str()) {
+                        push_entry(name, obj);
+                    }
+                }
+            }
+        } else if let Some(root) = val.as_object() {
+            let map = root
+                .get("mcpServers")
+                .or_else(|| root.get("mcp_servers"))
+                .or_else(|| root.get("servers"))
+                .and_then(|v| v.as_object())
+                .unwrap_or(root);
+            let mut keys: Vec<&String> = map.keys().collect();
+            keys.sort();
+            for k in keys {
+                if let Some(obj) = map.get(k).and_then(|v| v.as_object()) {
+                    push_entry(k, obj);
+                }
+            }
+        }
+        return Ok(specs);
+    }
+
+    Ok(parse_yaml_mcp_servers(raw))
+}
+
+/// Parses a YAML `mcp_servers:` block into Tempo `McpServerSpec` entries.
+/// Skips entries with `enabled: false`, entries lacking `command`, and names containing `__`.
+pub fn parse_yaml_mcp_servers(yaml_text: &str) -> Vec<McpServerSpec> {
     let mut specs = Vec::new();
     let mut in_mcp_block = false;
     let mut cur_name: Option<String> = None;
@@ -1571,20 +1660,20 @@ pub fn parse_hermes_mcp_servers(yaml_text: &str) -> Vec<McpServerSpec> {
     specs
 }
 
-/// Reads `~/.hermes/config.yaml` and returns parsed MCP server specs.
-pub fn load_hermes_mcp_servers() -> Result<(String, Vec<McpServerSpec>), String> {
-    let home = std::env::var_os("USERPROFILE")
-        .or_else(|| std::env::var_os("HOME"))
-        .map(std::path::PathBuf::from)
-        .ok_or_else(|| "home_dir_not_found".to_string())?;
-    let cfg_path = home.join(".hermes").join("config.yaml");
-    if !cfg_path.is_file() {
-        return Err(format!("hermes_config_not_found: {}", cfg_path.display()));
+/// Reads a user-selected MCP configuration file (`.json`, `.yaml`, `.yml`)
+/// and returns parsed MCP server specs.
+pub fn load_mcp_servers_from_file(path: &str) -> Result<Vec<McpServerSpec>, String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err("missing_mcp_config_path".into());
     }
-    let raw = std::fs::read_to_string(&cfg_path)
-        .map_err(|e| format!("read_hermes_config_failed: {e}"))?;
-    let specs = parse_hermes_mcp_servers(&raw);
-    Ok((cfg_path.to_string_lossy().to_string(), specs))
+    let p = Path::new(trimmed);
+    if !p.is_file() {
+        return Err(format!("mcp_config_not_found: {}", p.display()));
+    }
+    let raw = std::fs::read_to_string(p)
+        .map_err(|e| format!("read_mcp_config_failed: {e}"))?;
+    parse_mcp_servers_config(&raw)
 }
 
 #[cfg(test)]
@@ -2053,7 +2142,31 @@ rl.on('line', (line) => {
     }
 
     #[test]
-    fn parses_hermes_yaml_mcp_servers_with_env_and_enabled_flag() {
+    fn parses_standard_json_and_yaml_mcp_server_configs() {
+        let json_cfg = r#"{
+  "mcpServers": {
+    "filesystem": {
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-filesystem", "/tmp"],
+      "env": { "LOG_LEVEL": "info" }
+    },
+    "off_server": {
+      "command": "node",
+      "args": ["x.js"],
+      "disabled": true
+    }
+  }
+}"#;
+        let json_specs = parse_mcp_servers_config(json_cfg).unwrap();
+        assert_eq!(json_specs.len(), 1);
+        assert_eq!(json_specs[0].name, "filesystem");
+        assert_eq!(json_specs[0].program, "npx");
+        assert_eq!(json_specs[0].args.len(), 3);
+        assert_eq!(
+            json_specs[0].env.get("LOG_LEVEL").map(String::as_str),
+            Some("info")
+        );
+
         let yaml = r#"
 mcp_servers:
   obsidian:
@@ -2076,7 +2189,7 @@ mcp_servers:
 memory:
   provider: hindsight
 "#;
-        let specs = parse_hermes_mcp_servers(yaml);
+        let specs = parse_mcp_servers_config(yaml).unwrap();
         assert_eq!(specs.len(), 1);
         assert_eq!(specs[0].name, "obsidian");
         assert_eq!(specs[0].program, "cmd.exe");

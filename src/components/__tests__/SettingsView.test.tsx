@@ -787,19 +787,19 @@ describe('SettingsView Component', () => {
     await waitFor(() => expect(loadLiveSettings().autoCleanupDays).toBe(7));
   });
 
-  it('memory tab exposes Hermes-style Memory & Context settings, auto-import, and local_file provider', async () => {
+  it('memory tab exposes Memory & Context settings, universal file import, and local_file provider', async () => {
     await saveLiveSettings({ saveSessions: true, injectPreviousContext: true, memoryProvider: 'none', hindsightEnabled: false });
     const { LiveVoice } = await import('../../services/liveVoice');
     const importSpy = vi.spyOn(LiveVoice, 'memoryImportAndTest').mockResolvedValue({
       ok: true,
       verified: true,
       provider: 'hindsight',
-      source: 'C:\\Users\\test\\.hermes\\config.yaml',
+      source: 'C:\\Users\\test\\Documents\\hindsight.toml',
       baseUrl: 'https://memory.example.com',
-      bankId: 'hermes-main',
+      bankId: 'work-main',
       keyImported: true,
       hasKey: true,
-      detail: 'Подключено и проверено: банк «hermes-main» (https://memory.example.com)',
+      detail: 'Подключено и проверено: банк «work-main» (https://memory.example.com)',
     });
 
     render(<SettingsView />);
@@ -811,15 +811,18 @@ describe('SettingsView Component', () => {
     expect(screen.getByTestId('memory-builtin-status-badge').textContent).toBe('On');
     expect(screen.getByTestId('memory-quick-connect-card')).toBeTruthy();
 
-    // 1-click Hermes auto-import & verify
-    fireEvent.click(screen.getByTestId('memory-auto-import-hermes-btn'));
+    // Universal config file import & verify
+    fireEvent.change(screen.getByTestId('memory-import-path-input'), {
+      target: { value: 'C:\\Users\\test\\Documents\\hindsight.toml' },
+    });
+    fireEvent.click(screen.getByTestId('memory-import-path-btn'));
     await waitFor(() => {
-      expect(importSpy).toHaveBeenCalledWith(undefined);
-      expect(screen.getByTestId('memory-import-result').textContent).toContain('hermes-main');
+      expect(importSpy).toHaveBeenCalledWith('C:\\Users\\test\\Documents\\hindsight.toml');
+      expect(screen.getByTestId('memory-import-result').textContent).toContain('work-main');
       expect(screen.getByTestId('memory-provider-status-badge').textContent).toBe('ready');
     });
     expect(loadLiveSettings().memoryProvider).toBe('hindsight');
-    expect(loadLiveSettings().hindsightBankId).toBe('hermes-main');
+    expect(loadLiveSettings().hindsightBankId).toBe('work-main');
     expect(loadLiveSettings().hindsightBaseUrl).toBe('https://memory.example.com');
 
     // Editing bank ID commits cleanly on blur (no per-keystroke focus-stealing IPC spam)
