@@ -504,15 +504,11 @@ export const AIChat: React.FC<AIChatProps> = ({
     return messages.filter((m) => (m.sessionId || 'default') === currentSessionId);
   }, [messages, currentSessionId]);
 
-  const chatContextUsage = useMemo(
-    () =>
-      estimateChatContextUsage({
-        messages: currentMessages,
-        draftText: inputText,
-        model: activeModel,
-      }),
-    [currentMessages, inputText, activeModel],
-  );
+  const chatContextUsage = estimateChatContextUsage({
+    messages: currentMessages,
+    draftText: inputText,
+    model: activeModel,
+  });
 
   const handleSelectSession = (sid: string) => {
     if (sessionLocked) return;

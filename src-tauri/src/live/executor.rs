@@ -1097,6 +1097,89 @@ pub fn build_replan_prompt(base_prompt: &str, previous_steps: &[GuiStep], reason
     )
 }
 
+/// Fast binary Two-Brain Micro-Judge checking whether an ambiguous utterance heard on
+/// an open mic is actually addressed to the assistant (`satisfied == true`) or is
+/// side-talk / mumbling / thinking aloud (`satisfied == false`).
+pub async fn judge_addressed_to_assistant(
+    settings: &LiveSettings,
+    utterance: &str,
+) -> Result<MicroJudgeVerdict, String> {
+    let model = if settings.micro_judge_model.trim().is_empty() {
+        settings.executor_model.trim()
+    } else {
+        settings.micro_judge_model.trim()
+    };
+    if model.is_empty() {
+        return Err("micro_judge_model_empty".into());
+    }
+    let key = resolve_executor_key(settings.executor_provider, &settings.executor_base_url)?;
+    let client = executor_client()?;
+    let system = "You are a fast binary intent gate for a voice desktop assistant named Tempo. Decide if the user's utterance is addressed to the assistant (request, question, task, command, or speaking to AI) OR is NOT addressed to the assistant (mumbling, hesitation, thinking aloud, reading screen text aloud, talking to another human/phone/meeting). Reply ONLY with compact JSON: {\"satisfied\": true|false, \"confidence\": 0.0..1.0, \"reason\": \"short\"} where satisfied=true means addressed to Tempo.";
+    let user = format!("Utterance: \"{}\"", utterance.trim());
+
+    let raw = match settings.executor_provider {
+        ExecutorProvider::Gemini => {
+            let base = settings.executor_base_url.trim().trim_end_matches('/');
+            let base = if base.is_empty() {
+                "https://generativelanguage.googleapis.com/v1beta"
+            } else {
+                base
+            };
+            let bare_model = model.strip_prefix("models/").unwrap_or(model);
+            let url = format!("{base}/models/{bare_model}:generateContent");
+            let body = build_gemini_text_body(system, &user);
+            let resp = client
+                .post(&url)
+                .header("x-goog-api-key", &key)
+                .json(&body)
+                .send()
+                .await
+                .map_err(map_transport_error)?;
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            if !status.is_success() {
+                return Err(format!("micro_judge_http_{}", status.as_u16()));
+            }
+            parse_nonstream_executor_text(ExecutorProvider::Gemini, &text)?
+        }
+        ExecutorProvider::OpenaiCompatible => {
+            let base = settings.executor_base_url.trim().trim_end_matches('/');
+            if base.is_empty() {
+                return Err("executor_base_url_empty".into());
+            }
+            let url = if base.ends_with("/chat/completions") {
+                base.to_string()
+            } else {
+                format!("{base}/chat/completions")
+            };
+            let body = serde_json::json!({
+                "model": model,
+                "temperature": 0.0,
+                "max_tokens": 96,
+                "messages": [
+                    { "role": "system", "content": system },
+                    { "role": "user", "content": user }
+                ]
+            });
+            let mut req = client
+                .post(&url)
+                .header("Content-Type", "application/json")
+                .header("X-Title", "Tempo Micro-Judge");
+            if !key.trim().is_empty() {
+                req = req.bearer_auth(key.trim());
+            }
+            let resp = req.json(&body).send().await.map_err(map_transport_error)?;
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            if !status.is_success() {
+                return Err(format!("micro_judge_http_{}", status.as_u16()));
+            }
+            parse_nonstream_executor_text(ExecutorProvider::OpenaiCompatible, &text)?
+        }
+    };
+    parse_micro_judge_response(&raw)
+}
+
 /// Asks the configured Executor Vision model to plan GUI steps (or answer a visual
 /// question) from a single fresh desktop screenshot.
 pub async fn plan_gui_task(

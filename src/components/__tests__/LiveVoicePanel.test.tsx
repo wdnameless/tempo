@@ -783,6 +783,25 @@ describe('LiveVoicePanel', () => {
     expect(vi.mocked(LiveVoice.micLevel)).not.toHaveBeenCalled();
   });
 
+  it('shows an explicit paused state with a resume action on the panel', async () => {
+    render(<LiveVoicePanel />);
+    act(() => {
+      emitLiveStatus({
+        state: 'paused',
+        model: 'gemini-3.1-flash-live-preview',
+        vision: 'off',
+        osArmed: false,
+        awaitingArm: false,
+        sinceMs: 100,
+        error: null,
+      });
+    });
+    expect(screen.getByTestId('live-state-label').textContent).toBe('Пауза');
+    expect(screen.getByTestId('live-paused-banner')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('live-resume-btn'));
+    await waitFor(() => expect(LiveVoice.resume).toHaveBeenCalledTimes(1));
+  });
+
   it('shows liveModes errors and rejected mode changes visibly', async () => {
     liveModesMock.state.error = 'modes save failed';
     const { unmount } = render(<LiveVoicePanel />);

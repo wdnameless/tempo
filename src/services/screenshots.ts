@@ -122,10 +122,7 @@ export async function captureSource(id: number, region?: shotRect): Promise<Uint
   if (Array.isArray(res) && res.length > 0) {
     return new Uint8Array(res);
   }
-  if (res === undefined || res === null) {
-    return createFallbackPng(region?.w ?? 800, region?.h ?? 600);
-  }
-  throw new Error('Empty screenshot buffer returned');
+  throw new Error('Пустой снимок экрана');
 }
 
 /**

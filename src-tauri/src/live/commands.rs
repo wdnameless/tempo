@@ -892,13 +892,13 @@ fn os_gui_pro_tool_declarations() -> Vec<serde_json::Value> {
         },
         {
             "name": "os_fill_field",
-            "description": "Надёжный способ ввести текст в ЛЮБОЕ поле формы или строку поиска (например, 'Address line 1', 'Email', 'Поиск'): находит элемент через Windows UI Automation (с учётом <label>, placeholder и геометрической привязки), ставит фокус через SetFocus (при необходимости кликает в левую часть поля без промаха по кнопкам очистки/подсказкам), очищает старый текст (если clear=true) и вводит новый. Всегда предпочитай os_fill_field вместо os_click + os_type_text.",
+            "description": "Заполнить доступное поле через Windows UI Automation по подписи, placeholder или id:<AutomationId>. При неоднозначности запроси os_ui_tree(query='input'). Пароли и поля только для чтения защищены. Успех подтверждает fieldVerified=true; при неизвестном результате не повторяй ввод вслепую. Enter только после проверки текста.",
             "parameters": {
                 "type": "OBJECT",
                 "properties": {
-                    "target": { "type": "STRING", "description": "Подпись (label), placeholder или название поля ввода" },
+                    "target": { "type": "STRING", "description": "Подпись, placeholder, id:<AutomationId>, focused для поля в фокусе или input для единственного поля" },
                     "text": { "type": "STRING", "description": "Текст для ввода в поле" },
-                    "clear": { "type": "BOOLEAN", "description": "Очистить текущее содержимое (Ctrl+A → Backspace) перед вводом (по умолчанию true)" },
+                    "clear": { "type": "BOOLEAN", "description": "Заменить текущее содержимое (по умолчанию true)" },
                     "press_enter": { "type": "BOOLEAN", "description": "Нажать Enter после ввода (по умолчанию false)" }
                 },
                 "required": ["target", "text"]
@@ -943,7 +943,7 @@ fn memory_and_context_tool_declarations() -> Vec<serde_json::Value> {
             "parameters": {
                 "type": "OBJECT",
                 "properties": {
-                    "query": { "type": "STRING", "description": "Необязательный фильтр по имени/типу элемента" }
+                    "query": { "type": "STRING", "description": "Имя, тип, id:<AutomationId> или input для поиска полей ввода, включая безымянные" }
                 }
             }
         },
@@ -1086,6 +1086,20 @@ fn os_and_dev_tool_declarations() -> Vec<serde_json::Value> {
             }
         },
         {
+            "name": "live_stay_silent",
+            "description": "Остаться полностью беззвучным и НЕ отвечать голосом, когда слышишь мычание, хезитацию («эээ», «ммм», «ну…»), бубнёж себе под нос, мысли вслух, разговор пользователя с другим человеком или фоновый шум. Вызывай этот инструмент вместо любого речевого ответа, чтобы не мешать пользователю.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "reason": {
+                        "type": "STRING",
+                        "description": "Причина тишины: hesitation | mumbling | thinking_aloud | side_talk | background_noise | missing_wake_word"
+                    }
+                },
+                "required": ["reason"]
+            }
+        },
+        {
             "name": "live_narration_mode",
             "description": "Включить или выключить режим непрерывного чтения/повествования (например, «читай Войну и мир, пока я не остановлю» или чтение локального текстового файла вслух). Пока режим включён, Tempo автоматически продолжает повествование без обрывов, пока пользователь не перебьёт или не скажет «стоп».",
             "parameters": {
@@ -1216,7 +1230,7 @@ fn os_and_dev_tool_declarations() -> Vec<serde_json::Value> {
         },
         {
             "name": "os_type_text",
-            "description": "Напечатать текст в активное окно (или в конкретное поле, если передан target). Для заполнения известных полей форм и поиска лучше передавать target либо использовать os_fill_field — тогда текст гарантированно попадёт в нужное поле, а не в случайный курсор.",
+            "description": "Напечатать текст в активное окно. Для конкретного поля укажи target или используй os_fill_field с проверкой фокуса и результата.",
             "parameters": {
                 "type": "OBJECT",
                 "properties": {
@@ -1555,8 +1569,14 @@ pub async fn live_stop(manager: State<'_, LiveManager>) -> Result<LiveStatus, St
 }
 
 #[tauri::command]
-pub fn live_pause(manager: State<'_, LiveManager>) -> Result<LiveStatus, String> {
-    manager.pause()
+pub async fn live_pause(manager: State<'_, LiveManager>) -> Result<LiveStatus, String> {
+    let status = manager.pause()?;
+    if let Some(session) = manager.inner.lock().await.as_ref() {
+        session.playback.flush();
+        session.playback.end_turn();
+    }
+    super::modes::clear_captions(&manager.app);
+    Ok(status)
 }
 
 #[tauri::command]
@@ -1623,6 +1643,13 @@ pub async fn live_send_text(
     app: AppHandle,
     manager: State<'_, LiveManager>,
 ) -> Result<(), String> {
+    if manager.paused.load(Ordering::SeqCst) && !fast_commands::is_stop_command(&text) {
+        if fast_commands::is_resume_command(&text) {
+            manager.resume()?;
+            return Ok(());
+        }
+        return Err("Сессия на паузе. Нажмите «Продолжить» или напишите «продолжай».".into());
+    }
     if text.trim().is_empty() || !begin_intent(&app, &text).await {
         return Ok(());
     }
@@ -1732,6 +1759,9 @@ pub async fn live_send_text(
 
     if !manager.is_active() {
         return Err("session_not_active".into());
+    }
+    if super::duplex::selected(&settings_snap.model) {
+        return Err("Duplex 1 принимает голос, но не текстовые реплики. Для ввода с клавиатуры выберите Gemini Live 1.".into());
     }
     let tx = manager.outbound_tx.lock().await.clone();
     if let Some(tx) = tx {
@@ -2254,6 +2284,20 @@ pub async fn live_settings_set(
     if let Some(b) = read_bool("narrationMode", "narration_mode") {
         current.narration_mode = b;
     }
+    if let Some(afm) = patch
+        .get("ambientFilterMode")
+        .or_else(|| patch.get("ambient_filter_mode"))
+        .and_then(|v| v.as_str())
+    {
+        current.ambient_filter_mode = super::ambient_filter::AmbientFilterMode::parse(afm)?;
+    }
+    if let Some(ww) = patch
+        .get("wakeWords")
+        .or_else(|| patch.get("wake_words"))
+        .and_then(|v| v.as_str())
+    {
+        current.wake_words = ww.trim().chars().take(120).collect();
+    }
     if let Some(vt) = patch
         .get("voiceTransport")
         .or_else(|| patch.get("voice_transport"))
@@ -2573,6 +2617,7 @@ pub(super) async fn begin_intent(app: &AppHandle, text: &str) -> bool {
         return false;
     }
     manager.desktop_stopped.store(false, Ordering::SeqCst);
+    manager.refusals.lock().unwrap().reset();
     manager.action_dedup.lock().unwrap().reset();
     true
 }

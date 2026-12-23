@@ -10,6 +10,9 @@ import {
   AlertCircle,
   MousePointerClick,
   Volume2,
+  VolumeX,
+  Pause,
+  Keyboard,
   Trash2,
   X,
   Loader2,
@@ -28,6 +31,7 @@ import {
   Wrench,
   ChevronDown,
   ChevronRight,
+  RefreshCw,
 } from 'lucide-react';
 import {
   LiveVoice,
@@ -47,8 +51,8 @@ import {
   loadLiveSettings,
   saveLiveSettings,
   subscribeLiveSettings,
-  LIVE_VOICES,
 } from '../services/liveSettings';
+import { findVoiceInCatalog, useLiveModels, useLiveVoices, isSavedVoiceValid } from '../services/liveCatalog';
 import { loadLiveHistory, appendLiveHistory, clearLiveHistory } from '../services/liveHistory';
 import {
   loadLiveSessions,
@@ -59,6 +63,7 @@ import {
 } from '../services/liveSessions';
 import { AgentPresence } from './AgentPresence';
 import { LiveAudioVisualizer } from './LiveAudioVisualizer';
+import { useLiveModes } from '../services/liveModes';
 import { LiveModelPicker } from './LiveModelPicker';
 import { ReasoningModelPicker } from './ReasoningModelPicker';
 import { UserRulesPanel } from './UserRulesPanel';
@@ -225,7 +230,22 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
   onTogglePcControl,
 }) => {
   const t = I18nService.t();
+  const isRu = I18nService.getLang() === 'ru';
   const [status, setStatus] = useState<LiveStatus>(() => LiveVoice.status() ?? DEFAULT_STATUS);
+  const { replyMode, inputMode, setReplyMode, setInputMode, busy: modesBusy, error: modesError } = useLiveModes();
+  const keyboardOnly = inputMode === 'keyboard';
+  const [modeError, setModeError] = useState<string | null>(null);
+  const modeErrorText = modeError ?? modesError;
+  const replyOnLabel = isRu ? 'Озвучка включена' : 'Voice replies on';
+  const replyOffLabel = isRu ? 'Озвучка выключена · ответы на экране' : 'Voice off · replies on screen';
+  const inputMicLabel = isRu ? 'Ввод: микрофон и клавиатура' : 'Input: mic & keyboard';
+  const inputKeyboardLabel = isRu ? 'Ввод: только клавиатура' : 'Input: keyboard only';
+  const inputLockedLabel = isRu ? 'Остановите сессию, чтобы изменить ввод' : 'Stop the session to change input';
+  const keyboardStateLabel = isRu ? 'Только клавиатура' : 'Keyboard only';
+  const captionsSpeakingLabel = isRu ? 'Отвечаю текстом' : 'Replying in text';
+  const captionsHint = isRu
+    ? 'Озвучка выключена: ответы показываются субтитрами на экране.'
+    : 'Voice is off: replies are shown as on-screen captions.';
   const [pinnedRules, setPinnedRules] = useState<Array<{ id: string; text: string }>>([]);
   const [narrationBanner, setNarrationBanner] = useState<{ active: boolean; topic: string; segment: number } | null>(null);
 
@@ -297,19 +317,37 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
       return 1;
     }
   });
-  const [liveCfg, setLiveCfg] = useState(() => {
-    const s = loadLiveSettings();
-    return {
-      model: s.model,
-      voice: s.voice,
-      voiceTransport: s.voiceTransport,
-      executorMode: s.executorMode,
-      executorModel: s.executorModel,
-      hindsightEnabled: s.hindsightEnabled,
-    };
-  });
+  const [liveCfg, setLiveCfg] = useState(loadLiveSettings);
+  const liveModelsState = useLiveModels();
+  const liveVoicesState = useLiveVoices(liveCfg.model);
+  const voiceOptions = liveVoicesState.voices;
+  const voiceCatalogSettled = !liveVoicesState.loading && !liveVoicesState.refreshing;
+  const savedVoiceMissing =
+    voiceCatalogSettled && !isSavedVoiceValid(liveCfg.model, liveCfg.voice, voiceOptions);
+  const matchedVoice = useMemo(
+    () => findVoiceInCatalog(voiceOptions, liveCfg.voice),
+    [voiceOptions, liveCfg.voice],
+  );
+  const voiceChoices = useMemo(() => {
+    const ids = voiceOptions.map((v) => v.id);
+    if (liveCfg.voice && !matchedVoice) ids.unshift(liveCfg.voice);
+    return ids;
+  }, [voiceOptions, liveCfg.voice, matchedVoice]);
+  const voiceOptionLabel = (id: string) => {
+    const found = voiceOptions.find((v) => v.id === id);
+    return found && found.displayName && found.displayName !== found.id ? `${found.displayName} (${found.id})` : id;
+  };
   const [telemetry, setTelemetry] = useState<LiveTelemetrySnapshot | null>(null);
-  const [modelLimits, setModelLimits] = useState<Record<string, number>>({});
+  const modelLimits = useMemo(() => {
+    const map: Record<string, number> = {};
+    for (const m of liveModelsState.models) {
+      if (m.id && typeof m.inputTokenLimit === 'number' && m.inputTokenLimit > 0) {
+        map[m.id] = m.inputTokenLimit;
+        map[m.id.replace(/^models\//, '')] = m.inputTokenLimit;
+      }
+    }
+    return map;
+  }, [liveModelsState.models]);
   const [memoryOpen, setMemoryOpen] = useState(false);
   const [memoryQuery, setMemoryQuery] = useState('');
   const [memoryNote, setMemoryNote] = useState('');
@@ -342,29 +380,6 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
       document.removeEventListener('keydown', handleEsc);
     };
   }, [controlsMenuOpen]);
-
-  useEffect(() => {
-    let active = true;
-    if (typeof LiveVoice.listModels !== 'function') return undefined;
-    void LiveVoice.listModels()
-      .then((list) => {
-        if (!active || !Array.isArray(list)) return;
-        const map: Record<string, number> = {};
-        for (const m of list) {
-          if (m.id && typeof m.inputTokenLimit === 'number' && m.inputTokenLimit > 0) {
-            map[m.id] = m.inputTokenLimit;
-            map[m.id.replace(/^models\//, '')] = m.inputTokenLimit;
-          }
-        }
-        if (Object.keys(map).length > 0) {
-          setModelLimits(map);
-        }
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-    };
-  }, []);
 
   useEffect(() => {
     let active = true;
@@ -640,14 +655,7 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
 
   useEffect(() => {
     return subscribeLiveSettings((next) => {
-      setLiveCfg({
-        model: next.model,
-        voice: next.voice,
-        voiceTransport: next.voiceTransport,
-        executorMode: next.executorMode,
-        executorModel: next.executorModel,
-        hindsightEnabled: next.hindsightEnabled,
-      });
+      setLiveCfg(next);
       setAgentVolume(next.agentVolume);
     });
   }, []);
@@ -710,7 +718,7 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
     if (!isLive) return;
 
     const timer = window.setInterval(async () => {
-      if (!active) return;
+      if (!active || keyboardOnly) return;
       try {
         const [mic, agent] = await Promise.all([LiveVoice.micLevel(), LiveVoice.agentLevel()]);
         if (active) {
@@ -729,7 +737,7 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
       active = false;
       window.clearInterval(timer);
     };
-  }, [status.state]);
+  }, [status.state, keyboardOnly]);
 
   useEffect(() => {
     if (scrollRef.current) {
@@ -757,6 +765,53 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
       await LiveVoice.setVision(status.vision === 'continuous' ? 'off' : 'continuous');
     } catch (e) {
       reportAction(e);
+    }
+  };
+
+  const handleTogglePause = async () => {
+    try {
+      setActionError(null);
+      if (status.state === 'paused') {
+        if (typeof LiveVoice.resume !== 'function') return;
+        const next = await LiveVoice.resume();
+        if (next) setStatus(next);
+      } else {
+        if (typeof LiveVoice.pause !== 'function') return;
+        const next = await LiveVoice.pause();
+        if (next) setStatus(next);
+      }
+    } catch (e) {
+      reportAction(e);
+    }
+  };
+
+  const handleResume = async () => {
+    try {
+      setActionError(null);
+      if (typeof LiveVoice.resume !== 'function') return;
+      const next = await LiveVoice.resume();
+      if (next) setStatus(next);
+    } catch (e) {
+      reportAction(e);
+    }
+  };
+
+  const handleToggleReplyMode = async () => {
+    setModeError(null);
+    try {
+      await setReplyMode(replyMode === 'voice' ? 'captions' : 'voice');
+    } catch (e) {
+      setModeError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const handleToggleInputMode = async () => {
+    if (live) return;
+    setModeError(null);
+    try {
+      await setInputMode(keyboardOnly ? 'micAndText' : 'keyboard');
+    } catch (e) {
+      setModeError(e instanceof Error ? e.message : String(e));
     }
   };
 
@@ -817,6 +872,23 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
     }
   };
 
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (controlsMenuOpen || rulesPopoverOpen) {
+        setControlsMenuOpen(false);
+        setRulesPopoverOpen(false);
+        return;
+      }
+      if (status.state !== 'idle' && status.state !== 'error') {
+        void handleStop();
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [controlsMenuOpen, rulesPopoverOpen, status.state]);
+
   const getJobStatusLabel = (s: LiveJobStatus): string => {
     switch (s) {
       case 'running':
@@ -835,14 +907,7 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
   const switchConfig = async (patch: { model?: string; voice?: string }) => {
     const isLive = status.state !== 'idle' && status.state !== 'error';
     const next = await saveLiveSettings(patch);
-    setLiveCfg({
-      model: next.model,
-      voice: next.voice,
-      voiceTransport: next.voiceTransport,
-      executorMode: next.executorMode,
-      executorModel: next.executorModel,
-      hindsightEnabled: next.hindsightEnabled,
-    });
+    setLiveCfg(next);
     if (!isLive) return;
     try {
       setActionError(null);
@@ -880,13 +945,15 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
       case 'connecting':
         return t.liveStateConnecting;
       case 'listening':
-        return t.liveStateListening;
+        return keyboardOnly ? keyboardStateLabel : t.liveStateListening;
       case 'thinking':
         return t.liveStateThinking;
       case 'speaking':
-        return t.liveStateSpeaking;
+        return replyMode === 'captions' ? captionsSpeakingLabel : t.liveStateSpeaking;
       case 'reconnecting':
         return t.liveStateReconnecting;
+      case 'paused':
+        return t.liveStatePaused;
       case 'error':
         return t.liveStateError;
       default:
@@ -956,7 +1023,7 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
           <div data-testid="live-orb-block" className="flex items-center gap-3.5 min-w-0">
             <div className="relative shrink-0">
               <AgentPresence
-                level={live ? (status.state === 'speaking' ? agentLevel : Math.max(micLevel, agentLevel * 0.6)) : 0}
+                level={live ? (status.state === 'speaking' ? agentLevel : keyboardOnly ? 0 : Math.max(micLevel, agentLevel * 0.6)) : 0}
                 state={status.state}
                 size={44}
                 onClick={live ? () => void handleToggleMute() : onToggleLive}
@@ -988,7 +1055,7 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
               </span>
               <div className={live ? 'opacity-100 transition-opacity' : 'opacity-35 transition-opacity'}>
                 <LiveAudioVisualizer
-                  level={live ? (status.state === 'speaking' ? agentLevel : micLevel) : 0}
+                  level={live ? (status.state === 'speaking' ? agentLevel : keyboardOnly ? 0 : micLevel) : 0}
                   state={status.state}
                   barCount={9}
                   height={16}
@@ -1012,6 +1079,27 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
         </div>
       </div>
 
+      {status.state === 'paused' && (
+        <div
+          data-testid="live-paused-banner"
+          role="status"
+          className="px-4 py-2 border-b border-[var(--border)]/40 bg-[var(--elevated)]/60 shrink-0"
+        >
+          <div className="max-w-3xl mx-auto w-full flex items-center justify-between gap-3">
+            <span className="text-xs font-medium text-[var(--text)]">{t.liveStatePaused}</span>
+            <button
+              type="button"
+              data-testid="live-resume-btn"
+              onClick={() => void handleResume()}
+              className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-semibold bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 cursor-pointer"
+            >
+              <Play className="w-3 h-3" />
+              <span>{t.liveResume}</span>
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Live Telemetry, Multi-Role Pills & Live Action Timeline */}
       <div
         data-testid="live-telemetry-strip"
@@ -1023,6 +1111,34 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
               <Sparkles className="w-3 h-3 text-[var(--accent)]" />
               {liveCfg.voiceTransport === 'local_stt' ? 'Local STT ($0 idle)' : liveCfg.model.split('/').pop()}
             </span>
+            <button
+              type="button"
+              data-testid="live-ambient-filter-pill"
+              title={t.settingsVoiceAmbientFilterHint}
+              onClick={() => {
+                const order = ['smart', 'wake_word', 'off'] as const;
+                const next = order[(order.indexOf(liveCfg.ambientFilterMode) + 1) % order.length];
+                void saveLiveSettings({ ambientFilterMode: next }).then((saved) => setLiveCfg(saved));
+              }}
+              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[11px] font-medium transition-colors cursor-pointer ${
+                liveCfg.ambientFilterMode === 'off'
+                  ? 'border-[var(--border)]/70 bg-[var(--elevated)]/50 text-[var(--text-muted)]'
+                  : liveCfg.ambientFilterMode === 'wake_word'
+                    ? 'border-amber-500/40 bg-amber-500/10 text-amber-500 dark:text-amber-300'
+                    : 'border-sky-500/40 bg-sky-500/10 text-sky-600 dark:text-sky-300'
+              }`}
+            >
+              <span>
+                {liveCfg.ambientFilterMode === 'smart'
+                  ? t.liveAmbientFilterSmart
+                  : liveCfg.ambientFilterMode === 'wake_word'
+                    ? t.liveAmbientFilterWake
+                    : t.liveAmbientFilterOff}
+              </span>
+              {(telemetry?.ambientFiltered ?? 0) > 0 && (
+                <span className="font-mono opacity-80">· {telemetry?.ambientFiltered}</span>
+              )}
+            </button>
             {liveCfg.executorMode === 'external' && (
               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-indigo-500/35 bg-indigo-500/10 text-indigo-500 dark:text-indigo-300 font-mono">
                 Exec: {liveCfg.executorModel}
@@ -1350,14 +1466,29 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
         <div className="max-w-3xl mx-auto w-full h-full flex flex-col">
           {timelineItems.length === 0 ? (
             <div className="flex-1 flex flex-col items-center justify-center text-center py-12 px-4 gap-3">
-              <AgentPresence level={live ? agentLevel : 0} state={status.state} size={56} />
+              <AgentPresence level={live && !keyboardOnly ? (status.state === 'speaking' ? agentLevel : Math.max(micLevel, agentLevel * 0.6)) : 0} state={keyboardOnly ? 'idle' : status.state} size={56} />
               <div className="space-y-1 max-w-sm">
                 <h2 className="text-lg font-semibold tracking-tight text-[var(--text)]">
                   {t.liveEmptyGreeting}
                 </h2>
                 <p className="text-xs text-[var(--text-muted)] leading-relaxed">
-                  {live ? t.liveStateListening : t.liveEmptyHint}
+                  {keyboardOnly
+                    ? live
+                      ? keyboardStateLabel
+                      : isRu
+                        ? 'Введите команду или запустите Live без микрофона'
+                        : 'Type a request or start Live without a microphone'
+                    : live
+                      ? replyMode === 'captions'
+                        ? captionsSpeakingLabel
+                        : t.liveStateListening
+                      : t.liveEmptyHint}
                 </p>
+                {replyMode === 'captions' && (
+                  <p data-testid="live-captions-hint" className="text-[11px] text-[var(--text-muted)]">
+                    {captionsHint}
+                  </p>
+                )}
               </div>
             </div>
           ) : (
@@ -1591,18 +1722,82 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
 
               <button
                 type="button"
+                data-testid="live-reply-mode-btn"
+                onClick={() => void handleToggleReplyMode()}
+                disabled={modesBusy}
+                aria-pressed={replyMode === 'voice'}
+                aria-label={replyMode === 'voice' ? replyOnLabel : replyOffLabel}
+                title={replyMode === 'voice' ? replyOnLabel : replyOffLabel}
+                className={`p-1.5 rounded-lg transition-colors cursor-pointer flex items-center gap-1 text-xs disabled:opacity-50 disabled:cursor-default ${
+                  replyMode === 'voice'
+                    ? 'text-[var(--accent)] bg-[var(--accent-soft)]'
+                    : 'text-[var(--danger)] bg-[var(--danger-soft)]'
+                }`}
+              >
+                {replyMode === 'voice' ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
+              </button>
+
+              <button
+                type="button"
+                data-testid="live-input-mode-btn"
+                onClick={() => void handleToggleInputMode()}
+                disabled={live || modesBusy}
+                aria-pressed={keyboardOnly}
+                aria-label={keyboardOnly ? inputKeyboardLabel : inputMicLabel}
+                title={live ? inputLockedLabel : keyboardOnly ? inputKeyboardLabel : inputMicLabel}
+                className={`p-1.5 rounded-lg transition-colors flex items-center gap-1 text-xs disabled:opacity-40 disabled:cursor-not-allowed ${
+                  keyboardOnly
+                    ? 'text-[var(--accent)] bg-[var(--accent-soft)]'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--elevated)] cursor-pointer'
+                }`}
+              >
+                <Keyboard className="w-3.5 h-3.5" />
+              </button>
+
+              {live && (
+                <button
+                  type="button"
+                  data-testid="live-pause-btn"
+                  onClick={() => void handleTogglePause()}
+                  aria-pressed={status.state === 'paused'}
+                  aria-label={status.state === 'paused' ? t.liveResume : t.livePause}
+                  title={status.state === 'paused' ? t.liveResume : t.livePause}
+                  className={`p-1.5 rounded-lg transition-colors cursor-pointer flex items-center gap-1 text-xs ${
+                    status.state === 'paused'
+                      ? 'text-[var(--accent)] bg-[var(--accent-soft)]'
+                      : 'text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--elevated)]'
+                  }`}
+                >
+                  {status.state === 'paused' ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
+                </button>
+              )}
+
+              <button
+                type="button"
                 data-testid="live-mute-btn"
+                disabled={keyboardOnly}
                 onClick={handleToggleMute}
-                title={micMuted ? t.liveMicMutedLabel : t.liveMicLiveLabel}
-                aria-label={micMuted ? t.liveMicMutedLabel : t.liveMicLiveLabel}
-                className={`p-1.5 rounded-lg transition-colors cursor-pointer flex items-center gap-1 text-xs ${
-                  micMuted
+                title={keyboardOnly ? keyboardStateLabel : micMuted ? t.liveMicMutedLabel : t.liveMicLiveLabel}
+                aria-label={keyboardOnly ? keyboardStateLabel : micMuted ? t.liveMicMutedLabel : t.liveMicLiveLabel}
+                className={`p-1.5 rounded-lg transition-colors cursor-pointer flex items-center gap-1 text-xs disabled:opacity-40 disabled:cursor-not-allowed ${
+                  keyboardOnly || micMuted
                     ? 'text-[var(--danger)] bg-[var(--danger-soft)]'
                     : 'text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--elevated)]'
                 }`}
               >
-                {micMuted ? <MicOff className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
+                {keyboardOnly || micMuted ? <MicOff className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
               </button>
+
+              {modeErrorText && (
+                <span
+                  data-testid="live-modes-error"
+                  role="alert"
+                  className="text-[10px] text-[var(--danger)] max-w-[180px] truncate"
+                  title={modeErrorText}
+                >
+                  {modeErrorText}
+                </span>
+              )}
 
               <button
                 type="button"
@@ -1709,25 +1904,65 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
                     <select
                       data-testid="live-voice-select"
                       aria-label={t.settingsVoiceVoice}
-                      value={liveCfg.voice}
+                      data-voice-source={liveVoicesState.source ?? 'pending'}
+                      data-voice-fallback={liveVoicesState.fallback ? 'true' : undefined}
+                      value={matchedVoice ? matchedVoice.id : liveCfg.voice}
                       onChange={(e) => void switchConfig({ voice: e.target.value })}
-                      // Preserve a saved custom voice (Gemini 4 names) even
-                      // though it is not in the prebuilt list.
+                      // Preserve the saved voice even when the model's current
+                      // catalog (or fallback) does not list it.
                       style={{ backgroundColor: 'var(--bg)', color: 'var(--text)' }}
                       className="w-32 text-xs border border-[var(--border)] rounded-lg px-2 py-1 cursor-pointer truncate"
                     >
-                      {LIVE_VOICES.map((v) => (
+                      {voiceChoices.map((v) => (
                         <option key={v} value={v} style={{ backgroundColor: 'var(--surface)', color: 'var(--text)' }}>
-                          {v}
+                          {voiceOptionLabel(v)}
                         </option>
                       ))}
-                      {!LIVE_VOICES.includes(liveCfg.voice) && (
-                        <option key="custom" value={liveCfg.voice} style={{ backgroundColor: 'var(--surface)', color: 'var(--text)' }}>
-                          {liveCfg.voice}
-                        </option>
-                      )}
                     </select>
+                    {(liveVoicesState.loading || liveVoicesState.refreshing) && (
+                      <Loader2 className="w-3 h-3 animate-spin text-[var(--text-muted)] shrink-0" />
+                    )}
+                    {(liveVoicesState.source === 'live' || liveVoicesState.fallback || liveVoicesState.error) && (
+                      <button
+                        type="button"
+                        data-testid="live-voice-refresh"
+                        aria-label={t.liveModelsRefresh}
+                        title={liveVoicesState.error ?? t.liveModelsRefresh}
+                        disabled={liveVoicesState.loading || liveVoicesState.refreshing}
+                        onClick={() => liveVoicesState.refresh(true)}
+                        className="p-0.5 rounded text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer disabled:opacity-40 shrink-0"
+                      >
+                        <RefreshCw className="w-3 h-3" />
+                      </button>
+                    )}
                   </div>
+                  {liveVoicesState.fallback && (
+                    <p
+                      data-testid="live-voice-fallback"
+                      title={liveVoicesState.error ?? undefined}
+                      className="text-[10px] text-[var(--text-muted)]"
+                    >
+                      {I18nService.getLang() === 'ru'
+                        ? 'Резервный статический список голосов (официальный каталог Google).'
+                        : 'Static fallback voice list (official Google catalog).'}
+                    </p>
+                  )}
+                  {liveVoicesState.error && !liveVoicesState.fallback && (
+                    <p
+                      data-testid="live-voice-error"
+                      title={liveVoicesState.error}
+                      className="text-[10px] text-[var(--danger)]"
+                    >
+                      {I18nService.getLang() === 'ru'
+                        ? 'Не удалось обновить голоса; используется кэш.'
+                        : 'Could not refresh voices; using cached list.'}
+                    </p>
+                  )}
+                  {savedVoiceMissing && liveCfg.voice && (
+                    <p data-testid="live-voice-saved-note" className="text-[10px] text-[var(--text-muted)]">
+                      {t.liveModelsSaved}: {liveCfg.voice}
+                    </p>
+                  )}
 
                   <div className="flex items-center gap-2 pt-0.5">
                     <Volume2 className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />

@@ -24,8 +24,8 @@ pub fn default_live_context_window(model: &str) -> u64 {
         .to_lowercase()
         .trim_start_matches("models/")
         .to_string();
-    if norm.contains("gemini-4") {
-        1_048_576
+    if matches!(norm.as_str(), "gemini-4-live" | "gemini-live-1") {
+        131_072
     } else {
         128_000
     }
@@ -85,6 +85,7 @@ pub struct LiveTelemetry {
     pub peak_context_tokens: AtomicU64,
     pub compression_count: AtomicU64,
     pub context_window_tokens: AtomicU64,
+    pub ambient_filtered: AtomicU64,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -108,6 +109,7 @@ pub struct LiveTelemetrySnapshot {
     pub peak_context_tokens: u64,
     pub compression_count: u64,
     pub context_window_tokens: u64,
+    pub ambient_filtered: u64,
     pub estimated_session_usd: f64,
     pub estimated_saved_usd: f64,
 }
@@ -173,33 +175,26 @@ impl LiveTelemetry {
         self.memory_retains.fetch_add(1, Ordering::Relaxed);
     }
 
+    pub fn inc_ambient_filtered(&self) {
+        self.ambient_filtered.fetch_add(1, Ordering::Relaxed);
+    }
+
     pub fn set_context_window(&self, limit: u64) {
         if limit > 0 {
             self.context_window_tokens.store(limit, Ordering::Relaxed);
         }
     }
 
-    /// Records Gemini Live `usageMetadata` without jitter:
-    /// - Canonical context occupancy is `promptTokenCount` (actual tokens in the
-    ///   active context window), NOT `totalTokenCount` (which spikes with output/
-    ///   thought tokens and then drops back on the next turn).
-    /// - Response-only sub-frames (`prompt_tokens == 0`) update `response_tokens`
-    ///   without clobbering `context_tokens` once a prompt count is known.
-    /// - Genuine sliding-window compression (drop >= 15% from >= 32k) increments
-    ///   `compression_count` while preserving `peak_context_tokens`.
-    pub fn record_usage(&self, prompt_tokens: u64, response_tokens: u64, total_tokens: u64) {
+    pub fn record_usage(&self, prompt_tokens: u64, response_tokens: u64, _total_tokens: u64) {
         if response_tokens > 0 {
             self.response_tokens.store(response_tokens, Ordering::Relaxed);
         }
         let prev = self.context_tokens.load(Ordering::Relaxed);
-        let occupancy = if prompt_tokens > 0 {
-            self.prompt_tokens.store(prompt_tokens, Ordering::Relaxed);
-            prompt_tokens
-        } else if prev == 0 && total_tokens > 0 {
-            total_tokens
-        } else {
+        if prompt_tokens == 0 {
             return;
-        };
+        }
+        self.prompt_tokens.store(prompt_tokens, Ordering::Relaxed);
+        let occupancy = prompt_tokens;
 
         if prev >= 32_000 && occupancy.saturating_mul(100) <= prev.saturating_mul(85) {
             self.compression_count.fetch_add(1, Ordering::Relaxed);
@@ -230,6 +225,7 @@ impl LiveTelemetry {
         self.context_tokens.store(0, Ordering::SeqCst);
         self.peak_context_tokens.store(0, Ordering::SeqCst);
         self.compression_count.store(0, Ordering::SeqCst);
+        self.ambient_filtered.store(0, Ordering::SeqCst);
     }
 
     pub fn snapshot(&self, audio_streaming_active: bool) -> LiveTelemetrySnapshot {
@@ -248,6 +244,7 @@ impl LiveTelemetry {
         let peak_context_tokens = self.peak_context_tokens.load(Ordering::Relaxed);
         let compression_count = self.compression_count.load(Ordering::Relaxed);
         let context_window_tokens = self.context_window_tokens.load(Ordering::Relaxed);
+        let ambient_filtered = self.ambient_filtered.load(Ordering::Relaxed);
 
         let started = self.started_at_ms.load(Ordering::Relaxed);
         let elapsed_secs = if audio_streaming_active && started > 0 {
@@ -281,6 +278,7 @@ impl LiveTelemetry {
             peak_context_tokens,
             compression_count,
             context_window_tokens,
+            ambient_filtered,
             estimated_session_usd: (raw_cost * 10_000.0).round() / 10_000.0,
             estimated_saved_usd: (raw_saved * 10_000.0).round() / 10_000.0,
         }
@@ -318,6 +316,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn cumulative_usage_is_not_a_live_window_sample() {
+        let t = LiveTelemetry::new();
+        t.record_usage(0, 100, 143_000);
+        assert_eq!(t.snapshot(false).context_tokens, 0);
+        t.record_usage(47_000, 40, 145_000);
+        assert_eq!(t.snapshot(false).context_tokens, 47_000);
+    }
+
+    #[test]
     fn latencies_are_bounded_and_reset_between_sessions() {
         let t = LiveTelemetry::new();
         for ms in 1..=140 { t.frame_latency.record(Duration::from_millis(ms)); }
@@ -349,7 +356,7 @@ mod tests {
         assert_eq!(snap.response_tokens, 420);
         assert_eq!(snap.context_tokens, 200_000);
         assert_eq!(snap.peak_context_tokens, 200_000);
-        assert_eq!(snap.context_window_tokens, 1_048_576);
+        assert_eq!(snap.context_window_tokens, 131_072);
         assert_eq!(snap.compression_count, 0);
         assert!(snap.estimated_saved_usd > snap.estimated_session_usd);
 

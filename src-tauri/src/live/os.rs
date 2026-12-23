@@ -1192,7 +1192,7 @@ fn send_key_actions_cleanup(actions: &[KeyAction]) -> Result<(), String> {
     }
 }
 
-fn move_mouse_physical(
+pub(super) fn move_mouse_physical(
     target_px: i32,
     target_py: i32,
     opts: &ExecuteOptions,
@@ -1220,6 +1220,7 @@ fn move_mouse_physical(
         send_mouse_move(nx, ny).map_err(|e| {
             serde_json::json!({ "ok": false, "error": e.message })
         })?;
+        guard.record_agent_cursor();
     }
     // Zero-drift verification: if Windows mixed-DPI virtual-desktop scaling
     // shifted `SendInput` even by > 1 px, pin the cursor directly via SetCursorPos.
@@ -1326,9 +1327,10 @@ fn check_foreground_sensitive(hwnd: Hwnd) -> Result<(), serde_json::Value> {
     Ok(())
 }
 
-fn type_text_chunked(
+pub(super) fn type_text_chunked(
     text: &str,
     guard: &mut TakeoverGuard,
+    check_target: impl Fn() -> bool,
 ) -> Result<(), serde_json::Value> {
     let initial_fg =
         unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
@@ -1347,7 +1349,7 @@ fn type_text_chunked(
         }
         let current_fg =
             unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
-        if current_fg != initial_fg {
+        if current_fg != initial_fg || !check_target() {
             return Err(serde_json::json!({ "ok": false, "error": "focus_changed" }));
         }
         let s: String = chunk.iter().collect();
@@ -1364,7 +1366,7 @@ fn type_text_chunked(
     Ok(())
 }
 
-fn press_keys_native(
+pub(super) fn press_keys_native(
     keys: &[String],
     guard: &TakeoverGuard,
 ) -> Result<(), serde_json::Value> {
@@ -1668,7 +1670,7 @@ fn execute_inner(
         OsAction::TypeText { text } => {
             let mut guard =
                 TakeoverGuard::new(opts.takeover_guard, opts.epoch.clone(), opts.expected_epoch);
-            match type_text_chunked(&text, &mut guard) {
+            match type_text_chunked(&text, &mut guard, || true) {
                 Ok(()) => Ok(serde_json::json!({ "ok": true })),
                 Err(err_val) => {
                     if err_val.get("error").and_then(|v| v.as_str()) == Some("user_took_control") {
@@ -2179,7 +2181,7 @@ fn execute_inner(
                         }
                     }
                     GuiStep::Type { text } => {
-                        if let Err(mut err_val) = type_text_chunked(&text, &mut guard) {
+                        if let Err(mut err_val) = type_text_chunked(&text, &mut guard, || true) {
                             err_val["completedSteps"] = serde_json::json!(completed);
                             if err_val.get("error").and_then(|v| v.as_str())
                                 == Some("user_took_control")
@@ -3162,7 +3164,7 @@ pub fn release_all_inputs() {
 
 #[cfg(not(windows))]
 pub fn release_all_inputs() {}
-fn send_mouse_click_here(button: Button, count: u8) -> Result<(), LiveError> {
+pub(super) fn send_mouse_click_here(button: Button, count: u8) -> Result<(), LiveError> {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         SendInput, INPUT, INPUT_MOUSE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
         MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP,

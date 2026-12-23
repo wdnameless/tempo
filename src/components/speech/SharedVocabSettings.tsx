@@ -23,7 +23,7 @@ export const SharedVocabSettings: React.FC<SharedVocabSettingsProps> = ({ disabl
   const reload = useCallback(() => {
     if (!isTauri()) return;
     return listVocab(invoke).then((entries) => {
-      setRecords(entries);
+      setRecords(Array.isArray(entries) ? entries : []);
       setFailed(false);
     }, () => setFailed(true));
   }, []);

@@ -44,8 +44,8 @@ export function resolveModelContextLimit(
   const normalized = raw.replace(/^models\//, '').replace(/^[a-z0-9_-]+\//, '');
 
   if (mode === 'live') {
-    if (normalized.includes('gemini-4')) {
-      return 1_048_576;
+    if (normalized === 'gemini-4-live' || normalized === 'gemini-live-1') {
+      return 131_072;
     }
     if (normalized.includes('gemini-live') || normalized.includes('flash-live') || normalized.includes('native-audio')) {
       return DEFAULT_LIVE_WINDOW;
@@ -238,10 +238,9 @@ export function estimateLiveContextUsage(params: {
   );
 
   // Prefer real server-reported prompt occupancy from Gemini Live `usageMetadata`.
-  const exactContext = params.telemetry?.contextTokens ?? 0;
+  const exactContext = params.telemetry?.promptTokens || params.telemetry?.contextTokens || 0;
   if (!isLocalStt && exactContext > 0) {
-    const draftTokens = params.draftText?.trim() ? estimateTextTokens(params.draftText.trim()) : 0;
-    return buildContextSnapshot(exactContext + draftTokens, maxTokens, 'exact', {
+    return buildContextSnapshot(exactContext, maxTokens, 'exact', {
       promptTokens: params.telemetry?.promptTokens,
       responseTokens: params.telemetry?.responseTokens,
       peakTokens: params.telemetry?.peakContextTokens,
@@ -252,14 +251,14 @@ export function estimateLiveContextUsage(params: {
 
   const draft = (params.draftText ?? '').trim();
   const framesSent = params.telemetry?.framesSent ?? 0;
-  const hasAny = params.isLive || params.transcripts.length > 0 || draft.length > 0 || framesSent > 0;
+  const hasAny = params.isLive || params.transcripts.length > 0 || draft.length > 0;
   const overhead = hasAny ? (isLocalStt ? LOCAL_STT_SYSTEM_OVERHEAD : LIVE_SYSTEM_AND_TOOLS_OVERHEAD) : 0;
 
   let turnTokens = 0;
   for (const turn of params.transcripts) {
     turnTokens += estimateTextTokens(turn.text) + 6;
   }
-  const frameTokens = framesSent * TOKENS_PER_LIVE_FRAME;
+  const frameTokens = params.isLive && framesSent > 0 ? TOKENS_PER_LIVE_FRAME : 0;
   const draftTokens = draft ? estimateTextTokens(draft) + 4 : 0;
 
   return buildContextSnapshot(overhead + turnTokens + frameTokens + draftTokens, maxTokens, 'estimated', {

@@ -491,13 +491,17 @@ pub fn spawn_local_voice_loop(
 ) -> tauri::async_runtime::JoinHandle<()> {
     tauri::async_runtime::spawn(async move {
         let mut turns = tokio::task::JoinSet::new();
+        let mut last_reply_at: Option<Instant> = None;
         loop {
             let utterance = tokio::select! {
                 packet = rx.recv() => match packet {
                     Some(packet) => packet,
                     None => break,
                 },
-                _ = turns.join_next(), if !turns.is_empty() => {
+                res = turns.join_next(), if !turns.is_empty() => {
+                    if let Some(Ok(true)) = res {
+                        last_reply_at = Some(Instant::now());
+                    }
                     if turns.is_empty() {
                         set_live_state(&ctx, LiveState::Listening);
                     }
@@ -527,6 +531,60 @@ pub fn spawn_local_voice_loop(
                         set_live_state(&ctx, LiveState::Listening);
                         continue;
                     }
+                    let settings_snap = ctx.settings.read().unwrap().clone();
+                    let in_active_dialogue = last_reply_at.is_some_and(|t| {
+                        t.elapsed().as_secs() <= super::ambient_filter::ACTIVE_DIALOGUE_WINDOW_SECS
+                    });
+                    let decision = super::ambient_filter::classify_utterance(
+                        &clean,
+                        settings_snap.ambient_filter_mode,
+                        &settings_snap.wake_words,
+                        in_active_dialogue,
+                    );
+                    let ignored_cat = match decision {
+                        super::ambient_filter::AmbientDecision::Ignore { category } => {
+                            Some(category)
+                        }
+                        super::ambient_filter::AmbientDecision::Respond {
+                            ambiguous: true, ..
+                        } if settings_snap.micro_judge_enabled => {
+                            let verdict = tokio::time::timeout(
+                                std::time::Duration::from_millis(1500),
+                                executor::judge_addressed_to_assistant(&settings_snap, &clean),
+                            )
+                            .await;
+                            match verdict {
+                                Ok(Ok(v)) if !v.satisfied && v.confidence >= 0.65 => {
+                                    Some(super::ambient_filter::FilterCategory::SideTalk)
+                                }
+                                _ => None,
+                            }
+                        }
+                        super::ambient_filter::AmbientDecision::Respond { .. } => None,
+                    };
+                    if let Some(category) = ignored_cat {
+                        ctx.telemetry.inc_ambient_filtered();
+                        let _ = ctx.app.emit(
+                            "live://ambient-filtered",
+                            serde_json::json!({
+                                "category": category,
+                                "text": clean,
+                                "label": category.label_ru(),
+                            }),
+                        );
+                        emit_action_log(
+                            &ctx.app,
+                            "filtered",
+                            "Фильтр смыслов",
+                            &format!("{} — «{}»", category.label_ru(), clean),
+                            "ambient_filter",
+                            stt_start.elapsed().as_millis() as u64,
+                            true,
+                        );
+                        ctx.telemetry.emit(&ctx.app, false);
+                        set_live_state(&ctx, LiveState::Listening);
+                        continue;
+                    }
                     emit_action_log(
                         &ctx.app,
                         "voice",
@@ -544,7 +602,7 @@ pub fn spawn_local_voice_loop(
                     if super::commands::begin_intent(&ctx.app, &clean).await {
                         let turn = ctx.clone();
                         turns.spawn(async move {
-                            let _ = run_local_text_turn(&turn, &clean).await;
+                            run_local_text_turn(&turn, &clean).await.is_ok()
                         });
                         continue;
                     }

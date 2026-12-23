@@ -1555,6 +1555,16 @@ export interface Translations {
   settingsVoiceLocalMcpServer: string;
   settingsVoiceLocalMcpServerHint: string;
   settingsVoiceLocalMcpPort: string;
+  settingsVoiceAmbientFilter: string;
+  settingsVoiceAmbientFilterHint: string;
+  settingsVoiceAmbientFilterOff: string;
+  settingsVoiceAmbientFilterSmart: string;
+  settingsVoiceAmbientFilterWake: string;
+  settingsVoiceWakeWords: string;
+  settingsVoiceWakeWordsHint: string;
+  liveAmbientFilterSmart: string;
+  liveAmbientFilterWake: string;
+  liveAmbientFilterOff: string;
   settingsVoiceCustomInstructions: string;
   settingsVoiceCustomInstructionsHint: string;
   settingsHindsightTitle: string;
@@ -3260,6 +3270,16 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     settingsVoiceLocalMcpServer: 'Локальный MCP-сервер TEMPO (opt-in)',
     settingsVoiceLocalMcpServerHint: 'Открывает защищённые инструменты экрана для Claude Code / Codex / Hermes только на 127.0.0.1',
     settingsVoiceLocalMcpPort: 'Порт локального MCP',
+    settingsVoiceAmbientFilter: 'Фильтрация смыслов (как в Skydive)',
+    settingsVoiceAmbientFilterHint: 'Агент слушает всё, но молчит на мычание, бубнёж, мысли вслух и разговоры не с ним',
+    settingsVoiceAmbientFilterOff: 'Выкл (отвечать на всё)',
+    settingsVoiceAmbientFilterSmart: 'Умный (Skydive)',
+    settingsVoiceAmbientFilterWake: 'По имени (Темпо)',
+    settingsVoiceWakeWords: 'Ключевые слова обращения',
+    settingsVoiceWakeWordsHint: 'Через запятую — всегда привлекают внимание агента (например: Темпо, Tempo)',
+    liveAmbientFilterSmart: 'Фильтр: Умный',
+    liveAmbientFilterWake: 'Фильтр: По имени',
+    liveAmbientFilterOff: 'Фильтр: Выкл',
     settingsVoiceCustomInstructions: 'Персональные инструкции оператора',
     settingsVoiceCustomInstructionsHint: 'Добавляются к системному промпту Live-агента и модели исполнителя',
     settingsHindsightTitle: 'Долговременная память Hindsight',
@@ -4956,6 +4976,16 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     settingsVoiceLocalMcpServer: 'Local TEMPO MCP Server (opt-in)',
     settingsVoiceLocalMcpServerHint: 'Exposes guarded desktop tools to Claude Code / Codex / Hermes on 127.0.0.1 only',
     settingsVoiceLocalMcpPort: 'Local MCP Port',
+    settingsVoiceAmbientFilter: 'Semantic Intent Filter (Skydive-style)',
+    settingsVoiceAmbientFilterHint: 'Always listens, stays silent on hesitations, mumbling, thinking aloud, or side-talk not addressed to Tempo',
+    settingsVoiceAmbientFilterOff: 'Off (respond to all)',
+    settingsVoiceAmbientFilterSmart: 'Smart (Skydive)',
+    settingsVoiceAmbientFilterWake: 'Wake Word (Tempo)',
+    settingsVoiceWakeWords: 'Wake words',
+    settingsVoiceWakeWordsHint: 'Comma-separated names that always activate attention (e.g. Темпо, Tempo)',
+    liveAmbientFilterSmart: 'Filter: Smart',
+    liveAmbientFilterWake: 'Filter: Wake',
+    liveAmbientFilterOff: 'Filter: Off',
     settingsVoiceCustomInstructions: 'Custom operator instructions',
     settingsVoiceCustomInstructionsHint: 'Appended to both the Live Agent and Vision Executor prompts',
     settingsHindsightTitle: 'Hindsight Persistent Memory',

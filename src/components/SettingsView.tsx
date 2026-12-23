@@ -103,6 +103,7 @@ import {
   subscribeLiveSessions,
 } from '../services/liveSessions';
 import { LiveVoice } from '../services/liveVoice';
+import { findVoiceInCatalog, useLiveVoices } from '../services/liveCatalog';
 import { LiveModelPicker } from './LiveModelPicker';
 import { vaultRoot, setVaultRoot, pickVaultFolder, openVaultInExplorer } from '../services/vault';
 import { reindexVault } from '../services/notes';
@@ -340,6 +341,7 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
 
   // Live Voice Settings
   const [liveSettings, setLiveSettings] = useState<LiveSettings>(() => loadLiveSettings());
+  const liveVoiceCatalog = useLiveVoices(liveSettings.model);
   const [liveSessionCount, setLiveSessionCount] = useState<number>(() => loadLiveSessions().length);
 
   useEffect(() => {
@@ -1702,28 +1704,84 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
                 <label className="block text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
                   {t.settingsVoiceVoice}
                 </label>
-                <select
-                  data-testid="voice-voice-select"
-                  value={LIVE_VOICES.includes(liveSettings.voice) ? liveSettings.voice : 'custom'}
-                  onChange={(e) => handleLiveVoiceChange(e.target.value === 'custom' ? customVoice : e.target.value)}
-                  className="w-full px-3 py-2 rounded-md border text-sm cursor-pointer"
-                  style={{
-                    backgroundColor: 'var(--elevated)',
-                    borderColor: 'var(--border)',
-                    color: 'var(--text)',
-                  }}
-                >
-                  {LIVE_VOICES.map((v) => (
-                    <option key={v} value={v}>
-                      {v}
-                    </option>
-                  ))}
-                  {customVoice && !LIVE_VOICES.includes(customVoice) && (
-                    <option key="custom" value="custom">
-                      {customVoice} ({t.settingsVoiceCustomVoice})
-                    </option>
-                  )}
-                </select>
+                {(() => {
+                  const voices = liveVoiceCatalog.voices;
+                  const trimmedCustom = customVoice.trim();
+                  const customInCatalog = trimmedCustom.length > 0 && Boolean(findVoiceInCatalog(voices, trimmedCustom));
+                  const matchedSaved = findVoiceInCatalog(voices, liveSettings.voice);
+                  const savedInCatalog = Boolean(matchedSaved);
+                  const useCustomOption =
+                    trimmedCustom.length > 0 &&
+                    !customInCatalog &&
+                    trimmedCustom === liveSettings.voice;
+                  const savedOnlyCustom =
+                    !useCustomOption && liveSettings.voice.length > 0 && !savedInCatalog;
+                  const selectValue = useCustomOption ? 'custom' : (matchedSaved?.id ?? liveSettings.voice);
+                  return (
+                    <>
+                      <select
+                        data-testid="voice-voice-select"
+                        data-voice-source={liveVoiceCatalog.source ?? 'pending'}
+                        data-voice-fallback={liveVoiceCatalog.fallback ? 'true' : undefined}
+                        value={selectValue}
+                        onChange={(e) => {
+                          const next = e.target.value;
+                          if (next === 'custom') {
+                            if (trimmedCustom) void handleLiveVoiceChange(trimmedCustom);
+                            return;
+                          }
+                          setCustomVoice('');
+                          void handleLiveVoiceChange(next);
+                        }}
+                        className="w-full px-3 py-2 rounded-md border text-sm cursor-pointer"
+                        style={{
+                          backgroundColor: 'var(--elevated)',
+                          borderColor: 'var(--border)',
+                          color: 'var(--text)',
+                        }}
+                      >
+                        {voices.map((v) => (
+                          <option key={v.id} value={v.id}>
+                            {v.displayName && v.displayName !== v.id ? `${v.displayName} · ${v.id}` : v.id}
+                          </option>
+                        ))}
+                        {useCustomOption && (
+                          <option key="custom" value="custom">
+                            {trimmedCustom} ({t.settingsVoiceCustomVoice})
+                          </option>
+                        )}
+                        {savedOnlyCustom && (
+                          <option key="saved-voice" value={liveSettings.voice}>
+                            {liveSettings.voice} ({t.liveModelsSaved})
+                          </option>
+                        )}
+                      </select>
+                      {liveVoiceCatalog.loading && (
+                        <p data-testid="voice-voice-loading" className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                          {t.liveModelsLoading}
+                        </p>
+                      )}
+                      {liveVoiceCatalog.fallback && (
+                        <p
+                          data-testid="voice-voice-fallback"
+                          title={liveVoiceCatalog.error ?? undefined}
+                          className="text-[11px] flex flex-wrap items-center gap-2"
+                          style={{ color: 'var(--text-muted)' }}
+                        >
+                          <span>Резервный статический список голосов (официальный каталог Google).</span>
+                          <button
+                            type="button"
+                            data-testid="voice-voice-retry"
+                            onClick={() => liveVoiceCatalog.refresh(true)}
+                            className="px-2 py-0.5 rounded-md border border-[var(--border)] bg-[var(--elevated)] text-[var(--text)] cursor-pointer"
+                          >
+                            {t.liveModelsRetry}
+                          </button>
+                        </p>
+                      )}
+                    </>
+                  );
+                })()}
                 <input
                   data-testid="voice-voice-custom"
                   aria-label={t.settingsVoiceCustomVoice}
@@ -1732,7 +1790,7 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
                   placeholder={t.settingsVoiceCustomVoice}
                   onChange={(e) => {
                     setCustomVoice(e.target.value);
-                    if (e.target.value.trim()) handleLiveVoiceChange(e.target.value.trim());
+                    if (e.target.value.trim()) void handleLiveVoiceChange(e.target.value.trim());
                   }}
                   className="w-full px-3 py-2 rounded-md border text-sm font-mono"
                   style={{
@@ -2115,6 +2173,62 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
                       className="w-full px-2 py-1 rounded border text-xs bg-[var(--surface)] border-[var(--border)] text-[var(--text)]"
                     />
                   </label>
+                </div>
+
+                {/* Skydive-style Ambient Intent Filter */}
+                <div className="space-y-2 pt-2 border-t border-[var(--border)]">
+                  <div>
+                    <div className="text-xs font-medium" style={{ color: 'var(--text)' }}>
+                      {t.settingsVoiceAmbientFilter}
+                    </div>
+                    <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                      {t.settingsVoiceAmbientFilterHint}
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-3 gap-1.5" data-testid="voice-ambient-filter-selector">
+                    {(
+                      [
+                        ['off', t.settingsVoiceAmbientFilterOff],
+                        ['smart', t.settingsVoiceAmbientFilterSmart],
+                        ['wake_word', t.settingsVoiceAmbientFilterWake],
+                      ] as const
+                    ).map(([mode, label]) => {
+                      const active = liveSettings.ambientFilterMode === mode;
+                      return (
+                        <button
+                          key={mode}
+                          type="button"
+                          data-testid={`voice-ambient-filter-${mode}`}
+                          onClick={() => void handleLivePatch({ ambientFilterMode: mode })}
+                          className={`px-2 py-1.5 rounded-md border text-[11px] font-medium transition-colors cursor-pointer ${
+                            active
+                              ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                              : 'border-[var(--border)] bg-[var(--surface)] text-[var(--text-muted)] hover:text-[var(--text)]'
+                          }`}
+                        >
+                          {label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {liveSettings.ambientFilterMode !== 'off' && (
+                    <label className="block space-y-1">
+                      <span className="block text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
+                        {t.settingsVoiceWakeWords}
+                      </span>
+                      <input
+                        data-testid="voice-wake-words-input"
+                        type="text"
+                        value={liveSettings.wakeWords}
+                        onChange={(e) => void handleLivePatch({ wakeWords: e.target.value })}
+                        placeholder="Темпо, Tempo"
+                        className="w-full px-2.5 py-1.5 rounded border text-xs bg-[var(--surface)] border-[var(--border)] text-[var(--text)]"
+                      />
+                      <span className="block text-[10px]" style={{ color: 'var(--text-muted)' }}>
+                        {t.settingsVoiceWakeWordsHint}
+                      </span>
+                    </label>
+                  )}
                 </div>
               </div>
 

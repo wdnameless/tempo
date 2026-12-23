@@ -566,6 +566,7 @@ impl Playback {
         }
         if !enabled {
             state.enabled = false;
+            self.set_playing_flag(false);
             if let Ok(mut level) = self.level.lock() {
                 *level = 0.0;
             }

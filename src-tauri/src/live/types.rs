@@ -392,6 +392,12 @@ pub struct LiveSettings {
     /// Continuous long-form narration mode (stories, reading books/articles without early truncation).
     #[serde(default)]
     pub narration_mode: bool,
+    /// Skydive-style semantic addressing filter (`off` | `smart` | `wake_word`).
+    #[serde(default)]
+    pub ambient_filter_mode: super::ambient_filter::AmbientFilterMode,
+    /// Comma-separated wake words used to boost/trigger attention ("Темпо, Tempo").
+    #[serde(default = "default_wake_words")]
+    pub wake_words: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -460,6 +466,10 @@ fn default_cdp_port() -> u16 {
     super::cdp::DEFAULT_CDP_PORT
 }
 
+fn default_wake_words() -> String {
+    super::ambient_filter::DEFAULT_WAKE_WORDS.into()
+}
+
 impl Default for LiveSettings {
     fn default() -> Self {
         Self {
@@ -506,6 +516,8 @@ impl Default for LiveSettings {
             mcp_server_port: default_mcp_server_port(),
             cdp_port: default_cdp_port(),
             narration_mode: false,
+            ambient_filter_mode: super::ambient_filter::AmbientFilterMode::default(),
+            wake_words: default_wake_words(),
         }
     }
 }
@@ -899,6 +911,7 @@ impl OutboundMsg {
     pub(super) fn authorized(mut self, current: u64, mode: VisionMode, paused: bool) -> Option<Self> {
         let continuous = mode == VisionMode::Continuous && !paused;
         match &mut self {
+            Self::Audio(_) | Self::ContextInject(_) | Self::Text(_) if paused => None,
             Self::Video(_, epoch) if !continuous || *epoch != current => None,
             Self::OneShotVideo(_, epoch) if paused || *epoch != current => None,
             Self::TextWithImage { epoch, .. } if !continuous || *epoch != current => None,
