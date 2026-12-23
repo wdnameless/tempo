@@ -851,4 +851,47 @@ describe('LiveVoicePanel', () => {
     fireEvent.click(heroBtn);
     expect(onToggleLive).toHaveBeenCalledTimes(1);
   });
+
+  it('never duplicates orb, state label, or audio visualizer in empty or active dialogue states', () => {
+    render(<LiveVoicePanel onToggleLive={vi.fn()} />);
+
+    // 1. Empty idle state -> exactly 1 orb, 1 state label, 1 visualizer
+    expect(screen.getAllByTestId('agent-presence')).toHaveLength(1);
+    expect(screen.getAllByTestId('live-state-label')).toHaveLength(1);
+    expect(screen.getAllByTestId('live-audio-visualizer')).toHaveLength(1);
+    expect(screen.queryByTestId('live-dialogue-orb-stage')).toBeNull();
+
+    // 2. Empty live speaking state -> still exactly 1 orb, 1 state label, 1 visualizer
+    act(() => {
+      emitLiveStatus({
+        state: 'speaking',
+        model: 'gemini-3.1-flash-live-preview',
+        vision: 'off',
+        osArmed: false,
+        awaitingArm: false,
+        sinceMs: 100,
+        error: null,
+      });
+    });
+    expect(screen.getAllByTestId('agent-presence')).toHaveLength(1);
+    expect(screen.getAllByTestId('live-state-label')).toHaveLength(1);
+    expect(screen.getAllByTestId('live-audio-visualizer')).toHaveLength(1);
+    expect(screen.queryByTestId('live-dialogue-orb-stage')).toBeNull();
+
+    // 3. Active dialogue with turns -> moves cleanly to the single top header, zero overlay/duplication
+    act(() => {
+      emitLiveTranscript({
+        id: 'turn-dup-check',
+        role: 'model',
+        text: 'Слушаю тебя. Какая задача',
+        final: true,
+        at: 200,
+      });
+    });
+    expect(screen.getAllByTestId('agent-presence')).toHaveLength(1);
+    expect(screen.getAllByTestId('live-state-label')).toHaveLength(1);
+    expect(screen.getAllByTestId('live-audio-visualizer')).toHaveLength(1);
+    expect(screen.queryByTestId('live-dialogue-orb-stage')).toBeNull();
+    expect(screen.queryByTestId('live-dialogue-orb')).toBeNull();
+  });
 });

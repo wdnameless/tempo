@@ -62,7 +62,6 @@ import {
   getActiveLiveSessionId,
 } from '../services/liveSessions';
 import { AgentPresence } from './AgentPresence';
-import { GeminiLiveOrb } from './GeminiLiveOrb';
 import { LiveAudioVisualizer } from './LiveAudioVisualizer';
 import { useLiveModes } from '../services/liveModes';
 import { LiveModelPicker } from './LiveModelPicker';
@@ -1038,90 +1037,101 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
   };
 
   const isError = Boolean(status.error) || status.state === 'error';
+  const hasTimeline = timelineItems.length > 0;
+  const activeOrbLevel =
+    live && !keyboardOnly
+      ? status.state === 'speaking'
+        ? agentLevel
+        : Math.max(micLevel, agentLevel * 0.6)
+      : 0;
+  const activeVizLevel = live ? (status.state === 'speaking' ? agentLevel : keyboardOnly ? 0 : micLevel) : 0;
+  const activeOrbState = keyboardOnly ? 'idle' : status.state;
+
+  const stateDotClass = isError
+    ? 'bg-[var(--danger)] animate-pulse'
+    : status.state === 'listening'
+      ? 'bg-sky-400 animate-pulse'
+      : status.state === 'speaking'
+        ? 'bg-emerald-400 animate-pulse'
+        : status.state === 'thinking' || status.state === 'connecting'
+          ? 'bg-violet-400 animate-pulse'
+          : status.state === 'reconnecting'
+            ? 'bg-amber-500 animate-spin'
+            : 'bg-[var(--text-muted)]/50';
 
   return (
     <div
       data-testid="live-voice-panel"
       className="flex h-full min-h-0 max-h-full flex-col overflow-hidden bg-[var(--bg)]"
     >
-      {/* Dynamic Gemini-style Live Presence Stage (single source of truth for conversation status) */}
-      <div
-        hidden={Boolean(onToggleLive) && !live && !cursorFlash}
-        className="relative px-4 py-3 border-b border-[var(--border)]/40 bg-[var(--bg)] shrink-0 overflow-hidden"
-      >
-        {/* Soft Gemini ambient blur aura behind the active voice stage */}
+      {/* Dynamic Gemini-style Live Presence Header (rendered ONLY when dialogue has messages so the orb never duplicates the centered empty-state hero) */}
+      {hasTimeline && (
         <div
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-0 transition-opacity duration-500"
-          style={{
-            opacity: live ? 1 : 0,
-            background:
-              status.state === 'speaking'
-                ? 'radial-gradient(ellipse 55% 110% at 22% 50%, rgba(56,189,248,0.16), rgba(99,102,241,0.10) 48%, transparent 78%)'
-                : status.state === 'thinking' || status.state === 'connecting'
-                  ? 'radial-gradient(ellipse 55% 110% at 22% 50%, rgba(168,85,247,0.16), rgba(96,165,250,0.09) 48%, transparent 78%)'
-                  : 'radial-gradient(ellipse 55% 110% at 22% 50%, rgba(59,130,246,0.14), rgba(34,211,238,0.08) 48%, transparent 78%)',
-          }}
-        />
-        <div className="relative z-10 max-w-3xl mx-auto w-full flex items-center justify-between gap-3">
-          <div data-testid="live-orb-block" className="flex items-center gap-3.5 min-w-0">
-            <div className="relative shrink-0">
-              <AgentPresence
-                level={live ? (status.state === 'speaking' ? agentLevel : keyboardOnly ? 0 : Math.max(micLevel, agentLevel * 0.6)) : 0}
-                state={status.state}
-                size={44}
-                onClick={live ? () => void handleToggleMute() : onToggleLive}
-              />
-              <span
-                data-testid="live-state-dot"
-                className={`absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full ring-2 ring-[var(--bg)] pointer-events-none ${
-                  isError
-                    ? 'bg-[var(--danger)] animate-pulse'
-                    : status.state === 'listening'
-                      ? 'bg-sky-400 animate-pulse'
-                      : status.state === 'speaking'
-                        ? 'bg-emerald-400 animate-pulse'
-                        : status.state === 'thinking' || status.state === 'connecting'
-                          ? 'bg-violet-400 animate-pulse'
-                          : status.state === 'reconnecting'
-                            ? 'bg-amber-500 animate-spin'
-                            : 'bg-[var(--text-muted)]/50'
-                }`}
-              />
-            </div>
-
-            <div data-testid="live-hearing-row" className="flex items-center gap-2.5 min-w-0">
-              <span
-                data-testid="live-state-label"
-                className="text-sm font-medium text-[var(--text)] truncate tracking-tight"
-              >
-                {getStateLabel()}
-              </span>
-              <div className={live ? 'opacity-100 transition-opacity' : 'opacity-35 transition-opacity'}>
-                <LiveAudioVisualizer
-                  level={live ? (status.state === 'speaking' ? agentLevel : keyboardOnly ? 0 : micLevel) : 0}
-                  state={status.state}
-                  barCount={9}
-                  height={16}
+          hidden={Boolean(onToggleLive) && !live && !cursorFlash}
+          className="relative px-4 py-3 border-b border-[var(--border)]/40 bg-[var(--bg)] shrink-0 overflow-hidden"
+        >
+          {/* Soft Gemini ambient blur aura behind the active voice stage */}
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 transition-opacity duration-500"
+            style={{
+              opacity: live ? 1 : 0,
+              background:
+                status.state === 'speaking'
+                  ? 'radial-gradient(ellipse 55% 110% at 22% 50%, rgba(56,189,248,0.16), rgba(99,102,241,0.10) 48%, transparent 78%)'
+                  : status.state === 'thinking' || status.state === 'connecting'
+                    ? 'radial-gradient(ellipse 55% 110% at 22% 50%, rgba(168,85,247,0.16), rgba(96,165,250,0.09) 48%, transparent 78%)'
+                    : 'radial-gradient(ellipse 55% 110% at 22% 50%, rgba(59,130,246,0.14), rgba(34,211,238,0.08) 48%, transparent 78%)',
+            }}
+          />
+          <div className="relative z-10 max-w-3xl mx-auto w-full flex items-center justify-between gap-3">
+            <div data-testid="live-orb-block" className="flex items-center gap-3.5 min-w-0">
+              <div className="relative shrink-0">
+                <AgentPresence
+                  level={activeOrbLevel}
+                  state={activeOrbState}
+                  size={52}
+                  onClick={live ? () => void handleToggleMute() : onToggleLive}
+                />
+                <span
+                  data-testid="live-state-dot"
+                  className={`absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full ring-2 ring-[var(--bg)] pointer-events-none ${stateDotClass}`}
                 />
               </div>
-            </div>
-          </div>
 
-          {cursorFlash && (
-            <span
-              data-testid="live-cursor-flash"
-              className="px-2 py-1 rounded-md border border-[var(--accent)]/40 text-[var(--accent)] bg-[var(--accent-soft)] text-[10px] font-mono flex items-center gap-1 animate-pulse"
-              title={`${cursorFlash.action} @ ${cursorFlash.x}, ${cursorFlash.y}`}
-            >
-              <MousePointerClick className="w-3 h-3" />
-              <span>
-                {cursorFlash.x},{cursorFlash.y}
+              <div data-testid="live-hearing-row" className="flex items-center gap-3 min-w-0">
+                <span
+                  data-testid="live-state-label"
+                  className="text-sm font-semibold text-[var(--text)] truncate tracking-tight"
+                >
+                  {getStateLabel()}
+                </span>
+                <div className={live ? 'opacity-100 transition-opacity' : 'opacity-35 transition-opacity'}>
+                  <LiveAudioVisualizer
+                    level={activeVizLevel}
+                    state={activeOrbState}
+                    barCount={11}
+                    height={20}
+                  />
+                </div>
+              </div>
+            </div>
+
+            {cursorFlash && (
+              <span
+                data-testid="live-cursor-flash"
+                className="px-2 py-1 rounded-md border border-[var(--accent)]/40 text-[var(--accent)] bg-[var(--accent-soft)] text-[10px] font-mono flex items-center gap-1 animate-pulse"
+                title={`${cursorFlash.action} @ ${cursorFlash.x}, ${cursorFlash.y}`}
+              >
+                <MousePointerClick className="w-3 h-3" />
+                <span>
+                  {cursorFlash.x},{cursorFlash.y}
+                </span>
               </span>
-            </span>
-          )}
+            )}
+          </div>
         </div>
-      </div>
+      )}
 
       {status.state === 'paused' && (
         <div
@@ -1508,56 +1518,86 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
         className="flex-1 min-h-0 overflow-y-auto px-5 py-6 scrollbar-thin"
       >
         <div className="max-w-3xl mx-auto w-full h-full flex flex-col">
-          {timelineItems.length === 0 ? (
+          {!hasTimeline ? (
             <div className="flex-1 flex flex-col items-center justify-center text-center py-10 px-4 gap-5">
-              {/* Animated Hero Orb with layered breathing rings */}
-              <div className="relative flex items-center justify-center group">
-                <span
-                  aria-hidden="true"
-                  className={`pointer-events-none absolute -inset-5 rounded-full border transition-all duration-500 ${
-                    live
-                      ? 'border-sky-400/35 scale-105 animate-pulse'
-                      : 'border-[var(--accent)]/20 group-hover:scale-110 group-hover:border-[var(--accent)]/40'
-                  }`}
-                />
-                <span
-                  aria-hidden="true"
-                  className={`pointer-events-none absolute -inset-10 rounded-full border transition-all duration-700 ${
-                    live
-                      ? 'border-indigo-400/20 scale-105 animate-ping [animation-duration:2.8s]'
-                      : 'border-[var(--border)]/35 group-hover:scale-105'
-                  }`}
-                />
-                <AgentPresence
-                  level={live && !keyboardOnly ? (status.state === 'speaking' ? agentLevel : Math.max(micLevel, agentLevel * 0.6)) : 0}
-                  state={keyboardOnly ? 'idle' : status.state}
-                  size={104}
-                  onClick={!live ? onToggleLive : undefined}
-                />
-              </div>
+              {/* Single unified Hero Presence Stage when chat stream is empty (zero duplicate top header) */}
+              <div data-testid="live-orb-block" className="flex flex-col items-center gap-5">
+                <div className="relative flex items-center justify-center group">
+                  <span
+                    aria-hidden="true"
+                    className={`pointer-events-none absolute -inset-5 rounded-full border transition-all duration-500 ${
+                      live
+                        ? 'border-sky-400/35 scale-105 animate-pulse'
+                        : 'border-[var(--accent)]/20 group-hover:scale-110 group-hover:border-[var(--accent)]/40'
+                    }`}
+                  />
+                  <span
+                    aria-hidden="true"
+                    className={`pointer-events-none absolute -inset-10 rounded-full border transition-all duration-700 ${
+                      live
+                        ? 'border-indigo-400/20 scale-105 animate-ping [animation-duration:2.8s]'
+                        : 'border-[var(--border)]/35 group-hover:scale-105'
+                    }`}
+                  />
+                  <AgentPresence
+                    level={activeOrbLevel}
+                    state={activeOrbState}
+                    size={104}
+                    onClick={live ? () => void handleToggleMute() : onToggleLive}
+                  />
+                  <span
+                    data-testid="live-state-dot"
+                    className={`absolute bottom-1 right-1 w-3 h-3 rounded-full ring-2 ring-[var(--bg)] pointer-events-none ${stateDotClass}`}
+                  />
+                </div>
 
-              <div className="space-y-1.5 max-w-md">
-                <h2 className="text-xl font-bold tracking-tight text-[var(--text)]">
-                  {t.liveEmptyGreeting}
-                </h2>
-                <p className="text-xs text-[var(--text-muted)] leading-relaxed">
-                  {keyboardOnly
-                    ? live
-                      ? keyboardStateLabel
-                      : isRu
-                        ? 'Введите команду или запустите Live без микрофона'
-                        : 'Type a request or start Live without a microphone'
-                    : live
-                      ? status.state === 'listening' && replyMode === 'captions'
-                        ? captionsSpeakingLabel
-                        : getStateLabel()
-                      : t.liveEmptyHint}
-                </p>
-                {replyMode === 'captions' && (
-                  <p data-testid="live-captions-hint" className="text-[11px] text-[var(--text-muted)]">
-                    {captionsHint}
-                  </p>
-                )}
+                <div className="space-y-2 max-w-md flex flex-col items-center">
+                  <h2 className="text-xl font-bold tracking-tight text-[var(--text)]">
+                    {t.liveEmptyGreeting}
+                  </h2>
+                  <div data-testid="live-hearing-row" className="flex items-center justify-center gap-2.5 min-w-0">
+                    <span
+                      data-testid="live-state-label"
+                      className="text-sm font-medium text-[var(--text)] tracking-tight"
+                    >
+                      {getStateLabel()}
+                    </span>
+                    <div className={live ? 'opacity-100 transition-opacity' : 'opacity-35 transition-opacity'}>
+                      <LiveAudioVisualizer
+                        level={activeVizLevel}
+                        state={activeOrbState}
+                        barCount={11}
+                        height={18}
+                      />
+                    </div>
+                  </div>
+                  {!live && (
+                    <p className="text-xs text-[var(--text-muted)] leading-relaxed">
+                      {keyboardOnly
+                        ? isRu
+                          ? 'Введите команду или запустите Live без микрофона'
+                          : 'Type a request or start Live without a microphone'
+                        : t.liveEmptyHint}
+                    </p>
+                  )}
+                  {replyMode === 'captions' && (
+                    <p data-testid="live-captions-hint" className="text-[11px] text-[var(--text-muted)]">
+                      {captionsHint}
+                    </p>
+                  )}
+                  {cursorFlash && (
+                    <span
+                      data-testid="live-cursor-flash"
+                      className="px-2 py-1 rounded-md border border-[var(--accent)]/40 text-[var(--accent)] bg-[var(--accent-soft)] text-[10px] font-mono inline-flex items-center gap-1 animate-pulse"
+                      title={`${cursorFlash.action} @ ${cursorFlash.x}, ${cursorFlash.y}`}
+                    >
+                      <MousePointerClick className="w-3 h-3" />
+                      <span>
+                        {cursorFlash.x},{cursorFlash.y}
+                      </span>
+                    </span>
+                  )}
+                </div>
               </div>
 
               {/* Big tactile Hero CTA button to summon Live Agent */}
@@ -1607,57 +1647,6 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
             </div>
           ) : (
             <div className="space-y-3.5 pb-4">
-              {/* Persistent animated voice orb stage visible throughout active dialogue */}
-              {live && (
-                <div
-                  data-testid="live-dialogue-orb-stage"
-                  className="sticky top-0 z-10 -mx-1 px-4 py-2.5 rounded-2xl border border-[var(--border)]/70 bg-[var(--bg)]/88 backdrop-blur-md flex items-center justify-center gap-5 shadow-sm"
-                >
-                  <LiveAudioVisualizer
-                    level={status.state === 'speaking' ? agentLevel : keyboardOnly ? 0 : micLevel}
-                    state={keyboardOnly ? 'idle' : status.state}
-                    barCount={7}
-                    height={22}
-                  />
-                  <div className="relative flex items-center justify-center shrink-0">
-                    <span
-                      aria-hidden="true"
-                      className={`pointer-events-none absolute -inset-2 rounded-full border transition-all duration-300 ${
-                        status.state === 'speaking'
-                          ? 'border-sky-400/45 animate-pulse'
-                          : status.state === 'thinking' || status.state === 'connecting'
-                            ? 'border-violet-400/45 animate-pulse'
-                            : 'border-sky-400/25'
-                      }`}
-                    />
-                    <GeminiLiveOrb
-                      testId="live-dialogue-orb"
-                      level={
-                        !keyboardOnly
-                          ? status.state === 'speaking'
-                            ? agentLevel
-                            : Math.max(micLevel, agentLevel * 0.6)
-                          : 0
-                      }
-                      state={keyboardOnly ? 'idle' : status.state}
-                      size={58}
-                      onClick={() => void handleToggleMute()}
-                      ariaLabel={`dialogue agent ${status.state}`}
-                    />
-                  </div>
-                  <div className="flex flex-col items-start min-w-[104px]">
-                    <span className="text-xs font-semibold text-[var(--text)] tracking-tight">
-                      {getStateLabel()}
-                    </span>
-                    <LiveAudioVisualizer
-                      level={status.state === 'speaking' ? agentLevel : keyboardOnly ? 0 : micLevel}
-                      state={keyboardOnly ? 'idle' : status.state}
-                      barCount={7}
-                      height={16}
-                    />
-                  </div>
-                </div>
-              )}
               {timelineItems.map((entry) => {
                 if (entry.kind === 'tool') {
                   const item = entry.tool;
