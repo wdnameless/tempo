@@ -1,11 +1,13 @@
 //! Audio streaming and playback for Gemini Live.
 
 use std::collections::VecDeque;
+use std::num::{NonZeroU16, NonZeroU32};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use base64::Engine as _;
 use rodio::{buffer::SamplesBuffer, OutputStream, OutputStreamHandle, Sink};
 use tokio::sync::Notify;
+use wsola::TimeStretch;
 
 use crate::live::{LiveError, LiveErrorCode};
 use crate::stt::capture::AudioWatcher;
@@ -363,6 +365,8 @@ struct PlaybackState {
     enabled: bool,
     gate: TurnGate,
     output: Option<ActiveOutput>,
+    stretcher: TimeStretch,
+    scratch: Vec<f32>,
 }
 
 struct ActiveOutput {
@@ -382,6 +386,57 @@ impl Drop for ActiveOutput {
     }
 }
 
+fn new_stretcher(speed: f32) -> TimeStretch {
+    let mut stretcher = TimeStretch::new(
+        NonZeroU32::new(24_000).expect("non-zero sample rate"),
+        NonZeroU16::new(1).expect("non-zero channel count"),
+    )
+    .expect("valid wsola configuration");
+    stretcher.set_tempo(clamp_speech_rate(speed));
+    stretcher
+}
+
+fn feed_stretcher(
+    stretcher: &mut TimeStretch,
+    scratch: &mut Vec<f32>,
+    samples: &[i16],
+    out: &mut Vec<f32>,
+) {
+    if samples.is_empty() {
+        return;
+    }
+    let input: Vec<f32> = samples
+        .iter()
+        .map(|&sample| f32::from(sample) / 32768.0)
+        .collect();
+    stretcher.push(&input);
+    let frame = stretcher.min_output_buff_size();
+    if scratch.len() < frame {
+        scratch.resize(frame, 0.0);
+    }
+    loop {
+        match stretcher.pull(&mut scratch[..frame]) {
+            Ok(written) if written > 0 => out.extend_from_slice(&scratch[..written]),
+            _ => break,
+        }
+    }
+}
+
+fn drain_stretcher(stretcher: &mut TimeStretch, scratch: &mut Vec<f32>, out: &mut Vec<f32>) {
+    let frame = stretcher.min_output_buff_size();
+    if scratch.len() < frame {
+        scratch.resize(frame, 0.0);
+    }
+    stretcher.set_draining();
+    loop {
+        match stretcher.pull(&mut scratch[..frame]) {
+            Ok(written) if written > 0 => out.extend_from_slice(&scratch[..written]),
+            _ => break,
+        }
+    }
+    stretcher.reset();
+}
+
 impl Playback {
     pub fn new() -> Result<Self, LiveError> {
         Self::with_output(true)
@@ -389,7 +444,7 @@ impl Playback {
 
     pub fn with_output(enabled: bool) -> Result<Self, LiveError> {
         let output = if enabled {
-            Some(Self::open_output(1.0, 1.0)?)
+            Some(Self::open_output(1.0)?)
         } else {
             None
         };
@@ -398,6 +453,8 @@ impl Playback {
                 enabled,
                 gate: TurnGate::default(),
                 output,
+                stretcher: new_stretcher(1.0),
+                scratch: Vec::new(),
             }),
             level: Mutex::new(0.0),
             volume: Mutex::new(1.0),
@@ -407,7 +464,7 @@ impl Playback {
         })
     }
 
-    fn open_output(volume: f32, speed: f32) -> Result<ActiveOutput, LiveError> {
+    fn open_output(volume: f32) -> Result<ActiveOutput, LiveError> {
         let (init_tx, init_rx) = std::sync::mpsc::sync_channel(1);
         let (stop_tx, stop_rx) = std::sync::mpsc::channel();
 
@@ -457,7 +514,6 @@ impl Playback {
             }
         };
         sink.set_volume(volume);
-        sink.set_speed(speed);
         Ok(ActiveOutput {
             handle,
             sink,
@@ -495,10 +551,19 @@ impl Playback {
         let rms = Self::fold_level(&self.level, &samples);
         self.current_rms.store(rms.to_bits(), Ordering::Relaxed);
         self.playing.store(true, Ordering::Relaxed);
-        // Rodio mixer automatically resamples mono 24 kHz to system output rate
-        let buffer = SamplesBuffer::new(1, 24000, samples);
-        if let Some(output) = state.output.as_ref() {
-            output.sink.append(buffer);
+        let PlaybackState {
+            stretcher,
+            scratch,
+            output,
+            ..
+        } = &mut *state;
+        let mut stretched = Vec::new();
+        feed_stretcher(stretcher, scratch, &samples, &mut stretched);
+        if !stretched.is_empty() {
+            // Rodio mixer automatically resamples mono 24 kHz to system output rate.
+            if let Some(output) = output.as_ref() {
+                output.sink.append(SamplesBuffer::new(1, 24000, stretched));
+            }
         }
     }
 
@@ -548,10 +613,8 @@ impl Playback {
         if let Ok(mut stored) = self.speed.lock() {
             *stored = v;
         }
-        if let Ok(state) = self.state.lock() {
-            if let Some(output) = state.output.as_ref() {
-                output.sink.set_speed(v);
-            }
+        if let Ok(mut state) = self.state.lock() {
+            state.stretcher.set_tempo(v);
         }
     }
 
@@ -571,16 +634,16 @@ impl Playback {
                 output.sink.stop();
                 if let Ok(new_sink) = Sink::try_new(&output.handle) {
                     new_sink.set_volume(volume);
-                    new_sink.set_speed(speed);
                     output.sink = new_sink;
                 }
             }
+            state.stretcher.reset();
+            state.stretcher.set_tempo(speed);
         }
     }
 
     pub fn set_output_enabled(&self, enabled: bool) -> Result<(), String> {
         let volume = self.volume();
-        let speed = self.speed();
         let mut state = self
             .state
             .lock()
@@ -594,10 +657,11 @@ impl Playback {
             if let Ok(mut level) = self.level.lock() {
                 *level = 0.0;
             }
+            state.stretcher.reset();
             drop(state.output.take());
             return Ok(());
         }
-        let output = Self::open_output(volume, speed).map_err(|e| e.message)?;
+        let output = Self::open_output(volume).map_err(|e| e.message)?;
         state.output = Some(output);
         state.enabled = true;
         state.gate.on_enabled();
@@ -607,6 +671,24 @@ impl Playback {
     pub fn end_turn(&self) {
         if let Ok(mut state) = self.state.lock() {
             state.gate.on_end_turn();
+            let PlaybackState {
+                enabled,
+                output,
+                stretcher,
+                scratch,
+                ..
+            } = &mut *state;
+            if *enabled {
+                let mut tail = Vec::new();
+                drain_stretcher(stretcher, scratch, &mut tail);
+                if !tail.is_empty() {
+                    if let Some(output) = output.as_ref() {
+                        output.sink.append(SamplesBuffer::new(1, 24000, tail));
+                    }
+                }
+            } else {
+                stretcher.reset();
+            }
         }
     }
 
@@ -646,11 +728,51 @@ impl Playback {
 #[cfg(test)]
 mod tests {
     use super::{
-        compute_echo_gate_decision, EchoGateState, HesitationFilter, Playback, PlaybackState,
-        TurnGate, ECHO_GATE_ATTENUATION,
+        compute_echo_gate_decision, drain_stretcher, feed_stretcher, new_stretcher,
+        EchoGateState, HesitationFilter, Playback, PlaybackState, TurnGate,
+        ECHO_GATE_ATTENUATION,
     };
     use std::sync::atomic::{AtomicBool, AtomicU32};
     use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn wsola_speed_change_shortens_audio_without_raising_pitch() {
+        const RATE: f32 = 24_000.0;
+        const FREQ: f32 = 440.0;
+        let input: Vec<i16> = (0..24_000)
+            .map(|i| {
+                let sample = (2.0 * std::f32::consts::PI * FREQ * i as f32 / RATE).sin();
+                (sample * f32::from(i16::MAX)) as i16
+            })
+            .collect();
+        let mut stretcher = new_stretcher(1.5);
+        let mut scratch = Vec::new();
+        let mut out = Vec::new();
+        for chunk in input.chunks(480) {
+            feed_stretcher(&mut stretcher, &mut scratch, chunk, &mut out);
+        }
+        drain_stretcher(&mut stretcher, &mut scratch, &mut out);
+
+        let expected = input.len() as f32 / 1.5;
+        assert!(
+            (out.len() as f32) > expected * 0.75 && (out.len() as f32) < expected * 1.3,
+            "unexpected stretched length: {} (expected ~{expected})",
+            out.len()
+        );
+        let start = out.len() / 8;
+        let end = out.len() - start;
+        let core = &out[start..end];
+        let crossings = core
+            .windows(2)
+            .filter(|w| (w[0] <= 0.0 && w[1] > 0.0) || (w[0] >= 0.0 && w[1] < 0.0))
+            .count();
+        let seconds = core.len() as f32 / RATE;
+        let measured = crossings as f32 / 2.0 / seconds;
+        assert!(
+            (measured - FREQ).abs() < 40.0,
+            "pitch shifted: measured {measured} Hz instead of {FREQ} Hz"
+        );
+    }
 
     #[test]
     fn echo_gate_attenuates_speaker_bleed_but_allows_normal_voice_barge_in() {
@@ -789,6 +911,8 @@ mod tests {
                 enabled: true,
                 gate: TurnGate::default(),
                 output: None,
+                stretcher: new_stretcher(1.0),
+                scratch: Vec::new(),
             }),
             level: Mutex::new(0.0),
             volume: Mutex::new(1.0),

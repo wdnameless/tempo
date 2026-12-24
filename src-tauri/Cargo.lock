@@ -6399,7 +6399,7 @@ dependencies = [
 
 [[package]]
 name = "tempo"
-version = "0.47.3"
+version = "0.47.4"
 dependencies = [
  "arboard",
  "base64 0.22.1",
@@ -6443,6 +6443,7 @@ dependencies = [
  "windows 0.62.2",
  "windows-capture",
  "windows-sys 0.59.0",
+ "wsola",
  "xcap",
  "zip",
 ]
@@ -8159,6 +8160,15 @@ dependencies = [
  "windows-core 0.61.2",
  "windows-version",
  "x11-dl",
+]
+
+[[package]]
+name = "wsola"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8149cd82a73bbde439d2b42a40a032de7dc28b1ec01919fcd0bd0456ecea75e6"
+dependencies = [
+ "thiserror 2.0.20",
 ]
 
 [[package]]

@@ -5,6 +5,7 @@ import { LiveVoicePanel } from '../LiveVoicePanel';
 import { LiveVoice, type LiveStatus } from '../../services/liveVoice';
 import { saveLiveSettings } from '../../services/liveSettings';
 let emitLiveStatus: (s: LiveStatus) => void = () => {};
+let emitTranscript: ((turn: { id: string; role: 'user' | 'model'; text: string; final?: boolean; at?: number }) => void) | null = null;
 
 vi.mock('../../services/liveTools', () => ({
   setCurrentScreen: vi.fn(),
@@ -51,7 +52,12 @@ vi.mock('../../services/liveVoice', () => ({
         emitLiveStatus = () => {};
       };
     }),
-    subscribeTranscript: vi.fn(() => () => {}),
+    subscribeTranscript: vi.fn((cb: (turn: { id: string; role: 'user' | 'model'; text: string; final?: boolean; at?: number }) => void) => {
+      emitTranscript = cb;
+      return () => {
+        emitTranscript = null;
+      };
+    }),
     subscribeCursor: vi.fn(() => () => {}),
     setMicMuted: vi.fn(async (muted: boolean) => muted),
   },
@@ -132,6 +138,7 @@ describe('LiveVoicePanel presence + volume', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.useFakeTimers();
+    emitTranscript = null;
   });
 
   afterEach(() => {
@@ -176,6 +183,39 @@ describe('LiveVoicePanel presence + volume', () => {
     // Persisted 1.0 from the mocked settings reaches the backend without a drag.
     expect(LiveVoice.setVolume).toHaveBeenCalledWith(1);
     expect(vi.mocked(LiveVoice.setVolume).mock.calls.length).toBe(1);
+  });
+
+  it('preserves history position when scrolled up and follows new turns at bottom', () => {
+    render(<LiveVoicePanel />);
+    const stream = screen.getByTestId('live-transcript-stream');
+    let scrollHeight = 1200;
+    let scrollTop = 200;
+    Object.defineProperty(stream, 'scrollHeight', {
+      configurable: true,
+      get: () => scrollHeight,
+    });
+    Object.defineProperty(stream, 'clientHeight', { configurable: true, value: 300 });
+    Object.defineProperty(stream, 'scrollTop', {
+      configurable: true,
+      get: () => scrollTop,
+      set: (value: number) => {
+        scrollTop = value;
+      },
+    });
+    fireEvent.scroll(stream);
+    scrollHeight = 1500;
+    act(() => {
+      emitTranscript?.({ id: 'user-1', role: 'user', text: 'первое', final: true, at: Date.now() });
+    });
+    expect(scrollTop).toBe(200);
+
+    scrollTop = 1200;
+    fireEvent.scroll(stream);
+    scrollHeight = 1800;
+    act(() => {
+      emitTranscript?.({ id: 'model-1', role: 'model', text: 'ответ', final: true, at: Date.now() + 1 });
+    });
+    expect(scrollTop).toBe(1800);
   });
 
   it('slider drives setVolume and persists', () => {

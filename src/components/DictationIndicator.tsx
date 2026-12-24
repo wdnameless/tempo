@@ -20,7 +20,6 @@ export interface DictationState {
   hotkey?: boolean;
 }
 import { onSttEvent } from '../services/sttEvents';
-import { LiveVoice } from '../services/liveVoice';
 import { loadSpeechConfig, subscribeSpeechConfig } from '../services/speechSettings';
 import { I18nService } from '../services/i18n';
 
@@ -100,14 +99,6 @@ export const DictationIndicator: React.FC<DictationIndicatorProps> = ({
 
   // Fade out state: keep rendering while exiting
   const [isExiting, setIsExiting] = useState(false);
-  const [liveActive, setLiveActive] = useState<boolean>(() => {
-    try {
-      const s = LiveVoice.status()?.state;
-      return s !== undefined && s !== 'idle' && s !== 'error';
-    } catch {
-      return false;
-    }
-  });
   const prefersReducedMotion = usePrefersReducedMotion();
   const levelNormalized = Math.max(0, Math.min(1, state.level));
   const levelPercent = Math.round(levelNormalized * 100);
@@ -152,18 +143,6 @@ export const DictationIndicator: React.FC<DictationIndicatorProps> = ({
     } catch {
       return undefined;
     }
-  }, []);
-
-  useEffect(() => {
-    return LiveVoice.subscribe(({ state: phase }) => {
-      const active = phase !== 'idle' && phase !== 'error';
-      setLiveActive(active);
-      if (active) {
-        hotkeySessionRef.current = false;
-        setIsProcessing(false);
-        setState({ recording: false, level: 0, since: null });
-      }
-    });
   }, []);
 
   // Timer ticker while recording. Ten hertz so the tenths digit actually moves.
@@ -254,7 +233,6 @@ export const DictationIndicator: React.FC<DictationIndicatorProps> = ({
   }, [onStop]);
   // Fallback: poll dictationState()
   useEffect(() => {
-    if (liveActive) return;
     let mounted = true;
     let timer: number | null = null;
 
@@ -327,7 +305,7 @@ export const DictationIndicator: React.FC<DictationIndicatorProps> = ({
         window.clearTimeout(timer);
       }
     };
-  }, [pollIntervalMs, liveActive]);
+  }, [pollIntervalMs]);
 
   // Gate indicator when disabled by user preference (governs both pill and overlay variants)
   if (!overlayEnabled) {

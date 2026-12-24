@@ -2045,7 +2045,8 @@ pub async fn stt_prepare_overlay(app: AppHandle) -> Result<bool, String> {
 
 #[tauri::command]
 pub async fn stt_dictation_state(state: State<'_, SttState>) -> Result<DictationState, String> {
-    let recording = state.capture_state.is_recording();
+    let hotkey = state.session_hotkey.load(Ordering::SeqCst);
+    let recording = state.capture_state.is_recording() && hotkey;
     let level = state.capture_state.level();
     // Epoch milliseconds, matching what the webview's `Date.now()` compares
     // against. This used to send `elapsed().as_millis()` — a *duration* — which
@@ -2064,7 +2065,7 @@ pub async fn stt_dictation_state(state: State<'_, SttState>) -> Result<Dictation
         recording,
         level,
         since,
-        hotkey: state.session_hotkey.load(Ordering::SeqCst),
+        hotkey,
     })
 }
 

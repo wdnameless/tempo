@@ -16,17 +16,10 @@ vi.mock('../../services/sttEvents', () => ({
   onSttEvent: vi.fn(() => () => {}),
 }));
 
-let emitLiveStatus: (s: { state: string }) => void = () => {};
-
 vi.mock('../../services/liveVoice', () => ({
   LiveVoice: {
     status: vi.fn(() => null),
-    subscribe: vi.fn((cb: (s: { state: string }) => void) => {
-      emitLiveStatus = cb;
-      return () => {
-        emitLiveStatus = () => {};
-      };
-    }),
+    subscribe: vi.fn(() => () => {}),
   },
 }));
 
@@ -549,24 +542,20 @@ describe('DictationIndicator', () => {
     expect(screen.getByText(expectedProcessingText)).toBeDefined();
   });
 
-  it('stays hidden while a live voice session is active', async () => {
+  it('shows hotkey dictation during a live session and ignores live-owned capture without provenance', async () => {
     vi.mocked(stt.dictationState).mockResolvedValue({ recording: true, hotkey: true, level: 0.5, since: Date.now() });
+    const { unmount } = render(<DictationIndicator pollIntervalMs={50} />);
+    await waitFor(() => {
+      expect(screen.getByTestId('dictation-indicator')).toBeDefined();
+    });
+    unmount();
+
+    vi.mocked(stt.dictationState).mockResolvedValue({ recording: true, hotkey: false, level: 0.5, since: Date.now() });
     const { container } = render(<DictationIndicator pollIntervalMs={50} />);
     await waitFor(() => {
-      expect(screen.getByTestId('dictation-indicator')).toBeDefined();
+      expect(stt.dictationState).toHaveBeenCalled();
     });
-    act(() => {
-      emitLiveStatus({ state: 'speaking' });
-    });
-    await waitFor(() => {
-      expect(container.firstChild).toBeNull();
-    });
-    act(() => {
-      emitLiveStatus({ state: 'idle' });
-    });
-    await waitFor(() => {
-      expect(screen.getByTestId('dictation-indicator')).toBeDefined();
-    });
+    expect(container.firstChild).toBeNull();
   });
 
   it('never renders for an external (non-hotkey) dictation start or its levels', async () => {
@@ -614,42 +603,23 @@ describe('DictationIndicator', () => {
     expect(container.firstChild).toBeNull();
   });
 
-  it('does not resurrect a finished transcribing pill after a live session ends', async () => {
-    const startTime = Date.now() - 2000;
+  it('does not resurrect itself after live-owned capture ends without a new hotkey press', async () => {
     vi.mocked(stt.dictationState).mockResolvedValue({
       recording: true,
-      hotkey: true,
+      hotkey: false,
       level: 0.4,
-      since: startTime,
+      since: Date.now() - 2000,
     });
 
     const { container } = render(<DictationIndicator pollIntervalMs={50} />);
-
     await waitFor(() => {
-      expect(screen.getByTestId('dictation-indicator')).toBeDefined();
+      expect(stt.dictationState).toHaveBeenCalled();
     });
-
-    // Key released: pill becomes processing (TRANSCRIBING…), as in the report.
     vi.mocked(stt.dictationState).mockResolvedValue({
       recording: false,
       level: 0,
-      since: startTime,
+      since: null,
     });
-    await waitFor(() => {
-      expect(screen.getByTestId('dictation-processing-spinner')).toBeDefined();
-    });
-
-    // Voice model starts speaking: pill must vanish and stay vanished.
-    act(() => {
-      emitLiveStatus({ state: 'speaking' });
-    });
-    await waitFor(() => {
-      expect(container.firstChild).toBeNull();
-    });
-    act(() => {
-      emitLiveStatus({ state: 'idle' });
-    });
-    // Give the poll a chance to (incorrectly) resurrect it.
     await act(async () => {
       const { promise, resolve } = Promise.withResolvers<void>();
       setTimeout(resolve, 150);

@@ -13,6 +13,7 @@ import { StoreService } from '../services/store';
 import { I18nService, type Language } from '../services/i18n';
 import { estimateChatContextUsage } from '../services/contextMeter';
 import { ContextMeter } from './ContextMeter';
+import { isScrollNearBottom } from './scroll';
 
 /** Message ids and timestamps are created outside render so components stay pure. */
 let messageSeq = 0;
@@ -365,6 +366,8 @@ export const AIChat: React.FC<AIChatProps> = ({
   const [turns, setTurns] = useState(() => new Map<string, ChatTurnState>());
   const [hasRemoteKey, setHasRemoteKey] = useState<boolean>(Boolean(aiSettings.apiKey));
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const messagesContainerRef = useRef<HTMLDivElement>(null);
+  const followScrollRef = useRef(true);
   const [localSessionId, setLocalSessionId] = useState<string>(() =>
     initialSessionId || StoreService.getPreference<string>('tempo_current_chat_session', 'default'),
   );
@@ -455,8 +458,18 @@ export const AIChat: React.FC<AIChatProps> = ({
   }, [aiSettings.apiKey]);
 
   const scrollToBottom = useCallback(() => {
+    if (!followScrollRef.current) return;
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, []);
+
+  const handleMessagesScroll = () => {
+    const el = messagesContainerRef.current;
+    if (el) followScrollRef.current = isScrollNearBottom(el);
+  };
+
+  useEffect(() => {
+    followScrollRef.current = true;
+  }, [currentSessionId]);
 
   useEffect(() => {
     scrollToBottom();
@@ -968,7 +981,11 @@ export const AIChat: React.FC<AIChatProps> = ({
       </div>
 
       {/* Messages */}
-      <div className="flex-1 min-h-0 overflow-y-auto px-5 py-6 scrollbar-thin select-text">
+      <div
+        ref={messagesContainerRef}
+        onScroll={handleMessagesScroll}
+        className="flex-1 min-h-0 overflow-y-auto px-5 py-6 scrollbar-thin select-text"
+      >
         <div className="relative mx-auto w-full max-w-3xl min-h-full space-y-5 text-sm">
         {currentMessages.length === 0 && !isCompiling && !pendingAlarms && !pendingConfirm && (
           <div className="absolute inset-0 flex flex-col items-center justify-center text-center p-6 text-[var(--text-muted)] gap-2 select-none">

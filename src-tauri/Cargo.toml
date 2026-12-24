@@ -1,6 +1,6 @@
 [package]
 name = "tempo"
-version = "0.47.3"
+version = "0.47.4"
 description = "Tempo backend: alarm scheduler, countdown timer, alarm audio and AI gateway"
 authors = ["Tempo"]
 edition = "2021"
@@ -53,6 +53,7 @@ tokio = "1.53.1"
 tauri-plugin-autostart = "2.5.1"
 tauri-plugin-global-shortcut = "2.3.2"
 rodio = { version = "0.19", default-features = false, features = ["symphonia-mp3", "symphonia-wav", "symphonia-flac", "wav", "mp3", "flac"] }
+wsola = "0.3"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "socks", "stream", "multipart"] }
 futures-util = { version = "0.3", default-features = false }
 # Model downloads carry a sha256 in the catalog; the downloader refuses to hand

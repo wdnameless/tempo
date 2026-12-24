@@ -33,6 +33,7 @@ import {
   ChevronRight,
   RefreshCw,
 } from 'lucide-react';
+import { isScrollNearBottom } from './scroll';
 import {
   LiveVoice,
   type LiveStatus,
@@ -386,6 +387,7 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
 
   const controlsContainerRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const followScrollRef = useRef(true);
   const cursorTimerRef = useRef<number | null>(null);
   const pushedVolumeRef = useRef<number | null>(null);
 
@@ -766,10 +768,19 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
   }, [status.state, keyboardOnly]);
 
   useEffect(() => {
-    if (scrollRef.current) {
-      scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
-    }
-  }, [transcripts, inlineTools]);
+    followScrollRef.current = true;
+  }, [activeSessionId]);
+
+  const handleTranscriptScroll = () => {
+    const el = scrollRef.current;
+    if (el) followScrollRef.current = isScrollNearBottom(el);
+  };
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el || !followScrollRef.current) return;
+    el.scrollTop = el.scrollHeight;
+  }, [transcripts, inlineTools, activeSessionId]);
 
   const reportAction = (err: unknown) => {
     setActionError(err instanceof Error ? err.message : String(err));
@@ -1515,6 +1526,7 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
       <div
         ref={scrollRef}
         data-testid="live-transcript-stream"
+        onScroll={handleTranscriptScroll}
         className="flex-1 min-h-0 overflow-y-auto px-5 py-6 scrollbar-thin"
       >
         <div className="max-w-3xl mx-auto w-full h-full flex flex-col">

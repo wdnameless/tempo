@@ -509,15 +509,6 @@ fn register_cancel(app: &AppHandle, shortcut: Shortcut) -> Result<(), String> {
 }
 
 fn handle_transcribe_event(app: &AppHandle, is_pressed: bool) {
-    // While Gemini Live owns the microphone, suppress STT hotkey triggers
-    // completely so pressing the dictation shortcut neither fights the audio
-    // device nor queues a delayed PendingPress into TranscriptionCoordinator.
-    if app
-        .try_state::<crate::live::LiveManager>()
-        .is_some_and(|live| live.is_active())
-    {
-        return;
-    }
     if let Some(coordinator) = app.try_state::<TranscriptionCoordinator>() {
         let mode = get_activation_mode(app);
         let threshold = get_hold_threshold(app);
@@ -529,12 +520,6 @@ fn handle_transcribe_event(app: &AppHandle, is_pressed: bool) {
 
 fn handle_cancel_event(app: &AppHandle, is_pressed: bool) {
     if !is_pressed {
-        return;
-    }
-    if app
-        .try_state::<crate::live::LiveManager>()
-        .is_some_and(|live| live.is_active())
-    {
         return;
     }
     let is_recording = app.try_state::<TranscriptionCoordinator>()
