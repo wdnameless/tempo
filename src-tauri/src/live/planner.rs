@@ -22,7 +22,7 @@ You are Tempo's Smart Planner Agent — a precise, autonomous Windows desktop & 
 You work in a multi-step ReAct loop. At EVERY step return ONLY ONE valid JSON object (no markdown fences, no prose outside JSON):
 
 Allowed actions:
-1. {\"action\": \"obsidian_vault\", \"args\": {\"action\": \"info|list|search|read|write|append|patch\", \"path\": \"Folder/Note.md\", \"folder\": \"...\", \"query\": \"...\", \"content\": \"...\", \"target\": \"...\", \"replacement\": \"...\"}}
+1. {\"action\": \"obsidian_vault\", \"args\": {\"action\": \"info|list|search|read|write|append|patch|create_task|open_note\", \"path\": \"Folder/Note.md\", \"folder\": \"...\", \"query\": \"...\", \"content\": \"...\", \"target\": \"...\", \"replacement\": \"...\", \"board\": \"...\", \"column\": \"...\", \"title\": \"...\"}}
 2. {\"action\": \"fs_list\", \"path\": \"<absolute_path>\", \"max_depth\": 2}
 3. {\"action\": \"fs_read\", \"path\": \"<absolute_path>\", \"start_line\": 1, \"end_line\": 200}
 4. {\"action\": \"fs_write\", \"path\": \"<absolute_path>\", \"content\": \"...\", \"append\": false}
@@ -34,8 +34,8 @@ Allowed actions:
 10. {\"action\": \"done\", \"ok\": true|false, \"summary\": \"Краткий точный отчёт на русском с реальными путями и фактами\"}
 
 STRICT RULES:
-- When a screenshot and `[Active Window UI Controls]` table are provided, use the EXACT visible control names from the screenshot/table in `desktop_act` instead of guessing.
-- For Obsidian (Обсидиан / vault), prefer `mcp_call` if an obsidian MCP server is connected, otherwise ALWAYS use `obsidian_vault` with vault-relative paths (e.g. `Projects/Note.md`). Never guess paths — list/search first if unsure.
+- For Obsidian (Обсидиан / vault / задачи / заметки / Markdown): ALWAYS prefer connected `mcp_call` or direct `obsidian_vault` (`list`/`search`/`read`/`write`/`append`/`patch`/`create_task`) on disk (<5ms; Obsidian auto-reloads open notes immediately). NEVER click into Obsidian's editor or use `desktop_act` with Ctrl+A/BackSpace/type to edit Markdown text!
+- When a screenshot or `[Active Window UI Controls]` table is provided, use the EXACT visible control names from the table in `desktop_act` instead of guessing.
 - For `fs_write` / `fs_edit`, ALWAYS pass a full absolute path.
 - Never claim `ok: true` in `done` unless a tool actually returned `ok: true` / `verified: true`.
 - If a tool fails, inspect the error and try a verified alternative (e.g., if `mcp_call` fails for Obsidian, immediately use `obsidian_vault`).
@@ -257,26 +257,38 @@ pub async fn run_smart_agent(
     let mut executed_steps: Vec<Value> = Vec::new();
     let vision_on = *mgr.vision_mode.read().unwrap() == VisionMode::Continuous;
     let target_mon = *mgr.vision_target.read().unwrap();
-    let mut need_screen_context = vision_on || {
-        let low = goal_trimmed.to_lowercase();
-        [
-            "кнопк", "нажм", "клик", "экран", "окн", "браузер", "вкладк", "сайт", "перетащ",
-            "click", "button", "screen", "window", "browser", "tab", "drag", "scroll",
+    let text_only_executor = settings.executor_provider
+        == super::types::ExecutorProvider::OpenaiCompatible
+        && executor::is_likely_text_only_model(&settings.executor_model);
+    let low_goal = goal_trimmed.to_lowercase();
+    let explicit_gui_goal = [
+        "кнопк", "нажм", "клик", "экран", "окн", "браузер", "вкладк", "сайт", "перетащ",
+        "click", "button", "screen", "window", "browser", "tab", "drag", "scroll",
+    ]
+    .iter()
+    .any(|kw| low_goal.contains(kw));
+    let pure_file_or_obsidian_goal = !explicit_gui_goal
+        && [
+            "obsidian", "обсидиан", "vault", "волт", "заметк", "задач", "структур",
+            "markdown", "файл", "папк", "лог", "session logs", "md",
         ]
         .iter()
-        .any(|kw| low.contains(kw))
-    };
+        .any(|kw| low_goal.contains(kw));
+    let mut need_screen_context = explicit_gui_goal || (vision_on && !pure_file_or_obsidian_goal);
 
     for step_idx in 1..=MAX_PLANNER_STEPS {
         mgr.check_desktop(epoch).map_err(|e| e.to_string())?;
 
         // Give the Smart Planner real eyes on GUI tasks & after every desktop_act step:
-        // attach a fresh screenshot + top-25 UIA controls of the target desktop window.
+        // attach top-25 UIA controls of the target desktop window, plus a fresh JPEG
+        // screenshot when the configured executor supports vision.
         let mut step_jpeg: Option<Vec<u8>> = None;
         let mut ui_context_block = String::new();
         if need_screen_context {
             let target_hwnd = uia::resolve_target_desktop_hwnd().map(|(h, _)| h);
-            if let Ok(Ok(raw)) = tokio::task::spawn_blocking(move || {
+            let mon_for_uia = if text_only_executor {
+                *mgr.last_monitor.read().unwrap()
+            } else if let Ok(Ok(raw)) = tokio::task::spawn_blocking(move || {
                 vision::capture_raw_monitor(target_mon, target_hwnd)
             })
             .await
@@ -288,14 +300,16 @@ pub async fn run_smart_agent(
                 {
                     step_jpeg = Some(frame.jpeg);
                 }
-                if let Some((win_title, table)) =
-                    uia::inspect_target_uia_summary(Some(mon), 25).await
-                {
-                    ui_context_block = format!(
-                        "\n[Active Window: \"{win_title}\"]\n[Visible UI Controls]\n{}\n",
-                        bound_text(&table, 1600)
-                    );
-                }
+                Some(mon)
+            } else {
+                *mgr.last_monitor.read().unwrap()
+            };
+            if let Some((win_title, table)) = uia::inspect_target_uia_summary(mon_for_uia, 25).await
+            {
+                ui_context_block = format!(
+                    "\n[Active Window: \"{win_title}\"]\n[Visible UI Controls]\n{}\n",
+                    bound_text(&table, 1600)
+                );
             }
         }
 

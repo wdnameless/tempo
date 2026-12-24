@@ -11,7 +11,7 @@ use super::os::{self, Button, ExecuteOptions, OsAction};
 use super::vision::{self, MonitorRect, VisionMode};
 use super::{executor, grounding, uia, LiveManager};
 
-pub const MAX_ACT_LINES: usize = 12;
+pub const MAX_ACT_LINES: usize = 24;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ActTarget {
@@ -137,20 +137,69 @@ fn extract_open_target(rest: &str) -> String {
     }
 }
 
+/// Parses a `[0..=1000]` grid coordinate pair such as `480,450`, `(480, 450)`,
+/// or `480 450` so `click @480,450` executes in 0 ms instead of falling through
+/// UIA/OCR into a multi-second Vision Grounder lookup.
+fn parse_grid_pair(raw: &str) -> Option<(i32, i32)> {
+    let trimmed = raw
+        .trim()
+        .trim_start_matches('(')
+        .trim_end_matches(')')
+        .trim();
+    let (a, b) = if let Some((x_s, y_s)) = trimmed.split_once(',') {
+        (x_s.trim(), y_s.trim())
+    } else {
+        let mut parts = trimmed.split_whitespace();
+        let x_s = parts.next()?;
+        let y_s = parts.next()?;
+        if parts.next().is_some() {
+            return None;
+        }
+        (x_s, y_s)
+    };
+    let x = a.parse::<i32>().ok()?;
+    let y = b.parse::<i32>().ok()?;
+    if (0..=1000).contains(&x) && (0..=1000).contains(&y) {
+        Some((x, y))
+    } else {
+        None
+    }
+}
+
 fn parse_target(rest: &str) -> Result<(ActTarget, &str), String> {
     let t = rest.trim_start();
     if let Some(after_at) = t.strip_prefix('@') {
         if let Some((label, tail)) = extract_quoted(after_at) {
-            if label.trim().is_empty() {
+            let trimmed = label.trim();
+            if trimmed.is_empty() {
                 return Err("empty_semantic_target".into());
             }
-            return Ok((ActTarget::Semantic(label.trim().to_string()), tail));
+            if let Some((x, y)) = parse_grid_pair(trimmed) {
+                return Ok((ActTarget::Grid(x, y), tail));
+            }
+            return Ok((ActTarget::Semantic(trimmed.to_string()), tail));
         }
         let mut parts = after_at.splitn(2, char::is_whitespace);
         let token = parts.next().unwrap_or("").trim();
         let tail = parts.next().unwrap_or("").trim();
         if token.is_empty() {
             return Err("empty_semantic_target".into());
+        }
+        if let Some((x, y)) = parse_grid_pair(token) {
+            return Ok((ActTarget::Grid(x, y), tail));
+        }
+        // Handle `@480 450 [tail]` as grid coordinates too.
+        if let Ok(x) = token.parse::<i32>() {
+            if (0..=1000).contains(&x) {
+                let mut tail_parts = tail.splitn(2, char::is_whitespace);
+                let second = tail_parts.next().unwrap_or("").trim();
+                let rest_tail = tail_parts.next().unwrap_or("").trim();
+                if let Ok(y) = second.parse::<i32>() {
+                    if (0..=1000).contains(&y) {
+                        return Ok((ActTarget::Grid(x, y), rest_tail));
+                    }
+                }
+            }
         }
         return Ok((ActTarget::Semantic(token.to_string()), tail));
     }
@@ -159,6 +208,12 @@ fn parse_target(rest: &str) -> Result<(ActTarget, &str), String> {
             return Err("empty_semantic_target".into());
         }
         return Ok((ActTarget::Semantic(label.trim().to_string()), tail));
+    }
+    let mut parts = t.splitn(2, char::is_whitespace);
+    let first = parts.next().unwrap_or("").trim();
+    let after_first = parts.next().unwrap_or("").trim();
+    if let Some((x, y)) = parse_grid_pair(first) {
+        return Ok((ActTarget::Grid(x, y), after_first));
     }
     let tokens: Vec<&str> = t.split_whitespace().collect();
     if tokens.len() >= 2 {
@@ -1618,6 +1673,43 @@ mod tests {
                 button: Button::Left,
                 count: 1,
             }
+        );
+    }
+
+    #[test]
+    fn parses_at_prefixed_and_comma_grid_coordinates_without_semantic_fallback() {
+        let lines = vec![
+            "click @480,450".to_string(),
+            "click @480,450 right".to_string(),
+            r#"click @"510,500""#.to_string(),
+            "click @400 600".to_string(),
+            "click 320,240 x2".to_string(),
+            r#"click @"Отмена""#.to_string(),
+        ];
+        let cmds = parse_act_lines(&lines).unwrap();
+        assert_eq!(
+            cmds[0],
+            ActCmd::Click { target: ActTarget::Grid(480, 450), button: Button::Left, count: 1 }
+        );
+        assert_eq!(
+            cmds[1],
+            ActCmd::Click { target: ActTarget::Grid(480, 450), button: Button::Right, count: 1 }
+        );
+        assert_eq!(
+            cmds[2],
+            ActCmd::Click { target: ActTarget::Grid(510, 500), button: Button::Left, count: 1 }
+        );
+        assert_eq!(
+            cmds[3],
+            ActCmd::Click { target: ActTarget::Grid(400, 600), button: Button::Left, count: 1 }
+        );
+        assert_eq!(
+            cmds[4],
+            ActCmd::Click { target: ActTarget::Grid(320, 240), button: Button::Left, count: 2 }
+        );
+        assert_eq!(
+            cmds[5],
+            ActCmd::Click { target: ActTarget::Semantic("Отмена".into()), button: Button::Left, count: 1 }
         );
     }
 

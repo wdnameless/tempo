@@ -429,7 +429,7 @@ fn self_config_tool_declarations() -> Vec<serde_json::Value> {
                     "executorModel": { "type": "STRING", "description": "ID модели исполнителя (например gemini-2.5-flash, qwen3-vl:2b-instruct)" },
                     "frameDedup": { "type": "BOOLEAN", "description": "Пропускать неизменные кадры экрана для экономии токенов" },
                     "postActionScreenshot": { "type": "BOOLEAN", "description": "Прикреплять свежий скриншот прямо в toolResponse после GUI-действий" },
-                    "takeoverGuard": { "type": "BOOLEAN", "description": "Мгновенная пауза при перехвате мыши/клавиатуры пользователем" },
+                    "takeoverGuard": { "type": "BOOLEAN", "description": "Мгновенная отмена текущего GUI-действия при перехвате мыши/клавиатуры пользователем (без паузы голоса)" },
                     "smoothMouse": { "type": "BOOLEAN", "description": "Плавное движение курсора" },
                     "parkWindowOnClick": { "type": "BOOLEAN", "description": "Прятать неактивное окно Tempo, если клик попадает под него" },
                     "ocrGrounding": { "type": "BOOLEAN", "description": "Локальный WinRT OCR для точного поиска кнопок и текста" },
@@ -710,7 +710,7 @@ fn fs_and_git_tool_declarations() -> Vec<serde_json::Value> {
         },
         {
             "name": "obsidian_vault",
-            "description": "Работа с активным Obsidian Vault. Для готовой карточки без требования использовать интерфейс — create_task с title (шаблон + ссылка на доске). Для действий через интерфейс используй plugin_status, open_note или open_new_task; не заменяй их записью файла. Путь path задавай относительно корня vault, например Projects/Идея.md.",
+            "description": "Работа с активным Obsidian Vault (прямая работа с .md файлами за ~4 мс — открытый Obsidian мгновенно обновляет заметку на экране). Для создания, чтения, дополнения, форматирования Markdown и задач ВСЕГДА используй read, write, append, patch, create_task — НЕ вбивай текст в редактор Obsidian через desktop_act. Для открытия интерфейса используй plugin_status, open_note или open_new_task. Путь path задавай относительно корня vault, например 1. Projects/Идея.md.",
             "parameters": {
                 "type": "OBJECT",
                 "properties": {

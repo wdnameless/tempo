@@ -34,6 +34,14 @@ export interface ExecutorPreset {
 
 export const EXECUTOR_PRESETS: readonly ExecutorPreset[] = [
   {
+    id: 'opencode-go',
+    label: 'OpenCode Go (DeepSeek / GLM / Kimi)',
+    provider: 'openai_compatible',
+    baseUrl: 'https://opencode.ai/zen/go/v1',
+    defaultModel: 'deepseek-v4.1-flash',
+    needsKey: true,
+  },
+  {
     id: 'gemini-flash',
     label: 'Google Gemini REST (дёшево)',
     provider: 'gemini',

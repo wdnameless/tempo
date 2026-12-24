@@ -813,7 +813,9 @@ async fn run_field_input(app: &AppHandle, request: &uia::FillRequest) -> serde_j
         Err(_) => "field_timeout".to_string(),
     };
     if matches!(error.as_str(), "user_moved_mouse" | "user_pressed_key" | "escape_pressed") {
-        let _ = app.state::<super::LiveManager>().pause();
+        app.state::<super::LiveManager>()
+            .gui_epoch
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let _ = app.emit("live://takeover", serde_json::json!({"ok":false,"error":"user_took_control","reason":error}));
     }
     serde_json::json!({"ok":false,"verified":false,"error":error,"hint":"Inspect os_ui_tree(query='input') and use id:<AutomationId> for a unique field. Do not retry unverified input blindly."})
@@ -2943,9 +2945,10 @@ pub(crate) async fn handle_incoming_tool_calls(
                             }
                         };
                         if let Err(reason) = plan_guard.check(true) {
-                            let _ = app_h
+                            app_h
                                 .state::<super::manager::LiveManager>()
-                                .pause();
+                                .gui_epoch
+                                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                             let _ = app_h.emit(
                                 "live://takeover",
                                 serde_json::json!({

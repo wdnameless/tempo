@@ -60,7 +60,10 @@ enum ExpectKind {
     Window { target: Option<isize>, action: WindowAction },
     Cursor { expected: Option<(i32, i32)>, missing_reason: &'static str },
     Click { before: Option<FocusedControlInfo> },
-    TypeText { text: String },
+    TypeText {
+        text: String,
+        before_value: Option<String>,
+    },
     Launch,
     Recycle { path: String },
     Unverifiable { reason: &'static str },
@@ -93,6 +96,7 @@ impl Expectation {
             },
             OsAction::TypeText { text } => ExpectKind::TypeText {
                 text: text.clone(),
+                before_value: uia::inspect_focused_control().and_then(|c| c.value_preview),
             },
             OsAction::GuiBatch { steps } => match final_gui_position(steps) {
                 Some((x, y)) => ExpectKind::Cursor {
@@ -168,14 +172,14 @@ impl Expectation {
                 let after = uia::inspect_focused_control();
                 decide_click(before.as_ref(), after.as_ref())
             }
-            ExpectKind::TypeText { text } => {
+            ExpectKind::TypeText { text, before_value } => {
                 let mut focused = uia::inspect_focused_control();
-                let mut verdict = decide_type_text(text, focused.as_ref());
+                let mut verdict = decide_type_text_with_before(text, before_value.as_deref(), focused.as_ref());
                 if verdict.status == VerdictStatus::Failed {
                     for _ in 0..4 {
                         std::thread::sleep(std::time::Duration::from_millis(60));
                         focused = uia::inspect_focused_control();
-                        verdict = decide_type_text(text, focused.as_ref());
+                        verdict = decide_type_text_with_before(text, before_value.as_deref(), focused.as_ref());
                         if verdict.status != VerdictStatus::Failed {
                             break;
                         }
@@ -299,7 +303,42 @@ fn decide_click(
     Verdict::unknown("click_no_uia_focus_delta")
 }
 
+/// Strips Markdown formatting markers and collapses whitespace so rich-text
+/// editors (Obsidian CodeMirror Live Preview, Notion, Chromium contenteditable)
+/// don't trigger false `typed_text_not_in_field` errors when `**`/`###` disappear
+/// from the UIA rendered text.
+fn normalize_rich_text(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut last_space = true;
+    for ch in raw.chars() {
+        if matches!(ch, '#' | '*' | '_' | '`' | '~' | '>') {
+            continue;
+        }
+        if ch.is_whitespace() {
+            if !last_space {
+                out.push(' ');
+                last_space = true;
+            }
+        } else {
+            for lc in ch.to_lowercase() {
+                out.push(lc);
+            }
+            last_space = false;
+        }
+    }
+    out.trim().to_string()
+}
+
+#[cfg(test)]
 fn decide_type_text(typed: &str, focused: Option<&FocusedControlInfo>) -> Verdict {
+    decide_type_text_with_before(typed, None, focused)
+}
+
+fn decide_type_text_with_before(
+    typed: &str,
+    before_value: Option<&str>,
+    focused: Option<&FocusedControlInfo>,
+) -> Verdict {
     let needle = typed.trim();
     if needle.is_empty() {
         return Verdict::unknown("empty_typed_text");
@@ -320,10 +359,42 @@ fn decide_type_text(typed: &str, focused: Option<&FocusedControlInfo>) -> Verdic
     // Match either full trimmed text or its last 32 chars (handles long multiline inputs).
     let tail: String = needle.chars().rev().take(32).collect::<String>().chars().rev().collect();
     if val.contains(needle) || (!tail.is_empty() && val.contains(&tail)) {
-        Verdict::verified("uia_value_confirmed")
-    } else {
-        Verdict::failed("typed_text_not_in_field")
+        return Verdict::verified("uia_value_confirmed");
     }
+    // Check Markdown-stripped / whitespace-normalized last non-empty line or tail.
+    let norm_val = normalize_rich_text(val);
+    let last_line = needle
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or(needle);
+    let norm_line = normalize_rich_text(last_line);
+    let norm_tail: String = norm_line
+        .chars()
+        .rev()
+        .take(20)
+        .collect::<String>()
+        .chars()
+        .rev()
+        .collect();
+    if !norm_val.is_empty()
+        && ((!norm_line.is_empty() && norm_val.contains(&norm_line))
+            || (norm_tail.chars().count() >= 6 && norm_val.contains(&norm_tail)))
+    {
+        return Verdict::verified("uia_value_confirmed_normalized");
+    }
+    // Rich-text / Electron / CodeMirror editors (`Document`) often expose only a
+    // truncated prefix or rendered DOM excerpt via UIA ValuePattern. Never false-fail
+    // when focus is in an editable Document (especially if its value actually changed).
+    let is_rich_doc = info.control_type.eq_ignore_ascii_case("document");
+    if is_rich_doc {
+        if before_value.is_some_and(|b| b != val) {
+            return Verdict::verified("uia_rich_editor_value_changed");
+        }
+        return Verdict::unknown("rich_editor_uia_unverifiable");
+    }
+    Verdict::failed("typed_text_not_in_field")
 }
 
 fn decide_cursor(expected: (i32, i32), actual: (i32, i32)) -> Verdict {
@@ -743,6 +814,39 @@ mod tests {
         assert_eq!(
             decide_type_text("s3cr3t", Some(&pwd)),
             Verdict::verified("password_field_focused_redacted")
+        );
+
+        // Obsidian / Electron CodeMirror Document renders Markdown without ** / ###
+        // and may truncate ValuePattern: must not false-fail with typed_text_not_in_field.
+        let obsidian_doc = FocusedControlInfo {
+            name: "Obsidian Editor".into(),
+            control_type: "Document".into(),
+            is_editable: true,
+            is_password: false,
+            value_preview: Some("Схема распределения бюджета и ролей Человек с ИП (Россия): 10% от оборота.".into()),
+        };
+        assert_eq!(
+            decide_type_text_with_before(
+                "### Схема распределения бюджета и ролей\n- **Человек с ИП (Россия)**: 10% от оборота.",
+                None,
+                Some(&obsidian_doc)
+            ),
+            Verdict::verified("uia_value_confirmed_normalized")
+        );
+        let obsidian_truncated = FocusedControlInfo {
+            name: "Obsidian Editor".into(),
+            control_type: "Document".into(),
+            is_editable: true,
+            is_password: false,
+            value_preview: Some("Старое начало документа...".into()),
+        };
+        assert_eq!(
+            decide_type_text_with_before("Новый параграф", Some("Старое"), Some(&obsidian_truncated)),
+            Verdict::verified("uia_rich_editor_value_changed")
+        );
+        assert_eq!(
+            decide_type_text_with_before("Новый параграф", Some("Старое начало документа..."), Some(&obsidian_truncated)),
+            Verdict::unknown("rich_editor_uia_unverifiable")
         );
     }
 
