@@ -126,6 +126,7 @@ impl Default for AudioOutboundQueue {
 #[derive(Debug)]
 pub(crate) struct EchoGateState {
     loud_streak: u8,
+    loud_samples: usize,
     barge_in_hangover_samples: usize,
     /// Estimated speaker-to-mic bleed ratio (mic_rms / speaker_rms).
     bleed_ratio: f32,
@@ -135,6 +136,7 @@ impl Default for EchoGateState {
     fn default() -> Self {
         Self {
             loud_streak: 0,
+            loud_samples: 0,
             barge_in_hangover_samples: 0,
             bleed_ratio: 0.18,
         }
@@ -155,6 +157,7 @@ const ECHO_GATE_MAX_BARGE_IN_RMS: f32 = 0.068;
 const ECHO_GATE_ATTENUATION: f32 = 0.06;
 /// Keep mic wide open for 1.2s after barge-in onset so the full interrupting phrase reaches Gemini.
 const ECHO_GATE_HANGOVER_SAMPLES: usize = 16_000 * 1200 / 1000;
+const ECHO_GATE_BARGE_IN_SAMPLES: usize = 16_000 * 280 / 1000;
 
 pub(crate) fn compute_echo_gate_decision(
     pcm16k_mono: &[f32],
@@ -165,6 +168,7 @@ pub(crate) fn compute_echo_gate_decision(
 ) -> EchoGateDecision {
     if !agent_playing {
         state.loud_streak = 0;
+        state.loud_samples = 0;
         state.barge_in_hangover_samples = 0;
         return EchoGateDecision {
             gain: 1.0,
@@ -182,6 +186,7 @@ pub(crate) fn compute_echo_gate_decision(
 
     // Headphones mode: zero attenuation, instant barge-in on normal voice onset.
     if headphones_mode {
+        state.loud_samples = 0;
         let barge_in = if rms >= 0.024 {
             state.loud_streak = state.loud_streak.saturating_add(1);
             state.loud_streak >= 2
@@ -201,8 +206,8 @@ pub(crate) fn compute_echo_gate_decision(
         .clamp(ECHO_GATE_MIN_BARGE_IN_RMS, ECHO_GATE_MAX_BARGE_IN_RMS);
 
     if rms >= dynamic_threshold {
-        state.loud_streak = state.loud_streak.saturating_add(1);
-        if state.loud_streak >= 2 {
+        state.loud_samples = state.loud_samples.saturating_add(pcm16k_mono.len());
+        if state.loud_samples >= ECHO_GATE_BARGE_IN_SAMPLES {
             state.barge_in_hangover_samples = ECHO_GATE_HANGOVER_SAMPLES;
             return EchoGateDecision {
                 gain: 1.0,
@@ -210,7 +215,7 @@ pub(crate) fn compute_echo_gate_decision(
             };
         }
     } else {
-        state.loud_streak = 0;
+        state.loud_samples = 0;
         // Slowly adapt bleed estimate while speaker is clearly active and mic is quiet.
         if speaker_rms > 0.05 && state.barge_in_hangover_samples == 0 {
             let observed_ratio = (rms / speaker_rms).clamp(0.05, 0.55);
@@ -728,9 +733,9 @@ impl Playback {
 #[cfg(test)]
 mod tests {
     use super::{
-        compute_echo_gate_decision, drain_stretcher, feed_stretcher, new_stretcher,
-        EchoGateState, HesitationFilter, Playback, PlaybackState, TurnGate,
-        ECHO_GATE_ATTENUATION,
+        compute_echo_gate_decision, drain_stretcher, feed_stretcher, new_stretcher, EchoGateState,
+        HesitationFilter, Playback, PlaybackState, TurnGate, ECHO_GATE_ATTENUATION,
+        ECHO_GATE_BARGE_IN_SAMPLES,
     };
     use std::sync::atomic::{AtomicBool, AtomicU32};
     use std::sync::{Arc, Mutex};
@@ -820,13 +825,14 @@ mod tests {
         assert!((d1.gain - ECHO_GATE_ATTENUATION).abs() < 1e-6);
         assert!(!d1.barge_in);
 
-        // Single transient loud click -> still attenuated (requires 2 consecutive chunks)
+        // Single transient loud click -> still attenuated (sustained onset required)
         let d2 = compute_echo_gate_decision(&normal_voice, true, 0.22, false, &mut gate);
         assert!((d2.gain - ECHO_GATE_ATTENUATION).abs() < 1e-6);
         assert!(!d2.barge_in);
 
-        // Sustained user speech -> opens full gain + raises barge_in + hangover keeps mic open
-        let d3 = compute_echo_gate_decision(&normal_voice, true, 0.22, false, &mut gate);
+        // Sustained user speech (>=280ms) -> opens full gain + raises barge_in + hangover keeps mic open
+        let sustained_voice = vec![0.075f32; ECHO_GATE_BARGE_IN_SAMPLES];
+        let d3 = compute_echo_gate_decision(&sustained_voice, true, 0.22, false, &mut gate);
         assert!((d3.gain - 1.0).abs() < 1e-6);
         assert!(d3.barge_in);
         let hangover = compute_echo_gate_decision(&bleed, true, 0.22, false, &mut gate);

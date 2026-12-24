@@ -208,7 +208,19 @@ pub fn resolve_open_alias(raw: &str) -> (String, Vec<String>) {
         "obsidian" | "обсидиан" => ("obsidian://open".into(), Vec::new()),
         "spotify" => ("spotify:".into(), Vec::new()),
         "telegram" | "телеграм" => ("tg://".into(), Vec::new()),
-        _ => (trimmed.to_string(), Vec::new()),
+        _ => {
+            let path = std::path::Path::new(trimmed);
+            if path.is_dir() {
+                return (
+                    "explorer.exe".into(),
+                    vec![path.to_string_lossy().to_string()],
+                );
+            }
+            if path.is_file() {
+                return ("explorer.exe".into(), vec![format!("/select,{}", path.to_string_lossy())]);
+            }
+            (trimmed.to_string(), Vec::new())
+        }
     }
 }
 
@@ -1350,6 +1362,22 @@ pub async fn execute_desktop_act(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn open_alias_opens_existing_directory_and_selects_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir_path = dir.path().to_string_lossy().to_string();
+        assert_eq!(
+            resolve_open_alias(&dir_path),
+            ("explorer.exe".into(), vec![dir_path.clone()])
+        );
+        let file = dir.path().join("note.txt");
+        std::fs::write(&file, "x").unwrap();
+        let file_path = file.to_string_lossy().to_string();
+        let (prog, args) = resolve_open_alias(&file_path);
+        assert_eq!(prog, "explorer.exe");
+        assert_eq!(args, vec![format!("/select,{file_path}")]);
+    }
 
     #[test]
     fn parses_freefall_semantic_and_chord_lines() {

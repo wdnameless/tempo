@@ -683,14 +683,14 @@ fn fs_and_git_tool_declarations() -> Vec<serde_json::Value> {
     serde_json::json!([
         {
             "name": "desktop_act",
-            "description": "Главный универсальный инструмент управления ПК (Skydive/Dexter): выполняет 1–12 команд по порядку; экран переснимается после каждого шага. Используй семантические цели `@\"описание элемента\"` — система сама найдёт точные физические координаты через UIA / Full-Res OCR / Vision. Команды: `open \"chrome\"`, `click @\"Новая задача\"`, `double @\"Файл\"`, `right @\"Элемент\"`, `hover @\"Меню\"`, `drag @\"Карточка\" @\"Готово\"`, `scroll until @\"Настройки\" down`, `scroll 0 -5`, `type \"текст\"`, `press primary+l`, `wait 300`. Если клик открывает диалог/поле — добавь `wait 250` перед `type` или сделай клик отдельным вызовом. При ошибке не повторяй тот же пакет: используй `hint`, `activeWindow`, `visibleControls` и один корректный следующий шаг. Для задач Obsidian используй `obsidian_vault(action='create_task')`, а не клики по доске.",
+            "description": "Главный универсальный инструмент управления ПК (Skydive/Dexter): выполняет 1–12 команд по порядку; экран переснимается после каждого шага. Используй семантические цели `@\"описание элемента\"` — система сама найдёт точные физические координаты через UIA / Full-Res OCR / Vision. Команды: `open \"chrome\"`, `click @\"Новая задача\"`, `double @\"Файл\"`, `right @\"Элемент\"`, `hover @\"Меню\"`, `drag @\"Карточка\" @\"Готово\"`, `scroll until @\"Настройки\" down`, `scroll 0 -5`, `type \"текст\"`, `press primary+l`, `wait 300`. Чтобы открыть существующую папку или файл в Проводнике — используй `open \"D:\\путь\\к\\папке\"` (полный путь в кавычках). Если клик открывает диалог/поле — добавь `wait 250` перед `type` или сделай клик отдельным вызовом. При ошибке не повторяй тот же пакет: используй `hint`, `activeWindow`, `visibleControls` и один корректный следующий шаг. Для задач Obsidian используй `obsidian_vault(action='create_task')`, а не клики по доске.",
             "parameters": {
                 "type": "OBJECT",
                 "properties": {
                     "lines": {
                         "type": "ARRAY",
                         "items": { "type": "STRING" },
-                        "description": "Массив команд (1–12), например [\"click @\\\"Поиск\\\"\", \"type \\\"привет\\\"\", \"press enter\"]"
+                        "description": "Массив команд (1–12), например [\"click @\\\"Поиск\\\"\", \"type \\\"привет\\\"\", \"press enter\"] или [\"open \\\"D:\\\\session logs\\\"\"] для открытия папки в Проводнике"
                     }
                 },
                 "required": ["lines"]
@@ -775,19 +775,19 @@ fn fs_and_git_tool_declarations() -> Vec<serde_json::Value> {
         },
         {
             "name": "fs_list_dir",
-            "description": "Получить дерево файлов и папок каталога (пропускает .git, node_modules, target, dist).",
+            "description": "Получить список файлов и папок каталога (пропускает .git, node_modules, target, dist). Для просмотра диска/корня используй max_depth=1 — так видны все папки верхнего уровня; это НЕ открытие папки в Проводнике.",
             "parameters": {
                 "type": "OBJECT",
                 "properties": {
                     "path": { "type": "STRING", "description": "Абсолютный путь к каталогу" },
-                    "max_depth": { "type": "INTEGER", "description": "Глубина обхода 1..4 (по умолчанию 2)" }
+                    "max_depth": { "type": "INTEGER", "description": "Глубина обхода 1..4 (по умолчанию 1 для корня диска, 2 для остальных)" }
                 },
                 "required": ["path"]
             }
         },
         {
             "name": "fs_search_files",
-            "description": "Рекурсивный поиск текста/символов по файлам проекта (возвращает путь, номер строки и фрагмент).",
+            "description": "Рекурсивный поиск текста/символов по файлам (возвращает путь, номер строки и фрагмент; ограничен 1.5с). Не используй по корню всего диска для поиска папки — для этого fs_list_dir(path, max_depth=1).",
             "parameters": {
                 "type": "OBJECT",
                 "properties": {

@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::Path;
-use std::time::UNIX_EPOCH;
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 
@@ -30,6 +30,10 @@ const IGNORED_DIRS: &[&str] = &[
     "__pycache__",
     ".venv",
     "venv",
+    ".pnpm-store",
+    ".cache",
+    "$RECYCLE.BIN",
+    "System Volume Information",
 ];
 
 fn is_ignored_dir(name: &str) -> bool {
@@ -314,7 +318,8 @@ pub fn list_dir(path_str: &str, max_depth: Option<usize>) -> Result<Value, Strin
     if !root.is_dir() {
         return Err(format!("dir_not_found: {}", root.display()));
     }
-    let depth_limit = max_depth.unwrap_or(2).clamp(1, 4);
+    let default_depth = if root.parent().is_none() { 1 } else { 2 };
+    let depth_limit = max_depth.unwrap_or(default_depth).clamp(1, 4);
     let mut entries = Vec::new();
     let mut truncated = false;
     collect_dir_entries(root, root, depth_limit, &mut entries, &mut truncated);
@@ -344,10 +349,11 @@ fn collect_dir_entries(
     let mut items: Vec<_> = rd.flatten().collect();
     items.sort_by_key(|e| e.file_name());
 
+    let mut child_dirs = Vec::new();
     for entry in items {
         if out.len() >= MAX_LIST_ENTRIES {
             *truncated = true;
-            return;
+            break;
         }
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().to_string();
@@ -371,8 +377,15 @@ fn collect_dir_entries(
             "bytes": bytes,
         }));
         if is_dir && depth_left > 1 {
-            collect_dir_entries(root, &path, depth_left - 1, out, truncated);
+            child_dirs.push(path);
         }
+    }
+    for dir in child_dirs {
+        if out.len() >= MAX_LIST_ENTRIES {
+            *truncated = true;
+            return;
+        }
+        collect_dir_entries(root, &dir, depth_left - 1, out, truncated);
     }
 }
 
@@ -395,14 +408,18 @@ pub fn search_files(
 
     let mut matches = Vec::new();
     let mut truncated = false;
+    let mut timed_out = false;
+    let deadline = Instant::now() + Duration::from_millis(1500);
     search_walk(
         root,
         root,
         &needle,
         ext_clean.as_deref(),
         0,
+        deadline,
         &mut matches,
         &mut truncated,
+        &mut timed_out,
     );
     Ok(json!({
         "ok": true,
@@ -410,6 +427,7 @@ pub fn search_files(
         "query": query,
         "count": matches.len(),
         "truncated": truncated,
+        "timedOut": timed_out,
         "matches": matches,
     }))
 }
@@ -420,9 +438,16 @@ fn search_walk(
     needle_lower: &str,
     ext_filter: Option<&str>,
     depth: usize,
+    deadline: Instant,
     out: &mut Vec<Value>,
     truncated: &mut bool,
+    timed_out: &mut bool,
 ) {
+    if Instant::now() >= deadline {
+        *truncated = true;
+        *timed_out = true;
+        return;
+    }
     if depth > 8 || out.len() >= MAX_SEARCH_MATCHES {
         if out.len() >= MAX_SEARCH_MATCHES {
             *truncated = true;
@@ -436,6 +461,11 @@ fn search_walk(
     items.sort_by_key(|e| e.file_name());
 
     for entry in items {
+        if Instant::now() >= deadline {
+            *truncated = true;
+            *timed_out = true;
+            return;
+        }
         if out.len() >= MAX_SEARCH_MATCHES {
             *truncated = true;
             return;
@@ -444,7 +474,17 @@ fn search_walk(
         let name = entry.file_name().to_string_lossy().to_string();
         if path.is_dir() {
             if !is_ignored_dir(&name) {
-                search_walk(root, &path, needle_lower, ext_filter, depth + 1, out, truncated);
+                search_walk(
+                    root,
+                    &path,
+                    needle_lower,
+                    ext_filter,
+                    depth + 1,
+                    deadline,
+                    out,
+                    truncated,
+                    timed_out,
+                );
             }
             continue;
         }
@@ -732,11 +772,33 @@ mod tests {
         assert_eq!(found["count"], 1);
         assert_eq!(found["matches"][0]["path"], "src/main.rs");
         assert_eq!(found["matches"][0]["line"], 1);
+        assert_eq!(found["timedOut"], false);
 
         assert_eq!(
             read_file(&dir.path().join("src/bin.dat").to_string_lossy(), None, None).unwrap_err(),
             "binary_file_not_supported"
         );
+    }
+
+    #[test]
+    fn list_dir_keeps_top_level_siblings_before_deep_children() {
+        let dir = tempdir().unwrap();
+        let nested = dir.path().join("aaa");
+        fs::create_dir_all(&nested).unwrap();
+        for i in 0..MAX_LIST_ENTRIES {
+            fs::write(nested.join(format!("file_{i:03}.txt")), "x").unwrap();
+        }
+        fs::create_dir(dir.path().join("session logs")).unwrap();
+        let root = dir.path().to_string_lossy().to_string();
+        let listed = list_dir(&root, Some(2)).unwrap();
+        let paths: Vec<&str> = listed["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|e| e["path"].as_str())
+            .collect();
+        assert!(paths.contains(&"session logs"));
+        assert!(listed["truncated"].as_bool().unwrap());
     }
 
     #[test]
