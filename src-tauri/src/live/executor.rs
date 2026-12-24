@@ -1217,19 +1217,82 @@ pub async fn call_planner_json(
     }
 }
 
+/// Returns true for known text-only reasoning/coding model families (e.g. DeepSeek,
+/// Kimi K2, GLM text models, MiniMax M2, Qwen Coder, o1/o3-mini) so OpenAI-compatible
+/// subscriptions like OpenCode Go never fail with HTTP 400/422 on image_url payloads.
+pub fn is_likely_text_only_model(model: &str) -> bool {
+    let m = model.trim().to_ascii_lowercase();
+    if m.is_empty() {
+        return false;
+    }
+    // Explicit multimodal / vision markers always win.
+    if [
+        "vision", "-vl", "_vl", "vl:", "vl-", "omni", "gemini", "gpt-4o", "gpt-4.1", "gpt-5",
+        "claude", "sonnet", "opus", "haiku", "llava", "pixtral", "holo", "glm-4v", "glm-4.5v",
+        "glm-4.6v", "kimi-vl",
+    ]
+    .iter()
+    .any(|kw| m.contains(kw))
+    {
+        return false;
+    }
+    [
+        "deepseek",
+        "qwen3-coder",
+        "qwen2.5-coder",
+        "kimi-k2",
+        "glm-4",
+        "glm-5",
+        "minimax",
+        "o1-mini",
+        "o3-mini",
+        "o4-mini",
+        "coder",
+        "reasoner",
+        "-r1",
+    ]
+    .iter()
+    .any(|kw| m.contains(kw))
+}
+
+fn is_vision_unsupported_error(err: &str) -> bool {
+    matches!(
+        err,
+        "executor_http_400" | "executor_http_415" | "executor_http_422"
+    )
+}
+
 /// Multimodal variant of `call_planner_json`: when a fresh screenshot JPEG is
 /// attached, routes through the vision-capable executor endpoint so `smart_agent_run`
 /// actually sees the live screen instead of planning GUI actions blind.
+///
+/// For text-only OpenAI-compatible models (e.g. OpenCode Go / DeepSeek / GLM / Kimi),
+/// skips image upload directly (or falls back gracefully on HTTP 400/415/422) so the
+/// strong text brain still receives `[Active Window]` + `[Visible UI Controls]` and
+/// executes Obsidian / filesystem / shell / UIA tasks at full speed.
 pub async fn call_planner_json_with_vision(
     settings: &LiveSettings,
     system_prompt: &str,
     user_prompt: &str,
     jpeg_bytes: Option<&[u8]>,
 ) -> Result<String, String> {
-    if let Some(img) = jpeg_bytes.filter(|b| !b.is_empty()) {
-        call_executor_raw(settings, system_prompt, user_prompt, img).await
-    } else {
-        call_planner_json(settings, system_prompt, user_prompt).await
+    let Some(img) = jpeg_bytes.filter(|b| !b.is_empty()) else {
+        return call_planner_json(settings, system_prompt, user_prompt).await;
+    };
+    if settings.executor_provider == ExecutorProvider::OpenaiCompatible
+        && is_likely_text_only_model(&settings.executor_model)
+    {
+        return call_planner_json(settings, system_prompt, user_prompt).await;
+    }
+    match call_executor_raw(settings, system_prompt, user_prompt, img).await {
+        Ok(text) => Ok(text),
+        Err(err)
+            if settings.executor_provider == ExecutorProvider::OpenaiCompatible
+                && is_vision_unsupported_error(&err) =>
+        {
+            call_planner_json(settings, system_prompt, user_prompt).await
+        }
+        Err(err) => Err(err),
     }
 }
 
@@ -1415,15 +1478,68 @@ where
     parse_stream_text_plan(&raw)
 }
 
+/// Builds a Tier 2 Vision / CUA escalation `LiveSettings` overlay from the user's
+/// configured escalation model (e.g. `gemini-2.5-flash` or local Ollama `qwen3-vl:4b`),
+/// returning `None` only when no usable credentials/local endpoint exist or when
+/// Tier 2 is identical to an already vision-capable Tier 1.
+pub fn build_escalation_settings(settings: &LiveSettings) -> Option<LiveSettings> {
+    let model = settings.escalation_model.trim();
+    if model.is_empty() {
+        return None;
+    }
+    let provider = settings.escalation_provider;
+    let base_url = if settings.escalation_base_url.trim().is_empty()
+        && provider == ExecutorProvider::Gemini
+    {
+        "https://generativelanguage.googleapis.com/v1beta".to_string()
+    } else {
+        settings.escalation_base_url.trim().to_string()
+    };
+    let same_endpoint = provider == settings.executor_provider
+        && base_url.eq_ignore_ascii_case(settings.executor_base_url.trim())
+        && model.eq_ignore_ascii_case(settings.executor_model.trim());
+    if same_endpoint && !is_likely_text_only_model(model) {
+        return None;
+    }
+    if resolve_executor_key(provider, &base_url).is_err() {
+        return None;
+    }
+    let mut escalated = settings.clone();
+    escalated.executor_provider = provider;
+    escalated.executor_base_url = base_url;
+    escalated.executor_model = model.to_string();
+    Some(escalated)
+}
+
 /// Asks the configured Executor Vision model to locate one UI control on the screen.
+/// Automatically routes pixel-only grounding to the Tier 2 Vision escalation model
+/// (e.g. Gemini 2.5 Flash or local Qwen3-VL / Holo 4B) when Tier 1 is text-only.
 pub async fn locate_element_with_executor(
     settings: &LiveSettings,
     target: &str,
     jpeg_bytes: &[u8],
 ) -> Result<Option<ExecutorPoint>, String> {
     let prompt = format!("Locate the center of this UI element: {target}");
-    let raw = call_executor_raw(settings, POINT_SYSTEM_PROMPT, &prompt, jpeg_bytes).await?;
-    parse_point_response(&raw)
+    if settings.executor_provider == ExecutorProvider::OpenaiCompatible
+        && is_likely_text_only_model(&settings.executor_model)
+    {
+        if let Some(fb) = build_escalation_settings(settings) {
+            let raw = call_executor_raw(&fb, POINT_SYSTEM_PROMPT, &prompt, jpeg_bytes).await?;
+            return parse_point_response(&raw);
+        }
+        return Err("executor_text_only_no_vision_fallback".into());
+    }
+    match call_executor_raw(settings, POINT_SYSTEM_PROMPT, &prompt, jpeg_bytes).await {
+        Ok(raw) => parse_point_response(&raw),
+        Err(err) if is_vision_unsupported_error(&err) => {
+            if let Some(fb) = build_escalation_settings(settings) {
+                let raw = call_executor_raw(&fb, POINT_SYSTEM_PROMPT, &prompt, jpeg_bytes).await?;
+                return parse_point_response(&raw);
+            }
+            Err(err)
+        }
+        Err(err) => Err(err),
+    }
 }
 
 /// Lists available models from the configured Executor endpoint (`/models`).
@@ -1446,6 +1562,21 @@ pub async fn list_executor_models(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_only_model_detection_separates_deepseek_from_vision_models() {
+        assert!(is_likely_text_only_model("deepseek-chat"));
+        assert!(is_likely_text_only_model("deepseek-v4.1-flash"));
+        assert!(is_likely_text_only_model("deepseek/deepseek-reasoner"));
+        assert!(is_likely_text_only_model("kimi-k2.5"));
+        assert!(is_likely_text_only_model("glm-4.7"));
+        assert!(is_likely_text_only_model("qwen3-coder-plus"));
+        assert!(!is_likely_text_only_model("gemini-2.5-flash"));
+        assert!(!is_likely_text_only_model("qwen3-vl:2b-instruct"));
+        assert!(!is_likely_text_only_model("glm-4.5v"));
+        assert!(!is_likely_text_only_model("gpt-4o-mini"));
+        assert!(!is_likely_text_only_model("holo-3.1-4b"));
+    }
 
     #[test]
     fn strip_json_fences_handles_markdown_and_prose_wrappers() {

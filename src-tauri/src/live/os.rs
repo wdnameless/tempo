@@ -2020,7 +2020,7 @@ pub fn execute_with_options(
         Ok(guard) => guard,
         Err(error) => return Ok(serde_json::json!({"ok":false,"error":error,"verification":"failed","verificationReason":error})),
     };
-    if !matches!(action, OsAction::Wait { .. } | OsAction::LookAtScreen { .. } | OsAction::Annotate { .. } | OsAction::CopyRegion { .. }) {
+    if !is_dedup_exempt_action(&action) {
         use super::takeover::DedupVerdict;
         use std::hash::{DefaultHasher, Hash, Hasher};
         let mut hash = DefaultHasher::new();
@@ -2039,10 +2039,50 @@ pub fn execute_with_options(
     let expectation = super::verify::Expectation::before(&action, app, last_monitor);
     let mut result = execute_inner(action, app, last_monitor, opts)?;
     if matches!(result["reason"].as_str(), Some("user_moved_mouse" | "user_pressed_key" | "escape_pressed")) {
-        let _ = manager.pause();
+        // Cancel only the in-flight GUI batch; keep voice listening active instead of pausing the session.
+        manager.gui_epoch.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
     expectation.check(&mut result);
     Ok(result)
+}
+
+/// Actions that are naturally repeated in short succession (e.g. pressing Enter,
+/// BackSpace, or arrow keys twice, typing successive lines, or scrolling) must
+/// not be blocked by `ActionDeduplicator`.
+pub(super) fn is_dedup_exempt_action(action: &OsAction) -> bool {
+    match action {
+        OsAction::Wait { .. }
+        | OsAction::LookAtScreen { .. }
+        | OsAction::Annotate { .. }
+        | OsAction::CopyRegion { .. }
+        | OsAction::Scroll { .. }
+        | OsAction::TypeText { .. } => true,
+        OsAction::PressKeys { keys } => {
+            keys.len() == 1
+                && matches!(
+                    keys[0].to_ascii_uppercase().as_str(),
+                    "RETURN"
+                        | "ENTER"
+                        | "TAB"
+                        | "BACKSPACE"
+                        | "BACK"
+                        | "DELETE"
+                        | "DEL"
+                        | "SPACE"
+                        | "UP"
+                        | "DOWN"
+                        | "LEFT"
+                        | "RIGHT"
+                        | "PAGEUP"
+                        | "PAGEDOWN"
+                        | "HOME"
+                        | "END"
+                        | "ESCAPE"
+                        | "ESC"
+                )
+        }
+        _ => false,
+    }
 }
 
 fn execute_inner(
@@ -4500,6 +4540,30 @@ mod tests {
         let fg = terminal_fg();
         assert_eq!(classify_action(&term_enter, Some(&fg)), ActionClass::Confirm);
         assert_eq!(classify_action(&term_enter, None), ActionClass::Armed);
+    }
+
+    #[test]
+    fn dedup_exempts_repeatable_keys_typing_and_scroll_but_guards_clicks_and_chords() {
+        assert!(is_dedup_exempt_action(&OsAction::PressKeys {
+            keys: vec!["ENTER".into()],
+        }));
+        assert!(is_dedup_exempt_action(&OsAction::PressKeys {
+            keys: vec!["BackSpace".into()],
+        }));
+        assert!(is_dedup_exempt_action(&OsAction::TypeText {
+            text: "line".into(),
+        }));
+        assert!(is_dedup_exempt_action(&OsAction::Scroll { dx: 0, dy: -3 }));
+        // Destructive or stateful chords and pointer clicks stay deduplicated.
+        assert!(!is_dedup_exempt_action(&OsAction::PressKeys {
+            keys: vec!["CTRL".into(), "W".into()],
+        }));
+        assert!(!is_dedup_exempt_action(&OsAction::Click {
+            x: 500,
+            y: 500,
+            button: Button::Left,
+            count: 1,
+        }));
     }
 
     #[test]

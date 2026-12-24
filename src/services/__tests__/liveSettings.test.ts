@@ -7,6 +7,8 @@ import {
   parseMcpServers,
   applyBackendLiveSettingsSnapshot,
   DEFAULT_LIVE_SETTINGS,
+  AI_PROVIDER_PRESETS,
+  ESCALATION_PRESETS,
 } from '../liveSettings';
 
 vi.mock('@tauri-apps/api/core', () => ({
@@ -241,5 +243,38 @@ describe('liveSettings mcpServers persistence', () => {
     expect(reloaded.voiceTransport).toBe('local_stt');
     expect(reloaded.hindsightEnabled).toBe(true);
     expect(reloaded.hindsightBankId).toBe('work-bank');
+  });
+
+  it('persists thinVoiceRouting and Tier 2 escalation model and exposes OpenCode Go presets', async () => {
+    expect(AI_PROVIDER_PRESETS.some((p) => p.id === 'opencode-go' && p.baseUrl.includes('opencode.ai'))).toBe(true);
+    expect(ESCALATION_PRESETS.some((p) => p.provider === 'gemini')).toBe(true);
+
+    const saved = await saveLiveSettings({
+      executorMode: 'external',
+      executorProvider: 'openai_compatible',
+      executorBaseUrl: 'https://opencode.ai/zen/go/v1',
+      executorModel: 'deepseek-v4.1-flash',
+      thinVoiceRouting: true,
+      escalationProvider: 'openai_compatible',
+      escalationBaseUrl: 'http://127.0.0.1:11434/v1',
+      escalationModel: 'qwen3-vl:4b-instruct',
+    });
+    expect(saved.thinVoiceRouting).toBe(true);
+    expect(saved.escalationProvider).toBe('openai_compatible');
+    expect(saved.escalationModel).toBe('qwen3-vl:4b-instruct');
+
+    const reloaded = loadLiveSettings();
+    expect(reloaded.thinVoiceRouting).toBe(true);
+    expect(reloaded.escalationBaseUrl).toBe('http://127.0.0.1:11434/v1');
+    expect(reloaded.escalationModel).toBe('qwen3-vl:4b-instruct');
+
+    const synced = await applyBackendLiveSettingsSnapshot({
+      thinVoiceRouting: false,
+      escalationProvider: 'gemini',
+      escalationModel: 'gemini-2.5-flash',
+    });
+    expect(synced.thinVoiceRouting).toBe(false);
+    expect(synced.escalationProvider).toBe('gemini');
+    expect(synced.escalationModel).toBe('gemini-2.5-flash');
   });
 });

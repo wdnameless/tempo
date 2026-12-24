@@ -16,13 +16,14 @@ use super::vision::{self, VisionMode};
 use super::{desktop_act, executor, fs_tools, mcp, obsidian, os, uia, LiveManager};
 
 const MAX_PLANNER_STEPS: usize = 8;
+const MAX_BATCH_SUBSTEPS: usize = 4;
 
 const PLANNER_SYSTEM_PROMPT: &str = "\
 You are Tempo's Smart Planner Agent — a precise, autonomous Windows desktop & knowledge-base operator.
 You work in a multi-step ReAct loop. At EVERY step return ONLY ONE valid JSON object (no markdown fences, no prose outside JSON):
 
 Allowed actions:
-1. {\"action\": \"obsidian_vault\", \"args\": {\"action\": \"info|list|search|read|write|append|patch\", \"path\": \"Folder/Note.md\", \"folder\": \"...\", \"query\": \"...\", \"content\": \"...\", \"target\": \"...\", \"replacement\": \"...\"}}
+1. {\"action\": \"obsidian_vault\", \"args\": {\"action\": \"info|list|search|read|write|append|patch|create_task|open_note\", \"path\": \"Folder/Note.md\", \"folder\": \"...\", \"query\": \"...\", \"content\": \"...\", \"target\": \"...\", \"replacement\": \"...\", \"board\": \"...\", \"column\": \"...\", \"title\": \"...\"}}
 2. {\"action\": \"fs_list\", \"path\": \"<absolute_path>\", \"max_depth\": 2}
 3. {\"action\": \"fs_read\", \"path\": \"<absolute_path>\", \"start_line\": 1, \"end_line\": 200}
 4. {\"action\": \"fs_write\", \"path\": \"<absolute_path>\", \"content\": \"...\", \"append\": false}
@@ -31,14 +32,17 @@ Allowed actions:
 7. {\"action\": \"os_shell\", \"command\": \"...\", \"cwd\": \"...\"}
 8. {\"action\": \"mcp_call\", \"server\": \"obsidian\", \"tool\": \"...\", \"arguments\": {...}}
 9. {\"action\": \"desktop_act\", \"lines\": [\"open \\\"obsidian\\\"\", \"click @\\\"New note\\\"\", \"hover @\\\"Menu\\\"\", \"drag @\\\"Card\\\" @\\\"Done\\\"\", \"scroll until @\\\"Settings\\\" down\", \"type \\\"...\\\"\"]}
-10. {\"action\": \"done\", \"ok\": true|false, \"summary\": \"Краткий точный отчёт на русском с реальными путями и фактами\"}
+10. {\"action\": \"batch\", \"steps\": [ { ... }, { ... } ]} (run 1..4 deterministic sequential actions in one fast round-trip; stops immediately on first error)
+11. {\"action\": \"escalate\", \"reason\": \"need_visual_inspection\"} (hand off to the Tier 2 Vision model with a fresh screenshot when an unlabeled icon/canvas/complex UI cannot be solved from text/UIA alone)
+12. {\"action\": \"done\", \"ok\": true|false, \"summary\": \"Краткий точный отчёт на русском с реальными путями и фактами\"}
 
 STRICT RULES:
-- When a screenshot and `[Active Window UI Controls]` table are provided, use the EXACT visible control names from the screenshot/table in `desktop_act` instead of guessing.
-- For Obsidian (Обсидиан / vault), prefer `mcp_call` if an obsidian MCP server is connected, otherwise ALWAYS use `obsidian_vault` with vault-relative paths (e.g. `Projects/Note.md`). Never guess paths — list/search first if unsure.
+- For Obsidian (Обсидиан / vault / задачи / заметки / Markdown): ALWAYS prefer connected `mcp_call` or direct `obsidian_vault` (`list`/`search`/`read`/`write`/`append`/`patch`/`create_task`) on disk (<5ms; Obsidian auto-reloads open notes immediately). NEVER click into Obsidian's editor or use `desktop_act` with Ctrl+A/BackSpace/type to edit Markdown text!
+- Prefer `batch` whenever 2–4 independent/predictable steps are already known (e.g. write note + open_note) to finish in <1 second.
+- When a screenshot or `[Active Window UI Controls]` table is provided, use the EXACT visible control names from the table in `desktop_act` instead of guessing.
 - For `fs_write` / `fs_edit`, ALWAYS pass a full absolute path.
 - Never claim `ok: true` in `done` unless a tool actually returned `ok: true` / `verified: true`.
-- If a tool fails, inspect the error and try a verified alternative (e.g., if `mcp_call` fails for Obsidian, immediately use `obsidian_vault`).
+- If a tool fails, inspect the error and try a verified alternative (e.g., if `mcp_call` fails for Obsidian, immediately use `obsidian_vault`; if a UI element is purely visual and missing from UIA, return `escalate`).
 - Keep `done.summary` crisp (1–3 sentences in Russian) with exact verified paths/results.";
 
 #[derive(Debug, Clone, PartialEq)]
@@ -47,10 +51,7 @@ pub struct PlannerStep {
     pub payload: Value,
 }
 
-pub fn parse_planner_step(raw: &str) -> Result<PlannerStep, String> {
-    let cleaned = executor::strip_json_fences(raw);
-    let val: Value =
-        serde_json::from_str(cleaned).map_err(|e| format!("planner_invalid_json: {e}"))?;
+fn parse_step_value(val: Value) -> Result<PlannerStep, String> {
     let action = val
         .get("action")
         .and_then(Value::as_str)
@@ -61,6 +62,62 @@ pub fn parse_planner_step(raw: &str) -> Result<PlannerStep, String> {
         action,
         payload: val,
     })
+}
+
+pub fn parse_planner_step(raw: &str) -> Result<PlannerStep, String> {
+    let cleaned = executor::strip_json_fences(raw);
+    let val: Value =
+        serde_json::from_str(cleaned).map_err(|e| format!("planner_invalid_json: {e}"))?;
+    parse_step_value(val)
+}
+
+pub fn parse_batch_steps(payload: &Value) -> Result<Vec<PlannerStep>, String> {
+    let arr = payload
+        .get("steps")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "batch_missing_steps_array".to_string())?;
+    if arr.is_empty() || arr.len() > MAX_BATCH_SUBSTEPS {
+        return Err(format!("batch_steps_must_be_1_to_{MAX_BATCH_SUBSTEPS}"));
+    }
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        let sub = parse_step_value(item.clone())?;
+        if sub.action == "batch" {
+            return Err("nested_batch_not_allowed".into());
+        }
+        out.push(sub);
+    }
+    Ok(out)
+}
+
+/// Decides whether a failed Tier 1 step should automatically escalate to the
+/// Tier 2 Vision / stronger CUA model with a fresh screenshot.
+pub fn should_escalate_result(
+    action: &str,
+    result: &Value,
+    consecutive_failures: usize,
+) -> Option<&'static str> {
+    if result.get("ok").and_then(Value::as_bool) == Some(true) {
+        return None;
+    }
+    let err = result
+        .get("error")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if action == "desktop_act"
+        && (err.contains("target_not_found")
+            || err.contains("click_had_no_visible_effect")
+            || err.contains("focus_not_editable")
+            || err.contains("scroll_until_not_found")
+            || err.contains("vision_required"))
+    {
+        return Some("visual_gui_miss");
+    }
+    if consecutive_failures >= 2 {
+        return Some("consecutive_failures");
+    }
+    None
 }
 
 async fn execute_planner_action(
@@ -257,26 +314,54 @@ pub async fn run_smart_agent(
     let mut executed_steps: Vec<Value> = Vec::new();
     let vision_on = *mgr.vision_mode.read().unwrap() == VisionMode::Continuous;
     let target_mon = *mgr.vision_target.read().unwrap();
-    let mut need_screen_context = vision_on || {
-        let low = goal_trimmed.to_lowercase();
-        [
-            "кнопк", "нажм", "клик", "экран", "окн", "браузер", "вкладк", "сайт", "перетащ",
-            "click", "button", "screen", "window", "browser", "tab", "drag", "scroll",
+    let escalation_settings = executor::build_escalation_settings(&settings);
+    let mut escalated_to_tier2 = false;
+    let mut escalation_reason: Option<&'static str> = None;
+    let mut consecutive_failures: usize = 0;
+
+    let low_goal = goal_trimmed.to_lowercase();
+    let explicit_gui_goal = [
+        "кнопк", "нажм", "клик", "экран", "окн", "браузер", "вкладк", "сайт", "перетащ",
+        "click", "button", "screen", "window", "browser", "tab", "drag", "scroll",
+    ]
+    .iter()
+    .any(|kw| low_goal.contains(kw));
+    let pure_file_or_obsidian_goal = !explicit_gui_goal
+        && [
+            "obsidian", "обсидиан", "vault", "волт", "заметк", "задач", "структур",
+            "markdown", "файл", "папк", "лог", "session logs", "md",
         ]
         .iter()
-        .any(|kw| low.contains(kw))
-    };
+        .any(|kw| low_goal.contains(kw));
+    let mut need_screen_context = explicit_gui_goal || (vision_on && !pure_file_or_obsidian_goal);
 
     for step_idx in 1..=MAX_PLANNER_STEPS {
         mgr.check_desktop(epoch).map_err(|e| e.to_string())?;
 
+        let active_settings = if escalated_to_tier2 {
+            escalation_settings.as_ref().unwrap_or(&settings)
+        } else {
+            &settings
+        };
+        let tier_label = if escalated_to_tier2 && escalation_settings.is_some() {
+            "tier2_escalated"
+        } else {
+            "tier1"
+        };
+        let active_is_text_only = active_settings.executor_provider
+            == super::types::ExecutorProvider::OpenaiCompatible
+            && executor::is_likely_text_only_model(&active_settings.executor_model);
+
         // Give the Smart Planner real eyes on GUI tasks & after every desktop_act step:
-        // attach a fresh screenshot + top-25 UIA controls of the target desktop window.
+        // attach top-25 UIA controls of the target desktop window, plus a fresh JPEG
+        // screenshot when the active tier supports vision.
         let mut step_jpeg: Option<Vec<u8>> = None;
         let mut ui_context_block = String::new();
-        if need_screen_context {
+        if need_screen_context || escalated_to_tier2 {
             let target_hwnd = uia::resolve_target_desktop_hwnd().map(|(h, _)| h);
-            if let Ok(Ok(raw)) = tokio::task::spawn_blocking(move || {
+            let mon_for_uia = if active_is_text_only {
+                *mgr.last_monitor.read().unwrap()
+            } else if let Ok(Ok(raw)) = tokio::task::spawn_blocking(move || {
                 vision::capture_raw_monitor(target_mon, target_hwnd)
             })
             .await
@@ -288,22 +373,25 @@ pub async fn run_smart_agent(
                 {
                     step_jpeg = Some(frame.jpeg);
                 }
-                if let Some((win_title, table)) =
-                    uia::inspect_target_uia_summary(Some(mon), 25).await
-                {
-                    ui_context_block = format!(
-                        "\n[Active Window: \"{win_title}\"]\n[Visible UI Controls]\n{}\n",
-                        bound_text(&table, 1600)
-                    );
-                }
+                Some(mon)
+            } else {
+                *mgr.last_monitor.read().unwrap()
+            };
+            if let Some((win_title, table)) = uia::inspect_target_uia_summary(mon_for_uia, 25).await
+            {
+                ui_context_block = format!(
+                    "\n[Active Window: \"{win_title}\"]\n[Visible UI Controls]\n{}\n",
+                    bound_text(&table, 1600)
+                );
             }
         }
 
         let user_prompt = format!(
-            "{transcript}{ui_context_block}\n\nStep {step_idx}/{MAX_PLANNER_STEPS}. Choose the next single JSON action (or `done` when verified complete)."
+            "{transcript}{ui_context_block}\n\nStep {step_idx}/{MAX_PLANNER_STEPS}. Choose the next JSON action (or `batch` of 1..4 steps, or `done` when verified complete)."
         );
+        let llm_started = std::time::Instant::now();
         let raw = match executor::call_planner_json_with_vision(
-            &settings,
+            active_settings,
             &system_prompt,
             &user_prompt,
             step_jpeg.as_deref(),
@@ -312,6 +400,29 @@ pub async fn run_smart_agent(
         {
             Ok(r) => r,
             Err(e) => {
+                // If Tier 1 transport/model fails and Tier 2 is available, seamlessly escalate once.
+                if !escalated_to_tier2 {
+                    if let Some(ref esc) = escalation_settings {
+                        escalated_to_tier2 = true;
+                        escalation_reason = Some("tier1_llm_error");
+                        need_screen_context = true;
+                        transcript.push_str(&format!(
+                            "\nStep {step_idx} tier1 error ({e}); escalating to Tier 2 ({}).",
+                            esc.executor_model
+                        ));
+                        emit_job(
+                            &mgr.app,
+                            &LiveJobEvent {
+                                id: job_id.to_string(),
+                                kind: LiveJobKind::Hermes,
+                                label: label.clone(),
+                                status: LiveJobStatus::Running,
+                                message: Some(format!("Эскалация → {}", esc.executor_model)),
+                            },
+                        );
+                        continue;
+                    }
+                }
                 emit_job(
                     &mgr.app,
                     &LiveJobEvent {
@@ -325,17 +436,72 @@ pub async fn run_smart_agent(
                 return Err(e);
             }
         };
+        let llm_ms = llm_started.elapsed().as_millis() as u64;
         mgr.telemetry.inc_executor_call();
 
         let step = match parse_planner_step(&raw) {
             Ok(s) => s,
             Err(e) => {
+                consecutive_failures += 1;
                 transcript.push_str(&format!(
                     "\nStep {step_idx} parse error: {e}. Reply with ONE valid JSON object only."
                 ));
+                if !escalated_to_tier2 && consecutive_failures >= 2 && escalation_settings.is_some()
+                {
+                    escalated_to_tier2 = true;
+                    escalation_reason = Some("parse_failures");
+                    need_screen_context = true;
+                }
                 continue;
             }
         };
+
+        if step.action == "escalate" {
+            let reason = step
+                .payload
+                .get("reason")
+                .and_then(Value::as_str)
+                .unwrap_or("model_requested_vision");
+            if !escalated_to_tier2 {
+                if let Some(ref esc) = escalation_settings {
+                    escalated_to_tier2 = true;
+                    escalation_reason = Some("model_requested");
+                    need_screen_context = true;
+                    super::flight_log::timed(
+                        "planner",
+                        "escalate",
+                        "info",
+                        llm_ms,
+                        json!({
+                            "step": step_idx,
+                            "fromModel": settings.executor_model,
+                            "toModel": esc.executor_model,
+                            "reason": reason,
+                        }),
+                    );
+                    emit_job(
+                        &mgr.app,
+                        &LiveJobEvent {
+                            id: job_id.to_string(),
+                            kind: LiveJobKind::Hermes,
+                            label: label.clone(),
+                            status: LiveJobStatus::Running,
+                            message: Some(format!("Vision эскалация → {}", esc.executor_model)),
+                        },
+                    );
+                    transcript.push_str(&format!(
+                        "\nStep {step_idx} escalated to Tier 2 Vision ({}) reason={reason}.",
+                        esc.executor_model
+                    ));
+                    continue;
+                }
+            }
+            need_screen_context = true;
+            transcript.push_str(&format!(
+                "\nStep {step_idx} escalate requested ({reason}), no separate Tier 2 model configured; continue with refreshed UI controls."
+            ));
+            continue;
+        }
 
         if step.action == "done" {
             let ok = step.payload.get("ok").and_then(Value::as_bool).unwrap_or(true);
@@ -363,51 +529,165 @@ pub async fn run_smart_agent(
                 "ok": ok,
                 "verified": ok && !executed_steps.is_empty(),
                 "summary": summary,
+                "tier": tier_label,
+                "model": active_settings.executor_model,
+                "escalated": escalated_to_tier2,
+                "escalationReason": escalation_reason,
                 "stepsExecuted": executed_steps.len(),
                 "steps": executed_steps,
             }));
         }
 
-        emit_job(
-            &mgr.app,
-            &LiveJobEvent {
-                id: job_id.to_string(),
-                kind: LiveJobKind::Hermes,
-                label: label.clone(),
-                status: LiveJobStatus::Running,
-                message: Some(format!("Шаг {step_idx}: {}", step.action)),
-            },
-        );
+        // Expand `batch` (1..=4 actions) or run single action through the same loop.
+        let substeps: Vec<PlannerStep> = if step.action == "batch" {
+            match parse_batch_steps(&step.payload) {
+                Ok(list) => list,
+                Err(e) => {
+                    consecutive_failures += 1;
+                    transcript.push_str(&format!(
+                        "\nStep {step_idx} invalid batch ({e}). Return a valid single action or batch of 1..4 steps."
+                    ));
+                    continue;
+                }
+            }
+        } else {
+            vec![step]
+        };
 
-        let step_started = std::time::Instant::now();
-        let result = execute_planner_action(mgr, &step, epoch, job_id).await;
-        if step.action == "desktop_act" {
-            need_screen_context = true;
-        }
-        let step_ok = result.get("ok").and_then(Value::as_bool).unwrap_or(false);
-        super::flight_log::timed(
-            "planner",
-            "step",
-            if step_ok { "info" } else { "warn" },
-            step_started.elapsed().as_millis() as u64,
-            json!({
+        let batch_len = substeps.len();
+        let mut finished_inside_batch: Option<Value> = None;
+        for (sub_idx, sub) in substeps.into_iter().enumerate() {
+            if sub.action == "done" {
+                let ok = sub.payload.get("ok").and_then(Value::as_bool).unwrap_or(true);
+                let summary = sub
+                    .payload
+                    .get("summary")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Задача завершена")
+                    .to_string();
+                emit_job(
+                    &mgr.app,
+                    &LiveJobEvent {
+                        id: job_id.to_string(),
+                        kind: LiveJobKind::Hermes,
+                        label: label.clone(),
+                        status: if ok {
+                            LiveJobStatus::Completed
+                        } else {
+                            LiveJobStatus::Failed
+                        },
+                        message: Some(bound_text(&summary, 140)),
+                    },
+                );
+                finished_inside_batch = Some(json!({
+                    "ok": ok,
+                    "verified": ok && !executed_steps.is_empty(),
+                    "summary": summary,
+                    "tier": tier_label,
+                    "model": active_settings.executor_model,
+                    "escalated": escalated_to_tier2,
+                    "escalationReason": escalation_reason,
+                    "stepsExecuted": executed_steps.len(),
+                    "steps": executed_steps,
+                }));
+                break;
+            }
+            mgr.check_desktop(epoch).map_err(|e| e.to_string())?;
+            emit_job(
+                &mgr.app,
+                &LiveJobEvent {
+                    id: job_id.to_string(),
+                    kind: LiveJobKind::Hermes,
+                    label: label.clone(),
+                    status: LiveJobStatus::Running,
+                    message: Some(format!("Шаг {step_idx}: {} ({tier_label})", sub.action)),
+                },
+            );
+
+            let exec_started = std::time::Instant::now();
+            let result = execute_planner_action(mgr, &sub, epoch, job_id).await;
+            let exec_ms = exec_started.elapsed().as_millis() as u64;
+            if sub.action == "desktop_act" {
+                need_screen_context = true;
+            }
+            let step_ok = result.get("ok").and_then(Value::as_bool).unwrap_or(false);
+            if step_ok {
+                consecutive_failures = 0;
+            } else {
+                consecutive_failures += 1;
+            }
+            super::flight_log::timed(
+                "planner",
+                "step",
+                if step_ok { "info" } else { "warn" },
+                exec_ms,
+                json!({
+                    "step": step_idx,
+                    "subStep": sub_idx,
+                    "batchLen": batch_len,
+                    "tier": tier_label,
+                    "model": active_settings.executor_model,
+                    "llmMs": if sub_idx == 0 { llm_ms } else { 0 },
+                    "execMs": exec_ms,
+                    "action": sub.action,
+                    "ok": step_ok,
+                    "hasScreen": step_jpeg.is_some(),
+                    "error": result.get("error").cloned().unwrap_or(Value::Null),
+                }),
+            );
+            let result_str = bound_text(&result.to_string(), 2400);
+            executed_steps.push(json!({
                 "step": step_idx,
-                "action": step.action,
+                "action": sub.action,
+                "tier": tier_label,
                 "ok": step_ok,
-                "hasScreen": step_jpeg.is_some(),
-                "error": result.get("error").cloned().unwrap_or(Value::Null),
-            }),
-        );
-        let result_str = bound_text(&result.to_string(), 2400);
-        executed_steps.push(json!({
-            "step": step_idx,
-            "action": step.action,
-            "ok": step_ok,
-        }));
-        transcript.push_str(&format!(
-            "\nStep {step_idx} action={} result={result_str}",
-            step.action
-        ));
+            }));
+            transcript.push_str(&format!(
+                "\nStep {step_idx}.{} action={} result={result_str}",
+                sub_idx + 1,
+                sub.action
+            ));
+            if !step_ok {
+                if !escalated_to_tier2 {
+                    if let Some(reason) =
+                        should_escalate_result(&sub.action, &result, consecutive_failures)
+                    {
+                        if let Some(ref esc) = escalation_settings {
+                            escalated_to_tier2 = true;
+                            escalation_reason = Some(reason);
+                            need_screen_context = true;
+                            super::flight_log::info(
+                                "planner",
+                                "auto_escalate",
+                                json!({
+                                    "step": step_idx,
+                                    "fromModel": settings.executor_model,
+                                    "toModel": esc.executor_model,
+                                    "reason": reason,
+                                }),
+                            );
+                            emit_job(
+                                &mgr.app,
+                                &LiveJobEvent {
+                                    id: job_id.to_string(),
+                                    kind: LiveJobKind::Hermes,
+                                    label: label.clone(),
+                                    status: LiveJobStatus::Running,
+                                    message: Some(format!(
+                                        "Авто-эскалация (Vision) → {}",
+                                        esc.executor_model
+                                    )),
+                                },
+                            );
+                        }
+                    }
+                }
+                break;
+            }
+        }
+        if let Some(done_val) = finished_inside_batch {
+            return Ok(done_val);
+        }
     }
 
     let msg = "Достигнут лимит шагов умного планировщика (8). Проверь выполненные шаги.".to_string();
@@ -425,6 +705,8 @@ pub async fn run_smart_agent(
         "ok": true,
         "verified": false,
         "summary": msg,
+        "escalated": escalated_to_tier2,
+        "escalationReason": escalation_reason,
         "stepsExecuted": executed_steps.len(),
         "steps": executed_steps,
     }))
@@ -445,5 +727,67 @@ mod tests {
         let s2 = parse_planner_step(r#"{"action":"done","ok":true,"summary":"Готово"}"#).unwrap();
         assert_eq!(s2.action, "done");
         assert_eq!(s2.payload["summary"], "Готово");
+    }
+
+    #[test]
+    fn parses_batch_and_escalate_steps_and_rejects_nested_or_oversized_batches() {
+        let batch = parse_planner_step(
+            r#"{"action":"batch","steps":[{"action":"obsidian_vault","args":{"action":"append","path":"Note.md","content":"hi"}},{"action":"done","ok":true,"summary":"Добавил"}]}"#,
+        )
+        .unwrap();
+        let sub = parse_batch_steps(&batch.payload).unwrap();
+        assert_eq!(sub.len(), 2);
+        assert_eq!(sub[0].action, "obsidian_vault");
+        assert_eq!(sub[1].action, "done");
+
+        let nested = json!({"action":"batch","steps":[{"action":"batch","steps":[]}]});
+        assert!(parse_batch_steps(&nested).is_err());
+
+        let too_many = json!({
+            "action":"batch",
+            "steps":[
+                {"action":"fs_list","path":"D:\\"},
+                {"action":"fs_list","path":"D:\\"},
+                {"action":"fs_list","path":"D:\\"},
+                {"action":"fs_list","path":"D:\\"},
+                {"action":"fs_list","path":"D:\\"}
+            ]
+        });
+        assert!(parse_batch_steps(&too_many).is_err());
+
+        let esc = parse_planner_step(r#"{"action":"escalate","reason":"icon_only_button"}"#).unwrap();
+        assert_eq!(esc.action, "escalate");
+    }
+
+    #[test]
+    fn escalation_triggers_on_visual_gui_misses_or_repeated_failures() {
+        assert_eq!(
+            should_escalate_result("desktop_act", &json!({"ok": true}), 0),
+            None
+        );
+        assert_eq!(
+            should_escalate_result(
+                "desktop_act",
+                &json!({"ok": false, "error": "target_not_found: \"Gear\""}),
+                1
+            ),
+            Some("visual_gui_miss")
+        );
+        assert_eq!(
+            should_escalate_result(
+                "obsidian_vault",
+                &json!({"ok": false, "error": "not_found"}),
+                1
+            ),
+            None
+        );
+        assert_eq!(
+            should_escalate_result(
+                "obsidian_vault",
+                &json!({"ok": false, "error": "not_found"}),
+                2
+            ),
+            Some("consecutive_failures")
+        );
     }
 }

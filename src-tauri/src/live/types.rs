@@ -451,6 +451,21 @@ pub struct LiveSettings {
     /// Comma-separated wake words used to boost/trigger attention ("Темпо, Tempo").
     #[serde(default = "default_wake_words")]
     pub wake_words: String,
+    /// Thin Voice mode: when `executor_mode == External`, hide raw PC/desktop/file
+    /// tools from the voice model so Gemini Live focuses on fast dialogue & routing
+    /// into the dedicated Tier 1 -> Tier 2 executor (`smart_agent_run`).
+    #[serde(default = "default_true")]
+    pub thin_voice_routing: bool,
+    /// Tier 2 Vision / CUA escalation provider (used automatically when Tier 1 hits
+    /// visual-only targets or consecutive failures).
+    #[serde(default)]
+    pub escalation_provider: ExecutorProvider,
+    /// Base URL for Tier 2 escalation model (defaults to Gemini REST when provider=Gemini).
+    #[serde(default = "default_executor_base_url")]
+    pub escalation_base_url: String,
+    /// Model ID for Tier 2 Vision / CUA escalation (e.g. `gemini-2.5-flash` or local `qwen3-vl:4b-instruct`).
+    #[serde(default = "default_executor_model")]
+    pub escalation_model: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -635,6 +650,10 @@ impl Default for LiveSettings {
             narration_mode: false,
             ambient_filter_mode: super::ambient_filter::AmbientFilterMode::default(),
             wake_words: default_wake_words(),
+            thin_voice_routing: true,
+            escalation_provider: ExecutorProvider::Gemini,
+            escalation_base_url: default_executor_base_url(),
+            escalation_model: default_executor_model(),
         }
     }
 }

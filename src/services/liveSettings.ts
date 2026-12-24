@@ -34,6 +34,14 @@ export interface ExecutorPreset {
 
 export const EXECUTOR_PRESETS: readonly ExecutorPreset[] = [
   {
+    id: 'opencode-go',
+    label: 'OpenCode Go (DeepSeek / GLM / Kimi)',
+    provider: 'openai_compatible',
+    baseUrl: 'https://opencode.ai/zen/go/v1',
+    defaultModel: 'deepseek-v4.1-flash',
+    needsKey: true,
+  },
+  {
     id: 'gemini-flash',
     label: 'Google Gemini REST (дёшево)',
     provider: 'gemini',
@@ -64,6 +72,62 @@ export const EXECUTOR_PRESETS: readonly ExecutorPreset[] = [
     baseUrl: 'http://127.0.0.1:1234/v1',
     defaultModel: 'qwen3-vl-4b-instruct',
     needsKey: false,
+  },
+];
+
+/** Tier 2 Vision / CUA escalation presets (used when Tier 1 hits unlabeled pixels/icons). */
+export const ESCALATION_PRESETS: readonly ExecutorPreset[] = [
+  {
+    id: 'esc-gemini-flash',
+    label: 'Gemini 2.5 Flash (Vision)',
+    provider: 'gemini',
+    baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+    defaultModel: 'gemini-2.5-flash',
+    needsKey: false,
+  },
+  {
+    id: 'esc-ollama-vl',
+    label: 'Ollama Qwen3-VL / Holo 4B (локально)',
+    provider: 'openai_compatible',
+    baseUrl: 'http://127.0.0.1:11434/v1',
+    defaultModel: 'qwen3-vl:4b-instruct',
+    needsKey: false,
+  },
+  {
+    id: 'esc-openrouter-vision',
+    label: 'OpenRouter Vision',
+    provider: 'openai_compatible',
+    baseUrl: 'https://openrouter.ai/api/v1',
+    defaultModel: 'google/gemini-2.5-flash',
+    needsKey: true,
+  },
+];
+
+/** Quick custom provider presets for Settings -> AI (reusable by Live Executor). */
+export const AI_PROVIDER_PRESETS: readonly { id: string; label: string; baseUrl: string; defaultModel: string }[] = [
+  {
+    id: 'opencode-go',
+    label: 'OpenCode Go',
+    baseUrl: 'https://opencode.ai/zen/go/v1',
+    defaultModel: 'deepseek-v4.1-flash',
+  },
+  {
+    id: 'openrouter',
+    label: 'OpenRouter',
+    baseUrl: 'https://openrouter.ai/api/v1',
+    defaultModel: 'google/gemini-2.5-flash',
+  },
+  {
+    id: 'ollama',
+    label: 'Ollama (локально)',
+    baseUrl: 'http://127.0.0.1:11434/v1',
+    defaultModel: 'qwen3-vl:4b-instruct',
+  },
+  {
+    id: 'openai',
+    label: 'OpenAI',
+    baseUrl: 'https://api.openai.com/v1',
+    defaultModel: 'gpt-4o-mini',
   },
 ];
 
@@ -189,6 +253,14 @@ export interface LiveSettings {
   ambientFilterMode: AmbientFilterMode;
   /** Comma-separated wake words ("Темпо, Tempo"). */
   wakeWords: string;
+  /** Thin Voice routing: when executorMode === 'external', hide raw PC/GUI/file tools from Gemini Live so it delegates cleanly to Tier 1 -> Tier 2. */
+  thinVoiceRouting: boolean;
+  /** Tier 2 Vision / CUA escalation provider. */
+  escalationProvider: ExecutorProvider;
+  /** Tier 2 Vision / CUA escalation base URL. */
+  escalationBaseUrl: string;
+  /** Tier 2 Vision / CUA escalation model ID. */
+  escalationModel: string;
 }
 
 export const DEFAULT_LIVE_SETTINGS: LiveSettings = {
@@ -254,6 +326,10 @@ export const DEFAULT_LIVE_SETTINGS: LiveSettings = {
   narrationMode: false,
   ambientFilterMode: 'smart',
   wakeWords: 'Темпо, Tempo',
+  thinVoiceRouting: true,
+  escalationProvider: 'gemini',
+  escalationBaseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+  escalationModel: 'gemini-2.5-flash',
 };
 
 const FIELD_TO_PREF: Record<keyof LiveSettings, string> = {
@@ -319,6 +395,10 @@ const FIELD_TO_PREF: Record<keyof LiveSettings, string> = {
   narrationMode: 'tempo_live_narration_mode',
   ambientFilterMode: 'tempo_live_ambient_filter_mode',
   wakeWords: 'tempo_live_wake_words',
+  thinVoiceRouting: 'tempo_live_thin_voice_routing',
+  escalationProvider: 'tempo_live_escalation_provider',
+  escalationBaseUrl: 'tempo_live_escalation_base_url',
+  escalationModel: 'tempo_live_escalation_model',
 };
 
 /** Full prebuilt voice library for Gemini 2.5/3.x Live models (30 voices).
@@ -738,6 +818,22 @@ export function loadLiveSettings(): LiveSettings {
       getPref(FIELD_TO_PREF.wakeWords, DEFAULT_LIVE_SETTINGS.wakeWords),
       DEFAULT_LIVE_SETTINGS.wakeWords,
     ),
+    thinVoiceRouting: parseBoolean(
+      getPref(FIELD_TO_PREF.thinVoiceRouting, DEFAULT_LIVE_SETTINGS.thinVoiceRouting),
+      DEFAULT_LIVE_SETTINGS.thinVoiceRouting,
+    ),
+    escalationProvider: parseExecutorProvider(
+      getPref(FIELD_TO_PREF.escalationProvider, DEFAULT_LIVE_SETTINGS.escalationProvider),
+      DEFAULT_LIVE_SETTINGS.escalationProvider,
+    ),
+    escalationBaseUrl: parseString(
+      getPref(FIELD_TO_PREF.escalationBaseUrl, DEFAULT_LIVE_SETTINGS.escalationBaseUrl),
+      DEFAULT_LIVE_SETTINGS.escalationBaseUrl,
+    ),
+    escalationModel: parseString(
+      getPref(FIELD_TO_PREF.escalationModel, DEFAULT_LIVE_SETTINGS.escalationModel),
+      DEFAULT_LIVE_SETTINGS.escalationModel,
+    ),
   };
 }
 
@@ -977,6 +1073,22 @@ export async function saveLiveSettings(patch: Partial<LiveSettings>): Promise<Li
       patch.wakeWords !== undefined
         ? parseOptionalString(patch.wakeWords, current.wakeWords)
         : current.wakeWords,
+    thinVoiceRouting:
+      patch.thinVoiceRouting !== undefined
+        ? parseBoolean(patch.thinVoiceRouting, current.thinVoiceRouting)
+        : current.thinVoiceRouting,
+    escalationProvider:
+      patch.escalationProvider !== undefined
+        ? parseExecutorProvider(patch.escalationProvider, current.escalationProvider)
+        : current.escalationProvider,
+    escalationBaseUrl:
+      patch.escalationBaseUrl !== undefined
+        ? parseString(patch.escalationBaseUrl, current.escalationBaseUrl)
+        : current.escalationBaseUrl,
+    escalationModel:
+      patch.escalationModel !== undefined
+        ? parseString(patch.escalationModel, current.escalationModel)
+        : current.escalationModel,
   };
 
   // Backend owns `volume` (not `agentVolume`) and rejects `mcpServers` while
@@ -1042,6 +1154,10 @@ export async function saveLiveSettings(patch: Partial<LiveSettings>): Promise<Li
   if (patch.narrationMode !== undefined) backendPatch.narrationMode = merged.narrationMode;
   if (patch.ambientFilterMode !== undefined) backendPatch.ambientFilterMode = merged.ambientFilterMode;
   if (patch.wakeWords !== undefined) backendPatch.wakeWords = merged.wakeWords;
+  if (patch.thinVoiceRouting !== undefined) backendPatch.thinVoiceRouting = merged.thinVoiceRouting;
+  if (patch.escalationProvider !== undefined) backendPatch.escalationProvider = merged.escalationProvider;
+  if (patch.escalationBaseUrl !== undefined) backendPatch.escalationBaseUrl = merged.escalationBaseUrl;
+  if (patch.escalationModel !== undefined) backendPatch.escalationModel = merged.escalationModel;
 
   let result = merged;
   let invokeFailed = false;
@@ -1119,6 +1235,10 @@ export async function saveLiveSettings(patch: Partial<LiveSettings>): Promise<Li
           narrationMode: parseBoolean(back.narrationMode, merged.narrationMode),
           ambientFilterMode: parseAmbientFilterMode(back.ambientFilterMode, merged.ambientFilterMode),
           wakeWords: parseOptionalString(back.wakeWords, merged.wakeWords),
+          thinVoiceRouting: parseBoolean(back.thinVoiceRouting, merged.thinVoiceRouting),
+          escalationProvider: parseExecutorProvider(back.escalationProvider, merged.escalationProvider),
+          escalationBaseUrl: parseString(back.escalationBaseUrl, merged.escalationBaseUrl),
+          escalationModel: parseString(back.escalationModel, merged.escalationModel),
         };
       }
     } catch (err) {
@@ -1191,6 +1311,10 @@ export async function saveLiveSettings(patch: Partial<LiveSettings>): Promise<Li
       setPref(FIELD_TO_PREF.narrationMode, result.narrationMode),
       setPref(FIELD_TO_PREF.ambientFilterMode, result.ambientFilterMode),
       setPref(FIELD_TO_PREF.wakeWords, result.wakeWords),
+      setPref(FIELD_TO_PREF.thinVoiceRouting, result.thinVoiceRouting),
+      setPref(FIELD_TO_PREF.escalationProvider, result.escalationProvider),
+      setPref(FIELD_TO_PREF.escalationBaseUrl, result.escalationBaseUrl),
+      setPref(FIELD_TO_PREF.escalationModel, result.escalationModel),
     ]);
   }
 
@@ -1336,6 +1460,22 @@ export async function applyBackendLiveSettingsSnapshot(back: Record<string, unkn
       current.ambientFilterMode,
     ),
     wakeWords: parseOptionalString(back.wakeWords ?? back.wake_words, current.wakeWords),
+    thinVoiceRouting: parseBoolean(
+      back.thinVoiceRouting ?? back.thin_voice_routing,
+      current.thinVoiceRouting,
+    ),
+    escalationProvider: parseExecutorProvider(
+      back.escalationProvider ?? back.escalation_provider,
+      current.escalationProvider,
+    ),
+    escalationBaseUrl: parseString(
+      back.escalationBaseUrl ?? back.escalation_base_url,
+      current.escalationBaseUrl,
+    ),
+    escalationModel: parseString(
+      back.escalationModel ?? back.escalation_model,
+      current.escalationModel,
+    ),
   };
 
   await Promise.all([
@@ -1396,6 +1536,10 @@ export async function applyBackendLiveSettingsSnapshot(back: Record<string, unkn
     setPref(FIELD_TO_PREF.narrationMode, next.narrationMode),
     setPref(FIELD_TO_PREF.ambientFilterMode, next.ambientFilterMode),
     setPref(FIELD_TO_PREF.wakeWords, next.wakeWords),
+    setPref(FIELD_TO_PREF.thinVoiceRouting, next.thinVoiceRouting),
+    setPref(FIELD_TO_PREF.escalationProvider, next.escalationProvider),
+    setPref(FIELD_TO_PREF.escalationBaseUrl, next.escalationBaseUrl),
+    setPref(FIELD_TO_PREF.escalationModel, next.escalationModel),
   ]);
 
   return next;
