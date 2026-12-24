@@ -1,4 +1,4 @@
-import { App, Modal, Notice, Plugin, TFile } from 'obsidian';
+import { App, FuzzySuggestModal, Modal, Notice, Plugin, TFile } from 'obsidian';
 import type { SetupAlarm, SetupDocument } from './src/model';
 import { toVaultRelativePath, vaultBasePathOf } from './src/model';
 import { RingEngine } from './src/ringEngine';
@@ -29,6 +29,16 @@ import { IntakeModal } from './src/intakeModal';
 import { INTAKE_SYSTEM_PROMPT, parseModelJson } from './src/aiIntake';
 import { requestModelJson } from './src/aiClient';
 import { completeWithJournal } from './src/completion';
+import {
+  LiveBridge,
+  generateLiveBridgeToken,
+  normalizeLiveBridgeConfig,
+  taskCommandCandidates,
+  removeBridgeDescriptor,
+  writeBridgeDescriptor,
+  type LiveBridgeConfig,
+  type BridgeCommand,
+} from './src/liveBridge';
 
 class ConfirmReplaceModal extends Modal {
 
@@ -82,6 +92,8 @@ export default class TempoCompanionPlugin extends Plugin implements TempoPluginA
   widget!: TempoWidget;
   /** The alarms panel while it is open, so the schedule switch can refresh it. */
   private openPanel: AlarmsPanelModal | null = null;
+  private liveBridge: LiveBridge | null = null;
+  private liveBridgeToken: string | null = null;
 
   async onload(): Promise<void> {
     await this.loadSettings();
@@ -308,6 +320,52 @@ export default class TempoCompanionPlugin extends Plugin implements TempoPluginA
       callback: () => this.openIntake(),
     });
 
+    this.addCommand({
+      id: 'tempo-enable-live-bridge',
+      name: 'Enable local Tempo Live bridge',
+      callback: () => {
+        void this.enableLiveBridge();
+      },
+    });
+
+    this.addCommand({
+      id: 'tempo-choose-live-task-command',
+      name: 'Choose the new task command for Tempo Live',
+      callback: () => {
+        const choices = [
+          { id: '', name: 'Disallow task commands' },
+          ...taskCommandCandidates(this.listCommands()),
+        ];
+        const choose = async (id: string) => {
+          const { raw, config } = this.liveBridgeSettings();
+          config.allowedNewTaskCommands = id ? [id] : [];
+          this.persistLiveBridgeConfig(raw, config, config.enabled);
+          await this.saveSettings();
+          new Notice(id ? `Tempo Live: ${id}` : 'Tempo Live: task commands disabled');
+        };
+        class TaskPicker extends FuzzySuggestModal<(typeof choices)[number]> {
+          getItems() { return choices; }
+          getItemText(item: (typeof choices)[number]) { return `${item.name ?? ''} ${item.id}`; }
+          onChooseItem(item: (typeof choices)[number]) { void choose(item.id); }
+        }
+        new TaskPicker(this.app).open();
+      },
+    });
+
+    this.addCommand({
+      id: 'tempo-disable-live-bridge',
+      name: 'Disable local Tempo Live bridge',
+      callback: () => {
+        void this.disableLiveBridge();
+      },
+    });
+
+    try {
+      await this.startLiveBridge();
+    } catch (error) {
+      new Notice(`Tempo Live bridge: ${error instanceof Error ? error.message : String(error)}`);
+    }
+
     // 8. Settings tab
     this.addSettingTab(new TempoSettingTab(this.app, this));
 
@@ -330,6 +388,7 @@ export default class TempoCompanionPlugin extends Plugin implements TempoPluginA
     this.ringEngine.stop();
     this.soundPlayer.stop();
     this.widget.unmount();
+    void this.stopLiveBridge(true);
 
     this.settings.lastClosedAt = Date.now();
     this.settings.pomodoroState = this.clock.serialize();
@@ -460,6 +519,113 @@ export default class TempoCompanionPlugin extends Plugin implements TempoPluginA
       done: progress.done,
       total: progress.total,
     });
+  }
+
+  private listCommands(): BridgeCommand[] {
+    const app = this.app;
+    if (!('commands' in app) || !app.commands || typeof app.commands !== 'object') return [];
+    const registry = app.commands;
+    if (!('listCommands' in registry) || typeof registry.listCommands !== 'function') return [];
+    return registry.listCommands();
+  }
+
+  private liveBridgeSettings(): { raw: Record<string, unknown>; config: LiveBridgeConfig } {
+    const raw = this.settings as unknown as Record<string, unknown>;
+    const normalized = normalizeLiveBridgeConfig(raw.liveBridge);
+    if (raw.liveBridge && typeof raw.liveBridge === 'object') {
+      raw.liveBridge = {
+        enabled: normalized.enabled,
+        port: normalized.port,
+        allowedNewTaskCommands: normalized.allowedNewTaskCommands,
+      };
+    }
+    if (!this.liveBridgeToken) this.liveBridgeToken = generateLiveBridgeToken();
+    return { raw, config: { ...normalized, token: this.liveBridgeToken } };
+  }
+
+  private persistLiveBridgeConfig(
+    raw: Record<string, unknown>,
+    config: LiveBridgeConfig,
+    enabled: boolean,
+  ): void {
+    raw.liveBridge = {
+      enabled,
+      port: config.port,
+      allowedNewTaskCommands: config.allowedNewTaskCommands,
+    };
+  }
+
+  private async enableLiveBridge(): Promise<void> {
+    const { raw, config } = this.liveBridgeSettings();
+    this.persistLiveBridgeConfig(raw, config, true);
+    await this.saveSettings();
+    try {
+      await this.startLiveBridge();
+      new Notice('Tempo Live bridge enabled on localhost');
+    } catch (error) {
+      this.persistLiveBridgeConfig(raw, config, false);
+      await this.saveSettings();
+      new Notice(`Tempo Live bridge failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  private async disableLiveBridge(): Promise<void> {
+    const { raw, config } = this.liveBridgeSettings();
+    this.persistLiveBridgeConfig(raw, config, false);
+    await this.saveSettings();
+    await this.stopLiveBridge(true);
+    this.liveBridgeToken = null;
+    new Notice('Tempo Live bridge disabled');
+  }
+
+  private async startLiveBridge(): Promise<void> {
+    await this.stopLiveBridge(true);
+    const { config } = this.liveBridgeSettings();
+    if (!config.enabled) return;
+    const vaultPath = vaultBasePathOf(this.app.vault.adapter);
+    if (!vaultPath) throw new Error('vault_base_path_unavailable');
+    const bridge = new LiveBridge(
+      {
+        vaultName: this.app.vault.getName(),
+        pluginVersion: this.manifest.version,
+        resolveNote: (path) => {
+          const file = this.app.vault.getAbstractFileByPath(path);
+          return file instanceof TFile ? { path: file.path } : null;
+        },
+        openNote: async (note) => {
+          const file = this.app.vault.getAbstractFileByPath(note.path);
+          if (!(file instanceof TFile)) throw new Error(`note_not_found: ${note.path}`);
+          await this.app.workspace.getLeaf(false).openFile(file);
+        },
+        getActiveFile: () => this.app.workspace.getActiveFile() ?? null,
+        listCommands: () => this.listCommands(),
+        executeCommand: (id) => {
+          const app = this.app;
+          if (!('commands' in app) || !app.commands || typeof app.commands !== 'object') return false;
+          const registry = app.commands;
+          return 'executeCommandById' in registry && typeof registry.executeCommandById === 'function'
+            && registry.executeCommandById(id) === true;
+        },
+      },
+      () => this.liveBridgeSettings().config,
+    );
+    await bridge.start();
+    try {
+      await writeBridgeDescriptor(vaultPath, config, bridge.port, this.app.vault.getName());
+    } catch (error) {
+      await bridge.stop();
+      throw error;
+    }
+    this.liveBridge = bridge;
+  }
+
+  private async stopLiveBridge(removeDescriptor: boolean): Promise<void> {
+    const bridge = this.liveBridge;
+    this.liveBridge = null;
+    if (bridge) await bridge.stop().catch(() => undefined);
+    if (!removeDescriptor) return;
+    const vaultPath = vaultBasePathOf(this.app.vault.adapter);
+    if (vaultPath) await removeBridgeDescriptor(vaultPath).catch(() => undefined);
   }
 
   /**

@@ -34,6 +34,7 @@ const IGNORED_DIRS: &[&str] = &[
     ".cache",
     "$RECYCLE.BIN",
     "System Volume Information",
+    "obsidian-live-bridge",
 ];
 
 fn is_ignored_dir(name: &str) -> bool {
@@ -46,7 +47,7 @@ fn is_sensitive_path_raw(path: &Path) -> bool {
         let part = comp.as_os_str().to_string_lossy().to_ascii_lowercase();
         if matches!(
             part.as_str(),
-            ".ssh" | ".aws" | ".gnupg" | ".kube" | ".tempo-keys"
+            ".ssh" | ".aws" | ".gnupg" | ".kube" | ".tempo-keys" | "obsidian-live-bridge"
         ) {
             return true;
         }
@@ -803,6 +804,7 @@ mod tests {
 
     #[test]
     fn sensitive_secret_files_are_blocked_in_read_edit_write_and_search() {
+        assert!(is_sensitive_path(Path::new("Tempo/Obsidian-Live-Bridge/obsidian-live-bridge-test.json")));
         let dir = tempdir().unwrap();
         let env_file = dir.path().join(".env");
         let env_example = dir.path().join(".env.example");

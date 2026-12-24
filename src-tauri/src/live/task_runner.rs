@@ -41,7 +41,10 @@ fn is_obsidian_read_action(args: &Value) -> bool {
         .and_then(Value::as_str)
         .map(|s| s.trim().to_ascii_lowercase())
         .unwrap_or_else(|| "info".into());
-    matches!(action.as_str(), "info" | "list" | "search" | "read")
+    matches!(
+        action.as_str(),
+        "info" | "list" | "search" | "read" | "plugin_status"
+    )
 }
 
 fn needs_approval(name: &str) -> bool {

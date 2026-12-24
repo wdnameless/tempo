@@ -183,6 +183,13 @@ impl Expectation {
                 }
                 verdict
             }
+            ExpectKind::Launch if result["verification"] == "explorer_shell_state" => {
+                if result["verified"] == true && result["matchedFolder"].is_string() {
+                    Verdict::verified("explorer_shell_state")
+                } else {
+                    Verdict::failed("explorer_shell_state_not_verified")
+                }
+            }
             ExpectKind::Launch => {
                 let launched = result.get("launched").and_then(Value::as_str);
                 let pid = result.get("pid").and_then(Value::as_u64);
@@ -476,6 +483,18 @@ mod tests {
 
     fn probe(exists: bool, minimized: bool, maximized: bool, visible: bool) -> WindowProbe {
         WindowProbe { exists, minimized, maximized, visible }
+    }
+
+    #[test]
+    fn shell_readback_overrides_exited_launcher_not_the_other_way_around() {
+        let mut result = json!({
+            "ok": true, "launched": "explorer.exe", "pid": 0, "exitCode": 1,
+            "verified": true, "matchedFolder": "D:\\session logs", "verification":"explorer_shell_state"
+        });
+        Expectation { kind: ExpectKind::Launch }.check(&mut result);
+        assert_eq!(result["verification"], "verified");
+        assert_eq!(result["verificationReason"], "explorer_shell_state");
+        assert_eq!(result["ok"], true);
     }
 
     #[test]
