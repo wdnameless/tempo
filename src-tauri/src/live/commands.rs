@@ -1676,9 +1676,10 @@ pub fn active_session_tool_declarations(manager: &LiveManager) -> Vec<serde_json
             || (settings.memory_provider.eq_ignore_ascii_case("none") && settings.hindsight_enabled));
     let has_mcp = !settings.mcp_servers.is_empty();
     let external_exec = settings.executor_mode == super::types::ExecutorMode::External;
+    let thin_voice = external_exec && settings.thin_voice_routing;
     let is_guide = control_mode == super::modes::ControlMode::Guide;
 
-    filter_session_tools(all, vision_on, has_memory, has_mcp, external_exec, is_guide)
+    filter_session_tools(all, vision_on, has_memory, has_mcp, external_exec, thin_voice, is_guide)
 }
 
 pub(crate) fn filter_session_tools(
@@ -1687,6 +1688,7 @@ pub(crate) fn filter_session_tools(
     has_memory: bool,
     has_mcp: bool,
     external_exec: bool,
+    thin_voice: bool,
     is_guide: bool,
 ) -> Vec<serde_json::Value> {
     all.into_iter()
@@ -1771,6 +1773,30 @@ pub(crate) fn filter_session_tools(
                 return false;
             }
             if name == "os_find_element" && !external_exec {
+                return false;
+            }
+            // Thin Voice mode: when an external executor brain is active, remove raw
+            // PC/GUI/filesystem/Obsidian manipulation tools from the voice model so
+            // Gemini Live stays ultra-fast and delegates execution cleanly into
+            // `smart_agent_run` (Tier 1 -> Tier 2 hybrid) instead of fumbling clicks.
+            if thin_voice
+                && matches!(
+                    name,
+                    "desktop_act"
+                        | "os_shell"
+                        | "os_ui_tree"
+                        | "os_find_element"
+                        | "os_browser_tabs"
+                        | "os_browser_act"
+                        | "obsidian_vault"
+                        | "fs_list_dir"
+                        | "fs_read_file"
+                        | "fs_write_file"
+                        | "fs_edit_file"
+                        | "fs_search_files"
+                        | "git_status"
+                )
+            {
                 return false;
             }
             if name == "os_annotate" && !is_guide {
@@ -2437,6 +2463,29 @@ pub async fn live_settings_set(
             current.executor_model = m.trim().to_string();
         }
     }
+    if let Some(ep) = patch
+        .get("escalationProvider")
+        .or_else(|| patch.get("escalation_provider"))
+        .and_then(|v| v.as_str())
+    {
+        current.escalation_provider = ExecutorProvider::parse(ep)?;
+    }
+    if let Some(url) = patch
+        .get("escalationBaseUrl")
+        .or_else(|| patch.get("escalation_base_url"))
+        .and_then(|v| v.as_str())
+    {
+        current.escalation_base_url = url.trim().to_string();
+    }
+    if let Some(m) = patch
+        .get("escalationModel")
+        .or_else(|| patch.get("escalation_model"))
+        .and_then(|v| v.as_str())
+    {
+        if !m.trim().is_empty() {
+            current.escalation_model = m.trim().to_string();
+        }
+    }
     if let Some(vad) = patch
         .get("vadSilenceMs")
         .or_else(|| patch.get("vad_silence_ms"))
@@ -2467,6 +2516,9 @@ pub async fn live_settings_set(
     }
     if let Some(b) = read_bool("fastLocalCommands", "fast_local_commands") {
         current.fast_local_commands = b;
+    }
+    if let Some(b) = read_bool("thinVoiceRouting", "thin_voice_routing") {
+        current.thin_voice_routing = b;
     }
     if let Some(b) = read_bool("speechGatedVision", "speech_gated_vision") {
         current.speech_gated_vision = b;
@@ -3914,7 +3966,7 @@ mod tests {
             serde_json::json!({"name": "custom_ext", "description": "ext"}),
         );
         let all = merge_tool_declarations(&extra, &mcp);
-        let pruned_no_vision = filter_session_tools(all.clone(), false, false, true, false, false);
+        let pruned_no_vision = filter_session_tools(all.clone(), false, false, true, false, false, false);
         let names_no_vis: Vec<&str> = pruned_no_vision
             .iter()
             .filter_map(|t| t["name"].as_str())
@@ -3940,7 +3992,7 @@ mod tests {
 
         // Enabling vision + memory keeps the clean desktop_act surface (no redundant os_click bloat)
         // while enabling memory tools.
-        let pruned_with_vision = filter_session_tools(all, true, true, true, false, false);
+        let pruned_with_vision = filter_session_tools(all, true, true, true, false, false, false);
         let names_vis: Vec<&str> = pruned_with_vision
             .iter()
             .filter_map(|t| t["name"].as_str())
@@ -3950,9 +4002,21 @@ mod tests {
         assert!(!names_vis.contains(&"os_look_at_screen"));
         assert!(names_vis.contains(&"memory_recall"));
         assert!(!names_vis.contains(&"os_find_element"));
-        let external = filter_session_tools(merge_tool_declarations(&extra, &mcp), false, false, true, true, false);
+        // External executor without Thin Voice keeps direct tools + delegate tools
+        let external = filter_session_tools(merge_tool_declarations(&extra, &mcp), false, false, true, true, false, false);
         let names_external: Vec<&str> = external.iter().filter_map(|t| t["name"].as_str()).collect();
         assert!(names_external.contains(&"os_find_element"));
         assert!(names_external.contains(&"os_delegate_gui"));
+        assert!(names_external.contains(&"desktop_act"));
+        // Thin Voice mode prunes raw PC/desktop/Obsidian tools so Gemini Live routes cleanly via smart_agent_run
+        let thin = filter_session_tools(merge_tool_declarations(&extra, &mcp), true, false, true, true, true, false);
+        let names_thin: Vec<&str> = thin.iter().filter_map(|t| t["name"].as_str()).collect();
+        assert!(names_thin.contains(&"smart_agent_run"));
+        assert!(names_thin.contains(&"os_delegate_gui"));
+        assert!(names_thin.contains(&"tempo_set_speech_rate"));
+        assert!(!names_thin.contains(&"desktop_act"));
+        assert!(!names_thin.contains(&"obsidian_vault"));
+        assert!(!names_thin.contains(&"fs_write_file"));
+        assert!(!names_thin.contains(&"os_shell"));
     }
 }

@@ -1478,28 +1478,42 @@ where
     parse_stream_text_plan(&raw)
 }
 
-/// Builds a temporary Gemini Vision settings overlay when the primary executor
-/// is a text-only OpenAI-compatible model (e.g. OpenCode Go DeepSeek) and a
-/// Google Live key is available for fallback pixel grounding.
-fn gemini_vision_fallback_settings(settings: &LiveSettings) -> Option<LiveSettings> {
-    if settings.executor_provider == ExecutorProvider::Gemini {
+/// Builds a Tier 2 Vision / CUA escalation `LiveSettings` overlay from the user's
+/// configured escalation model (e.g. `gemini-2.5-flash` or local Ollama `qwen3-vl:4b`),
+/// returning `None` only when no usable credentials/local endpoint exist or when
+/// Tier 2 is identical to an already vision-capable Tier 1.
+pub fn build_escalation_settings(settings: &LiveSettings) -> Option<LiveSettings> {
+    let model = settings.escalation_model.trim();
+    if model.is_empty() {
         return None;
     }
-    let has_gemini_key = crate::credentials::get_live()
-        .is_some_and(|k| !k.trim().is_empty());
-    if !has_gemini_key {
+    let provider = settings.escalation_provider;
+    let base_url = if settings.escalation_base_url.trim().is_empty()
+        && provider == ExecutorProvider::Gemini
+    {
+        "https://generativelanguage.googleapis.com/v1beta".to_string()
+    } else {
+        settings.escalation_base_url.trim().to_string()
+    };
+    let same_endpoint = provider == settings.executor_provider
+        && base_url.eq_ignore_ascii_case(settings.executor_base_url.trim())
+        && model.eq_ignore_ascii_case(settings.executor_model.trim());
+    if same_endpoint && !is_likely_text_only_model(model) {
         return None;
     }
-    let mut fallback = settings.clone();
-    fallback.executor_provider = ExecutorProvider::Gemini;
-    fallback.executor_base_url = "https://generativelanguage.googleapis.com/v1beta".into();
-    fallback.executor_model = "gemini-2.5-flash".into();
-    Some(fallback)
+    if resolve_executor_key(provider, &base_url).is_err() {
+        return None;
+    }
+    let mut escalated = settings.clone();
+    escalated.executor_provider = provider;
+    escalated.executor_base_url = base_url;
+    escalated.executor_model = model.to_string();
+    Some(escalated)
 }
 
 /// Asks the configured Executor Vision model to locate one UI control on the screen.
-/// Automatically routes pixel-only grounding to Gemini 2.5 Flash when the primary
-/// executor is a text-only model (e.g. OpenCode Go / DeepSeek).
+/// Automatically routes pixel-only grounding to the Tier 2 Vision escalation model
+/// (e.g. Gemini 2.5 Flash or local Qwen3-VL / Holo 4B) when Tier 1 is text-only.
 pub async fn locate_element_with_executor(
     settings: &LiveSettings,
     target: &str,
@@ -1509,7 +1523,7 @@ pub async fn locate_element_with_executor(
     if settings.executor_provider == ExecutorProvider::OpenaiCompatible
         && is_likely_text_only_model(&settings.executor_model)
     {
-        if let Some(fb) = gemini_vision_fallback_settings(settings) {
+        if let Some(fb) = build_escalation_settings(settings) {
             let raw = call_executor_raw(&fb, POINT_SYSTEM_PROMPT, &prompt, jpeg_bytes).await?;
             return parse_point_response(&raw);
         }
@@ -1518,7 +1532,7 @@ pub async fn locate_element_with_executor(
     match call_executor_raw(settings, POINT_SYSTEM_PROMPT, &prompt, jpeg_bytes).await {
         Ok(raw) => parse_point_response(&raw),
         Err(err) if is_vision_unsupported_error(&err) => {
-            if let Some(fb) = gemini_vision_fallback_settings(settings) {
+            if let Some(fb) = build_escalation_settings(settings) {
                 let raw = call_executor_raw(&fb, POINT_SYSTEM_PROMPT, &prompt, jpeg_bytes).await?;
                 return parse_point_response(&raw);
             }

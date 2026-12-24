@@ -971,10 +971,17 @@ impl LiveManager {
         }
         system_instruction.push_str("\nДля записи, дополнения и форматирования заметок/задач в Obsidian ВСЕГДА используй прямой obsidian_vault (write/append/patch/create_task) или smart_agent_run — не вбивай Markdown через GUI. Если пользователь просит именно открыть окно/форму в интерфейсе Obsidian, проверь obsidian_vault(action='plugin_status'), затем open_new_task или open_note; если мост недоступен, создай/обнови файл через obsidian_vault (или используй GUI только для открытия окна). Не запускай повторное действие после локального выполнения.");
         if cfg_snap.executor_mode == ExecutorMode::External {
-            system_instruction.push_str(&format!(
-                " Включён внешний мозг-исполнитель ({}): делегируй сложные задачи с Obsidian, файлами, shell и многошаговыми действиями в smart_agent_run(goal='...'), а чисто визуальные GUI-сценарии — в os_delegate_gui. Не дублируй его действия.",
-                cfg_snap.executor_model
-            ));
+            if cfg_snap.thin_voice_routing {
+                system_instruction.push_str(&format!(
+                    " Режим «Тонкий голос» активен (основной исполнитель Tier 1: {}, эскалация Vision Tier 2: {}). У тебя скрыты прямые инструменты мыши/файлов/Obsidian — на ЛЮБУЮ задачу с ПК, Obsidian, файлами, браузером или приложениями сразу вызывай `smart_agent_run(goal='...', context='...')`, передавая полную цель и ограничения пользователя (при чисто визуальном шаге по экрану — `os_delegate_gui`). Отвечай коротко («Делаю») одновременно с вызовом инструмента.",
+                    cfg_snap.executor_model, cfg_snap.escalation_model
+                ));
+            } else {
+                system_instruction.push_str(&format!(
+                    " Включён внешний мозг-исполнитель ({}): делегируй сложные задачи с Obsidian, файлами, shell и многошаговыми действиями в smart_agent_run(goal='...'), а чисто визуальные GUI-сценарии — в os_delegate_gui. Не дублируй его действия.",
+                    cfg_snap.executor_model
+                ));
+            }
         }
         if cfg_snap.narration_mode {
             system_instruction.push_str(

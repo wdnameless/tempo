@@ -1220,10 +1220,18 @@ pub async fn execute_desktop_act(
         raw_cache = None;
         if idx + 1 < cmds.len() {
             let settle_ms = match cmd {
-                ActCmd::Click { .. } | ActCmd::Open { .. } | ActCmd::Scroll { .. } => 160,
-                ActCmd::Press { .. } => 90,
-                ActCmd::Type { .. } => 60,
-                ActCmd::Drag { .. } | ActCmd::Hover { .. } | ActCmd::Move { .. } => 60,
+                ActCmd::Click { .. } => {
+                    if via == "uia_native" {
+                        35
+                    } else {
+                        90
+                    }
+                }
+                ActCmd::Open { .. } => 120,
+                ActCmd::Scroll { .. } => 80,
+                ActCmd::Press { .. } => 45,
+                ActCmd::Type { .. } => 35,
+                ActCmd::Drag { .. } | ActCmd::Hover { .. } | ActCmd::Move { .. } => 45,
                 _ => 0,
             };
             if settle_ms > 0 {
@@ -1258,8 +1266,12 @@ pub async fn execute_desktop_act(
         (fg_changed, screen_ch, patch_ch)
     };
 
-    // Short settle so Windows/Electron repaints button state or opens dialogs
-    tokio::time::sleep(Duration::from_millis(110)).await;
+    // Short settle only when visual diff verification is actually needed (avoid dead
+    // latency on pure keyboard/open batches that already verified via UIA/Shell).
+    let needs_visual_settle = has_click || before_raw.is_some();
+    if needs_visual_settle {
+        tokio::time::sleep(Duration::from_millis(65)).await;
+    }
     let mut after_fg = os::get_foreground_window_info();
     let mut after_raw: Option<vision::RawCapture> = if vision_on || before_raw.is_some() {
         tokio::task::spawn_blocking(move || {
