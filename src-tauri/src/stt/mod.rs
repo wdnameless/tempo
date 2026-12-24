@@ -1021,14 +1021,6 @@ pub fn ensure_overlay_window(app: &AppHandle) -> bool {
 /// on the UI thread — never shown unclipped, never focused
 /// (`SW_SHOWNOACTIVATE`: focusing steals the caret/paste target).
 pub fn show_overlay(app: &AppHandle, state: &str) {
-    // A live voice session owns both the microphone and the screen: its own
-    // panel animates, and the dictation overlay must not compete with it.
-    if let Some(live) = app.try_state::<crate::live::LiveManager>() {
-        if live.is_active() {
-            invalidate_overlay(app);
-            return;
-        }
-    }
     if crate::interview::is_interview_session_active() {
         invalidate_overlay(app);
         return;
@@ -1115,11 +1107,6 @@ fn hide_overlay_if_generation(app: &AppHandle, expected_generation: u64) {
 /// (e.g. "No STT model installed" or missing Cloud API key) and auto-hides it
 /// after 3.2 seconds so the user sees actionable feedback even when Tempo is minimized.
 pub fn show_overlay_error(app: &AppHandle, message: &str) {
-    if let Some(live) = app.try_state::<crate::live::LiveManager>() {
-        if live.is_active() {
-            return;
-        }
-    }
     if crate::interview::is_interview_session_active() {
         return;
     }
@@ -1182,6 +1169,7 @@ pub struct TempoDictationDriver {
     pub engine: Arc<EngineManager>,
     pub capture_state: Arc<AudioCaptureState>,
     pub current_capture: Arc<Mutex<Option<AudioCaptureHandle>>>,
+    pub shared_live_prev_muted: Arc<std::sync::Mutex<Option<bool>>>,
     pub recording_started_at: Arc<Mutex<Option<Instant>>>,
     pub level_stop: Arc<AtomicBool>,
     /// Provenance of the live session, shared with `SttState` so
@@ -1190,6 +1178,21 @@ pub struct TempoDictationDriver {
     pub session_hotkey: Arc<AtomicBool>,
     pub stream_router: Arc<StreamRouter>,
 }
+impl TempoDictationDriver {
+    fn restore_live_mic_after_dictation(&self) {
+        let previous = self
+            .shared_live_prev_muted
+            .lock()
+            .ok()
+            .and_then(|mut guard| guard.take());
+        if let Some(prev) = previous {
+            if let Some(live) = self.app.try_state::<crate::live::LiveManager>() {
+                live.mic_muted.store(prev, Ordering::SeqCst);
+            }
+        }
+    }
+}
+
 pub fn run_options_from_cfg(cfg: &SpeechConfig) -> transcribe_cpp::RunOptions {
     let opts = engine::TranscribeOptions {
         language: cfg.language.clone(),
@@ -1212,15 +1215,13 @@ impl DictationDriver for TempoDictationDriver {
             return false;
         }
 
-        // A live voice session owns the microphone for its whole lifetime. The
-        // IPC command `stt_start_dictation` checks this, but the PTT hotkey path
-        // does not go through that command — without this guard, pressing the
-        // dictation key during a voice call opened a second CPAL stream on the
-        // same device and both recordings were garbage.
-        if let Some(live) = self.app.try_state::<crate::live::LiveManager>() {
-            if live.is_active() {
-                return false;
-            }
+        let live_active = self
+            .app
+            .try_state::<crate::live::LiveManager>()
+            .is_some_and(|live| live.is_active());
+        let shared_live_capture = live_active && self.capture_state.is_recording();
+        if live_active && !shared_live_capture {
+            return false;
         }
 
         // Pre-flight readiness check BEFORE opening the microphone:
@@ -1334,7 +1335,19 @@ impl DictationDriver for TempoDictationDriver {
             output_mute::mute_for_recording();
         }
 
-        match capture::start_audio_capture(opts, (*self.capture_state).clone()) {
+        let start_result = if shared_live_capture {
+            if let Some(live) = self.app.try_state::<crate::live::LiveManager>() {
+                let previous = live.mic_muted.swap(true, Ordering::SeqCst);
+                if let Ok(mut guard) = self.shared_live_prev_muted.lock() {
+                    *guard = Some(previous);
+                }
+            }
+            capture::start_shared_capture(opts, (*self.capture_state).clone())
+        } else {
+            capture::start_audio_capture(opts, (*self.capture_state).clone())
+        };
+
+        match start_result {
             Ok(handle) => {
                 if let Ok(mut lock) = self.current_capture.try_lock() {
                     *lock = Some(handle);
@@ -1475,9 +1488,9 @@ impl DictationDriver for TempoDictationDriver {
                 true
             }
             Err(e) => {
+                self.restore_live_mic_after_dictation();
                 self.session_hotkey.store(false, Ordering::SeqCst);
-                // Capture never started: make sure no stale overlay survives.
-                hide_overlay(&self.app);
+                finish_streaming(&self.app, &self.capture_state, &self.stream_router);
                 let err_str = e.to_string();
                 let code = match e {
                     CaptureError::NoMicrophone => "no_microphone",
@@ -1530,6 +1543,7 @@ impl DictationDriver for TempoDictationDriver {
         let duration_ms = started_at.map(|t| t.elapsed().as_millis() as u64).unwrap_or(0);
 
         let Some(handle) = handle else {
+            self.restore_live_mic_after_dictation();
             finish_streaming(&self.app, &self.capture_state, &self.stream_router);
             if let Some(coord) = self.app.try_state::<TranscriptionCoordinator>() {
                 coord.notify_processing_finished();
@@ -1543,6 +1557,7 @@ impl DictationDriver for TempoDictationDriver {
 
         if cancel {
             handle.cancel();
+            self.restore_live_mic_after_dictation();
             self.session_hotkey.store(false, Ordering::SeqCst);
             finish_streaming(&self.app, &self.capture_state, &self.stream_router);
             if cfg.feedback_enabled {
@@ -1557,6 +1572,7 @@ impl DictationDriver for TempoDictationDriver {
 
 
         let pcm_res = handle.stop();
+        self.restore_live_mic_after_dictation();
         self.session_hotkey.store(false, Ordering::SeqCst);
         let samples = match pcm_res {
             Ok(s) => s,
@@ -1916,11 +1932,6 @@ pub async fn stt_set_engine(
 
 #[tauri::command]
 pub async fn stt_start_dictation(app: AppHandle) -> Result<(), String> {
-    if let Some(live) = app.try_state::<crate::live::LiveManager>() {
-        if live.is_active() {
-            return Err("busy".into());
-        }
-    }
     if let Some(coordinator) = app.try_state::<TranscriptionCoordinator>() {
         coordinator.send_external(true);
         Ok(())

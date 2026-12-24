@@ -2311,6 +2311,7 @@ pub fn run() {
                 engine: std::sync::Arc::clone(&stt_state.engine),
                 capture_state: std::sync::Arc::clone(&stt_state.capture_state),
                 current_capture: std::sync::Arc::clone(&stt_state.current_capture),
+                shared_live_prev_muted: std::sync::Arc::new(std::sync::Mutex::new(None)),
                 recording_started_at: std::sync::Arc::clone(&stt_state.recording_started_at),
                 level_stop: std::sync::Arc::clone(&stt_state.level_stop),
                 session_hotkey: std::sync::Arc::clone(&stt_state.session_hotkey),

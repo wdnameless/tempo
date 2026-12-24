@@ -199,8 +199,13 @@ pub fn build_setup_payload_with_thinking(
     // / Live-1 models so tool selection, path resolution, and multi-step planning
     // stop hallucinating without adding noticeable voice latency.
     if include_thinking && supports_thinking {
+        let thinking_level = if model_full == "models/gemini-4-live" {
+            "MINIMAL"
+        } else {
+            "LOW"
+        };
         setup_obj["generationConfig"]["thinkingConfig"] = serde_json::json!({
-            "thinkingLevel": "LOW"
+            "thinkingLevel": thinking_level
         });
     }
 
@@ -688,6 +693,42 @@ mod tests {
         let target = compression["slidingWindow"]["targetTokens"].as_u64().unwrap();
         assert!(target > 0 && target < trigger && trigger < 131_072);
         assert_eq!(setup["sessionResumption"]["handle"], "resume");
+    }
+
+    #[test]
+    fn gemini_4_live_uses_minimal_thinking_for_non_blocking_tools() {
+        let cfg = SessionConfig {
+            model: "gemini-4-live".into(),
+            voice: "Aoede".into(),
+            language_hint: "ru-RU".into(),
+            system_instruction: "task".into(),
+            vad_silence_ms: 500,
+        };
+        let tools = vec![serde_json::json!({
+            "name": "sample_tool",
+            "description": "sample",
+            "parameters": { "type": "OBJECT", "properties": {} }
+        })];
+        let payload = build_setup_payload(&cfg, Some(tools.clone()), None);
+        let setup = &payload["setup"];
+        assert_eq!(
+            setup["generationConfig"]["thinkingConfig"]["thinkingLevel"],
+            "MINIMAL"
+        );
+        assert_eq!(
+            setup["tools"][0]["functionDeclarations"][0]["behavior"],
+            "NON_BLOCKING"
+        );
+
+        let legacy_cfg = SessionConfig {
+            model: "gemini-live-1".into(),
+            ..cfg
+        };
+        let legacy_payload = build_setup_payload(&legacy_cfg, Some(tools), None);
+        assert_eq!(
+            legacy_payload["setup"]["generationConfig"]["thinkingConfig"]["thinkingLevel"],
+            "LOW"
+        );
     }
 
     #[test]

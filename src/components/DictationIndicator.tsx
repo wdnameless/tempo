@@ -100,9 +100,6 @@ export const DictationIndicator: React.FC<DictationIndicatorProps> = ({
 
   // Fade out state: keep rendering while exiting
   const [isExiting, setIsExiting] = useState(false);
-  // A live voice session owns the screen: its panel animates, and this pill
-  // must not compete with it. Same predicate family as the backend guard in
-  // `show_overlay` (`connecting` counts: the panel is already up by then).
   const [liveActive, setLiveActive] = useState<boolean>(() => {
     try {
       const s = LiveVoice.status()?.state;
@@ -190,7 +187,6 @@ export const DictationIndicator: React.FC<DictationIndicatorProps> = ({
 
   // Primary: subscribe to real-time STT events
   useEffect(() => {
-    if (liveActive) return;
     const unsubscribe = onSttEvent((e) => {
       if (e.type === 'dictation-started') {
         if (e.hotkey !== true) {
@@ -255,7 +251,7 @@ export const DictationIndicator: React.FC<DictationIndicatorProps> = ({
         exitTimerRef.current = null;
       }
     };
-  }, [onStop, liveActive]);
+  }, [onStop]);
   // Fallback: poll dictationState()
   useEffect(() => {
     if (liveActive) return;
@@ -338,11 +334,6 @@ export const DictationIndicator: React.FC<DictationIndicatorProps> = ({
     return null;
   }
 
-  // A live voice session owns the screen: its panel animates, so the pill
-  // stays out of the way until the session ends.
-  if (liveActive) {
-    return null;
-  }
 
 
   // The in-app pill is the primary animation. It used to be hidden whenever the
