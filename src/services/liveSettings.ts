@@ -75,6 +75,8 @@ export interface LiveSettings {
   mcpServers: McpServerConfig[];
   /** Agent playback gain, 0 = mute, 1 = unity, max 1.5. */
   agentVolume: number;
+  /** Spoken-reply playback speed: 0.7..1.5, 1 = normal. */
+  speechRate: number;
   /** What the agent may touch: ask (confirm Hermes), apps (allow-list only), full. */
   accessLevel: 'ask' | 'apps' | 'full';
   /** Silence (ms) after TurnComplete before the model turn seals. */
@@ -195,6 +197,7 @@ export const DEFAULT_LIVE_SETTINGS: LiveSettings = {
   language: 'ru-RU',
   mcpServers: [],
   agentVolume: 1,
+  speechRate: 1,
   accessLevel: 'ask',
   endpointingMs: 800,
   interruptionMode: 'server',
@@ -259,6 +262,7 @@ const FIELD_TO_PREF: Record<keyof LiveSettings, string> = {
   language: 'tempo_live_language',
   mcpServers: 'tempo_live_mcp_servers',
   agentVolume: 'tempo_live_agent_volume',
+  speechRate: 'tempo_live_speech_rate',
   accessLevel: 'tempo_live_access_level',
   endpointingMs: 'tempo_live_endpointing_ms',
   interruptionMode: 'tempo_live_interruption_mode',
@@ -351,6 +355,11 @@ function parseBoundedInt(val: unknown, fallback: number, min: number, max: numbe
 function parseVolume(val: unknown, fallback: number): number {
   const n = typeof val === 'number' ? val : typeof val === 'string' ? Number(val) : NaN;
   return Number.isFinite(n) ? Math.max(0, Math.min(1.5, n)) : fallback;
+}
+
+function parseSpeechRate(val: unknown, fallback: number): number {
+  const n = typeof val === 'number' ? val : typeof val === 'string' ? Number(val) : NaN;
+  return Number.isFinite(n) ? Math.max(0.7, Math.min(1.5, n)) : fallback;
 }
 
 function parseString(val: unknown, fallback: string): string {
@@ -484,6 +493,10 @@ export function loadLiveSettings(): LiveSettings {
     agentVolume: parseVolume(
       getPref(FIELD_TO_PREF.agentVolume, DEFAULT_LIVE_SETTINGS.agentVolume),
       DEFAULT_LIVE_SETTINGS.agentVolume,
+    ),
+    speechRate: parseSpeechRate(
+      getPref(FIELD_TO_PREF.speechRate, DEFAULT_LIVE_SETTINGS.speechRate),
+      DEFAULT_LIVE_SETTINGS.speechRate,
     ),
     accessLevel: parseAccessLevel(
       getPref(FIELD_TO_PREF.accessLevel, DEFAULT_LIVE_SETTINGS.accessLevel),
@@ -740,6 +753,8 @@ export async function saveLiveSettings(patch: Partial<LiveSettings>): Promise<Li
         : current.mcpServers,
     agentVolume:
       patch.agentVolume !== undefined ? parseVolume(patch.agentVolume, current.agentVolume) : current.agentVolume,
+    speechRate:
+      patch.speechRate !== undefined ? parseSpeechRate(patch.speechRate, current.speechRate) : current.speechRate,
     accessLevel:
       patch.accessLevel !== undefined ? parseAccessLevel(patch.accessLevel, current.accessLevel) : current.accessLevel,
     endpointingMs:
@@ -973,6 +988,7 @@ export async function saveLiveSettings(patch: Partial<LiveSettings>): Promise<Li
   if (patch.language !== undefined) backendPatch.language = merged.language;
   if (patch.mcpServers !== undefined) backendPatch.mcpServers = merged.mcpServers;
   if (patch.agentVolume !== undefined) backendPatch.agentVolume = merged.agentVolume;
+  if (patch.speechRate !== undefined) backendPatch.speechRate = merged.speechRate;
   if (patch.accessLevel !== undefined) backendPatch.accessLevel = merged.accessLevel;
   if (patch.endpointingMs !== undefined) backendPatch.endpointingMs = merged.endpointingMs;
   if (patch.interruptionMode !== undefined) backendPatch.interruptionMode = merged.interruptionMode;
@@ -1044,6 +1060,7 @@ export async function saveLiveSettings(patch: Partial<LiveSettings>): Promise<Li
             patch.agentVolume !== undefined
               ? merged.agentVolume
               : parseVolume(back.volume ?? back.agentVolume, merged.agentVolume),
+          speechRate: parseSpeechRate(back.speechRate ?? back.speech_rate, merged.speechRate),
           accessLevel: parseAccessLevel(back.accessLevel, merged.accessLevel),
           endpointingMs: parseEndpointingMs(back.endpointingMs, merged.endpointingMs),
           interruptionMode: parseInterruptionMode(back.interruptionMode, merged.interruptionMode),
@@ -1117,6 +1134,7 @@ export async function saveLiveSettings(patch: Partial<LiveSettings>): Promise<Li
       setPref(FIELD_TO_PREF.language, result.language),
       setPref(FIELD_TO_PREF.mcpServers, result.mcpServers),
       setPref(FIELD_TO_PREF.agentVolume, result.agentVolume),
+      setPref(FIELD_TO_PREF.speechRate, result.speechRate),
       setPref(FIELD_TO_PREF.accessLevel, result.accessLevel),
       setPref(FIELD_TO_PREF.endpointingMs, result.endpointingMs),
       setPref(FIELD_TO_PREF.interruptionMode, result.interruptionMode),
@@ -1199,6 +1217,7 @@ export async function applyBackendLiveSettingsSnapshot(back: Record<string, unkn
     language: parseString(back.language, current.language),
     mcpServers: parseMcpServers(back.mcpServers ?? back.mcp_servers, current.mcpServers),
     agentVolume: parseVolume(back.volume ?? back.agentVolume, current.agentVolume),
+    speechRate: parseSpeechRate(back.speechRate ?? back.speech_rate, current.speechRate),
     accessLevel: parseAccessLevel(back.accessLevel ?? back.access_level, current.accessLevel),
     endpointingMs: parseEndpointingMs(back.endpointingMs ?? back.endpointing_ms, current.endpointingMs),
     interruptionMode: parseInterruptionMode(
@@ -1325,6 +1344,7 @@ export async function applyBackendLiveSettingsSnapshot(back: Record<string, unkn
     setPref(FIELD_TO_PREF.language, next.language),
     setPref(FIELD_TO_PREF.mcpServers, next.mcpServers),
     setPref(FIELD_TO_PREF.agentVolume, next.agentVolume),
+    setPref(FIELD_TO_PREF.speechRate, next.speechRate),
     setPref(FIELD_TO_PREF.accessLevel, next.accessLevel),
     setPref(FIELD_TO_PREF.endpointingMs, next.endpointingMs),
     setPref(FIELD_TO_PREF.interruptionMode, next.interruptionMode),

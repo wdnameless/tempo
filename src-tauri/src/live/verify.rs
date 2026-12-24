@@ -169,8 +169,19 @@ impl Expectation {
                 decide_click(before.as_ref(), after.as_ref())
             }
             ExpectKind::TypeText { text } => {
-                let focused = uia::inspect_focused_control();
-                decide_type_text(text, focused.as_ref())
+                let mut focused = uia::inspect_focused_control();
+                let mut verdict = decide_type_text(text, focused.as_ref());
+                if verdict.status == VerdictStatus::Failed {
+                    for _ in 0..4 {
+                        std::thread::sleep(std::time::Duration::from_millis(60));
+                        focused = uia::inspect_focused_control();
+                        verdict = decide_type_text(text, focused.as_ref());
+                        if verdict.status != VerdictStatus::Failed {
+                            break;
+                        }
+                    }
+                }
+                verdict
             }
             ExpectKind::Launch => {
                 let launched = result.get("launched").and_then(Value::as_str);

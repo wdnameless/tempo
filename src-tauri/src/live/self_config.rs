@@ -27,8 +27,8 @@ use super::fs_tools::is_sensitive_path;
 use super::manager::LiveManager;
 use super::mcp::{self, McpClient, McpServerSpec, McpSupervisor};
 use super::types::{
-    AccessLevel, ExecutorMode, ExecutorProvider, InterruptionMode, LiveSettings, OutboundMsg,
-    VoiceTransport,
+    clamp_speech_rate, AccessLevel, ExecutorMode, ExecutorProvider, InterruptionMode, LiveSettings,
+    OutboundMsg, VoiceTransport,
 };
 
 const MAX_SNAPSHOTS: usize = 30;
@@ -41,6 +41,7 @@ pub fn is_self_config_tool(name: &str) -> bool {
             | "tempo_config_update"
             | "tempo_voices_list"
             | "tempo_switch_voice"
+            | "tempo_set_speech_rate"
             | "tempo_set_vision"
             | "tempo_skill_list"
             | "tempo_skill_install"
@@ -58,6 +59,7 @@ pub fn is_self_config_write(name: &str) -> bool {
     matches!(
         name,
         "tempo_config_update"
+            | "tempo_set_speech_rate"
             | "tempo_skill_install"
             | "tempo_skill_toggle"
             | "tempo_skill_delete"
@@ -179,6 +181,18 @@ pub fn apply_config_patch(settings: &mut LiveSettings, patch: &Value) -> Result<
         }
         settings.volume = (vol as f32).clamp(0.0, 1.5);
         updated.push("volume".into());
+    }
+    if let Some(rate) = patch
+        .get("speechRate")
+        .or_else(|| patch.get("speech_rate"))
+        .or_else(|| patch.get("speed"))
+        .and_then(|v| v.as_f64())
+    {
+        if !rate.is_finite() {
+            return Err("invalid_speech_rate".into());
+        }
+        settings.speech_rate = clamp_speech_rate(rate as f32);
+        updated.push("speechRate".into());
     }
     if let Some(al) = patch
         .get("accessLevel")
@@ -705,6 +719,99 @@ pub async fn execute_self_config_tool(
             }))
         }
 
+        "tempo_set_speech_rate" => {
+            let settings_before = settings.read().unwrap().clone();
+            let raw_rate = args
+                .get("rate")
+                .or_else(|| args.get("speed"))
+                .or_else(|| args.get("speechRate"))
+                .or_else(|| args.get("speech_rate"));
+            let delta = args.get("delta").and_then(Value::as_f64);
+            let requested = if let Some(value) = raw_rate {
+                if let Some(n) = value.as_f64() {
+                    if !n.is_finite() {
+                        return Err("invalid_speech_rate".into());
+                    }
+                    if args.get("relative").and_then(Value::as_bool).unwrap_or(false) {
+                        settings_before.speech_rate as f64 + n
+                    } else {
+                        n
+                    }
+                } else if let Some(text) = value.as_str() {
+                    let lower = text.trim().to_lowercase();
+                    match lower.as_str() {
+                        "faster" | "fast" | "быстрее" | "быстро" | "ускорься" => {
+                            settings_before.speech_rate as f64 + 0.2
+                        }
+                        "slower" | "slow" | "медленнее" | "медленно" => {
+                            settings_before.speech_rate as f64 - 0.2
+                        }
+                        "normal" | "default" | "обычно" | "обычная" | "сброс" | "reset" => 1.0,
+                        other => other
+                            .trim_end_matches('x')
+                            .parse::<f64>()
+                            .map_err(|_| "invalid_speech_rate".to_string())?,
+                    }
+                } else {
+                    return Err("invalid_speech_rate".into());
+                }
+            } else if let Some(delta) = delta {
+                if !delta.is_finite() {
+                    return Err("invalid_speech_rate".into());
+                }
+                settings_before.speech_rate as f64 + delta
+            } else {
+                return Err("missing_speech_rate".into());
+            };
+            if !requested.is_finite() {
+                return Err("invalid_speech_rate".into());
+            }
+            let rate = clamp_speech_rate(requested as f32);
+            let before = serde_json::to_value(&settings_before).unwrap_or(Value::Null);
+            let snapshot_id = write_snapshot(
+                &checkpoints_dir_for(app),
+                "config",
+                "tempo_set_speech_rate",
+                before,
+            )
+            .ok()
+            .map(|s| s.id);
+            let next_settings = {
+                let mut guard = settings.write().unwrap();
+                ensure_current(&guard, &settings_before)?;
+                guard.speech_rate = rate;
+                guard.clone()
+            };
+            let checkpoint_id = save_checkpoint(
+                app,
+                task_id,
+                name,
+                CheckpointPayload::LiveConfig {
+                    settings_before: Box::new(settings_before.clone()),
+                },
+                serde_json::to_value(&next_settings).map_err(|e| e.to_string())?,
+            )?;
+            let mut applied_live = false;
+            if let Some(mgr) = app.try_state::<LiveManager>() {
+                if let Some(sess) = mgr.inner.lock().await.as_ref() {
+                    sess.playback.set_speed(rate);
+                    applied_live = true;
+                }
+                mgr.emit_state();
+                push_tool_update(&mgr).await;
+            }
+            let _ = app.emit("live://config-updated", &next_settings);
+            Ok(json!({
+                "ok": true,
+                "verified": true,
+                "speechRate": rate,
+                "previousSpeechRate": settings_before.speech_rate,
+                "appliedLive": applied_live,
+                "snapshotId": snapshot_id,
+                "checkpointId": checkpoint_id,
+            }))
+        }
+
         "tempo_voices_list" => {
             let current = settings.read().unwrap().clone();
             let query = args.get("query").and_then(Value::as_str);
@@ -850,11 +957,17 @@ pub async fn execute_self_config_tool(
             }
             let checkpoint_id = save_checkpoint(app,task_id,name,CheckpointPayload::LiveConfig { settings_before: Box::new(settings_before.clone()) },serde_json::to_value(&next_settings).map_err(|e|e.to_string())?)?;
 
-            // Apply live volume immediately when a session is active.
-            if updated_fields.iter().any(|f| f == "volume") {
+            let live_volume = updated_fields.iter().any(|f| f == "volume");
+            let live_speed = updated_fields.iter().any(|f| f == "speechRate");
+            if live_volume || live_speed {
                 if let Some(mgr) = app.try_state::<LiveManager>() {
                     if let Some(sess) = mgr.inner.lock().await.as_ref() {
-                        sess.playback.set_volume(next_settings.volume);
+                        if live_volume {
+                            sess.playback.set_volume(next_settings.volume);
+                        }
+                        if live_speed {
+                            sess.playback.set_speed(next_settings.speech_rate);
+                        }
                     }
                     mgr.emit_state();
             push_tool_update(&mgr).await;
@@ -1316,7 +1429,8 @@ mod tests {
                 "accessLevel": "full",
                 "endpointingMs": 1200,
                 "interruptionMode": "local",
-                "volume": 1.25
+                "volume": 1.25,
+                "speechRate": 1.2
             }),
         )
         .unwrap();
@@ -1326,7 +1440,8 @@ mod tests {
         assert_eq!(s.endpointing_ms, 1200);
         assert_eq!(s.interruption_mode, InterruptionMode::Local);
         assert!((s.volume - 1.25).abs() < 0.001);
-        assert_eq!(fields.len(), 6);
+        assert!((s.speech_rate - 1.2).abs() < 0.001);
+        assert_eq!(fields.len(), 7);
 
         // Silent self-escalation of autoApprove must fail closed.
         let err = apply_config_patch(&mut s, &json!({ "autoApprove": true })).unwrap_err();

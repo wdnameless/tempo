@@ -363,6 +363,317 @@ fn search_vault_walk(
     }
 }
 
+#[derive(Debug, Clone, Default)]
+struct KanbanPluginConfig {
+    template_path: Option<String>,
+    board_path: Option<String>,
+    target_column: Option<String>,
+}
+
+fn kanban_plugin_config(root: &Path) -> KanbanPluginConfig {
+    let mut out = KanbanPluginConfig::default();
+    let plugins_dir = root.join(".obsidian").join("plugins");
+    let Ok(rd) = fs::read_dir(&plugins_dir) else {
+        return out;
+    };
+    let mut dirs: Vec<PathBuf> = rd.filter_map(Result::ok).map(|e| e.path()).collect();
+    dirs.sort();
+    for dir in dirs {
+        let Ok(raw) = fs::read_to_string(dir.join("data.json")) else {
+            continue;
+        };
+        let Ok(value) = serde_json::from_str::<Value>(&raw) else {
+            continue;
+        };
+        if value.get("kanbanNewTask").is_none() && value.get("kanbanAutoLinks").is_none() {
+            continue;
+        }
+        if let Some(template) = value
+            .pointer("/kanbanNewTask/templatePath")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            out.template_path = Some(template.to_string());
+        }
+        if let Some(board) = value
+            .pointer("/kanbanAutoLinks/kanbanFile")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            out.board_path = Some(board.to_string());
+        }
+        if let Some(column) = value
+            .pointer("/kanbanAutoLinks/targetColumn")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            out.target_column = Some(column.to_string());
+        }
+        if out.template_path.is_some() || out.board_path.is_some() {
+            break;
+        }
+    }
+    out
+}
+
+fn render_kanban_template(mut content: String, title: &str) -> String {
+    let now = chrono::Local::now();
+    let today = now.format("%Y-%m-%d").to_string();
+    content = content
+        .replace("<% tp.file.title %>", title)
+        .replace("<% tp.date.now(\"YYYY-MM-DD\") %>", &today)
+        .replace("<% tp.date.now() %>", &today)
+        .replace("<% tp.file.cursor() %>", "");
+    while let Some(start) = content.find("<%") {
+        let Some(rel_end) = content[start + 2..].find("%>") else {
+            break;
+        };
+        let end = start + 2 + rel_end + 2;
+        let token = content[start + 2..start + 2 + rel_end].to_string();
+        let replacement = if token.contains("tp.file.title") {
+            title.to_string()
+        } else if token.contains("tp.date.now") {
+            let fmt = token
+                .split('"')
+                .nth(1)
+                .or_else(|| token.split('\'').nth(1))
+                .unwrap_or("%Y-%m-%d");
+            now.format(fmt).to_string()
+        } else {
+            String::new()
+        };
+        content.replace_range(start..end, &replacement);
+    }
+    content
+}
+
+fn sanitize_note_title(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .filter(|c| !matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '#' | '^' | '[' | ']'))
+        .collect();
+    let trimmed = cleaned.trim().trim_end_matches(['.', ' ']);
+    if trimmed.is_empty() {
+        "Без названия".into()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn is_kanban_board_content(raw: &str) -> bool {
+    raw.lines().take(16).any(|line| {
+        let lower = line.trim().to_ascii_lowercase();
+        lower.starts_with("kanban-plugin:") && lower.contains("board")
+    })
+}
+
+fn find_board_in_vault(root: &Path) -> Option<String> {
+    fn walk(root: &Path, dir: &Path, depth: usize, visited: &mut usize) -> Option<String> {
+        if depth > 4 || *visited > 600 {
+            return None;
+        }
+        let Ok(rd) = fs::read_dir(dir) else {
+            return None;
+        };
+        let mut entries: Vec<PathBuf> = rd.filter_map(Result::ok).map(|e| e.path()).collect();
+        entries.sort();
+        for path in entries {
+            let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+            if is_ignored_dir(name) {
+                continue;
+            }
+            let Ok(meta) = path.metadata() else {
+                continue;
+            };
+            if meta.is_dir() {
+                if let Some(found) = walk(root, &path, depth + 1, visited) {
+                    return Some(found);
+                }
+            } else if meta.is_file()
+                && meta.len() <= MAX_SEARCH_FILE_BYTES
+                && path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("md"))
+            {
+                *visited += 1;
+                if let Ok(raw) = fs::read_to_string(&path) {
+                    if is_kanban_board_content(&raw) {
+                        if let Ok(rel) = path.strip_prefix(root) {
+                            return Some(rel.to_string_lossy().replace('\\', "/"));
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+    let mut visited = 0;
+    walk(root, root, 0, &mut visited)
+}
+
+fn insert_kanban_card(
+    content: &str,
+    note_name: &str,
+    column: Option<&str>,
+) -> Result<(String, bool, String), String> {
+    let link = format!("[[{note_name}]]");
+    if content.contains(&link) {
+        return Ok((content.to_string(), false, column.unwrap_or("").to_string()));
+    }
+    let lines: Vec<&str> = content.lines().collect();
+    let want = column.map(str::trim).filter(|s| !s.is_empty());
+    let mut target: Option<(usize, String)> = None;
+    for (idx, line) in lines.iter().enumerate() {
+        let Some(heading) = line.trim_start().strip_prefix("## ") else {
+            continue;
+        };
+        let name = heading.trim();
+        if let Some(want) = want {
+            if name.eq_ignore_ascii_case(want) {
+                target = Some((idx, name.to_string()));
+                break;
+            }
+        } else if target.is_none() {
+            target = Some((idx, name.to_string()));
+        }
+    }
+    let Some((heading_idx, column_name)) = target else {
+        let available: Vec<String> = lines
+            .iter()
+            .filter_map(|l| l.trim_start().strip_prefix("## ").map(|s| s.trim().to_string()))
+            .collect();
+        return Err(format!(
+            "kanban_column_not_found: requested={:?} available={:?}",
+            column.unwrap_or("first"),
+            available
+        ));
+    };
+    let mut out = String::with_capacity(content.len() + link.len() + 12);
+    for (idx, line) in lines.iter().enumerate() {
+        out.push_str(line);
+        out.push('\n');
+        if idx == heading_idx {
+            out.push_str("- [ ] ");
+            out.push_str(&link);
+            out.push('\n');
+        }
+    }
+    if !content.ends_with('\n') {
+        out.pop();
+    }
+    Ok((out, true, column_name))
+}
+
+fn create_task_in_vault(
+    vault: &ObsidianVaultInfo,
+    root: &Path,
+    args: &Value,
+) -> Result<Value, String> {
+    let raw_title = args
+        .get("title")
+        .or_else(|| args.get("name"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "missing_title".to_string())?;
+    let title = sanitize_note_title(raw_title);
+    let plugin = kanban_plugin_config(root);
+    let requested_board = args
+        .get("board")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let board_spec = requested_board
+        .or_else(|| plugin.board_path.clone())
+        .or_else(|| find_board_in_vault(root))
+        .ok_or_else(|| "kanban_board_not_found: укажи board='1. Projects/Board.md'".to_string())?;
+    let (board_full, board_rel) = resolve_vault_path(root, &board_spec, true)?;
+    if !board_full.is_file() {
+        return Err(format!("kanban_board_not_found: {board_rel}"));
+    }
+    let template_spec = args
+        .get("template")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| plugin.template_path.clone());
+    let template_body = if let Some(spec) = template_spec {
+        let (full, rel) = resolve_vault_path(root, &spec, true)?;
+        fs::read_to_string(&full).map_err(|e| format!("template_read_failed: {rel}: {e}"))?
+    } else {
+        format!(
+            "---\nДата: {}\ntags:\n---\n## {}\n",
+            chrono::Local::now().format("%Y-%m-%d"),
+            title
+        )
+    };
+    let folder_rel = args
+        .get("folder")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            board_full
+                .parent()
+                .and_then(|p| p.strip_prefix(root).ok())
+                .map(|p| p.to_string_lossy().replace('\\', "/"))
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or_default();
+    let note_spec = if folder_rel.is_empty() {
+        format!("{title}.md")
+    } else {
+        format!("{folder_rel}/{title}.md")
+    };
+    let (note_full, note_rel) = resolve_vault_path(root, &note_spec, true)?;
+    let existing_note = note_full.is_file();
+    if !existing_note {
+        if let Some(parent) = note_full.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("mkdir_failed: {e}"))?;
+        }
+        let rendered = render_kanban_template(template_body, &title);
+        fs::write(&note_full, rendered.as_bytes()).map_err(|e| format!("write_failed: {e}"))?;
+        let verified = fs::read_to_string(&note_full)
+            .map(|disk| disk == rendered)
+            .unwrap_or(false);
+        if !verified {
+            return Err("task_note_verification_failed".into());
+        }
+    }
+    let board_before =
+        fs::read_to_string(&board_full).map_err(|e| format!("board_read_failed: {e}"))?;
+    let column_arg = args.get("column").and_then(Value::as_str);
+    let (board_after, link_added, column) = insert_kanban_card(&board_before, &title, column_arg)?;
+    if link_added {
+        fs::write(&board_full, board_after.as_bytes()).map_err(|e| format!("write_failed: {e}"))?;
+        let verified = fs::read_to_string(&board_full)
+            .map(|disk| disk == board_after)
+            .unwrap_or(false);
+        if !verified {
+            return Err("kanban_board_verification_failed".into());
+        }
+    }
+    let meta = fs::metadata(&note_full).map_err(|e| format!("verify_failed: {e}"))?;
+    Ok(json!({
+        "ok": true,
+        "verified": true,
+        "vaultName": vault.name,
+        "action": "create_task",
+        "title": title,
+        "notePath": note_rel,
+        "resolvedPath": note_full.to_string_lossy(),
+        "boardPath": board_rel,
+        "column": column,
+        "linkAdded": link_added,
+        "existingNote": existing_note,
+        "diskBytes": meta.len(),
+    }))
+}
+
 /// Executes the unified `obsidian_vault` tool against a vault root.
 pub fn execute_in_vault(vault: &ObsidianVaultInfo, args: &Value) -> Result<Value, String> {
     let action = args
@@ -527,8 +838,9 @@ pub fn execute_in_vault(vault: &ObsidianVaultInfo, args: &Value) -> Result<Value
                 "replacements": matches,
             }))
         }
+        "create_task" | "task" => create_task_in_vault(vault, root, args),
         other => Err(format!(
-            "unknown_obsidian_action: {other} (expected info | list | search | read | write | append | patch)"
+            "unknown_obsidian_action: {other} (expected info | list | search | read | write | append | patch | create_task)"
         )),
     }
 }
@@ -580,9 +892,18 @@ pub fn build_environment_manifest(
             primary.name, primary.path, folder_list
         ));
         lines.push(
-            "  ПРАВИЛО OBSIDIAN: Когда пользователь просит записать/найти/прочитать в Obsidian (Обсидиан/волт), используй `mcp__obsidian__*` (если подключён ниже) ИЛИ нативный инструмент `obsidian_vault(action=..., path='Папка/Имя.md', content=...)`. НИКОГДА не используй `tempo_create_note` для Obsidian и НИКОГДА не вызывай `fs_write_file` с относительным путём!"
+            "  ПРАВИЛО OBSIDIAN: Когда пользователь просит записать/найти/прочитать в Obsidian (Обсидиан/волт), используй `mcp__obsidian__*` (если подключён ниже) ИЛИ нативный инструмент `obsidian_vault(action=..., path='Папка/Имя.md', content=...)`. Для новой задачи/карточки на Kanban-доске ОБЯЗАТЕЛЬНО вызывай `obsidian_vault(action='create_task', title='...')`: он создаёт заметку по шаблону и добавляет ссылку в колонку одним вызовом. НИКОГДА не используй `tempo_create_note` для Obsidian и НИКОГДА не вызывай `fs_write_file` с относительным путём!"
                 .into(),
         );
+        let kanban = kanban_plugin_config(Path::new(&primary.path));
+        if kanban.board_path.is_some() || kanban.template_path.is_some() {
+            let board = kanban.board_path.as_deref().unwrap_or("(авто-поиск по vault)");
+            let template = kanban.template_path.as_deref().unwrap_or("(встроенный)");
+            let column = kanban.target_column.as_deref().unwrap_or("первая колонка");
+            lines.push(format!(
+                "- Obsidian Kanban: доска `{board}`, шаблон `{template}`, колонка `{column}`. Для новой карточки/задачи вызывай `obsidian_vault(action='create_task', title='...')`, а НЕ `desktop_act` по кнопке «+ Новая задача»."
+            ));
+        }
     }
 
     if mcp_status.is_empty() {
@@ -695,6 +1016,70 @@ mod tests {
 
         let l = execute_in_vault(&vault, &json!({ "action": "list", "folder": "1. Projects" })).unwrap();
         assert_eq!(l["notes"][0], "1. Projects/Roadmap.md");
+    }
+
+    #[test]
+    fn create_task_uses_plugin_template_and_board_without_duplicates() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join(".obsidian/plugins/obsimind-ecosystem")).unwrap();
+        fs::create_dir_all(root.join("1. Projects")).unwrap();
+        fs::create_dir_all(root.join("0. Files/Templates")).unwrap();
+        fs::write(
+            root.join(".obsidian/plugins/obsimind-ecosystem/data.json"),
+            json!({
+                "kanbanNewTask": { "templatePath": "0. Files/Templates/Task.md" },
+                "kanbanAutoLinks": {
+                    "kanbanFile": "1. Projects/MOC - Projects.md",
+                    "targetColumn": "Идея"
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(
+            root.join("0. Files/Templates/Task.md"),
+            "---\nДата: <% tp.date.now(\"YYYY-MM-DD\") %>\n---\n## <% tp.file.title %>\n<% tp.file.cursor() %>\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("1. Projects/MOC - Projects.md"),
+            "---\nkanban-plugin: board\n---\n\n## Идея\n- [ ] [[Old]]\n\n## Готово\n",
+        )
+        .unwrap();
+        let vault = ObsidianVaultInfo {
+            id: "v1".into(),
+            name: "TestVault".into(),
+            path: root.to_string_lossy().to_string(),
+            open: true,
+            folders: vec!["1. Projects".into()],
+        };
+        let first = execute_in_vault(
+            &vault,
+            &json!({ "action": "create_task", "title": "Финансовая схема" }),
+        )
+        .unwrap();
+        assert_eq!(first["verified"], true);
+        assert_eq!(first["notePath"], "1. Projects/Финансовая схема.md");
+        assert_eq!(first["linkAdded"], true);
+        let note = fs::read_to_string(root.join("1. Projects/Финансовая схема.md")).unwrap();
+        assert!(note.contains("## Финансовая схема"));
+        assert!(!note.contains("<%"));
+        let board = fs::read_to_string(root.join("1. Projects/MOC - Projects.md")).unwrap();
+        assert!(board.contains("## Идея\n- [ ] [[Финансовая схема]]\n- [ ] [[Old]]"));
+        let second = execute_in_vault(
+            &vault,
+            &json!({ "action": "create_task", "title": "Финансовая схема" }),
+        )
+        .unwrap();
+        assert_eq!(second["existingNote"], true);
+        assert_eq!(second["linkAdded"], false);
+        let matches = fs::read_dir(root.join("1. Projects"))
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().contains("Финансовая схема"))
+            .count();
+        assert_eq!(matches, 1);
     }
 
     #[test]

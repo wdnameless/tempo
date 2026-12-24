@@ -70,8 +70,11 @@ describe('liveSettings mcpServers persistence', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     resetSettingsCacheForTesting();
-    vi.mocked(coreApi.invoke).mockImplementation(async (cmd: string) => {
-      if (cmd === 'live_settings_set') return { volume: 0.5 };
+    vi.mocked(coreApi.invoke).mockImplementation(async (cmd: string, args?: unknown) => {
+      if (cmd === 'live_settings_set') {
+        const patch = ((args as { patch?: Record<string, unknown> } | undefined)?.patch) ?? {};
+        return { ...patch, volume: 0.5 };
+      }
       return undefined;
     });
   });
@@ -85,6 +88,23 @@ describe('liveSettings mcpServers persistence', () => {
     expect('visionDefault' in s).toBe(false);
     expect('visionDefault' in DEFAULT_LIVE_SETTINGS).toBe(false);
     expect(s.overlayInvisibleToCapture).toBe(false);
+    expect(s.speechRate).toBe(1);
+  });
+
+  it('persists speechRate and accepts backend self-config snapshots', async () => {
+    const saved = await saveLiveSettings({ speechRate: 1.35 });
+    expect(saved.speechRate).toBe(1.35);
+    expect(coreApi.invoke).toHaveBeenCalledWith('live_settings_set', {
+      patch: { speechRate: 1.35 },
+    });
+    expect(loadLiveSettings().speechRate).toBe(1.35);
+
+    const synced = await applyBackendLiveSettingsSnapshot({ speechRate: 0.85 });
+    expect(synced.speechRate).toBe(0.85);
+    expect(loadLiveSettings().speechRate).toBe(0.85);
+
+    const clamped = await saveLiveSettings({ speechRate: 9 });
+    expect(clamped.speechRate).toBe(1.5);
   });
 
   it('persists the overlay screenshot-invisibility toggle', async () => {

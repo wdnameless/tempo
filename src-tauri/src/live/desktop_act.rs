@@ -594,6 +594,56 @@ async fn resolve_semantic_target(
 /// frames, exact physical click delivery, real pixel-patch verification, 1-shot
 /// smart auto-retry, and honest failure reporting (never returns `ok: true` when
 /// a click produced zero observable effect).
+async fn focused_control() -> Option<uia::FocusedControlInfo> {
+    tokio::task::spawn_blocking(uia::inspect_focused_control)
+        .await
+        .ok()
+        .flatten()
+}
+
+async fn wait_for_editable_focus(
+    timeout: Duration,
+) -> Result<(), Option<uia::FocusedControlInfo>> {
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        let Some(info) = focused_control().await else {
+            return Ok(());
+        };
+        if info.is_editable || info.is_password {
+            return Ok(());
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err(Some(info));
+        }
+        tokio::time::sleep(Duration::from_millis(60)).await;
+    }
+}
+
+async fn attach_ui_insight(
+    mgr: &LiveManager,
+    payload: &mut Value,
+    error: &str,
+    idx: usize,
+    cmds: &[ActCmd],
+) {
+    let hint = match error {
+        "focus_not_editable" => "Фокус не в редактируемом поле: диалог или поле ещё не открылось. Не повторяй весь пакет — дождись открытия окна, нажми поле ввода и повтори только type.",
+        "typed_text_not_in_field" => "Введённый текст не подтвердился в поле. Проверь activeWindow/visibleControls, кликни поле ввода и повтори только type; не дублируй пакет.",
+        "duplicate_action" | "duplicate_action_skipped" => "Это действие уже выполнялось недавно и пропущено как дубль. Проверь activeWindow/visibleControls: возможно, действие уже сработало; не повторяй пакет.",
+        "target_not_found" => "Цель не найдена на свежем снимке. Проверь activeWindow/visibleControls и укажи точное имя элемента; не угадывай.",
+        "click_had_no_visible_effect" => "Клик не дал видимого эффекта. Проверь activeWindow/visibleControls и выбери другой элемент или добавь wait.",
+        _ => "Шаг не подтверждён. Проверь activeWindow/visibleControls и выполни один корректный шаг вместо повторения всего пакета.",
+    };
+    payload["hint"] = json!(hint);
+    payload["completedSteps"] = json!(idx);
+    payload["totalSteps"] = json!(cmds.len());
+    let mon = *mgr.last_monitor.read().unwrap();
+    if let Some((win_title, table)) = uia::inspect_target_uia_summary(mon, 25).await {
+        payload["activeWindow"] = json!(win_title);
+        payload["visibleControls"] = json!(table);
+    }
+}
+
 pub async fn execute_desktop_act(
     mgr: &LiveManager,
     lines: &[String],
@@ -644,6 +694,27 @@ pub async fn execute_desktop_act(
 
     for (idx, cmd) in cmds.iter().enumerate() {
         mgr.check_desktop(epoch).map_err(|e| e.to_string())?;
+        if matches!(cmd, ActCmd::Type { .. }) {
+            if let Err(last_focus) = wait_for_editable_focus(Duration::from_millis(800)).await {
+                let mut payload = json!({
+                    "ok": false,
+                    "verified": false,
+                    "error": "focus_not_editable",
+                    "completedSteps": idx,
+                    "totalSteps": cmds.len(),
+                    "stepResults": step_results,
+                });
+                if let Some(info) = last_focus {
+                    payload["focusedControl"] = json!({
+                        "name": info.name,
+                        "controlType": info.control_type,
+                        "isEditable": info.is_editable,
+                    });
+                }
+                attach_ui_insight(mgr, &mut payload, "focus_not_editable", idx, &cmds).await;
+                return Ok((payload, None));
+            }
+        }
         let opts = ExecuteOptions {
             full_access: settings.access_level == super::types::AccessLevel::Full,
             takeover_guard: settings.takeover_guard,
@@ -688,6 +759,7 @@ pub async fn execute_desktop_act(
                                     "totalSteps": cmds.len(),
                                     "stepResults": step_results,
                                 });
+                                payload["hint"] = json!("Цель не найдена на свежем снимке. Проверь activeWindow/visibleControls и укажи точное имя элемента; не повторяй пакет.");
                                 if let Some((win_title, table)) = visible {
                                     payload["activeWindow"] = json!(win_title);
                                     payload["visibleControls"] = json!(table);
@@ -1012,17 +1084,30 @@ pub async fn execute_desktop_act(
             "physPoint": phys_pt.map(|(x, y)| json!([x, y])),
         }));
         if !step_ok {
-            return Ok((
-                json!({
-                    "ok": false,
-                    "verified": false,
-                    "error": err_msg.unwrap_or_else(|| "step_failed".into()),
-                    "completedSteps": idx,
-                    "totalSteps": cmds.len(),
-                    "stepResults": step_results,
-                }),
-                None,
-            ));
+            let err_text = err_msg.unwrap_or_else(|| "step_failed".into());
+            let mut payload = json!({
+                "ok": false,
+                "verified": false,
+                "error": err_text,
+                "completedSteps": idx,
+                "totalSteps": cmds.len(),
+                "stepResults": step_results,
+            });
+            attach_ui_insight(mgr, &mut payload, &err_text, idx, &cmds).await;
+            return Ok((payload, None));
+        }
+        raw_cache = None;
+        if idx + 1 < cmds.len() {
+            let settle_ms = match cmd {
+                ActCmd::Click { .. } | ActCmd::Open { .. } | ActCmd::Scroll { .. } => 160,
+                ActCmd::Press { .. } => 90,
+                ActCmd::Type { .. } => 60,
+                ActCmd::Drag { .. } | ActCmd::Hover { .. } | ActCmd::Move { .. } => 60,
+                _ => 0,
+            };
+            if settle_ms > 0 {
+                tokio::time::sleep(Duration::from_millis(settle_ms)).await;
+            }
         }
     }
 

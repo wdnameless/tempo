@@ -275,6 +275,9 @@ pub struct LiveSettings {
     /// written before the slider existed still parse.
     #[serde(default = "default_volume")]
     pub volume: f32,
+    /// Playback speed of spoken replies (0.7..1.5, 1.0 = normal).
+    #[serde(default = "default_speech_rate")]
+    pub speech_rate: f32,
     /// What the agent may touch without asking. Serde-defaulted to `ask`.
     #[serde(default)]
     pub access_level: AccessLevel,
@@ -472,6 +475,21 @@ fn default_volume() -> f32 {
     1.0
 }
 
+pub const MIN_SPEECH_RATE: f32 = 0.7;
+pub const MAX_SPEECH_RATE: f32 = 1.5;
+
+pub fn clamp_speech_rate(rate: f32) -> f32 {
+    if rate.is_finite() {
+        rate.clamp(MIN_SPEECH_RATE, MAX_SPEECH_RATE)
+    } else {
+        1.0
+    }
+}
+
+fn default_speech_rate() -> f32 {
+    1.0
+}
+
 fn default_endpointing_ms() -> u64 {
     800
 }
@@ -561,6 +579,7 @@ impl Default for LiveSettings {
             hotkey: "Ctrl+Alt+Space".into(),
             vision_default: VisionMode::Off,
             volume: 1.0,
+            speech_rate: default_speech_rate(),
             access_level: AccessLevel::Ask,
             risk_policy: RiskPolicy::Balanced,
             endpointing_ms: default_endpointing_ms(),

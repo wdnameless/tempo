@@ -410,7 +410,7 @@ fn self_config_tool_declarations() -> Vec<serde_json::Value> {
         },
         {
             "name": "tempo_config_update",
-            "description": "Напрямую обновить настройки Tempo Live (модель разговора, модель исполнителя executorMode/executorProvider/executorBaseUrl/executorModel, голос, язык, accessLevel, громкость, endpointingMs, vadSilenceMs, interruptionMode, frameDedup, postActionScreenshot, takeoverGuard, smoothMouse, parkWindowOnClick, ocrGrounding, fastLocalCommands) по запросу пользователя без обращения к Hermes. Изменение сохраняется с чекпоинтом для отката.",
+            "description": "Напрямую обновить настройки Tempo Live (модель разговора, модель исполнителя executorMode/executorProvider/executorBaseUrl/executorModel, голос, язык, accessLevel, громкость, speechRate, endpointingMs, vadSilenceMs, interruptionMode, frameDedup, postActionScreenshot, takeoverGuard, smoothMouse, parkWindowOnClick, ocrGrounding, fastLocalCommands) по запросу пользователя без обращения к Hermes. Изменение сохраняется с чекпоинтом для отката.",
             "parameters": {
                 "type": "OBJECT",
                 "properties": {
@@ -418,6 +418,7 @@ fn self_config_tool_declarations() -> Vec<serde_json::Value> {
                     "voice": { "type": "STRING", "description": "Голос (Puck, Charon, Kore, Fenrir, Aoede и др.)" },
                     "language": { "type": "STRING", "description": "Язык (ru-RU, en-US)" },
                     "volume": { "type": "NUMBER", "description": "Громкость ответа агента 0.0..1.5" },
+                    "speechRate": { "type": "NUMBER", "description": "Скорость речи 0.7..1.5 (1.0 обычная)" },
                     "accessLevel": { "type": "STRING", "enum": ["ask", "apps", "full"], "description": "Уровень доступа агента" },
                     "endpointingMs": { "type": "INTEGER", "description": "Пауза завершения реплики в мс (0..5000)" },
                     "vadSilenceMs": { "type": "INTEGER", "description": "Пауза тишины VAD в мс (300..3000, рекомендуемое 1100 чтобы не перебивать на паузах и хезитации)" },
@@ -458,6 +459,17 @@ fn self_config_tool_declarations() -> Vec<serde_json::Value> {
                     "voice": { "type": "STRING", "description": "ID голоса из каталога текущей модели (например Puck, Kore, Charon, Fenrir, Aoede, Fola и др.)" }
                 },
                 "required": ["voice"]
+            }
+        },
+        {
+            "name": "tempo_set_speech_rate",
+            "description": "Изменить скорость речи Live-агента сразу во время разговора, без перезапуска сессии. Используй, когда пользователь просит говорить быстрее/медленнее или называет темп. rate=1.0 обычная, 1.2 быстрее, 0.85 медленнее (диапазон 0.7–1.5).",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "rate": { "type": "NUMBER", "description": "Абсолютная скорость: 1.0 обычная, 1.2 быстрее, 0.85 медленнее (0.7–1.5)" },
+                    "delta": { "type": "NUMBER", "description": "Относительное изменение, например +0.15 или -0.1" }
+                }
             }
         },
         {
@@ -671,7 +683,7 @@ fn fs_and_git_tool_declarations() -> Vec<serde_json::Value> {
     serde_json::json!([
         {
             "name": "desktop_act",
-            "description": "Главный универсальный инструмент управления ПК (Skydive/Dexter): выполняет 1–12 команд по порядку. Используй семантические цели `@\"описание элемента\"` — система сама найдёт точные физические координаты через UIA / Full-Res OCR / Vision. Команды: `open \"chrome\"`, `click @\"Новая задача\"`, `double @\"Файл\"`, `right @\"Элемент\"`, `hover @\"Меню\"`, `drag @\"Карточка\" @\"Готово\"`, `scroll until @\"Настройки\" down`, `scroll 0 -5`, `type \"текст\"`, `press primary+l`, `wait 300`.",
+            "description": "Главный универсальный инструмент управления ПК (Skydive/Dexter): выполняет 1–12 команд по порядку; экран переснимается после каждого шага. Используй семантические цели `@\"описание элемента\"` — система сама найдёт точные физические координаты через UIA / Full-Res OCR / Vision. Команды: `open \"chrome\"`, `click @\"Новая задача\"`, `double @\"Файл\"`, `right @\"Элемент\"`, `hover @\"Меню\"`, `drag @\"Карточка\" @\"Готово\"`, `scroll until @\"Настройки\" down`, `scroll 0 -5`, `type \"текст\"`, `press primary+l`, `wait 300`. Если клик открывает диалог/поле — добавь `wait 250` перед `type` или сделай клик отдельным вызовом. При ошибке не повторяй тот же пакет: используй `hint`, `activeWindow`, `visibleControls` и один корректный следующий шаг. Для задач Obsidian используй `obsidian_vault(action='create_task')`, а не клики по доске.",
             "parameters": {
                 "type": "OBJECT",
                 "properties": {
@@ -698,17 +710,21 @@ fn fs_and_git_tool_declarations() -> Vec<serde_json::Value> {
         },
         {
             "name": "obsidian_vault",
-            "description": "Прямая работа с активным Obsidian Vault пользователя (путь определяется автоматически из настроек Obsidian) — мгновенно и без ошибок путей. Используй ВСЕГДА, когда пользователь просит записать, дополнить, найти, прочитать или просмотреть заметки/папки в Obsidian (Обсидиан/волт), если mcp__obsidian__* недоступен. Путь `path` всегда задавай ОТНОСИТЕЛЬНО корня vault (например `Projects/Идея.md` или `Daily/2026-01-15.md`), расширение .md добавляется автоматически.",
+            "description": "Прямая работа с активным Obsidian Vault пользователя (путь определяется автоматически из настроек Obsidian) — мгновенно и без ошибок путей. Используй ВСЕГДА, когда пользователь просит записать, дополнить, найти, прочитать или просмотреть заметки/папки в Obsidian (Обсидиан/волт), если mcp__obsidian__* недоступен. ДЛЯ СОЗДАНИЯ ЗАДАЧИ/КАРТОЧКИ НА KANBAN-ДОСКЕ используй `action='create_task', title='...'` (шаблон + ссылка на доске одним вызовом), НЕ кликай кнопку «+ Новая задача» через desktop_act. Путь `path` всегда задавай ОТНОСИТЕЛЬНО корня vault (например `Projects/Идея.md` или `Daily/2026-01-15.md`), расширение .md добавляется автоматически.",
             "parameters": {
                 "type": "OBJECT",
                 "properties": {
                     "action": {
                         "type": "STRING",
-                        "enum": ["info", "list", "search", "read", "write", "append", "patch"],
-                        "description": "info — путь и папки vault; list — список папок/заметок; search — поиск по имени и тексту; read — прочитать заметку; write — создать/перезаписать; append — дописать в конец; patch — точечная замена target->replacement"
+                        "enum": ["info", "list", "search", "read", "write", "append", "patch", "create_task"],
+                        "description": "info — путь и папки vault; list — список папок/заметок; search — поиск по имени и тексту; read — прочитать заметку; write — создать/перезаписать; append — дописать в конец; patch — точечная замена target->replacement; create_task — создать задачу/карточку на Kanban-доске по шаблону"
                     },
+                    "title": { "type": "STRING", "description": "Название новой задачи для action=create_task" },
+                    "board": { "type": "STRING", "description": "Необязательный путь к Kanban-доске внутри vault для action=create_task (по умолчанию из настроек плагина или первая найденная доска)" },
+                    "column": { "type": "STRING", "description": "Необязательная колонка Kanban для action=create_task (по умолчанию первая колонка доски)" },
+                    "template": { "type": "STRING", "description": "Необязательный путь к шаблону задачи для action=create_task" },
+                    "folder": { "type": "STRING", "description": "Подпапка для action=list (пусто = корень vault) или папка новой заметки для action=create_task (по умолчанию папка доски)" },
                     "path": { "type": "STRING", "description": "Относительный путь заметки или папки внутри Obsidian vault (например `Journal/2026-12-23.md` или `1. Projects/Tempo.md`)" },
-                    "folder": { "type": "STRING", "description": "Подпапка для action=list (пусто = корень vault)" },
                     "query": { "type": "STRING", "description": "Поисковый запрос для action=search" },
                     "content": { "type": "STRING", "description": "Markdown-текст для action=write или append" },
                     "target": { "type": "STRING", "description": "Точный фрагмент для замены в action=patch" },
@@ -1896,6 +1912,20 @@ pub async fn live_set_volume(
 }
 
 #[tauri::command]
+pub async fn live_set_speech_rate(
+    speech_rate: f32,
+    manager: State<'_, LiveManager>,
+) -> Result<LiveSettings, String> {
+    let rate = super::types::clamp_speech_rate(speech_rate);
+    manager.settings.write().unwrap().speech_rate = rate;
+    if let Some(s) = manager.inner.lock().await.as_ref() {
+        s.playback.set_speed(rate);
+    }
+    manager.emit_state();
+    Ok(manager.settings.read().unwrap().clone())
+}
+
+#[tauri::command]
 pub async fn live_send_text(
     text: String,
     app: AppHandle,
@@ -2535,6 +2565,13 @@ pub async fn live_settings_set(
     if let Some(b) = read_bool("overlayInvisibleToCapture", "overlay_invisible_to_capture") {
         current.overlay_invisible_to_capture = b;
         crate::set_overlay_capture_exclusion(&manager.app, b);
+    }
+    if let Some(rate) = patch
+        .get("speechRate")
+        .or_else(|| patch.get("speech_rate"))
+        .and_then(|v| v.as_f64())
+    {
+        current.speech_rate = super::types::clamp_speech_rate(rate as f32);
     }
     if let Some(b) = read_bool("hindsightEnabled", "hindsight_enabled") {
         current.hindsight_enabled = b;
@@ -3856,6 +3893,7 @@ mod tests {
         assert!(names_no_vis.contains(&"desktop_act"));
         assert!(names_no_vis.contains(&"smart_agent_run"));
         assert!(names_no_vis.contains(&"obsidian_vault"));
+        assert!(names_no_vis.contains(&"tempo_set_speech_rate"));
         assert!(names_no_vis.contains(&"os_get_context"));
         assert!(names_no_vis.contains(&"mcp__obsidian__create_note"));
         assert!(names_no_vis.contains(&"custom_ext"));

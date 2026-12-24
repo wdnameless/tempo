@@ -9,6 +9,7 @@ use tokio::sync::Notify;
 
 use crate::live::{LiveError, LiveErrorCode};
 use crate::stt::capture::AudioWatcher;
+use super::types::clamp_speech_rate;
 
 const MAX_AUDIO_QUEUE_CHUNKS: usize = 50;
 
@@ -323,6 +324,8 @@ pub struct Playback {
     /// Persisted gain, re-applied whenever the sink is (re)created: a barge-in
     /// flush installs a fresh sink, which would otherwise reset to unity.
     volume: Mutex<f32>,
+    /// Persisted playback speed, re-applied after every sink swap.
+    speed: Mutex<f32>,
     /// Shared flag true while queued audio is playing out of the speakers.
     playing: Arc<AtomicBool>,
     /// Smoothed playback RMS stored as f32 bits for adaptive reference echo-gate.
@@ -386,7 +389,7 @@ impl Playback {
 
     pub fn with_output(enabled: bool) -> Result<Self, LiveError> {
         let output = if enabled {
-            Some(Self::open_output(1.0)?)
+            Some(Self::open_output(1.0, 1.0)?)
         } else {
             None
         };
@@ -398,12 +401,13 @@ impl Playback {
             }),
             level: Mutex::new(0.0),
             volume: Mutex::new(1.0),
+            speed: Mutex::new(1.0),
             playing: Arc::new(AtomicBool::new(false)),
             current_rms: Arc::new(AtomicU32::new(0.0f32.to_bits())),
         })
     }
 
-    fn open_output(volume: f32) -> Result<ActiveOutput, LiveError> {
+    fn open_output(volume: f32, speed: f32) -> Result<ActiveOutput, LiveError> {
         let (init_tx, init_rx) = std::sync::mpsc::sync_channel(1);
         let (stop_tx, stop_rx) = std::sync::mpsc::channel();
 
@@ -453,6 +457,7 @@ impl Playback {
             }
         };
         sink.set_volume(volume);
+        sink.set_speed(speed);
         Ok(ActiveOutput {
             handle,
             sink,
@@ -538,17 +543,35 @@ impl Playback {
         self.volume.lock().map(|v| *v).unwrap_or(1.0)
     }
 
+    pub fn set_speed(&self, speed: f32) {
+        let v = clamp_speech_rate(speed);
+        if let Ok(mut stored) = self.speed.lock() {
+            *stored = v;
+        }
+        if let Ok(state) = self.state.lock() {
+            if let Some(output) = state.output.as_ref() {
+                output.sink.set_speed(v);
+            }
+        }
+    }
+
+    pub fn speed(&self) -> f32 {
+        self.speed.lock().map(|v| *v).unwrap_or(1.0)
+    }
+
     /// Barge-in: stops current playback and immediately installs a fresh sink
     /// on the existing OutputStreamHandle.
     pub fn flush(&self) {
         self.playing.store(false, Ordering::Relaxed);
         self.current_rms.store(0.0f32.to_bits(), Ordering::Relaxed);
         let volume = self.volume();
+        let speed = self.speed();
         if let Ok(mut state) = self.state.lock() {
             if let Some(output) = state.output.as_mut() {
                 output.sink.stop();
                 if let Ok(new_sink) = Sink::try_new(&output.handle) {
                     new_sink.set_volume(volume);
+                    new_sink.set_speed(speed);
                     output.sink = new_sink;
                 }
             }
@@ -557,6 +580,7 @@ impl Playback {
 
     pub fn set_output_enabled(&self, enabled: bool) -> Result<(), String> {
         let volume = self.volume();
+        let speed = self.speed();
         let mut state = self
             .state
             .lock()
@@ -573,7 +597,7 @@ impl Playback {
             drop(state.output.take());
             return Ok(());
         }
-        let output = Self::open_output(volume).map_err(|e| e.message)?;
+        let output = Self::open_output(volume, speed).map_err(|e| e.message)?;
         state.output = Some(output);
         state.enabled = true;
         state.gate.on_enabled();
@@ -704,6 +728,12 @@ mod tests {
         assert!(!playback.is_active());
         playback.set_volume(0.4);
         assert_eq!(playback.volume(), 0.4);
+        playback.set_speed(1.25);
+        assert_eq!(playback.speed(), 1.25);
+        playback.set_speed(4.0);
+        assert_eq!(playback.speed(), 1.5);
+        playback.set_speed(0.0);
+        assert_eq!(playback.speed(), 0.7);
         let loud = [0xFF, 0x7F].repeat(64);
         for _ in 0..50 {
             playback.push(&loud);
@@ -714,6 +744,7 @@ mod tests {
         playback.end_turn();
         assert!(playback.set_output_enabled(false).is_ok());
         assert_eq!(playback.volume(), 0.4);
+        assert_eq!(playback.speed(), 0.7);
     }
 
     #[test]
@@ -761,6 +792,7 @@ mod tests {
             }),
             level: Mutex::new(0.0),
             volume: Mutex::new(1.0),
+            speed: Mutex::new(1.0),
             playing: Arc::new(AtomicBool::new(false)),
             current_rms: Arc::new(AtomicU32::new(0.0f32.to_bits())),
         };
