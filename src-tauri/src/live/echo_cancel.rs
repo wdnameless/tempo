@@ -98,10 +98,10 @@ fn block_correlation(
     }
     let mut corr = 0.0f32;
     let mut ref_energy = 0.0f32;
-    for j in 0..BLOCK {
+    for (j, &sample) in mic.iter().enumerate() {
         let idx = (base + j as isize) as usize;
         let r = hist[idx & HIST_MASK];
-        corr += mic[j] * r;
+        corr += sample * r;
         ref_energy += r * r;
     }
     let denom = ref_energy * mic_energy;
@@ -198,9 +198,9 @@ impl EchoCanceller {
         let mut mic = [0.0f32; BLOCK];
         let pos = self.mic_block_pos;
         let mut mic_energy = 0.0f32;
-        for j in 0..BLOCK {
+        for (j, sample) in mic.iter_mut().enumerate() {
             let value = self.mic_block[(pos + j) & BLOCK_MASK];
-            mic[j] = value;
+            *sample = value;
             mic_energy += value * value;
         }
         if mic_energy < 1e-12 {

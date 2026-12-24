@@ -4715,8 +4715,9 @@ mod tests {
             let (program, args) = crate::live::desktop_act::resolve_open_alias(&path.to_string_lossy());
             let request = parse_explorer_request(&program, &args).unwrap();
             let start = std::time::Instant::now();
-            let child = build_explorer_command(&program, &args).unwrap().spawn().unwrap();
+            let mut child = build_explorer_command(&program, &args).unwrap().spawn().unwrap();
             let outcome = verify_explorer_launch(request, &program, child.id(), EXPLORER_SHELL_VERIFY_TIMEOUT);
+            std::thread::spawn(move || child.wait());
             eprintln!("{} {} ms", outcome["requestKind"], start.elapsed().as_millis());
             assert_eq!(outcome["verified"], true, "{outcome}");
         }

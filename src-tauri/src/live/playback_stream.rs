@@ -361,6 +361,16 @@ impl Stream {
     }
 }
 
+impl Drop for Stream {
+    fn drop(&mut self) {
+        self.ring.invalidate();
+        let _ = self.tx.send((0, Input::Stop));
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -440,15 +450,5 @@ mod tests {
         assert_eq!(tempo, 1.0);
         assert_eq!(rate(1.5, 200 * MS, 1.5), 1.5);
         assert_eq!(rate(0.7, 0, 1.2), 0.7);
-    }
-}
-
-impl Drop for Stream {
-    fn drop(&mut self) {
-        self.ring.invalidate();
-        let _ = self.tx.send((0, Input::Stop));
-        if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
-        }
     }
 }
