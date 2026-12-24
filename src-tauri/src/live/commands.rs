@@ -710,15 +710,17 @@ fn fs_and_git_tool_declarations() -> Vec<serde_json::Value> {
         },
         {
             "name": "obsidian_vault",
-            "description": "Работа с активным Obsidian Vault (прямая работа с .md файлами за ~4 мс — открытый Obsidian мгновенно обновляет заметку на экране). Для создания, чтения, дополнения, форматирования Markdown и задач ВСЕГДА используй read, write, append, patch, create_task — НЕ вбивай текст в редактор Obsidian через desktop_act. Для открытия интерфейса используй plugin_status, open_note или open_new_task. Путь path задавай относительно корня vault, например 1. Projects/Идея.md.",
+            "description": "Работа с активным Obsidian Vault (прямая работа с .md файлами за ~4 мс — открытый Obsidian мгновенно обновляет заметку на экране). Когда пользователь говорит «пиши сюда» / «в открытую заметку», СНАЧАЛА вызови action='active_note', чтобы получить точный реальный путь открытой заметки. Для сохранения шаблона и текста до черты `---` используй action='append_after_divider', 'append' или 'patch' (write на существующем файле заблокирован без overwrite=true). НЕ вбивай текст в редактор Obsidian через desktop_act.",
             "parameters": {
                 "type": "OBJECT",
                 "properties": {
                     "action": {
                         "type": "STRING",
-                        "enum": ["info", "list", "search", "read", "write", "append", "patch", "create_task", "plugin_status", "open_new_task", "open_note"],
-                        "description": "info — путь и папки; list — список; search — поиск; read — прочитать; write — записать; append — дополнить; patch — заменить; create_task — создать карточку на диске. Для интерфейса: plugin_status — доступность моста; open_new_task — открыть форму задачи, не создавать файл; open_note — открыть заметку по path."
+                        "enum": ["active_note", "info", "list", "search", "read", "append_after_divider", "append", "patch", "write", "create_task", "plugin_status", "open_new_task", "open_note"],
+                        "description": "active_note — определить путь открытой прямо сейчас заметки Obsidian по окну; info — путь и папки; list — список; search — поиск; read — прочитать; append_after_divider — безопасно добавить текст после черты --- не ломая шаблон; append — дополнить существующий файл; patch — точечно заменить фрагмент; write — создать новый файл (для перезаписи нужен overwrite=true); create_task — создать карточку на диске."
                     },
+                    "overwrite": { "type": "BOOLEAN", "description": "Только для action=write: true разрешает полную перезапись существующего непустого файла" },
+                    "create": { "type": "BOOLEAN", "description": "Только для action=append: true разрешает создать новый файл, если его ещё нет" },
                     "title": { "type": "STRING", "description": "Название новой задачи для action=create_task" },
                     "board": { "type": "STRING", "description": "Необязательный путь к Kanban-доске внутри vault для action=create_task (по умолчанию из настроек плагина или первая найденная доска)" },
                     "column": { "type": "STRING", "description": "Необязательная колонка Kanban для action=create_task (по умолчанию первая колонка доски)" },
@@ -1234,13 +1236,17 @@ fn os_and_dev_tool_declarations() -> Vec<serde_json::Value> {
         },
         {
             "name": "session_pin_rule",
-            "description": "Закрепить обязательное правило или ограничение, которое пользователь задал в ходе диалога (например: «не отправляй сообщения без подтверждения», «не трогай папку X», «отвечай развёрнуто»). Закреплённые правила никогда не теряются при сжатии контекста и передаются в Executor.",
+            "description": "Сохранить правило или пожелание пользователя (например когда он говорит «запомни», «мы делаем вот так», «пишем после черты», «не трогай папку X»). По умолчанию (permanent=true) сохраняет правило НАВСЕГДА в User Rules (действует в текущей и всех будущих сессиях, в Live, в планировщике и в чате).",
             "parameters": {
                 "type": "OBJECT",
                 "properties": {
                     "rule": {
                         "type": "STRING",
                         "description": "Точная и краткая формулировка правила пользователя"
+                    },
+                    "permanent": {
+                        "type": "BOOLEAN",
+                        "description": "true (по умолчанию) — навсегда сохранить в User Rules; false — только на текущую сессию"
                     }
                 },
                 "required": ["rule"]
@@ -3397,6 +3403,32 @@ pub fn live_telemetry_get(manager: State<'_, LiveManager>) -> LiveTelemetrySnaps
 }
 
 /// Lists all user-pinned rules/constraints for the current Live session.
+/// Reads persistent User Rules stored on disk (`<app_data_dir>/user_rules.md`).
+#[tauri::command]
+pub fn live_user_rules_get(manager: State<'_, LiveManager>) -> String {
+    manager.get_persistent_user_rules()
+}
+
+/// Syncs persistent User Rules from the frontend `UserRulesPanel` to Rust disk
+/// storage and injects updates into any active Live voice session immediately.
+#[tauri::command]
+pub async fn live_user_rules_sync(
+    rules: String,
+    manager: State<'_, LiveManager>,
+) -> Result<String, String> {
+    let saved = manager.set_persistent_user_rules(&rules)?;
+    if !saved.is_empty() {
+        if let Some(tx) = manager.outbound_tx.lock().await.as_ref().cloned() {
+            let block = format!(
+                "Обновлённые постоянные правила пользователя (User Rules — строго соблюдай):\n{}",
+                super::types::bound_text(&saved, 1600)
+            );
+            let _ = tx.send(OutboundMsg::ContextInject(block)).await;
+        }
+    }
+    Ok(saved)
+}
+
 #[tauri::command]
 pub fn live_rules_list(manager: State<'_, LiveManager>) -> Vec<PinnedRule> {
     manager.session_rules.lock().unwrap().clone()

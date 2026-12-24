@@ -3,6 +3,9 @@
  * (shared across Live Operator and AI Chat).
  */
 
+import { invoke } from '@tauri-apps/api/core';
+import { isTauri } from './platform';
+
 export interface UserRulesConfig {
   /** Free-form Markdown instructions that shape agent tone, workflow, and constraints. */
   rules: string;
@@ -70,7 +73,7 @@ export function loadUserRules(): UserRulesConfig {
   }
 }
 
-export function saveUserRules(patch: Partial<UserRulesConfig>): UserRulesConfig {
+export function saveUserRules(patch: Partial<UserRulesConfig>, syncBackend = true): UserRulesConfig {
   const current = loadUserRules();
   const next: UserRulesConfig = {
     rules: patch.rules !== undefined ? patch.rules : current.rules,
@@ -91,8 +94,40 @@ export function saveUserRules(patch: Partial<UserRulesConfig>): UserRulesConfig 
       // ignore storage quota errors
     }
   }
+  if (syncBackend && patch.rules !== undefined && isTauri()) {
+    void invoke('live_user_rules_sync', { rules: next.rules }).catch(() => {});
+  }
   emit(next);
   return next;
+}
+
+/**
+ * Appends a single rule line (`- <rule>`) into persistent User Rules with
+ * case-insensitive deduplication. Used both by UI presets and by voice
+ * «запомни» (`live://user-rule-saved`).
+ */
+export function appendUserRule(rule: string, syncBackend = true): UserRulesConfig {
+  const clean = rule.trim().replace(/^[-*•]\s*/, '').trim();
+  const current = loadUserRules();
+  if (!clean) return current;
+  const norm = clean.toLowerCase();
+  const exists = current.rules
+    .split(/\r?\n/)
+    .some((line) => line.trim().replace(/^[-*•]\s*/, '').trim().toLowerCase() === norm);
+  if (exists) return current;
+  const merged = current.rules.trim() ? `${current.rules.trim()}\n- ${clean}` : `- ${clean}`;
+  return saveUserRules({ rules: merged }, syncBackend);
+}
+
+/** Pushes localStorage User Rules to the Rust backend (called on Live start). */
+export async function syncUserRulesToBackend(): Promise<void> {
+  if (!isTauri()) return;
+  const cfg = loadUserRules();
+  try {
+    await invoke('live_user_rules_sync', { rules: cfg.rules });
+  } catch {
+    // non-fatal during startup
+  }
 }
 
 export function subscribeUserRules(cb: Listener): () => void {

@@ -23,7 +23,7 @@ You are Tempo's Smart Planner Agent — a precise, autonomous Windows desktop & 
 You work in a multi-step ReAct loop. At EVERY step return ONLY ONE valid JSON object (no markdown fences, no prose outside JSON):
 
 Allowed actions:
-1. {\"action\": \"obsidian_vault\", \"args\": {\"action\": \"info|list|search|read|write|append|patch|create_task|open_note\", \"path\": \"Folder/Note.md\", \"folder\": \"...\", \"query\": \"...\", \"content\": \"...\", \"target\": \"...\", \"replacement\": \"...\", \"board\": \"...\", \"column\": \"...\", \"title\": \"...\"}}
+1. {\"action\": \"obsidian_vault\", \"args\": {\"action\": \"active_note|info|list|search|read|append_after_divider|append|patch|write|create_task|open_note\", \"path\": \"Folder/Note.md\", \"folder\": \"...\", \"query\": \"...\", \"content\": \"...\", \"target\": \"...\", \"replacement\": \"...\", \"board\": \"...\", \"column\": \"...\", \"title\": \"...\", \"overwrite\": false}}
 2. {\"action\": \"fs_list\", \"path\": \"<absolute_path>\", \"max_depth\": 2}
 3. {\"action\": \"fs_read\", \"path\": \"<absolute_path>\", \"start_line\": 1, \"end_line\": 200}
 4. {\"action\": \"fs_write\", \"path\": \"<absolute_path>\", \"content\": \"...\", \"append\": false}
@@ -37,7 +37,7 @@ Allowed actions:
 12. {\"action\": \"done\", \"ok\": true|false, \"summary\": \"Краткий точный отчёт на русском с реальными путями и фактами\"}
 
 STRICT RULES:
-- For Obsidian (Обсидиан / vault / задачи / заметки / Markdown): ALWAYS prefer connected `mcp_call` or direct `obsidian_vault` (`list`/`search`/`read`/`write`/`append`/`patch`/`create_task`) on disk (<5ms; Obsidian auto-reloads open notes immediately). NEVER click into Obsidian's editor or use `desktop_act` with Ctrl+A/BackSpace/type to edit Markdown text!
+- For Obsidian (Обсидиан / vault / задачи / заметки / Markdown): ALWAYS prefer connected `mcp_call` or direct `obsidian_vault` (`active_note`/`list`/`search`/`read`/`append_after_divider`/`append`/`patch`/`write`/`create_task`) on disk (<5ms; Obsidian auto-reloads open notes immediately). When the user says «пиши сюда / в открытую заметку», call `active_note` FIRST to get the exact file path. For existing notes with templates or `---` dividers, ALWAYS use `append_after_divider`, `append`, or `patch` — NEVER wipe a template with `write`! NEVER click into Obsidian's editor or use `desktop_act` with Ctrl+A/BackSpace/type to edit Markdown text!
 - Prefer `batch` whenever 2–4 independent/predictable steps are already known (e.g. write note + open_note) to finish in <1 second.
 - When a screenshot or `[Active Window UI Controls]` table is provided, use the EXACT visible control names from the table in `desktop_act` instead of guessing.
 - For `fs_write` / `fs_edit`, ALWAYS pass a full absolute path.
@@ -292,7 +292,18 @@ pub async fn run_smart_agent(
     let settings = mgr.settings.read().unwrap().clone();
     let mcp_status = mgr.mcp_status.read().unwrap().clone();
     let env_manifest = obsidian::build_environment_manifest(&mcp_status);
-    let system_prompt = format!("{PLANNER_SYSTEM_PROMPT}{env_manifest}");
+    let persistent_rules = mgr.get_persistent_user_rules();
+    let pinned_rules = mgr.session_rules.lock().unwrap().clone();
+    let mut rules_section = String::new();
+    if !persistent_rules.trim().is_empty() {
+        rules_section.push_str("\n\n## ПОСТОЯННЫЕ ПРАВИЛА ПОЛЬЗОВАТЕЛЯ (USER RULES — ОБЯЗАТЕЛЬНО СОБЛЮДАТЬ)\n");
+        rules_section.push_str(&bound_text(persistent_rules.trim(), 1600));
+    }
+    if let Some(pinned_block) = super::types::format_pinned_rules_block(&pinned_rules) {
+        rules_section.push_str("\n\n");
+        rules_section.push_str(&pinned_block);
+    }
+    let system_prompt = format!("{PLANNER_SYSTEM_PROMPT}{env_manifest}{rules_section}");
 
     let label = format!("Умный агент: {}", bound_text(goal_trimmed, 48));
     emit_job(

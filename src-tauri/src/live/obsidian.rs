@@ -912,6 +912,240 @@ fn create_task_in_vault(
     }))
 }
 
+fn normalize_note_key(raw: &str) -> String {
+    raw.trim()
+        .trim_end_matches(".md")
+        .trim_end_matches(".MD")
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(|c| c.to_lowercase())
+        .collect()
+}
+
+/// Finds existing `.md` notes in the vault whose normalized filename or path
+/// matches a misspelled/slashed path (e.g. `UX/UI Лендинга.md` -> `1. Projects/База/UXUI Лендинга.md`).
+pub fn fuzzy_find_notes_in_vault(root: &Path, hint: &str, limit: usize) -> Vec<String> {
+    let clean_hint = hint.replace('\\', "/");
+    let full_key = normalize_note_key(&clean_hint);
+    let leaf = clean_hint.rsplit('/').next().unwrap_or(&clean_hint);
+    let leaf_key = normalize_note_key(leaf);
+    // Also combine last 2 path segments so `UX/UI Лендинга` -> `uxuiлендинга` matches `UXUI Лендинга.md`.
+    let last_two_key = {
+        let segs: Vec<&str> = clean_hint.split('/').filter(|s| !s.is_empty()).collect();
+        if segs.len() >= 2 {
+            normalize_note_key(&format!("{}{}", segs[segs.len() - 2], segs[segs.len() - 1]))
+        } else {
+            leaf_key.clone()
+        }
+    };
+    if full_key.is_empty() && leaf_key.is_empty() {
+        return Vec::new();
+    }
+
+    struct FuzzyKeys<'a> {
+        full: &'a str,
+        leaf: &'a str,
+        last_two: &'a str,
+    }
+
+    fn walk(
+        root: &Path,
+        dir: &Path,
+        depth: usize,
+        visited: &mut usize,
+        keys: &FuzzyKeys<'_>,
+        scored: &mut Vec<(u8, String)>,
+    ) {
+        if depth > 6 || *visited > 1500 {
+            return;
+        }
+        let Ok(rd) = fs::read_dir(dir) else {
+            return;
+        };
+        for entry in rd.flatten() {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().to_string();
+            if is_ignored_dir(&name) {
+                continue;
+            }
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            if meta.is_dir() {
+                walk(root, &path, depth + 1, visited, keys, scored);
+            } else if meta.is_file()
+                && path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("md"))
+            {
+                *visited += 1;
+                let Ok(rel) = path.strip_prefix(root) else {
+                    continue;
+                };
+                let rel_str = rel.to_string_lossy().replace('\\', "/");
+                let stem_key = normalize_note_key(&name);
+                let rel_key = normalize_note_key(&rel_str);
+                let rank = if rel_key == keys.full {
+                    0
+                } else if !keys.last_two.is_empty() && stem_key == keys.last_two {
+                    1
+                } else if !keys.leaf.is_empty() && stem_key == keys.leaf {
+                    2
+                } else if !keys.last_two.is_empty()
+                    && (stem_key.contains(keys.last_two) || rel_key.contains(keys.last_two))
+                {
+                    3
+                } else if keys.leaf.chars().count() >= 4
+                    && (stem_key.contains(keys.leaf) || rel_key.contains(keys.leaf))
+                {
+                    4
+                } else {
+                    continue;
+                };
+                scored.push((rank, rel_str));
+            }
+        }
+    }
+
+    let mut visited = 0;
+    let mut scored = Vec::new();
+    let keys = FuzzyKeys {
+        full: &full_key,
+        leaf: &leaf_key,
+        last_two: &last_two_key,
+    };
+    walk(root, root, 0, &mut visited, &keys, &mut scored);
+    scored.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    scored.into_iter().map(|(_, p)| p).take(limit).collect()
+}
+
+/// Extracts the active note title from an Obsidian desktop window title such as
+/// `"UXUI Лендинга - OBSIDIAN SPACE - Obsidian v1.8.9"`.
+pub fn parse_obsidian_window_title(window_title: &str, vault_name: &str) -> Option<String> {
+    let trimmed = window_title.trim();
+    if !trimmed.to_ascii_lowercase().contains("obsidian") {
+        return None;
+    }
+    let parts: Vec<&str> = trimmed.split(" - ").map(str::trim).filter(|s| !s.is_empty()).collect();
+    if parts.len() < 2 {
+        return None;
+    }
+    // Format is usually `<Note Title> - <Vault Name> - Obsidian vX.Y.Z` or `<Note Title> - Obsidian vX.Y.Z`.
+    if !vault_name.is_empty() && parts.len() >= 3 && !parts[1].eq_ignore_ascii_case(vault_name) {
+        // Still allow if the vault name is a substring (case-insensitive), otherwise skip unrelated vault.
+        if !parts[1].to_ascii_lowercase().contains(&vault_name.to_ascii_lowercase()) {
+            return None;
+        }
+    }
+    let note_title = parts[0].trim();
+    if note_title.is_empty() || note_title.eq_ignore_ascii_case("obsidian") {
+        return None;
+    }
+    Some(note_title.to_string())
+}
+
+fn find_active_note_in_vault(vault: &ObsidianVaultInfo, root: &Path) -> Result<Value, String> {
+    let mut candidate_titles: Vec<String> = Vec::new();
+    if let Some(fg) = super::os::get_foreground_window_info() {
+        if fg.process.to_ascii_lowercase().contains("obsidian")
+            || fg.title.to_ascii_lowercase().contains("obsidian")
+        {
+            candidate_titles.push(fg.title);
+        }
+    }
+    for title in super::os::list_open_windows() {
+        if title.to_ascii_lowercase().contains("obsidian") && !candidate_titles.contains(&title) {
+            candidate_titles.push(title);
+        }
+    }
+    let mut note_title: Option<String> = None;
+    let mut matched_window: Option<String> = None;
+    for win_title in &candidate_titles {
+        if let Some(t) = parse_obsidian_window_title(win_title, &vault.name) {
+            note_title = Some(t);
+            matched_window = Some(win_title.clone());
+            break;
+        }
+    }
+    let Some(title) = note_title else {
+        return Ok(json!({
+            "ok": false,
+            "error": "obsidian_active_window_not_found",
+            "vaultName": vault.name,
+            "hint": "Окно Obsidian с открытой заметкой не найдено. Используй action='search' или action='list'."
+        }));
+    };
+    let matches = fuzzy_find_notes_in_vault(root, &title, 5);
+    let primary = matches.first().cloned();
+    let preview = primary.as_ref().and_then(|rel| {
+        let full = root.join(rel);
+        fs::read_to_string(&full).ok().map(|raw| {
+            let has_divider = raw.lines().any(|l| l.trim() == "---");
+            let snippet: String = raw.chars().take(800).collect();
+            (snippet, has_divider, raw.len())
+        })
+    });
+    Ok(json!({
+        "ok": primary.is_some(),
+        "vaultName": vault.name,
+        "windowTitle": matched_window,
+        "activeNoteTitle": title,
+        "path": primary,
+        "matches": matches,
+        "hasDivider": preview.as_ref().map(|p| p.1).unwrap_or(false),
+        "existingBytes": preview.as_ref().map(|p| p.2).unwrap_or(0),
+        "contentPreview": preview.as_ref().map(|p| p.0.clone()),
+    }))
+}
+
+/// Inserts `content` cleanly after the note's divider (`---`), preserving YAML
+/// frontmatter and any template header above the divider.
+fn merge_after_divider(existing: &str, content: &str) -> String {
+    let clean_content = content.trim_start_matches('\n');
+    let lines: Vec<&str> = existing.lines().collect();
+    // Skip leading YAML frontmatter (`---` on line 0 .. closing `---`) to find body divider,
+    // or fall back to the closing frontmatter `---` if that's the only divider.
+    let mut divider_idx: Option<usize> = None;
+    let start_scan = if lines.first().map(|l| l.trim()) == Some("---") {
+        lines
+            .iter()
+            .enumerate()
+            .skip(1)
+            .find(|(_, l)| l.trim() == "---")
+            .map(|(i, _)| {
+                divider_idx = Some(i);
+                i + 1
+            })
+            .unwrap_or(1)
+    } else {
+        0
+    };
+    if let Some((body_div, _)) = lines
+        .iter()
+        .enumerate()
+        .skip(start_scan)
+        .rfind(|(_, l)| l.trim() == "---")
+    {
+        divider_idx = Some(body_div);
+    }
+
+    if let Some(idx) = divider_idx {
+        let head = lines[..=idx].join("\n");
+        let tail = lines[idx + 1..].join("\n");
+        let tail_trimmed = tail.trim();
+        if tail_trimmed.is_empty() {
+            format!("{head}\n\n{clean_content}\n")
+        } else {
+            format!("{head}\n\n{tail_trimmed}\n\n{clean_content}\n")
+        }
+    } else if existing.trim().is_empty() {
+        format!("{clean_content}\n")
+    } else {
+        format!("{}\n\n---\n\n{clean_content}\n", existing.trim_end())
+    }
+}
+
 /// Executes the unified `obsidian_vault` tool against a vault root.
 pub fn execute_in_vault(vault: &ObsidianVaultInfo, args: &Value) -> Result<Value, String> {
     let action = args
@@ -956,6 +1190,7 @@ pub fn execute_in_vault(vault: &ObsidianVaultInfo, args: &Value) -> Result<Value
                 "matches": matches,
             }))
         }
+        "active_note" => find_active_note_in_vault(vault, root),
         "read" => {
             let raw_path = args
                 .get("path")
@@ -963,6 +1198,13 @@ pub fn execute_in_vault(vault: &ObsidianVaultInfo, args: &Value) -> Result<Value
                 .ok_or_else(|| "missing_path".to_string())?;
             let (full, rel) = resolve_vault_path(root, raw_path, true)?;
             if !full.is_file() {
+                let suggestions = fuzzy_find_notes_in_vault(root, raw_path, 5);
+                if !suggestions.is_empty() {
+                    return Err(format!(
+                        "note_not_found_in_vault: {rel}; did you mean: {:?}",
+                        suggestions
+                    ));
+                }
                 return Err(format!("note_not_found_in_vault: {rel}"));
             }
             let raw = fs::read_to_string(&full).map_err(|e| format!("read_failed: {e}"))?;
@@ -976,10 +1218,11 @@ pub fn execute_in_vault(vault: &ObsidianVaultInfo, args: &Value) -> Result<Value
                 "resolvedPath": full.to_string_lossy(),
                 "totalChars": total_chars,
                 "truncated": truncated,
+                "hasDivider": raw.lines().any(|l| l.trim() == "---"),
                 "content": content,
             }))
         }
-        "write" | "append" => {
+        "write" | "append" | "append_after_divider" => {
             let raw_path = args
                 .get("path")
                 .and_then(Value::as_str)
@@ -988,11 +1231,77 @@ pub fn execute_in_vault(vault: &ObsidianVaultInfo, args: &Value) -> Result<Value
                 .get("content")
                 .and_then(Value::as_str)
                 .ok_or_else(|| "missing_content".to_string())?;
+            let after_divider = action == "append_after_divider"
+                || args
+                    .get("afterDivider")
+                    .or_else(|| args.get("after_divider"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
             let append = action == "append"
+                || after_divider
                 || args.get("append").and_then(Value::as_bool).unwrap_or(false);
+            let allow_create = args
+                .get("create")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let allow_overwrite = args
+                .get("overwrite")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             let (full, rel) = resolve_vault_path(root, raw_path, true)?;
+
+            // Guard 1: `append` / `append_after_divider` must NOT silently create a
+            // phantom folder/file when the path has a typo or `/` in a title (e.g.
+            // `UX/UI Лендинга.md` vs real `UXUI Лендинга.md`). Return fuzzy matches instead.
+            if append && !full.is_file() && !allow_create {
+                let suggestions = fuzzy_find_notes_in_vault(root, raw_path, 5);
+                return Ok(json!({
+                    "ok": false,
+                    "verified": false,
+                    "error": "note_not_found_for_append",
+                    "requestedPath": rel,
+                    "suggestions": suggestions,
+                    "hint": "Файл не существует: append не создаёт фантомные файлы. Выбери точный путь из suggestions (или вызови action='active_note' / 'search'), либо передай create=true если нужен новый файл."
+                }));
+            }
+
+            // Guard 2: `write` must NOT silently wipe an existing non-empty note
+            // (destroying YAML frontmatter / template headers above `---`).
+            if !append && full.is_file() && !allow_overwrite {
+                let existing = fs::read_to_string(&full).unwrap_or_default();
+                if !existing.trim().is_empty() {
+                    let preview: String = existing.chars().take(600).collect();
+                    return Ok(json!({
+                        "ok": false,
+                        "verified": false,
+                        "error": "note_already_exists_use_append_or_patch",
+                        "path": rel,
+                        "existingBytes": existing.len(),
+                        "hasDivider": existing.lines().any(|l| l.trim() == "---"),
+                        "existingPreview": preview,
+                        "hint": "Заметка уже существует и не пуста! Чтобы сохранить шаблон и структуру до черты ---, используй action='append_after_divider', action='append' или action='patch'. Передай overwrite=true только если пользователь явно просил перезаписать весь файл."
+                    }));
+                }
+            }
+
             if let Some(parent) = full.parent() {
                 fs::create_dir_all(parent).map_err(|e| format!("mkdir_failed: {e}"))?;
+            }
+            if after_divider && full.is_file() {
+                let existing =
+                    fs::read_to_string(&full).map_err(|e| format!("read_failed: {e}"))?;
+                let merged = merge_after_divider(&existing, content);
+                fs::write(&full, merged.as_bytes()).map_err(|e| format!("write_failed: {e}"))?;
+                let meta = fs::metadata(&full).map_err(|e| format!("verify_failed: {e}"))?;
+                return Ok(json!({
+                    "ok": true,
+                    "verified": true,
+                    "vaultName": vault.name,
+                    "path": rel,
+                    "resolvedPath": full.to_string_lossy(),
+                    "diskBytes": meta.len(),
+                    "mode": "append_after_divider",
+                }));
             }
             let payload = if append && full.is_file() && !content.starts_with('\n') {
                 format!("\n{content}")
@@ -1471,5 +1780,61 @@ mod tests {
         assert_eq!(parsed.len(), 2);
         assert_eq!(parsed[0].id, "cur");
         assert!(parsed[0].open);
+    }
+
+    #[test]
+    fn append_refuses_phantom_slashed_path_and_suggests_real_note() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join("1. Projects/База")).unwrap();
+        let real_note = root.join("1. Projects/База/UXUI Лендинга.md");
+        fs::write(&real_note, "---\nstatus: idea\n---\n## UXUI Лендинга\n---\n").unwrap();
+        let vault = ObsidianVaultInfo {
+            id: "v1".into(),
+            name: "OBSIDIAN SPACE".into(),
+            path: root.to_string_lossy().to_string(),
+            open: true,
+            folders: vec!["1. Projects".into()],
+        };
+
+        // 1. Slashed typo `UX/UI Лендинга.md` must NOT create phantom `UX/` folder!
+        let bad_append = execute_in_vault(
+            &vault,
+            &json!({ "action": "append", "path": "1. Projects/База/UX/UI Лендинга.md", "content": "test" }),
+        )
+        .unwrap();
+        assert_eq!(bad_append["ok"], false);
+        assert_eq!(bad_append["error"], "note_not_found_for_append");
+        assert!(!root.join("1. Projects/База/UX").exists());
+        let suggestions = bad_append["suggestions"].as_array().unwrap();
+        assert!(suggestions.iter().any(|v| v.as_str() == Some("1. Projects/База/UXUI Лендинга.md")));
+
+        // 2. `write` on existing non-empty note without overwrite=true must refuse to wipe template!
+        let blocked_write = execute_in_vault(
+            &vault,
+            &json!({ "action": "write", "path": "1. Projects/База/UXUI Лендинга.md", "content": "wiped" }),
+        )
+        .unwrap();
+        assert_eq!(blocked_write["ok"], false);
+        assert_eq!(blocked_write["error"], "note_already_exists_use_append_or_patch");
+        assert_eq!(blocked_write["hasDivider"], true);
+        assert!(fs::read_to_string(&real_note).unwrap().contains("status: idea"));
+
+        // 3. `append_after_divider` preserves frontmatter + divider and appends cleanly below `---`.
+        let appended = execute_in_vault(
+            &vault,
+            &json!({ "action": "append_after_divider", "path": "1. Projects/База/UXUI Лендинга.md", "content": "### Новый блок\n- Пункт 1" }),
+        )
+        .unwrap();
+        assert_eq!(appended["ok"], true);
+        let final_body = fs::read_to_string(&real_note).unwrap();
+        assert!(final_body.contains("status: idea"));
+        assert!(final_body.contains("## UXUI Лендинга\n---\n\n### Новый блок\n- Пункт 1"));
+
+        // 4. Window title parser extracts open note title from Obsidian window.
+        assert_eq!(
+            parse_obsidian_window_title("UXUI Лендинга - OBSIDIAN SPACE - Obsidian v1.8.9", "OBSIDIAN SPACE"),
+            Some("UXUI Лендинга".into())
+        );
     }
 }

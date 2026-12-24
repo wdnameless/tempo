@@ -1204,10 +1204,38 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
                 <span className="font-mono opacity-80">· {telemetry?.ambientFiltered}</span>
               )}
             </button>
-            {liveCfg.executorMode === 'external' && (
+            {liveCfg.executorMode === 'external' ? (
               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-indigo-500/35 bg-indigo-500/10 text-indigo-500 dark:text-indigo-300 font-mono">
                 Exec: {liveCfg.executorModel}
+                {liveCfg.thinVoiceRouting ? ' · Thin' : ''}
               </span>
+            ) : (
+              (() => {
+                const aiBase = getPref<string>('tempo_ai_base_url', '').trim();
+                const aiModel = getPref<string>('tempo_ai_model', '').trim();
+                if (!aiBase) return null;
+                return (
+                  <button
+                    type="button"
+                    data-testid="live-enable-ai-executor-btn"
+                    onClick={() => {
+                      void saveLiveSettings({
+                        executorMode: 'external',
+                        executorProvider: aiBase.toLowerCase().includes('generativelanguage')
+                          ? 'gemini'
+                          : 'openai_compatible',
+                        executorBaseUrl: aiBase,
+                        executorModel: aiModel || 'deepseek-v4.1-flash',
+                        thinVoiceRouting: true,
+                      });
+                    }}
+                    title={`Включить внешний исполнитель (${aiModel || aiBase}) + Тонкий голос`}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-violet-500/40 bg-violet-500/10 text-violet-400 hover:bg-violet-500/20 transition-colors cursor-pointer"
+                  >
+                    Включить Exec ({aiModel || 'AI'})
+                  </button>
+                );
+              })()
             )}
             {telemetry &&
               (telemetry.fastCommandsHit + telemetry.uiaHits + telemetry.ocrHits > 0 ||
