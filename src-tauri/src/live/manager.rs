@@ -869,7 +869,7 @@ impl LiveManager {
         // 2b. Ultra-cheap $0-idle Local STT transport branch (reuses Tempo's offline
         // Whisper/Parakeet/Moonshine STT -> fast_commands -> Executor Model).
         if cfg_snap.voice_transport == VoiceTransport::LocalStt {
-            let start_armed = cfg_snap.access_level == AccessLevel::Full;
+            let start_armed = cfg_snap.access_level == AccessLevel::Full || cfg_snap.auto_approve;
             self.os_armed.store(start_armed, Ordering::SeqCst);
             self.awaiting_arm.store(false, Ordering::SeqCst);
             *self.vision_mode.write().unwrap() = VisionMode::Off;
@@ -934,7 +934,7 @@ impl LiveManager {
         // B0: separate PC-control permission (`os_armed`) from screen vision (`vision_mode`).
         // Full access never silently streams the screen unless the user explicitly enabled
         // `vision_default == Continuous` (or arms vision explicitly in-session).
-        let start_armed = cfg_snap.access_level == AccessLevel::Full;
+        let start_armed = cfg_snap.access_level == AccessLevel::Full || cfg_snap.auto_approve;
         let start_vision = if start_armed
             && cfg_snap.executor_mode == ExecutorMode::Same
             && cfg_snap.vision_default == VisionMode::Continuous
@@ -1003,19 +1003,21 @@ impl LiveManager {
                 "\n\n## ПАМЯТЬ\n- Для долгосрочной памяти используй `memory_recall`, `memory_retain`, `memory_reflect`.",
             );
         }
-        system_instruction.push_str("\nДля записи, дополнения и форматирования заметок/задач в Obsidian ВСЕГДА используй прямой obsidian_vault (write/append/patch/create_task) или smart_agent_run — не вбивай Markdown через GUI. Если пользователь просит именно открыть окно/форму в интерфейсе Obsidian, проверь obsidian_vault(action='plugin_status'), затем open_new_task или open_note; если мост недоступен, создай/обнови файл через obsidian_vault (или используй GUI только для открытия окна). Не запускай повторное действие после локального выполнения.");
         if cfg_snap.executor_mode == ExecutorMode::External {
             if cfg_snap.thin_voice_routing {
                 system_instruction.push_str(&format!(
-                    " Режим «Тонкий голос» активен (основной исполнитель Tier 1: {}, эскалация Vision Tier 2: {}). У тебя скрыты прямые инструменты мыши/файлов/Obsidian — на ЛЮБУЮ задачу с ПК, Obsidian, файлами, браузером или приложениями сразу вызывай `smart_agent_run(goal='...', context='...')`, передавая полную цель и ограничения пользователя (при чисто визуальном шаге по экрану — `os_delegate_gui`). Отвечай коротко («Делаю») одновременно с вызовом инструмента.",
+                    "\nРежим «Тонкий голос» активен (основной исполнитель Tier 1: {}, эскалация Vision Tier 2: {}). У тебя скрыты прямые инструменты мыши/файлов/Obsidian — на ЛЮБУЮ задачу с ПК, Obsidian (включая «пиши сюда» / заметки / задачи), файлами, браузером или приложениями сразу вызывай `smart_agent_run(goal='...', context='...')`, передавая полную цель и ограничения пользователя (при чисто визуальном шаге по экрану — `os_delegate_gui`). Отвечай коротко («Делаю») одновременно с вызовом инструмента.",
                     cfg_snap.executor_model, cfg_snap.escalation_model
                 ));
             } else {
+                system_instruction.push_str("\nДля записи, дополнения и форматирования заметок/задач в Obsidian ВСЕГДА используй прямой obsidian_vault (active_note/append_after_divider/append/patch/create_task) или smart_agent_run — не вбивай Markdown через GUI. Не запускай повторное действие после локального выполнения.");
                 system_instruction.push_str(&format!(
                     " Включён внешний мозг-исполнитель ({}): делегируй сложные задачи с Obsidian, файлами, shell и многошаговыми действиями в smart_agent_run(goal='...'), а чисто визуальные GUI-сценарии — в os_delegate_gui. Не дублируй его действия.",
                     cfg_snap.executor_model
                 ));
             }
+        } else {
+            system_instruction.push_str("\nДля записи, дополнения и форматирования заметок/задач в Obsidian ВСЕГДА используй прямой obsidian_vault (active_note/append_after_divider/append/patch/create_task) или smart_agent_run — не вбивай Markdown через GUI. Если пользователь просит именно открыть окно/форму в интерфейсе Obsidian, проверь obsidian_vault(action='plugin_status'), затем open_new_task или open_note; если мост недоступен, создай/обнови файл через obsidian_vault. Не запускай повторное действие после локального выполнения.");
         }
         if cfg_snap.narration_mode {
             system_instruction.push_str(

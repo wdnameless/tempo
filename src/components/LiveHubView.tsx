@@ -6,7 +6,6 @@ import {
   AudioWaveform,
   PanelLeft,
   Trash2,
-  Brain,
   PictureInPicture2,
 } from 'lucide-react';
 import { LiveVoice, type LiveStatus } from '../services/liveVoice';
@@ -152,9 +151,9 @@ export const LiveHubView: React.FC<LiveHubViewProps> = ({ onOpenSettings, childr
 
   // Screen sharing can be paused independently. An armed session must still
   // show as armed so the next click actually revokes control.
-  const pcControlEnabled = isActive ? status.osArmed : liveSettings.accessLevel === 'full';
-  const hasMemoryContext =
-    liveSettings.injectPreviousContext && sessions.some((s) => s.turns.length > 0);
+  const pcControlEnabled = isActive
+    ? status.osArmed
+    : liveSettings.accessLevel === 'full' || liveSettings.autoApprove;
 
   const handleTogglePcControl = useCallback(async () => {
     const enable = !pcControlEnabled;
@@ -164,7 +163,9 @@ export const LiveHubView: React.FC<LiveHubViewProps> = ({ onOpenSettings, childr
         const next = await LiveVoice.armOs(false);
         setStatus((prev) => ({ ...prev, ...next }));
       }
-      const updated = await saveLiveSettings({ accessLevel: enable ? 'full' : 'ask' });
+      const updated = await saveLiveSettings(
+        enable ? { accessLevel: 'full' } : { accessLevel: 'ask', autoApprove: false },
+      );
       setLiveSettings(updated);
       if (isActive) {
         if (enable) {
@@ -256,20 +257,6 @@ export const LiveHubView: React.FC<LiveHubViewProps> = ({ onOpenSettings, childr
             >
               <MessageSquarePlus size={16} />
             </button>
-          )}
-
-          {hasMemoryContext && (
-            <>
-              <span className="h-4 w-px bg-[var(--border)]/70 mx-0.5" aria-hidden="true" />
-              <span
-                data-testid="live-memory-badge"
-                title={t.liveSessionMemoryActive}
-                className="hidden md:inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] text-[var(--text-muted)] bg-[var(--surface)] border border-[var(--border)]/60"
-              >
-                <Brain size={11} className="text-[var(--accent)]" />
-                <span>{t.liveSessionMemoryActive}</span>
-              </span>
-            </>
           )}
         </div>}
 

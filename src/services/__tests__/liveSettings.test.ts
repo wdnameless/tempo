@@ -118,6 +118,20 @@ describe('liveSettings mcpServers persistence', () => {
     expect(loadLiveSettings().overlayInvisibleToCapture).toBe(true);
   });
 
+  it('persists Turbo Mode (autoApprove) and syncs backend snapshots', async () => {
+    expect(loadLiveSettings().autoApprove).toBe(false);
+    const saved = await saveLiveSettings({ autoApprove: true });
+    expect(saved.autoApprove).toBe(true);
+    expect(coreApi.invoke).toHaveBeenCalledWith('live_settings_set', {
+      patch: { autoApprove: true },
+    });
+    expect(loadLiveSettings().autoApprove).toBe(true);
+
+    const synced = await applyBackendLiveSettingsSnapshot({ autoApprove: false });
+    expect(synced.autoApprove).toBe(false);
+    expect(loadLiveSettings().autoApprove).toBe(false);
+  });
+
   it('forwards the normalized fleet and persists it on success', async () => {
     const saved = await saveLiveSettings({
       mcpServers: [{ name: ' fs ', program: 'node', args: ['kill.js'] }],
