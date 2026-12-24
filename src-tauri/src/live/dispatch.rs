@@ -222,6 +222,96 @@ pub(crate) fn pending_os_blocks_tool(name: &str, has_pending: bool) -> bool {
         )
 }
 
+pub(crate) const MAX_DELEGATE_GUI_STEPS: usize = 8;
+
+pub(crate) fn build_delegate_loop_prompt(task: &str, history: &[String]) -> String {
+    if history.is_empty() {
+        return task.to_string();
+    }
+    format!(
+        "{task}\n\nAlready executed steps (observe the fresh screenshot; do not repeat an uncertain action):\n{}",
+        history.join("\n")
+    )
+}
+
+pub(crate) fn delegate_result_continues(
+    step: &GuiStep,
+    result: &serde_json::Value,
+) -> Result<(), String> {
+    const STOP_CODES: &[&str] = &[
+        "user_took_control",
+        "user_moved_mouse",
+        "user_pressed_key",
+        "escape_pressed",
+        "cancelled",
+        "session_paused",
+        "desktop_busy",
+        "duplicate_action",
+        "repeated_action_paused",
+        "exec_task_panicked",
+    ];
+    let failure = result
+        .get("error")
+        .and_then(|v| v.as_str())
+        .or_else(|| result.get("reason").and_then(|v| v.as_str()))
+        .unwrap_or("");
+    if STOP_CODES.contains(&failure) {
+        return Err(failure.to_string());
+    }
+    if result["ok"] == true && result["verified"] != false && result["verification"] != "failed" {
+        return Ok(());
+    }
+    if matches!(step, GuiStep::Move { .. }) && failure == "cursor_mismatch" {
+        return Ok(());
+    }
+    let mutating = super::safety::is_mutating(&OsAction::GuiBatch { steps: vec![step.clone()] });
+    if mutating {
+        return Err(if failure.is_empty() {
+            "ambiguous_mutation".to_string()
+        } else {
+            failure.to_string()
+        });
+    }
+    Ok(())
+}
+
+pub(crate) fn delegate_safety_stop(
+    class: ActionClass,
+    safety: super::safety::Decision,
+    armed: bool,
+) -> Option<&'static str> {
+    use super::safety::Decision;
+    if safety == Decision::Block {
+        return Some("safety_blocked");
+    }
+    if class == ActionClass::Confirm {
+        return Some("terminal_confirm_required");
+    }
+    if safety == Decision::Confirm && (class != ActionClass::Armed || armed) {
+        return Some("approval_required");
+    }
+    if class == ActionClass::Armed && !armed {
+        return Some("os_not_armed");
+    }
+    None
+}
+
+async fn delegate_stop_code(
+    app: &AppHandle,
+    pending_os: &Arc<Mutex<HashMap<String, PendingOsAction>>>,
+    epoch: u64,
+) -> Option<&'static str> {
+    if let Err(code) = app.state::<super::manager::LiveManager>().check_desktop(epoch) {
+        return Some(code);
+    }
+    if app.state::<super::manager::LiveManager>().task_ledger.has_pending()
+        || !pending_os.lock().await.is_empty()
+    {
+        return Some("confirm_pending");
+    }
+    None
+}
+
 /// Answers one tool call on both channels: the model gets its ToolResponse
 /// (always carrying BOTH the call `id` and the tool `name` — Gemini pairs
 /// responses by id and the name keeps the transcript honest) and the UI
@@ -1036,8 +1126,7 @@ pub(crate) async fn handle_incoming_tool_calls(
             let category = super::ambient_filter::FilterCategory::parse_reason(raw_reason);
             if let Some(mgr) = app.try_state::<super::manager::LiveManager>() {
                 if let Some(sess) = mgr.inner.lock().await.as_ref() {
-                    sess.playback.flush();
-                    sess.playback.set_playing_flag(false);
+                    sess.playback.flush_for("stay_silent");
                 }
                 mgr.telemetry.inc_ambient_filtered();
                 mgr.telemetry.emit(app, false);
@@ -2733,198 +2822,475 @@ pub(crate) async fn handle_incoming_tool_calls(
                 let c_name = name.clone();
                 let mon_ref = Arc::clone(last_monitor);
                 let target_mon = *vision_target.read().unwrap();
-                let armed_now = os_armed.load(Ordering::SeqCst);
                 let epoch_arc = Arc::clone(gui_epoch);
                 let epoch = gui_epoch.load(Ordering::SeqCst);
                 let mode_ref = Arc::clone(vision_mode);
                 let target_ref = Arc::clone(vision_target);
+                let settings_ref = Arc::clone(settings);
+                let armed_ref = Arc::clone(os_armed);
+                let pending_os_ref = Arc::clone(pending_os);
                 spawn_tool_worker(workers, &call_id, &group_id, cancel, async move {
                     ensure_external_foreground(&app_h).await;
-                    let current = || find_element_context_valid(target_mon, epoch,
-                        *target_ref.read().unwrap(), epoch_arc.load(Ordering::SeqCst), *mode_ref.read().unwrap());
-                    if !current() {
-                        respond_tool(&out_tx, &app_h, &c_id, &c_name, serde_json::json!({"ok":false,"error":"live_context_changed"})).await;
-                        return;
-                    }
-                    let frame = match tokio::task::spawn_blocking(move || {
-                        capture_frame_fresh(target_mon)
-                    })
-                    .await
-                    {
-                        Ok(Ok(f)) => f,
-                        _ => {
-                            respond_tool(
-                                &out_tx,
-                                &app_h,
-                                &c_id,
-                                &c_name,
-                                serde_json::json!({ "ok": false, "error": "capture_failed" }),
-                            )
-                            .await;
-                            return;
-                        }
-                    };
-                    if !current() {
-                        respond_tool(&out_tx, &app_h, &c_id, &c_name, serde_json::json!({"ok":false,"error":"live_context_changed"})).await;
-                        return;
-                    }
-                    *mon_ref.write().unwrap() = Some(frame.monitor);
-
+                    let current = || find_element_context_valid(
+                        target_mon,
+                        epoch,
+                        *target_ref.read().unwrap(),
+                        epoch_arc.load(Ordering::SeqCst),
+                        *mode_ref.read().unwrap(),
+                    );
                     let started = Instant::now();
-                    let plan = match executor::plan_gui_task(&settings_snap, &task_text, &frame.jpeg)
-                        .await
-                    {
-                        Ok(p) => {
-                            if let Some(mgr) = app_h.try_state::<super::manager::LiveManager>() {
-                                mgr.telemetry.inc_executor_call();
-                                mgr.telemetry.emit(&app_h, false);
-                            }
-                            p
+                    let mut executed: Vec<serde_json::Value> = Vec::new();
+                    let mut history: Vec<String> = Vec::new();
+                    let mut executed_count: usize = 0;
+                    let mut first_before: Option<GuiActionSnapshot> = None;
+                    let mut last_after: Option<GuiActionSnapshot> = None;
+                    let mut last_res = serde_json::Value::Null;
+                    let mut answer = String::new();
+                    let mut failure: Option<serde_json::Value> = None;
+                    let mut planned_only: Option<usize> = None;
+                    let mut completed = false;
+                    let mut post_img: Option<(String, u64)> = None;
+                    let mut last_input = None;
+
+                    for round in 1..=(MAX_DELEGATE_GUI_STEPS + 1) {
+                        if let Some(code) = delegate_stop_code(&app_h, &pending_os_ref, epoch).await {
+                            failure = Some(serde_json::json!({
+                                "ok": false,
+                                "error": code,
+                                "stepsExecuted": executed_count,
+                                "steps": executed,
+                                "answer": answer,
+                            }));
+                            break;
                         }
-                        Err(e) => {
-                            respond_tool(
-                                &out_tx,
-                                &app_h,
-                                &c_id,
-                                &c_name,
-                                serde_json::json!({
+                        if !current() {
+                            failure = Some(serde_json::json!({
+                                "ok": false,
+                                "error": "live_context_changed",
+                                "stepsExecuted": executed_count,
+                                "steps": executed,
+                                "answer": answer,
+                            }));
+                            break;
+                        }
+                        let live_settings = settings_ref.read().unwrap().clone();
+                        if live_settings.executor_mode != ExecutorMode::External {
+                            failure = Some(serde_json::json!({
+                                "ok": false,
+                                "error": "external_executor_disabled",
+                                "stepsExecuted": executed_count,
+                                "steps": executed,
+                                "answer": answer,
+                            }));
+                            break;
+                        }
+                        let plan_guard = super::takeover::TakeoverGuard::new(
+                            live_settings.takeover_guard,
+                            Some(Arc::clone(&epoch_arc)),
+                            epoch,
+                        );
+                        ensure_external_foreground(&app_h).await;
+                        let frame = match tokio::task::spawn_blocking(move || {
+                            capture_frame_fresh(target_mon)
+                        })
+                        .await
+                        {
+                            Ok(Ok(f)) => f,
+                            _ => {
+                                failure = Some(serde_json::json!({
+                                    "ok": false,
+                                    "error": "capture_failed",
+                                    "stepsExecuted": executed_count,
+                                    "steps": executed,
+                                    "answer": answer,
+                                }));
+                                break;
+                            }
+                        };
+                        if !current() {
+                            failure = Some(serde_json::json!({
+                                "ok": false,
+                                "error": "live_context_changed",
+                                "stepsExecuted": executed_count,
+                                "steps": executed,
+                                "answer": answer,
+                            }));
+                            break;
+                        }
+                        *mon_ref.write().unwrap() = Some(frame.monitor);
+
+                        let prompt = build_delegate_loop_prompt(&task_text, &history);
+                        let plan = match executor::plan_gui_step(&live_settings, &prompt, &frame.jpeg)
+                            .await
+                        {
+                            Ok(p) => {
+                                if let Some(mgr) = app_h.try_state::<super::manager::LiveManager>() {
+                                    mgr.telemetry.inc_executor_call();
+                                    mgr.telemetry.emit(&app_h, false);
+                                }
+                                p
+                            }
+                            Err(e) => {
+                                failure = Some(serde_json::json!({
                                     "ok": false,
                                     "error": e,
-                                    "executorModel": settings_snap.executor_model
+                                    "executorModel": live_settings.executor_model,
+                                    "stepsExecuted": executed_count,
+                                    "steps": executed,
+                                    "answer": answer,
+                                }));
+                                break;
+                            }
+                        };
+                        if let Err(reason) = plan_guard.check(true) {
+                            let _ = app_h
+                                .state::<super::manager::LiveManager>()
+                                .pause();
+                            let _ = app_h.emit(
+                                "live://takeover",
+                                serde_json::json!({
+                                    "ok": false,
+                                    "error": "user_took_control",
+                                    "reason": reason.as_str(),
                                 }),
-                            )
-                            .await;
-                            return;
-                        }
-                    };
-
-                    if !current() {
-                        respond_tool(&out_tx, &app_h, &c_id, &c_name, serde_json::json!({"ok":false,"error":"live_context_changed"})).await;
-                        return;
-                    }
-                    if plan.steps.is_empty() || !execute_steps {
-                        respond_tool(
-                            &out_tx,
-                            &app_h,
-                            &c_id,
-                            &c_name,
-                            serde_json::json!({
-                                "ok": true,
-                                "executorModel": settings_snap.executor_model,
-                                "answer": plan.answer,
-                                "plannedSteps": plan.steps.len(),
-                                "executed": false
-                            }),
-                        )
-                        .await;
-                        return;
-                    }
-
-                    let batch_action = OsAction::GuiBatch {
-                        steps: plan.steps.clone(),
-                    };
-                    ensure_external_foreground(&app_h).await;
-                    let fg = os::get_foreground_window_info();
-                    let class = classify_action(&batch_action, fg.as_ref());
-                    if class == ActionClass::Confirm {
-                        respond_tool(
-                            &out_tx,
-                            &app_h,
-                            &c_id,
-                            &c_name,
-                            serde_json::json!({
+                            );
+                            failure = Some(serde_json::json!({
                                 "ok": false,
-                                "error": "terminal_confirm_required",
-                                "answer": plan.answer
-                            }),
-                        )
-                        .await;
-                        return;
-                    }
-                    if class == ActionClass::Armed && !armed_now {
-                        respond_tool(
-                            &out_tx,
+                                "error": "user_took_control",
+                                "reason": reason.as_str(),
+                                "stepsExecuted": executed_count,
+                                "steps": executed,
+                                "answer": answer,
+                            }));
+                            break;
+                        }
+                        if !current() {
+                            failure = Some(serde_json::json!({
+                                "ok": false,
+                                "error": "live_context_changed",
+                                "stepsExecuted": executed_count,
+                                "steps": executed,
+                                "answer": answer,
+                            }));
+                            break;
+                        }
+                        if settings_ref.read().unwrap().executor_mode != ExecutorMode::External {
+                            failure = Some(serde_json::json!({
+                                "ok": false,
+                                "error": "external_executor_disabled",
+                                "stepsExecuted": executed_count,
+                                "steps": executed,
+                                "answer": answer,
+                            }));
+                            break;
+                        }
+                        if let Some(code) = delegate_stop_code(&app_h, &pending_os_ref, epoch).await {
+                            failure = Some(serde_json::json!({
+                                "ok": false,
+                                "error": code,
+                                "stepsExecuted": executed_count,
+                                "steps": executed,
+                                "answer": answer,
+                            }));
+                            break;
+                        }
+                        if !plan.answer.trim().is_empty() {
+                            answer = plan.answer.clone();
+                        }
+                        let planned_steps = plan.steps.len();
+                        if !execute_steps {
+                            planned_only = Some(planned_steps);
+                            completed = true;
+                            break;
+                        }
+                        let Some(step) = plan.steps.into_iter().next() else {
+                            last_after = Some(GuiActionSnapshot::from_fg_and_fp(
+                                os::get_foreground_window_info().as_ref(),
+                                Some(frame.fingerprint.clone()),
+                            ));
+                            completed = true;
+                            break;
+                        };
+                        if executed_count >= MAX_DELEGATE_GUI_STEPS {
+                            failure = Some(serde_json::json!({
+                                "ok": false,
+                                "error": "delegate_step_limit_reached",
+                                "completed": false,
+                                "executorModel": live_settings.executor_model,
+                                "stepsExecuted": executed_count,
+                                "steps": executed,
+                                "verification": last_res["verification"],
+                                "execution": last_res,
+                                "answer": answer,
+                            }));
+                            break;
+                        }
+
+                        let batch_action = OsAction::GuiBatch {
+                            steps: vec![step.clone()],
+                        };
+                        ensure_external_foreground(&app_h).await;
+                        let fg = os::get_foreground_window_info();
+                        let manager = app_h.state::<super::manager::LiveManager>();
+                        let scope = manager.scope.lock().unwrap().clone();
+                        let mut risk_ctx = super::safety::RiskContext::from_foreground(fg.as_ref());
+                        let action_label = super::safety::describe_action(&batch_action);
+                        risk_ctx.point_context = Some(action_label.clone());
+                        risk_ctx.label = Some(action_label);
+                        if !scope.source_text.is_empty() {
+                            risk_ctx.task = Some(scope.source_text.clone());
+                        }
+                        if let Some(violation) =
+                            super::scope::violation(&batch_action, &scope, risk_ctx.label.as_deref())
+                        {
+                            failure = Some(serde_json::json!({
+                                "ok": false,
+                                "error": "scope_blocked",
+                                "code": violation.code,
+                                "hint": violation.hint,
+                                "stepsExecuted": executed_count,
+                                "steps": executed,
+                                "answer": answer,
+                            }));
+                            break;
+                        }
+                        let class = classify_action(&batch_action, fg.as_ref());
+                        let active_policy = if manager.modes.read().unwrap().control_mode
+                            == super::modes::ControlMode::Guide
+                        {
+                            super::safety::RiskPolicy::Guide
+                        } else {
+                            live_settings.risk_policy
+                        };
+                        let mut safety_verdict =
+                            super::safety::assess_os_action(&batch_action, active_policy, &risk_ctx);
+                        if safety_verdict.decision == super::safety::Decision::Confirm
+                            && live_settings.executor_mode == ExecutorMode::External
+                            && (class != ActionClass::Armed
+                                || armed_ref.load(Ordering::SeqCst))
+                        {
+                            let user_prompt = super::safety::monitor_prompt(&batch_action, &risk_ctx);
+                            let tier2 = tokio::time::timeout(
+                                Duration::from_secs(8),
+                                executor::call_planner_json(
+                                    &live_settings,
+                                    super::safety::MONITOR_SYSTEM_PROMPT,
+                                    &user_prompt,
+                                ),
+                            )
+                            .await
+                            .ok()
+                            .and_then(|result| result.ok())
+                            .and_then(|raw| super::safety::parse_monitor_verdict(&raw));
+                            safety_verdict = super::safety::apply_monitor(safety_verdict, tier2);
+                        }
+                        if safety_verdict.decision == super::safety::Decision::Block {
+                            app_h
+                                .state::<super::manager::LiveManager>()
+                                .desktop_stopped
+                                .store(true, Ordering::SeqCst);
+                        }
+                        if let Some(code) = delegate_safety_stop(
+                            class,
+                            safety_verdict.decision,
+                            armed_ref.load(Ordering::SeqCst),
+                        ) {
+                            let mut payload = serde_json::json!({
+                                "ok": false,
+                                "error": code,
+                                "executorModel": live_settings.executor_model,
+                                "stepsExecuted": executed_count,
+                                "steps": executed,
+                                "answer": answer,
+                            });
+                            if safety_verdict.decision != super::safety::Decision::Allow {
+                                payload["category"] = serde_json::json!(safety_verdict.category);
+                                payload["reason"] = serde_json::json!(safety_verdict.reason);
+                            }
+                            failure = Some(payload);
+                            break;
+                        }
+                        if let Some(code) = delegate_stop_code(&app_h, &pending_os_ref, epoch).await {
+                            failure = Some(serde_json::json!({
+                                "ok": false,
+                                "error": code,
+                                "stepsExecuted": executed_count,
+                                "steps": executed,
+                                "answer": answer,
+                            }));
+                            break;
+                        }
+
+                        if !current() || plan_guard.check(true).is_err()
+                            || settings_ref.read().unwrap().executor_mode != ExecutorMode::External
+                            || os::get_foreground_window_info().map(|w| w.hwnd) != fg.as_ref().map(|w| w.hwnd)
+                        {
+                            failure = Some(serde_json::json!({"ok":false, "error":"live_context_changed", "stepsExecuted":executed_count}));
+                            break;
+                        }
+                        if matches!(step, GuiStep::Click { .. } | GuiStep::ClickPhysical { .. } | GuiStep::DoubleClick { .. } | GuiStep::RightClick { .. } | GuiStep::Type { .. } | GuiStep::Press { .. }) {
+                            if last_input.as_ref().is_some_and(|(previous, fp): &(GuiStep, super::vision::FrameFingerprint)| {
+                                previous == &step && !fp.is_meaningfully_different(&frame.fingerprint)
+                            }) {
+                                failure = Some(serde_json::json!({"ok":false, "error":"duplicate_action", "stepsExecuted":executed_count}));
+                                break;
+                            }
+                            last_input = Some((step.clone(), frame.fingerprint.clone()));
+                        }
+                        let before_snap = GuiActionSnapshot::from_fg_and_fp(
+                            fg.as_ref(),
+                            Some(frame.fingerprint.clone()),
+                        );
+                        if first_before.is_none() {
+                            first_before = Some(before_snap);
+                        }
+                        let _esc = EscapeHookGuard::arm(
                             &app_h,
-                            &c_id,
-                            &c_name,
-                            serde_json::json!({ "ok": false, "error": "os_not_armed" }),
-                        )
-                        .await;
-                        return;
+                            live_settings.global_escape_stop,
+                            Arc::clone(&epoch_arc),
+                        );
+                        let mut opts = build_execute_options(&live_settings, target_mon, &epoch_arc);
+                        opts.expected_epoch = epoch;
+                        let mon = frame.monitor;
+                        let app_bg = app_h.clone();
+                        let exec_res = match tokio::task::spawn_blocking(move || {
+                            os::execute_with_options(batch_action, &app_bg, Some(&mon), &opts)
+                        })
+                        .await
+                        {
+                            Ok(Ok(v)) => v,
+                            Ok(Err(e)) => serde_json::json!({ "ok": false, "error": e.message }),
+                            Err(_) => serde_json::json!({ "ok": false, "error": "exec_task_panicked" }),
+                        };
+                        executed_count += 1;
+                        let step_ok = exec_res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+                        executed.push(serde_json::json!({
+                            "step": round,
+                            "action": super::safety::describe_action(&OsAction::GuiBatch {
+                                steps: vec![step.clone()],
+                            }),
+                            "ok": step_ok,
+                            "error": exec_res.get("error").cloned().unwrap_or(serde_json::Value::Null),
+                            "verification": exec_res.get("verification").cloned().unwrap_or(serde_json::Value::Null),
+                        }));
+                        let reason_text = exec_res
+                            .get("error")
+                            .and_then(|v| v.as_str())
+                            .or_else(|| exec_res.get("reason").and_then(|v| v.as_str()))
+                            .unwrap_or("");
+                        let step_summary = serde_json::to_string(&step).unwrap_or_default();
+                        history.push(format!(
+                            "Step {round}: {step_summary} -> {}{}",
+                            if step_ok { "ok" } else { "failed" },
+                            if reason_text.is_empty() {
+                                String::new()
+                            } else {
+                                format!(" ({reason_text})")
+                            }
+                        ));
+                        let after_fp = if step_ok {
+                            tokio::time::sleep(Duration::from_millis(120)).await;
+                            drop_cached_frame();
+                            match tokio::task::spawn_blocking(move || capture_frame_fresh(target_mon))
+                                .await
+                                .ok()
+                                .and_then(|r| r.ok())
+                            {
+                                Some(f) => {
+                                    if live_settings.post_action_screenshot {
+                                        post_img = Some((
+                                            base64::engine::general_purpose::STANDARD
+                                                .encode(&f.jpeg),
+                                            epoch,
+                                        ));
+                                    }
+                                    Some(f.fingerprint)
+                                }
+                                None => None,
+                            }
+                        } else {
+                            None
+                        };
+                        last_after = Some(GuiActionSnapshot::from_fg_and_fp(
+                            os::get_foreground_window_info().as_ref(),
+                            after_fp,
+                        ));
+                        last_res = exec_res;
+                        if let Err(reason) = delegate_result_continues(&step, &last_res) {
+                            failure = Some(serde_json::json!({
+                                "ok": false,
+                                "error": reason,
+                                "executorModel": live_settings.executor_model,
+                                "stepsExecuted": executed_count,
+                                "steps": executed,
+                                "execution": last_res,
+                                "answer": answer,
+                            }));
+                            break;
+                        }
                     }
 
-                    let before_snap = GuiActionSnapshot::from_fg_and_fp(
-                        fg.as_ref(),
-                        Some(frame.fingerprint.clone()),
-                    );
-                    let _esc = EscapeHookGuard::arm(
-                        &app_h,
-                        settings_snap.global_escape_stop,
-                        Arc::clone(&epoch_arc),
-                    );
-                    let mut opts = build_execute_options(&settings_snap, target_mon, &epoch_arc);
-                    opts.expected_epoch = epoch;
-                    let mon = frame.monitor;
-                    let app_bg = app_h.clone();
-                    let exec_res = match tokio::task::spawn_blocking(move || {
-                        os::execute_with_options(batch_action, &app_bg, Some(&mon), &opts)
-                    })
-                    .await
-                    {
-                        Ok(Ok(v)) => v,
-                        Ok(Err(e)) => serde_json::json!({ "ok": false, "error": e.message }),
-                        Err(_) => serde_json::json!({ "ok": false, "error": "exec_task_panicked" }),
+                    let final_model = settings_ref.read().unwrap().executor_model.clone();
+                    let mut payload = if let Some(fail) = failure {
+                        fail
+                    } else if let Some(planned) = planned_only {
+                        serde_json::json!({
+                            "ok": true,
+                            "executorModel": final_model,
+                            "answer": answer,
+                            "plannedSteps": planned,
+                            "executed": false
+                        })
+                    } else if completed {
+                        serde_json::json!({
+                            "ok": true,
+                            "completed": true,
+                            "executorModel": final_model,
+                            "answer": answer,
+                            "stepsExecuted": executed_count,
+                            "steps": executed,
+                            "verification": last_res["verification"],
+                            "execution": last_res
+                        })
+                    } else {
+                        serde_json::json!({
+                            "ok": false,
+                            "error": "delegate_step_limit_reached",
+                            "completed": false,
+                            "executorModel": final_model,
+                            "answer": answer,
+                            "stepsExecuted": executed_count,
+                            "steps": executed
+                        })
                     };
-                    let (answer, ok) = super::local_voice::verdict_summary(
-                        &plan.answer, super::local_voice::exec_verdict(&exec_res), &super::local_voice::exec_reason(&exec_res),
-                    );
+                    if let (Some(before), Some(after)) = (first_before.as_ref(), last_after.as_ref()) {
+                        annotate_gui_verification(&mut payload, before, after);
+                        if payload["verified"] != true && payload["completed"] == true {
+                            payload["completed"] = serde_json::json!(false);
+                            payload["ok"] = serde_json::json!(false);
+                            payload["error"] = serde_json::json!("outcome_unverified");
+                        }
+                    }
+                    let log_ok = payload.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
                     emit_action_log(
                         &app_h,
                         "executor",
-                        &settings_snap.executor_model,
-                        &format!("{} ({} steps)", answer, plan.steps.len()),
+                        &final_model,
+                        &format!("{} ({} steps)", answer, executed_count),
                         "executor",
                         started.elapsed().as_millis() as u64,
-                        ok,
+                        log_ok,
                     );
-                    let (post_img, after_fp) = if ok {
-                        tokio::time::sleep(Duration::from_millis(120)).await;
-                        drop_cached_frame();
-                        match tokio::task::spawn_blocking(move || capture_frame_fresh(target_mon))
-                            .await
-                            .ok()
-                            .and_then(|r| r.ok())
-                        {
-                            Some(f) => {
-                                let img = if settings_snap.post_action_screenshot {
-                                    Some((
-                                        base64::engine::general_purpose::STANDARD.encode(&f.jpeg),
-                                        epoch,
-                                    ))
-                                } else {
-                                    None
-                                };
-                                (img, Some(f.fingerprint))
-                            }
-                            None => (None, None),
-                        }
-                    } else {
-                        (None, None)
-                    };
-                    let after_snap = GuiActionSnapshot::from_fg_and_fp(
-                        os::get_foreground_window_info().as_ref(),
-                        after_fp,
-                    );
-                    let mut payload = serde_json::json!({
-                        "ok": ok,
-                        "executorModel": settings_snap.executor_model,
-                        "answer": answer,
-                        "verification": exec_res["verification"],
-                        "execution": exec_res
-                    });
-                    annotate_gui_verification(&mut payload, &before_snap, &after_snap);
-                    respond_tool_rich(&out_tx, &app_h, &c_id, &c_name, payload, post_img, false)
-                        .await;
+                    respond_tool_rich(
+                        &out_tx,
+                        &app_h,
+                        &c_id,
+                        &c_name,
+                        payload,
+                        if log_ok { post_img } else { None },
+                        false,
+                    )
+                    .await;
                 })
                 .await;
                 continue;
@@ -3962,6 +4328,89 @@ mod tests {
             res_changed["verification"]["screenChanged"],
             serde_json::json!(true)
         );
+    }
+
+    #[test]
+    fn delegate_result_never_retries_failed_mutation_and_stops_on_takeover() {
+        let click = GuiStep::Click {
+            x: 10,
+            y: 20,
+            button: os::Button::Left,
+            count: 1,
+        };
+        assert!(delegate_result_continues(&click, &serde_json::json!({"ok": true})).is_ok());
+        assert_eq!(
+            delegate_result_continues(&click, &serde_json::json!({"ok": false, "error": "action_failed"}))
+                .unwrap_err(),
+            "action_failed"
+        );
+        assert_eq!(
+            delegate_result_continues(&click, &serde_json::json!({"ok": false})).unwrap_err(),
+            "ambiguous_mutation"
+        );
+        assert_eq!(
+            delegate_result_continues(&click, &serde_json::json!({"ok": false, "error": "user_took_control"}))
+                .unwrap_err(),
+            "user_took_control"
+        );
+
+        let move_step = GuiStep::Move { x: 10, y: 20 };
+        assert!(delegate_result_continues(&move_step, &serde_json::json!({"ok": false, "error": "cursor_mismatch"})).is_ok());
+        assert_eq!(
+            delegate_result_continues(&move_step, &serde_json::json!({"ok": false, "reason": "cancelled"}))
+                .unwrap_err(),
+            "cancelled"
+        );
+
+        let annotate = GuiStep::Label {
+            x: 1,
+            y: 2,
+            text: "here".into(),
+        };
+        assert!(delegate_result_continues(&annotate, &serde_json::json!({"ok": false, "error": "annotation_off"})).is_ok());
+    }
+
+    #[test]
+    fn delegate_safety_gate_stops_for_approval_refusal_and_unarmed_before_execution() {
+        use super::super::safety::Decision;
+        assert_eq!(delegate_safety_stop(ActionClass::Safe, Decision::Allow, false), None);
+        assert_eq!(delegate_safety_stop(ActionClass::Armed, Decision::Allow, true), None);
+        assert_eq!(
+            delegate_safety_stop(ActionClass::Armed, Decision::Allow, false),
+            Some("os_not_armed")
+        );
+        assert_eq!(
+            delegate_safety_stop(ActionClass::Confirm, Decision::Allow, true),
+            Some("terminal_confirm_required")
+        );
+        assert_eq!(
+            delegate_safety_stop(ActionClass::Safe, Decision::Block, true),
+            Some("safety_blocked")
+        );
+        assert_eq!(
+            delegate_safety_stop(ActionClass::Safe, Decision::Confirm, true),
+            Some("approval_required")
+        );
+        assert_eq!(
+            delegate_safety_stop(ActionClass::Armed, Decision::Confirm, true),
+            Some("approval_required")
+        );
+        assert_eq!(
+            delegate_safety_stop(ActionClass::Armed, Decision::Confirm, false),
+            Some("os_not_armed")
+        );
+    }
+
+    #[test]
+    fn delegate_loop_prompt_carries_task_and_executed_history() {
+        assert_eq!(build_delegate_loop_prompt("open settings", &[]), "open settings");
+        let prompt = build_delegate_loop_prompt(
+            "open settings",
+            &["Step 1: click -> ok".to_string(), "Step 2: type -> failed (timeout)".to_string()],
+        );
+        assert!(prompt.contains("open settings"));
+        assert!(prompt.contains("Step 1: click -> ok"));
+        assert!(prompt.contains("Step 2: type -> failed (timeout)"));
     }
 
     #[test]

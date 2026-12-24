@@ -34,6 +34,7 @@ const IGNORED_DIRS: &[&str] = &[
     ".cache",
     "$RECYCLE.BIN",
     "System Volume Information",
+    "obsidian-live-bridge",
 ];
 
 fn is_ignored_dir(name: &str) -> bool {
@@ -46,7 +47,7 @@ fn is_sensitive_path_raw(path: &Path) -> bool {
         let part = comp.as_os_str().to_string_lossy().to_ascii_lowercase();
         if matches!(
             part.as_str(),
-            ".ssh" | ".aws" | ".gnupg" | ".kube" | ".tempo-keys"
+            ".ssh" | ".aws" | ".gnupg" | ".kube" | ".tempo-keys" | "obsidian-live-bridge"
         ) {
             return true;
         }
@@ -409,18 +410,13 @@ pub fn search_files(
     let mut matches = Vec::new();
     let mut truncated = false;
     let mut timed_out = false;
-    let deadline = Instant::now() + Duration::from_millis(1500);
-    search_walk(
+    let search = FileSearch {
         root,
-        root,
-        &needle,
-        ext_clean.as_deref(),
-        0,
-        deadline,
-        &mut matches,
-        &mut truncated,
-        &mut timed_out,
-    );
+        needle: &needle,
+        extension: ext_clean.as_deref(),
+        deadline: Instant::now() + Duration::from_millis(1500),
+    };
+    search_walk(&search, root, 0, &mut matches, &mut truncated, &mut timed_out);
     Ok(json!({
         "ok": true,
         "root": root.to_string_lossy(),
@@ -432,18 +428,22 @@ pub fn search_files(
     }))
 }
 
-fn search_walk(
-    root: &Path,
-    dir: &Path,
-    needle_lower: &str,
-    ext_filter: Option<&str>,
-    depth: usize,
+struct FileSearch<'a> {
+    root: &'a Path,
+    needle: &'a str,
+    extension: Option<&'a str>,
     deadline: Instant,
+}
+
+fn search_walk(
+    search: &FileSearch<'_>,
+    dir: &Path,
+    depth: usize,
     out: &mut Vec<Value>,
     truncated: &mut bool,
     timed_out: &mut bool,
 ) {
-    if Instant::now() >= deadline {
+    if Instant::now() >= search.deadline {
         *truncated = true;
         *timed_out = true;
         return;
@@ -461,7 +461,7 @@ fn search_walk(
     items.sort_by_key(|e| e.file_name());
 
     for entry in items {
-        if Instant::now() >= deadline {
+        if Instant::now() >= search.deadline {
             *truncated = true;
             *timed_out = true;
             return;
@@ -474,24 +474,14 @@ fn search_walk(
         let name = entry.file_name().to_string_lossy().to_string();
         if path.is_dir() {
             if !is_ignored_dir(&name) {
-                search_walk(
-                    root,
-                    &path,
-                    needle_lower,
-                    ext_filter,
-                    depth + 1,
-                    deadline,
-                    out,
-                    truncated,
-                    timed_out,
-                );
+                search_walk(search, &path, depth + 1, out, truncated, timed_out);
             }
             continue;
         }
         if is_sensitive_path(&path) {
             continue;
         }
-        if let Some(ext) = ext_filter {
+        if let Some(ext) = search.extension {
             let matches_ext = path
                 .extension()
                 .and_then(|e| e.to_str())
@@ -512,12 +502,12 @@ fn search_walk(
         }
         let content = String::from_utf8_lossy(&bytes);
         let rel = path
-            .strip_prefix(root)
+            .strip_prefix(search.root)
             .unwrap_or(&path)
             .to_string_lossy()
             .replace('\\', "/");
         for (idx, line) in content.lines().enumerate() {
-            if line.to_lowercase().contains(needle_lower) {
+            if line.to_lowercase().contains(search.needle) {
                 out.push(json!({
                     "path": rel,
                     "line": idx + 1,
@@ -803,6 +793,7 @@ mod tests {
 
     #[test]
     fn sensitive_secret_files_are_blocked_in_read_edit_write_and_search() {
+        assert!(is_sensitive_path(Path::new("Tempo/Obsidian-Live-Bridge/obsidian-live-bridge-test.json")));
         let dir = tempdir().unwrap();
         let env_file = dir.path().join(".env");
         let env_example = dir.path().join(".env.example");

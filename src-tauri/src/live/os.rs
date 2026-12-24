@@ -1063,6 +1063,372 @@ fn resolve_full_access_launch(query: &str) -> Option<(String, bool)> {
     None
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ExplorerRequest {
+    Folder(String),
+    Select(String),
+}
+
+impl ExplorerRequest {
+    fn kind(&self) -> &'static str {
+        match self {
+            ExplorerRequest::Folder(_) => "folder",
+            ExplorerRequest::Select(_) => "select",
+        }
+    }
+
+    fn path(&self) -> &str {
+        match self {
+            ExplorerRequest::Folder(path) | ExplorerRequest::Select(path) => path,
+        }
+    }
+
+    fn parent(&self) -> Option<String> {
+        match self {
+            ExplorerRequest::Folder(_) => None,
+            ExplorerRequest::Select(path) => Path::new(path)
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .map(|p| p.to_string_lossy().to_string()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ShellWindowState {
+    pub hwnd: isize,
+    pub full_name: String,
+    pub folder: String,
+    pub selected: Vec<String>,
+}
+
+const EXPLORER_SHELL_VERIFY_TIMEOUT: Duration = Duration::from_millis(3500);
+
+fn is_explorer_program(program: &str) -> bool {
+    let name = Path::new(program.trim())
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("");
+    name.eq_ignore_ascii_case("explorer.exe") || name.eq_ignore_ascii_case("explorer")
+}
+
+fn parse_select_arg(arg: &str) -> Option<String> {
+    let trimmed = arg.trim();
+    if !trimmed
+        .get(..8)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("/select,"))
+    {
+        return None;
+    }
+    let rest = trimmed[8..].trim();
+    let unquoted = rest
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .unwrap_or(rest);
+    if unquoted.is_empty() {
+        None
+    } else {
+        Some(unquoted.to_string())
+    }
+}
+
+pub(crate) fn parse_explorer_request(
+    program: &str,
+    args: &[String],
+) -> Option<ExplorerRequest> {
+    if !is_explorer_program(program) {
+        return None;
+    }
+    if let Some(path) = args.iter().find_map(|arg| parse_select_arg(arg)) {
+        return Some(ExplorerRequest::Select(path));
+    }
+    let folder = args
+        .iter()
+        .map(|arg| arg.trim())
+        .find(|arg| !arg.is_empty() && !arg.starts_with('/'))?
+        .trim_matches('"')
+        .to_string();
+    if folder.is_empty() {
+        None
+    } else {
+        Some(ExplorerRequest::Folder(folder))
+    }
+}
+
+pub(crate) fn explorer_select_argument(path: &str) -> Result<String, String> {
+    if path.trim().is_empty() {
+        return Err("empty_explorer_select_path".into());
+    }
+    if path.contains('"') || path.chars().any(|c| c.is_control()) {
+        return Err("unsafe_explorer_select_path".into());
+    }
+    Ok(format!("/select,\"{path}\""))
+}
+
+fn build_explorer_command(
+    program: &str,
+    args: &[String],
+) -> Result<std::process::Command, String> {
+    if program.contains('\0') || program.chars().any(|c| c.is_control()) {
+        return Err("invalid_explorer_program".into());
+    }
+    let mut cmd = std::process::Command::new(program);
+    for arg in args {
+        if arg.contains('\0') {
+            return Err("invalid_explorer_argument".into());
+        }
+        if let Some(path) = parse_select_arg(arg) {
+            let raw = explorer_select_argument(&path)?;
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                cmd.raw_arg(raw);
+            }
+            #[cfg(not(windows))]
+            {
+                let _ = raw;
+                cmd.arg(arg);
+            }
+        } else {
+            cmd.arg(arg);
+        }
+    }
+    Ok(cmd)
+}
+
+pub(crate) fn shell_path_key(raw: &str) -> Option<String> {
+    let cleaned = raw.trim().trim_matches('"').trim();
+    if cleaned.is_empty() {
+        return None;
+    }
+    let mut s = cleaned.replace('/', "\\");
+    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        s = format!(r"\\{rest}");
+    } else if let Some(rest) = s.strip_prefix(r"\\?\") {
+        s = rest.to_string();
+    }
+    let s = s.trim_end_matches('\\');
+    if s.is_empty() {
+        return None;
+    }
+    Some(s.to_lowercase())
+}
+
+fn is_explorer_shell_window(window: &ShellWindowState) -> bool {
+    Path::new(&window.full_name)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .is_some_and(|name| name.eq_ignore_ascii_case("explorer.exe"))
+}
+
+pub(crate) fn verify_explorer_shell_state(
+    request: &ExplorerRequest,
+    windows: &[ShellWindowState],
+) -> Option<ShellWindowState> {
+    match request {
+        ExplorerRequest::Folder(path) => {
+            let want = shell_path_key(path)?;
+            windows
+                .iter()
+                .find(|window| {
+                    is_explorer_shell_window(window)
+                        && shell_path_key(&window.folder).as_deref() == Some(want.as_str())
+                })
+                .cloned()
+        }
+        ExplorerRequest::Select(path) => {
+            let want_file = shell_path_key(path)?;
+            let want_parent = shell_path_key(&request.parent()?)?;
+            windows
+                .iter()
+                .find(|window| {
+                    is_explorer_shell_window(window)
+                        && shell_path_key(&window.folder).as_deref() == Some(want_parent.as_str())
+                        && window.selected.iter().any(|selected| {
+                            shell_path_key(selected).as_deref() == Some(want_file.as_str())
+                        })
+                })
+                .cloned()
+        }
+    }
+}
+
+fn wait_for_explorer_state<F>(
+    request: &ExplorerRequest,
+    timeout: Duration,
+    poll: Duration,
+    mut query: F,
+) -> Result<Option<ShellWindowState>, String>
+where
+    F: FnMut(&ExplorerRequest, Duration) -> Result<Vec<ShellWindowState>, String>,
+{
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        let now = std::time::Instant::now();
+        if now >= deadline {
+            return Ok(None);
+        }
+        let remaining = deadline.saturating_duration_since(now);
+        let windows = query(request, remaining)?;
+        if let Some(matched) = verify_explorer_shell_state(request, &windows) {
+            return Ok(Some(matched));
+        }
+        let now = std::time::Instant::now();
+        if now >= deadline || deadline.saturating_duration_since(now) <= poll {
+            return Ok(None);
+        }
+        std::thread::sleep(poll);
+    }
+}
+
+#[cfg(windows)]
+fn query_explorer_shell_windows(
+    request: &ExplorerRequest,
+    timeout: Duration,
+) -> Result<Vec<ShellWindowState>, String> {
+    use windows::core::Interface;
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL, COINIT_APARTMENTTHREADED,
+    };
+    use windows::Win32::System::Variant::VARIANT;
+    use windows::Win32::UI::Shell::{
+        Folder2, IShellFolderViewDual, IShellWindows, IWebBrowser2, ShellWindows,
+    };
+
+    struct Apartment;
+    impl Drop for Apartment {
+        fn drop(&mut self) {
+            unsafe { CoUninitialize() }
+        }
+    }
+
+    fn snapshot(select: bool) -> windows::core::Result<Vec<ShellWindowState>> {
+        unsafe {
+            CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
+            let _apartment = Apartment;
+            let shell: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_ALL)?;
+            let mut windows = Vec::new();
+            for index in 0..shell.Count()? {
+                let item = (|| -> windows::core::Result<ShellWindowState> {
+                    let browser: IWebBrowser2 = shell.Item(&VARIANT::from(index))?.cast()?;
+                    let view: IShellFolderViewDual = browser.Document()?.cast()?;
+                    let folder: Folder2 = view.Folder()?.cast()?;
+                    let mut selected = Vec::new();
+                    if select {
+                        let items = view.SelectedItems()?;
+                        for i in 0..items.Count()? {
+                            selected.push(items.Item(&VARIANT::from(i))?.Path()?.to_string());
+                        }
+                    }
+                    Ok(ShellWindowState {
+                        hwnd: browser.HWND()?.0,
+                        full_name: browser.FullName()?.to_string(),
+                        folder: folder.Self_()?.Path()?.to_string(),
+                        selected,
+                    })
+                })();
+                if let Ok(window) = item {
+                    windows.push(window);
+                }
+            }
+            Ok(windows)
+        }
+    }
+
+    let select = matches!(request, ExplorerRequest::Select(_));
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    std::thread::Builder::new().name("live-shell-state".into()).spawn(move || {
+        let _ = tx.send(snapshot(select).map_err(|e| format!("shell_state_unavailable: {e}")));
+    }).map_err(|e| e.to_string())?;
+    rx.recv_timeout(timeout).map_err(|_| "shell_state_query_timeout".to_string())?
+}
+
+#[cfg(not(windows))]
+fn query_explorer_shell_windows(
+    _request: &ExplorerRequest,
+    _timeout: Duration,
+) -> Result<Vec<ShellWindowState>, String> {
+    Err("explorer_shell_verification_requires_windows".into())
+}
+
+fn verify_explorer_launch(
+    request: ExplorerRequest,
+    launched: &str,
+    pid: u32,
+    timeout: Duration,
+) -> serde_json::Value {
+    let started = std::time::Instant::now();
+    let outcome = wait_for_explorer_state(
+        &request,
+        timeout,
+        Duration::from_millis(45),
+        query_explorer_shell_windows,
+    );
+    let elapsed_ms = started.elapsed().as_millis() as u64;
+    let fg_after = get_foreground_window_info();
+    let mut payload = serde_json::json!({
+        "ok": false,
+        "verified": false,
+        "windowAppeared": false,
+        "requestKind": request.kind(),
+        "requestedPath": request.path(),
+        "pid": pid,
+        "launched": launched,
+        "verification": "explorer_shell_state",
+        "verificationMs": elapsed_ms,
+        "foregroundTitle": fg_after.as_ref().map(|f| f.title.clone()),
+        "foregroundProcess": fg_after.as_ref().map(|f| f.process.clone()),
+    });
+    if let Some(folder) = request.parent() {
+        payload["requestedFolder"] = serde_json::json!(folder);
+    }
+    match outcome {
+        Ok(Some(matched)) => {
+            let matched_window = enumerate_app_windows(true)
+                .into_iter()
+                .find(|window| window.hwnd == matched.hwnd);
+            let title = matched_window
+                .as_ref()
+                .map(|window| window.title.clone())
+                .filter(|title| !title.is_empty())
+                .or_else(|| {
+                    Path::new(&matched.folder)
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .map(str::to_string)
+                })
+                .unwrap_or_else(|| matched.folder.clone());
+            let process = matched_window
+                .as_ref()
+                .map(|window| window.process.clone())
+                .filter(|process| !process.is_empty())
+                .unwrap_or_else(|| "explorer".into());
+            payload["ok"] = serde_json::json!(true);
+            payload["verified"] = serde_json::json!(true);
+            payload["windowAppeared"] = serde_json::json!(true);
+            payload["matchedWindow"] = serde_json::json!(title);
+            payload["matchedProcess"] = serde_json::json!(process);
+            payload["matchedHwnd"] = serde_json::json!(matched.hwnd);
+            payload["matchedFolder"] = serde_json::json!(matched.folder);
+            if matches!(request, ExplorerRequest::Select(_)) {
+                payload["selectedPaths"] = serde_json::json!(matched.selected);
+            }
+        }
+        Ok(None) => {
+            payload["error"] = serde_json::json!("explorer_shell_state_not_verified");
+            payload["timeoutMs"] = serde_json::json!(timeout.as_millis() as u64);
+            payload["verificationWarning"] = serde_json::json!(
+                "Explorer folder/selection was not observed in Windows shell state before timeout."
+            );
+        }
+        Err(e) => {
+            payload["error"] = serde_json::json!("explorer_verification_failed");
+            payload["detail"] = serde_json::json!(e);
+        }
+    }
+    payload
+}
+
 /// Executes a safe or armed OsAction in Rust (strict allowlist mode).
 pub fn execute(
     action: OsAction,
@@ -1730,6 +2096,32 @@ fn execute_inner(
             use std::collections::HashSet;
             use std::os::windows::process::CommandExt;
 
+            let is_explorer_target = is_explorer_program(&target_path);
+            let explorer_request = if is_explorer_target {
+                parse_explorer_request(&target_path, &args)
+            } else {
+                None
+            };
+            let mut explorer_command = if !open_via_explorer && is_explorer_target {
+                match build_explorer_command(&target_path, &args) {
+                    Ok(mut cmd) => {
+                        cmd.creation_flags(CREATE_NO_WINDOW);
+                        Some(cmd)
+                    }
+                    Err(e) => {
+                        return Ok(serde_json::json!({
+                            "ok": false,
+                            "verified": false,
+                            "error": "invalid_explorer_path",
+                            "detail": e,
+                            "launched": target_path
+                        }));
+                    }
+                }
+            } else {
+                None
+            };
+
             let before_hwnds: HashSet<isize> = enumerate_app_windows(true)
                 .into_iter()
                 .map(|w| w.hwnd)
@@ -1747,6 +2139,8 @@ fn execute_inner(
                     .arg(&target_path)
                     .creation_flags(CREATE_NO_WINDOW)
                     .spawn()
+            } else if let Some(cmd) = explorer_command.as_mut() {
+                cmd.spawn()
             } else {
                 let mut cmd = std::process::Command::new(&target_path);
                 if !args.is_empty() {
@@ -1765,10 +2159,22 @@ fn execute_inner(
             })?;
 
             let pid = child.id();
+            if let Some(request) = explorer_request {
+                let mut outcome = verify_explorer_launch(
+                    request,
+                    &target_path,
+                    pid,
+                    EXPLORER_SHELL_VERIFY_TIMEOUT,
+                );
+                if let Ok(Some(status)) = child.try_wait() {
+                    outcome["exitCode"] = serde_json::json!(status.code().unwrap_or(-1));
+                }
+                return Ok(outcome);
+            }
             let mut matched_window: Option<String> = None;
             for _ in 0..10 {
                 std::thread::sleep(std::time::Duration::from_millis(100));
-                if !open_via_explorer {
+                if !open_via_explorer && !is_explorer_target {
                     if let Ok(Some(status)) = child.try_wait() {
                         if !status.success() {
                             return Ok(serde_json::json!({
@@ -1785,7 +2191,13 @@ fn execute_inner(
                 let after_windows = enumerate_app_windows(true);
                 if let Some(new_win) = after_windows
                     .iter()
-                    .find(|w| w.is_taskbar && w.visible && !before_hwnds.contains(&w.hwnd))
+                    .find(|w| {
+                        w.is_taskbar
+                            && w.visible
+                            && !before_hwnds.contains(&w.hwnd)
+                            && (!is_explorer_target
+                                || w.process.eq_ignore_ascii_case("explorer"))
+                    })
                 {
                     matched_window = Some(if new_win.title.is_empty() {
                         new_win.process.clone()
@@ -1811,6 +2223,7 @@ fn execute_inner(
                 "ok": true,
                 "verified": window_appeared,
                 "windowAppeared": window_appeared,
+                "verification": "window",
                 "pid": pid,
                 "launched": target_path,
                 "matchedWindow": matched_window,
@@ -4289,6 +4702,164 @@ mod tests {
         let good = run_ps("Write-Output 'tempo-verified-ok'");
         assert!(good.status.success());
         assert!(String::from_utf8_lossy(&good.stdout).contains("tempo-verified-ok"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "opens an isolated temporary directory on the interactive Windows desktop"]
+    fn explorer_real_window_and_selected_file() {
+        let temp = tempfile::Builder::new().prefix("Tempo проверка ").tempdir().unwrap();
+        let file = temp.path().join("test selection.txt");
+        std::fs::write(&file, b"test").unwrap();
+        for path in [temp.path(), temp.path(), file.as_path()] {
+            let (program, args) = crate::live::desktop_act::resolve_open_alias(&path.to_string_lossy());
+            let request = parse_explorer_request(&program, &args).unwrap();
+            let start = std::time::Instant::now();
+            let mut child = build_explorer_command(&program, &args).unwrap().spawn().unwrap();
+            let outcome = verify_explorer_launch(request, &program, child.id(), EXPLORER_SHELL_VERIFY_TIMEOUT);
+            std::thread::spawn(move || child.wait());
+            eprintln!("{} {} ms", outcome["requestKind"], start.elapsed().as_millis());
+            assert_eq!(outcome["verified"], true, "{outcome}");
+        }
+    }
+
+    #[test]
+    fn explorer_requests_keep_spaces_unicode_and_select_quoting_safe() {
+        let program = "explorer.exe";
+        let folder = r"C:\Users\Иван Петров\Мои документы";
+        assert_eq!(
+            parse_explorer_request(program, &[folder.to_string()]),
+            Some(ExplorerRequest::Folder(folder.into()))
+        );
+        let file = r"C:\Users\Иван Петров\Мои документы\отчёт 2026.txt";
+        let args = vec![format!("/select,{file}")];
+        assert_eq!(
+            parse_explorer_request(program, &args),
+            Some(ExplorerRequest::Select(file.into()))
+        );
+        let quoted_args = vec![format!("/select,\"{file}\"")];
+        assert_eq!(
+            parse_explorer_request(program, &quoted_args),
+            Some(ExplorerRequest::Select(file.into()))
+        );
+        assert_eq!(
+            explorer_select_argument(file).unwrap(),
+            format!("/select,\"{file}\"")
+        );
+        assert!(explorer_select_argument("bad\"path").is_err());
+        assert!(explorer_select_argument("bad\npath").is_err());
+        assert!(explorer_select_argument("   ").is_err());
+        assert!(parse_explorer_request("notepad.exe", &[folder.to_string()]).is_none());
+        let injection = r"C:\tmp & calc.exe | echo pwned";
+        assert_eq!(
+            parse_explorer_request(program, &[format!("/select,{injection}")]),
+            Some(ExplorerRequest::Select(injection.into()))
+        );
+        assert!(build_explorer_command(program, &[format!("/select,{injection}")]).is_ok());
+        assert!(build_explorer_command(program, &["/select,C:\\bad\"name".to_string()]).is_err());
+    }
+
+    #[test]
+    fn explorer_shell_state_matches_requested_folder_and_selected_file() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("Папка с пробелами");
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("Файл отчёт.txt");
+        std::fs::write(&file, "x").unwrap();
+        let folder_str = folder.to_string_lossy().to_string();
+        let file_str = file.to_string_lossy().to_string();
+        let unrelated = ShellWindowState {
+            hwnd: 1,
+            full_name: r"C:\Windows\explorer.exe".into(),
+            folder: root.path().to_string_lossy().to_string(),
+            selected: vec![],
+        };
+        let reused_window = ShellWindowState {
+            hwnd: 2,
+            full_name: r"C:\Windows\explorer.exe".into(),
+            folder: folder_str.clone(),
+            selected: vec![file_str.clone()],
+        };
+        let windows = vec![unrelated.clone(), reused_window.clone()];
+        assert_eq!(
+            verify_explorer_shell_state(&ExplorerRequest::Folder(folder_str.clone()), &windows),
+            Some(reused_window.clone())
+        );
+        assert_eq!(
+            verify_explorer_shell_state(&ExplorerRequest::Select(file_str.clone()), &windows),
+            Some(reused_window.clone())
+        );
+        let wrong_select = ExplorerRequest::Select(
+            folder.join("Другой файл.txt").to_string_lossy().to_string(),
+        );
+        assert_eq!(
+            verify_explorer_shell_state(&wrong_select, &windows),
+            None
+        );
+        let wrong_folder = ExplorerRequest::Folder(
+            root.path().join("Другая папка").to_string_lossy().to_string(),
+        );
+        assert_eq!(
+            verify_explorer_shell_state(&wrong_folder, &windows),
+            None
+        );
+        let other_process = ShellWindowState {
+            full_name: r"C:\Program Files\Other\other.exe".into(),
+            ..reused_window.clone()
+        };
+        assert_eq!(
+            verify_explorer_shell_state(
+                &ExplorerRequest::Folder(folder_str),
+                &[other_process]
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn explorer_wait_polls_until_match_and_times_out() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().to_string_lossy().to_string();
+        let request = ExplorerRequest::Folder(folder.clone());
+        let matched = ShellWindowState {
+            hwnd: 7,
+            full_name: r"C:\Windows\explorer.exe".into(),
+            folder: folder.clone(),
+            selected: vec![],
+        };
+        let mut calls = 0;
+        let hit = wait_for_explorer_state(
+            &request,
+            Duration::from_millis(300),
+            Duration::from_millis(5),
+            |_, _| {
+                calls += 1;
+                if calls >= 2 {
+                    Ok(vec![matched.clone()])
+                } else {
+                    Ok(vec![])
+                }
+            },
+        )
+        .unwrap();
+        assert_eq!(hit, Some(matched));
+        let started = std::time::Instant::now();
+        let miss = wait_for_explorer_state(
+            &request,
+            Duration::from_millis(60),
+            Duration::from_millis(10),
+            |_, _| Ok(vec![]),
+        )
+        .unwrap();
+        assert_eq!(miss, None);
+        assert!(started.elapsed() >= Duration::from_millis(40));
+        let err = wait_for_explorer_state(
+            &request,
+            Duration::from_millis(100),
+            Duration::from_millis(5),
+            |_, _| Err("query_failed".to_string()),
+        );
+        assert_eq!(err, Err("query_failed".to_string()));
     }
 
     #[test]

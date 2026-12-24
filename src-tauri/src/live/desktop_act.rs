@@ -117,6 +117,26 @@ fn extract_quoted(rest: &str) -> Option<(String, &str)> {
     None
 }
 
+fn extract_open_target(rest: &str) -> String {
+    let trimmed = rest.trim();
+    let Some(open) = trimmed.chars().next() else {
+        return String::new();
+    };
+    let close = match open {
+        '"' => '"',
+        '\'' => '\'',
+        '«' => '»',
+        '“' => '”',
+        '‘' => '’',
+        _ => return trimmed.to_string(),
+    };
+    let after_open = &trimmed[open.len_utf8()..];
+    match after_open.find(close) {
+        Some(idx) => after_open[..idx].to_string(),
+        None => trimmed.to_string(),
+    }
+}
+
 fn parse_target(rest: &str) -> Result<(ActTarget, &str), String> {
     let t = rest.trim_start();
     if let Some(after_at) = t.strip_prefix('@') {
@@ -363,11 +383,7 @@ pub fn parse_act_line(raw: &str) -> Result<ActCmd, String> {
             keys: parse_chord(rest)?,
         }),
         "open" | "launch" => {
-            let target = if let Some((q, _)) = extract_quoted(rest) {
-                q
-            } else {
-                rest.to_string()
-            };
+            let target = extract_open_target(rest);
             if target.trim().is_empty() {
                 return Err("empty_open_target".into());
             }
@@ -702,6 +718,7 @@ pub async fn execute_desktop_act(
     }
 
     let mut step_results = Vec::with_capacity(cmds.len());
+    let mut open_verifications: Vec<Value> = Vec::new();
     let mut last_click: Option<(ResolvedTarget, Option<String>, Button, u8)> = None;
 
     for (idx, cmd) in cmds.iter().enumerate() {
@@ -1071,6 +1088,11 @@ pub async fn execute_desktop_act(
             ActCmd::Wait { ms } => (Some(OsAction::Wait { ms: *ms }), "direct", None, None),
         };
 
+        let mut step_verified: Option<bool> = None;
+        let mut step_verification: Value = Value::Null;
+        let mut step_requested_path: Value = Value::Null;
+        let mut step_matched_window: Value = Value::Null;
+        let mut step_request_kind: Value = Value::Null;
         let (step_ok, err_msg) = if let Some(action) = action_opt {
             let mon = *mgr.last_monitor.read().unwrap();
             let app_bg = mgr.app.clone();
@@ -1083,18 +1105,39 @@ pub async fn execute_desktop_act(
 
             let ok = res.get("ok").and_then(Value::as_bool).unwrap_or(true);
             let err = res.get("error").and_then(Value::as_str).map(str::to_string);
+            step_verified = res.get("verified").and_then(Value::as_bool);
+            step_verification = res.get("verification").cloned().unwrap_or(Value::Null);
+            step_requested_path = res.get("requestedPath").cloned().unwrap_or(Value::Null);
+            step_matched_window = res.get("matchedWindow").cloned().unwrap_or(Value::Null);
+            step_request_kind = res.get("requestKind").cloned().unwrap_or(Value::Null);
             (ok, err)
         } else {
             (true, None)
         };
 
-        step_results.push(json!({
+        let mut step_entry = json!({
             "step": idx,
             "ok": step_ok,
             "via": via,
             "point": resolved_pt.map(|(x, y)| json!([x, y])),
             "physPoint": phys_pt.map(|(x, y)| json!([x, y])),
-        }));
+        });
+        if let Some(verified) = step_verified {
+            step_entry["verified"] = json!(verified);
+        }
+        if !step_verification.is_null() {
+            step_entry["verification"] = step_verification.clone();
+        }
+        if !step_requested_path.is_null() {
+            step_entry["requestedPath"] = step_requested_path.clone();
+        }
+        if !step_matched_window.is_null() {
+            step_entry["matchedWindow"] = step_matched_window.clone();
+        }
+        if !step_request_kind.is_null() {
+            step_entry["requestKind"] = step_request_kind.clone();
+        }
+        step_results.push(step_entry);
         if !step_ok {
             let err_text = err_msg.unwrap_or_else(|| "step_failed".into());
             let mut payload = json!({
@@ -1107,6 +1150,17 @@ pub async fn execute_desktop_act(
             });
             attach_ui_insight(mgr, &mut payload, &err_text, idx, &cmds).await;
             return Ok((payload, None));
+        }
+        if matches!(cmd, ActCmd::Open { .. }) {
+            if let Some(verified) = step_verified {
+                open_verifications.push(json!({
+                    "verified": verified,
+                    "verification": step_verification.clone(),
+                    "requestedPath": step_requested_path.clone(),
+                    "matchedWindow": step_matched_window.clone(),
+                    "requestKind": step_request_kind.clone(),
+                }));
+            }
         }
         raw_cache = None;
         if idx + 1 < cmds.len() {
@@ -1169,7 +1223,23 @@ pub async fn execute_desktop_act(
         last_click.as_ref().map(|(r, _, _, _)| r),
         after_fg.as_ref(),
     );
-    let mut verified = foreground_changed || screen_changed || patch_changed || !has_click;
+    let has_open = cmds.iter().any(|cmd| matches!(cmd, ActCmd::Open { .. }));
+    let shell_open_checks: Vec<&Value> = open_verifications
+        .iter()
+        .filter(|entry| entry["verification"].as_str() == Some("explorer_shell_state"))
+        .collect();
+    let open_verified = if !shell_open_checks.is_empty() {
+        shell_open_checks
+            .iter()
+            .all(|entry| entry["verified"].as_bool() == Some(true))
+    } else if has_open {
+        open_verifications
+            .iter()
+            .all(|entry| entry["verified"].as_bool() == Some(true))
+    } else {
+        !has_click
+    };
+    let mut verified = foreground_changed || screen_changed || patch_changed || open_verified;
     let mut retried = false;
     let mut retry_via: Option<&'static str> = None;
 
@@ -1296,7 +1366,7 @@ pub async fn execute_desktop_act(
                     after_raw = Some(retry_raw);
                 }
             }
-            verified = foreground_changed || screen_changed || patch_changed;
+            verified = foreground_changed || screen_changed || patch_changed || open_verified;
         }
     }
 
@@ -1329,6 +1399,9 @@ pub async fn execute_desktop_act(
         "patchChanged": patch_changed,
         "stepResults": step_results,
     });
+    if !open_verifications.is_empty() {
+        payload["openVerification"] = json!(open_verifications);
+    }
     if !overall_ok {
         payload["error"] = json!("click_had_no_visible_effect");
         let mon_override = *mgr.last_monitor.read().unwrap();
@@ -1353,6 +1426,7 @@ pub async fn execute_desktop_act(
             "patchChanged": patch_changed,
             "foregroundTitle": after_fg.as_ref().map(|f| f.title.clone()),
             "foregroundProcess": after_fg.as_ref().map(|f| f.process.clone()),
+            "openVerification": open_verifications,
             "stepResults": step_results,
         }),
     );
@@ -1362,6 +1436,45 @@ pub async fn execute_desktop_act(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn open_line_preserves_spaces_unicode_and_backslash_paths() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("Папка с пробелами").join("new folder");
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("отчёт 2026.txt");
+        std::fs::write(&file, "x").unwrap();
+        let folder_path = folder.to_string_lossy().to_string();
+        let file_path = file.to_string_lossy().to_string();
+        let lines = vec![
+            format!("open \"{folder_path}\""),
+            format!("open \"{file_path}\""),
+        ];
+        let cmds = parse_act_lines(&lines).unwrap();
+        assert_eq!(
+            cmds[0],
+            ActCmd::Open {
+                target: folder_path.clone()
+            }
+        );
+        assert_eq!(
+            cmds[1],
+            ActCmd::Open {
+                target: file_path.clone()
+            }
+        );
+        assert_eq!(
+            resolve_open_alias(&folder_path),
+            ("explorer.exe".into(), vec![folder_path.clone()])
+        );
+        let (prog, args) = resolve_open_alias(&file_path);
+        assert_eq!(prog, "explorer.exe");
+        assert_eq!(args, vec![format!("/select,{file_path}")]);
+        assert_eq!(
+            os::parse_explorer_request(&prog, &args),
+            Some(os::ExplorerRequest::Select(file_path))
+        );
+    }
 
     #[test]
     fn open_alias_opens_existing_directory_and_selects_file() {

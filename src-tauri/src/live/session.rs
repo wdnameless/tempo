@@ -356,7 +356,7 @@ pub fn parse_server_message(val: &serde_json::Value) -> Vec<ServerEvent> {
             if let Some(text) = input_tx.get("text").and_then(|t| t.as_str()) {
                 events.push(ServerEvent::InputTranscription {
                     text: text.to_string(),
-                    is_final: true,
+                    is_final: input_tx.get("finished").and_then(serde_json::Value::as_bool).unwrap_or(true),
                 });
             }
         }

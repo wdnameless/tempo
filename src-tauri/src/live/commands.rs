@@ -710,14 +710,14 @@ fn fs_and_git_tool_declarations() -> Vec<serde_json::Value> {
         },
         {
             "name": "obsidian_vault",
-            "description": "Прямая работа с активным Obsidian Vault пользователя (путь определяется автоматически из настроек Obsidian) — мгновенно и без ошибок путей. Используй ВСЕГДА, когда пользователь просит записать, дополнить, найти, прочитать или просмотреть заметки/папки в Obsidian (Обсидиан/волт), если mcp__obsidian__* недоступен. ДЛЯ СОЗДАНИЯ ЗАДАЧИ/КАРТОЧКИ НА KANBAN-ДОСКЕ используй `action='create_task', title='...'` (шаблон + ссылка на доске одним вызовом), НЕ кликай кнопку «+ Новая задача» через desktop_act. Путь `path` всегда задавай ОТНОСИТЕЛЬНО корня vault (например `Projects/Идея.md` или `Daily/2026-01-15.md`), расширение .md добавляется автоматически.",
+            "description": "Работа с активным Obsidian Vault. Для готовой карточки без требования использовать интерфейс — create_task с title (шаблон + ссылка на доске). Для действий через интерфейс используй plugin_status, open_note или open_new_task; не заменяй их записью файла. Путь path задавай относительно корня vault, например Projects/Идея.md.",
             "parameters": {
                 "type": "OBJECT",
                 "properties": {
                     "action": {
                         "type": "STRING",
-                        "enum": ["info", "list", "search", "read", "write", "append", "patch", "create_task"],
-                        "description": "info — путь и папки vault; list — список папок/заметок; search — поиск по имени и тексту; read — прочитать заметку; write — создать/перезаписать; append — дописать в конец; patch — точечная замена target->replacement; create_task — создать задачу/карточку на Kanban-доске по шаблону"
+                        "enum": ["info", "list", "search", "read", "write", "append", "patch", "create_task", "plugin_status", "open_new_task", "open_note"],
+                        "description": "info — путь и папки; list — список; search — поиск; read — прочитать; write — записать; append — дополнить; patch — заменить; create_task — создать карточку на диске. Для интерфейса: plugin_status — доступность моста; open_new_task — открыть форму задачи, не создавать файл; open_note — открыть заметку по path."
                     },
                     "title": { "type": "STRING", "description": "Название новой задачи для action=create_task" },
                     "board": { "type": "STRING", "description": "Необязательный путь к Kanban-доске внутри vault для action=create_task (по умолчанию из настроек плагина или первая найденная доска)" },
@@ -1810,8 +1810,7 @@ pub async fn live_stop(manager: State<'_, LiveManager>) -> Result<LiveStatus, St
 pub async fn live_pause(manager: State<'_, LiveManager>) -> Result<LiveStatus, String> {
     let status = manager.pause()?;
     if let Some(session) = manager.inner.lock().await.as_ref() {
-        session.playback.flush();
-        session.playback.end_turn();
+        session.playback.flush_for("pause");
     }
     super::modes::clear_captions(&manager.app);
     Ok(status)
@@ -1974,94 +1973,10 @@ pub async fn live_send_text(
         }
     }
 
-    // Zero-LLM fast path: execute unambiguous short local desktop commands
-    // (scroll, click, open app, press shortcut, type, label, screenshot)
-    // in < 15 ms for $0 — even when no Live WebSocket session is active!
-    if settings_snap.fast_local_commands && !correction {
-        if let Some(action) = fast_commands::parse_fast_command(&text) {
-            let fg = os::get_foreground_window_info();
-            let class = os::classify_action(&action, fg.as_ref());
-            let class_allowed = match class {
-                ActionClass::Safe => true,
-                ActionClass::Armed => {
-                    manager.os_armed.load(Ordering::SeqCst)
-                        || settings_snap.access_level == AccessLevel::Full
-                }
-                ActionClass::Confirm => false,
-            };
-            let policy = if manager.modes.read().unwrap().control_mode
-                == super::modes::ControlMode::Guide
-            {
-                super::safety::RiskPolicy::Guide
-            } else {
-                settings_snap.risk_policy
-            };
-            let risk_ctx = super::safety::RiskContext::from_foreground(fg.as_ref());
-            let safety_allow = super::safety::assess_os_action(&action, policy, &risk_ctx).decision
-                == super::safety::Decision::Allow;
-            let scope = manager.scope.lock().unwrap().clone();
-            let scope_allow = super::scope::violation(&action, &scope, None).is_none();
-            let allowed = class_allowed && safety_allow && scope_allow;
-            if allowed {
-                let started = std::time::Instant::now();
-                let _esc = EscapeHookGuard::arm(
-                    &app,
-                    settings_snap.global_escape_stop,
-                    std::sync::Arc::clone(&manager.gui_epoch),
-                );
-                let target_mon = *manager.vision_target.read().unwrap();
-                let mon = *manager.last_monitor.read().unwrap();
-                let opts = ExecuteOptions {
-                    full_access: settings_snap.access_level == AccessLevel::Full,
-                    takeover_guard: settings_snap.takeover_guard,
-                    smooth_mouse: settings_snap.smooth_mouse,
-                    park_window_on_click: settings_snap.park_window_on_click,
-                    monitor_id: target_mon,
-                    epoch: Some(std::sync::Arc::clone(&manager.gui_epoch)),
-                    expected_epoch: manager.gui_epoch.load(Ordering::SeqCst),
-                };
-                let app_bg = app.clone();
-                let exec_res = tokio::task::spawn_blocking(move || {
-                    os::execute_with_options(action, &app_bg, mon.as_ref(), &opts)
-                })
-                .await
-                .map_err(|_| "fast_exec_panicked".to_string())?
-                .map_err(|e| e.message)?;
-
-                {
-                    let (reply, ok) = local_voice::verdict_summary(
-                        &format!("Выполнено локально: {}", text.trim()),
-                        local_voice::exec_verdict(&exec_res),
-                        &local_voice::exec_reason(&exec_res),
-                    );
-                    manager.telemetry.inc_fast_command();
-                    manager.telemetry.emit(&app, false);
-                    emit_action_log(
-                        &app,
-                        "fast",
-                        "Быстрая команда",
-                        text.trim(),
-                        "fast",
-                        started.elapsed().as_millis() as u64,
-                        ok,
-                    );
-                    let now_ms = std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .unwrap_or_default()
-                        .as_millis() as u64;
-                    hud::emit_transcript(
-                        &app,
-                        serde_json::json!({
-                            "id": format!("{}:fast", uuid::Uuid::new_v4()),
-                            "role": "model",
-                            "text": reply,
-                            "final": true,
-                            "at": now_ms
-                        }),
-                    );
-                    return Ok(());
-                }
-            }
+    if !correction && settings_snap.voice_transport != VoiceTransport::LocalStt {
+        if let Some(route) = fast_route(&app, &text, false).await {
+            execute_fast(&app, &text, route, manager.gui_epoch.load(Ordering::SeqCst)).await?;
+            return Ok(());
         }
     }
 
@@ -3599,6 +3514,120 @@ pub async fn live_clear_annotations(app: AppHandle) {
     annotate::clear_annotations(&app);
 }
 
+pub(super) async fn fast_route(
+    app: &AppHandle, text: &str, streaming: bool,
+) -> Option<fast_commands::Shortcut> {
+    use fast_commands::Shortcut;
+    let manager = app.state::<LiveManager>();
+    let settings = manager.settings.read().unwrap().clone();
+    if !settings.fast_local_commands || manager.paused.load(Ordering::SeqCst)
+        || super::scope::hold_reason(text).is_some() || fast_commands::is_correction(text) {
+        return None;
+    }
+    let route = fast_commands::shortcut(text, settings.speech_rate).or_else(|| {
+        if streaming { None } else { fast_commands::parse_fast_command(text).map(Shortcut::Desktop) }
+    })?;
+    if matches!(route, Shortcut::Volume(_) | Shortcut::Rate(_)) { return Some(route); }
+    if manager.task_ledger.has_pending() || !manager.pending_os.lock().await.is_empty()
+        || !manager.workers.lock().await.is_empty()
+        || manager.modes.read().unwrap().control_mode == super::modes::ControlMode::Guide {
+        return None;
+    }
+    let fg = os::get_foreground_window_info();
+    let action = match route {
+        Shortcut::Desktop(action) => action,
+        Shortcut::Minimize => {
+            let title = fg.as_ref()?.title.trim();
+            if title.is_empty() { return None; }
+            os::OsAction::WindowAction { title: title.into(), action: os::WindowAction::Minimize }
+        }
+        _ => return None,
+    };
+    let class_allowed = match os::classify_action(&action, fg.as_ref()) {
+        ActionClass::Safe => true,
+        ActionClass::Armed => manager.os_armed.load(Ordering::SeqCst),
+        ActionClass::Confirm => false,
+    };
+    let ctx = super::safety::RiskContext::from_foreground(fg.as_ref());
+    let allow = class_allowed
+        && super::safety::assess_os_action(&action, settings.risk_policy, &ctx).decision == super::safety::Decision::Allow
+        && super::scope::violation(&action, &manager.scope.lock().unwrap(), None).is_none();
+    allow.then_some(Shortcut::Desktop(action))
+}
+
+pub(super) async fn execute_fast(
+    app: &AppHandle, text: &str, route: fast_commands::Shortcut, epoch: u64,
+) -> Result<(String, serde_json::Value), String> {
+    use fast_commands::Shortcut;
+    let manager = app.state::<LiveManager>();
+    let started = std::time::Instant::now();
+    if manager.paused.load(Ordering::SeqCst) || manager.desktop_stopped.load(Ordering::SeqCst)
+        || manager.gui_epoch.load(Ordering::SeqCst) != epoch {
+        return Err("command_cancelled".into());
+    }
+    let (reply, result) = match route {
+        Shortcut::Rate(rate) => {
+            let updated = live_set_speech_rate(rate, manager.clone()).await?;
+            let _ = app.emit("live://config-updated", &updated);
+            (format!("Темп речи: {rate:.1}×"), serde_json::json!({"ok":true,"verified":true,"speechRate":updated.speech_rate}))
+        }
+        Shortcut::Volume(volume) => {
+            let updated = live_set_volume(volume, manager.clone()).await?;
+            let _ = app.emit("live://config-updated", &updated);
+            (format!("Громкость агента: {:.0}%", volume * 100.0), serde_json::json!({"ok":true,"verified":true,"volume":updated.volume}))
+        }
+        Shortcut::Desktop(action) => {
+            let settings = manager.settings.read().unwrap().clone();
+            let _esc = EscapeHookGuard::arm(app, settings.global_escape_stop, manager.gui_epoch.clone());
+            let mon = *manager.last_monitor.read().unwrap();
+            let opts = ExecuteOptions {
+                full_access: settings.access_level == AccessLevel::Full,
+                takeover_guard: settings.takeover_guard,
+                smooth_mouse: settings.smooth_mouse,
+                park_window_on_click: settings.park_window_on_click,
+                monitor_id: *manager.vision_target.read().unwrap(),
+                epoch: Some(manager.gui_epoch.clone()),
+                expected_epoch: epoch,
+            };
+            let app_bg = app.clone();
+            let result = tokio::task::spawn_blocking(move || {
+                if let os::OsAction::LaunchApp { name, args } = &action {
+                    if name == "explorer.exe" && args.len() == 1 && !std::path::Path::new(&args[0]).is_dir() {
+                        return Ok(serde_json::json!({"ok":false, "verified":false, "error":"folder_not_found"}));
+                    }
+                }
+                let mgr = app_bg.state::<LiveManager>();
+                match os::classify_action(&action, os::get_foreground_window_info().as_ref()) {
+                    ActionClass::Confirm => return Ok(serde_json::json!({"ok":false,"error":"approval_required"})),
+                    ActionClass::Armed if !mgr.os_armed.load(Ordering::SeqCst) => {
+                        return Ok(serde_json::json!({"ok":false,"error":"os_not_armed"}));
+                    }
+                    _ => {}
+                }
+                os::execute_with_options(action, &app_bg, mon.as_ref(), &opts)
+            }).await.map_err(|_| "fast_exec_panicked".to_string())?.map_err(|e| e.message)?;
+            let (reply, _) = local_voice::verdict_summary(
+                &format!("Выполнено локально: {}", text.trim()),
+                local_voice::exec_verdict(&result), &local_voice::exec_reason(&result),
+            );
+            (reply, result)
+        }
+        Shortcut::Minimize => return Err("window_not_found".into()),
+    };
+    let ok = result["ok"] == true && (result["verified"] == true || result["verification"] == "verified");
+    let ms = started.elapsed().as_millis() as u64;
+    manager.telemetry.inc_fast_command();
+    manager.telemetry.emit(app, false);
+    emit_action_log(app, "fast", "Быстрая команда", text.trim(), "fast", ms, ok);
+    super::flight_log::timed("tool", "fast_command", if ok { "info" } else { "warn" }, ms,
+        serde_json::json!({"ok":ok,"verified":result["verified"],"error":result["error"]}));
+    hud::emit_transcript(app, serde_json::json!({
+        "id":format!("{}:fast", uuid::Uuid::new_v4()), "role":"model",
+        "text":reply, "final":true, "at":chrono::Utc::now().timestamp_millis()
+    }));
+    Ok((reply, result))
+}
+
 pub(super) async fn begin_intent(app: &AppHandle, text: &str) -> bool {
     let stop = fast_commands::is_stop_command(text);
     if stop || fast_commands::is_correction(text) {
@@ -3607,6 +3636,10 @@ pub(super) async fn begin_intent(app: &AppHandle, text: &str) -> bool {
     let manager = app.state::<LiveManager>();
     if stop || manager.paused.load(Ordering::SeqCst) {
         return false;
+    }
+    if !manager.workers.lock().await.is_empty() || !manager.pending_os.lock().await.is_empty()
+        || manager.task_ledger.has_pending() {
+        return true;
     }
     manager.desktop_stopped.store(false, Ordering::SeqCst);
     manager.refusals.lock().unwrap().reset();
@@ -3632,7 +3665,7 @@ pub(super) async fn interrupt_live(app: &AppHandle) {
     *manager.last_monitor.write().unwrap() = None;
     let _ = app.emit("live://captions-clear", ());
     if let Some(session) = manager.inner.lock().await.as_ref() {
-        session.playback.flush();
+        session.playback.flush_for("explicit_stop");
     }
     for task in manager.task_ledger.list() {
         if task.status == super::task_ledger::AgentTaskStatus::PendingApproval {

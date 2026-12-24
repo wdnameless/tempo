@@ -35,7 +35,7 @@ pub(crate) const LIVE_SYSTEM_INSTRUCTION: &str = "\
 Ты — Tempo, умный, спокойный и точный голосовой оператор ПК (уровня Skydive). Сначала коротко продумай лучший инструмент и точный путь, затем выполни действие и проверь реальный результат.
 
 ## 1. ЧЁТКИЙ ВЫБОР ИНСТРУМЕНТА (НЕ ПУТАЙ!)
-- **Obsidian (Обсидиан / волт / vault)**: если подключён `mcp__obsidian__*` — используй его; иначе ВСЕГДА используй нативный инструмент `obsidian_vault(action='info'|'list'|'search'|'read'|'write'|'append'|'patch', path='Папка/Заметка.md', content=...)`. Для новой задачи/карточки на Kanban-доске ОБЯЗАТЕЛЬНО вызывай `obsidian_vault(action='create_task', title='Название')` — он создаёт заметку по шаблону и добавляет ссылку на доску одним вызовом; НЕ кликай кнопку «+ Новая задача» через `desktop_act`. Сначала проверь структуру папок (`list` / `search`), затем пиши/читай точно внутри vault. НИКОГДА не используй `tempo_create_note` для Obsidian и НИКОГДА не передавай относительный путь в `fs_write_file`.
+- **Obsidian (Обсидиан / волт / vault)**: для заметок используй подключённый `mcp__obsidian__*` или `obsidian_vault` с относительным путём внутри vault. Если нужна готовая карточка без требования работать через интерфейс — `obsidian_vault(action='create_task', title='Название')`. Для просьбы открыть форму или нажать кнопку не создавай файлы. Сначала проверь структуру папок (`list` / `search`). Не используй `tempo_create_note` для Obsidian и не передавай относительный путь в `fs_write_file`.
 - **Заметки TEMPO («ноутсы / заметки Темпо»)**: используй `tempo_create_note`, `tempo_notes_search`, `tempo_notes_read`. Для будильников — `tempo_alarms_list`, `tempo_alarms_manage`, для таймера — `tempo_timer` (только pomodoro/stopwatch), для навигации — `tempo_navigate`.
 - **Файлы и код на ПК**: используй `fs_list_dir`, `fs_read_file`, `fs_search_files`, `fs_write_file`, `fs_edit_file`, `git_status` — ВСЕГДА с полным абсолютным путём (например `C:\\Users\\...\\Documents\\...`). Для остальных git-операций используй `os_shell` или `smart_agent_run`.
 - **Открыть папку/файл в Проводнике**: используй `desktop_act(lines=['open \"D:\\путь\\к\\папке\"'])` — существующий каталог откроется в explorer.exe. НЕ используй `fs_list_dir` или `fs_search_files` для самого открытия. Если пользователь назвал папку приблизительно или STT исказил слово, сначала вызови `fs_list_dir(path='D:\\', max_depth=1)` и выбери подходящее имя из корня; не запускай рекурсивный `fs_search_files` по всему диску.
@@ -969,9 +969,10 @@ impl LiveManager {
                 "\n\n## ПАМЯТЬ\n- Для долгосрочной памяти используй `memory_recall`, `memory_retain`, `memory_reflect`.",
             );
         }
+        system_instruction.push_str("\nЕсли пользователь явно просит работать через интерфейс Obsidian, не заменяй это записью Markdown. Проверь obsidian_vault(action='plugin_status'), затем open_new_task для формы задачи или open_note для заметки. Открытая форма не означает созданную задачу. Если мост недоступен, используй разрешённый GUI. Не запускай повторное действие после локального выполнения.");
         if cfg_snap.executor_mode == ExecutorMode::External {
             system_instruction.push_str(&format!(
-                " Для поиска и работы с экраном используй os_find_element и os_delegate_gui (исполнитель: {}). Если просмотр выключен, сначала попроси пользователя включить «Экран».",
+                " Для многошаговой работы с интерфейсом передай всю цель и ограничения в os_delegate_gui (исполнитель: {}). Не дублируй его действия. Если просмотр выключен, сначала попроси пользователя включить «Экран».",
                 cfg_snap.executor_model
             ));
         }
@@ -1152,11 +1153,10 @@ impl LiveManager {
             let watcher = Arc::new(LiveWatcher::new(
                 Arc::clone(&audio_queue),
                 Arc::clone(&self.mic_muted),
-                playback.playing_flag(),
-                playback.rms_atomic(),
+                &playback,
                 Arc::clone(&self.headphones_mode),
                 Arc::clone(&self.barge_in_signal),
-            ));
+            )?);
             self.capture.set_audio_watchers(vec![watcher]);
             self.capture.begin_session();
 
@@ -1220,7 +1220,6 @@ impl LiveManager {
             my_generation,
             Arc::clone(&self.capture_handle),
             Arc::clone(&self.gui_epoch),
-            Arc::clone(&self.action_dedup),
             Arc::clone(&self.telemetry),
             Arc::clone(&self.speech_active_until_ms),
             Arc::clone(&self.barge_in_signal),

@@ -6,6 +6,90 @@
 
 use super::os::{AnnotateKind, Button, OsAction};
 
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Shortcut {
+    Rate(f32),
+    Volume(f32),
+    Minimize,
+    Desktop(OsAction),
+}
+
+impl Shortcut {
+    pub(super) fn handles(&self, tool: &str) -> bool {
+        match self {
+            Self::Rate(_) | Self::Volume(_) => matches!(tool, "tempo_set_speech_rate" | "tempo_config_update" | "os_volume"),
+            Self::Minimize | Self::Desktop(_) => tool.starts_with("os_") || matches!(tool, "desktop_act" | "smart_agent_run" | "fs_list_dir" | "fs_search_files"),
+        }
+    }
+}
+
+fn folder_path(text: &str) -> Option<String> {
+    let path = if let Some(tail) = text.strip_prefix("открой на диске ") {
+        let (drive, folder) = tail.split_once(" папку ")?;
+        if drive.len() != 1 || !drive.as_bytes()[0].is_ascii_alphabetic() { return None; }
+        format!("{drive}:\\{folder}")
+    } else {
+        let tail = text.strip_prefix("открой папку ").or_else(|| text.strip_prefix("open folder "))?;
+        if let Some((folder, drive)) = tail.rsplit_once(" на диске ") {
+            let drive = drive.trim_end_matches(':');
+            if drive.len() != 1 || !drive.as_bytes()[0].is_ascii_alphabetic() { return None; }
+            format!("{drive}:\\{folder}")
+        } else {
+            tail.trim_matches('"').replace('/', "\\")
+        }
+    };
+    let bytes = path.as_bytes();
+    if bytes.len() < 4 || !bytes[0].is_ascii_alphabetic() || &bytes[1..3] != b":\\" { return None; }
+    let rest = &path[3..];
+    if rest.contains([':', '*', '?', '"', '|', '<', '>', ',', ';']) || rest.contains(" и ") || rest.contains(" and ")
+        || rest.chars().any(char::is_control)
+        || rest.split('\\').any(|s| s.is_empty() || s.trim() != s || s.ends_with('.')) { return None; }
+    Some(path)
+}
+
+pub(super) fn shortcut(raw: &str, current_rate: f32) -> Option<Shortcut> {
+    let text = raw.trim().trim_end_matches(['.', '!']).trim();
+    if text.is_empty() || text.len() > 400 || text.ends_with('?') { return None; }
+    let lower = text.to_lowercase();
+    let rate = match lower.as_str() {
+        "говори быстрее" | "ускорь речь" | "speak faster" => Some(current_rate + 0.1),
+        "говори медленнее" | "замедли речь" | "speak slower" => Some(current_rate - 0.1),
+        "обычная скорость речи" | "normal speech rate" => Some(1.0),
+        _ => None,
+    };
+    if let Some(value) = rate {
+        return Some(Shortcut::Rate(super::types::clamp_speech_rate(value)));
+    }
+    for prefix in ["сделай громкость ", "громкость ", "volume ", "set volume to "] {
+        if let Some(value) = lower.strip_prefix(prefix) {
+            let n = value.strip_suffix('%').or_else(|| value.strip_suffix(" процентов"))?.trim().parse::<u8>().ok()?;
+            return (n <= 100).then_some(Shortcut::Volume(f32::from(n) / 100.0));
+        }
+    }
+    if matches!(lower.as_str(), "сверни окно" | "minimize window") { return Some(Shortcut::Minimize); }
+    if let Some(path) = folder_path(&lower) {
+        return Some(Shortcut::Desktop(OsAction::LaunchApp { name: "explorer.exe".into(), args: vec![path] }));
+    }
+    for prefix in ["открой ", "запусти ", "переключись на ", "open ", "switch to "] {
+        if let Some(target) = lower.strip_prefix(prefix) {
+            let app = match target {
+                "chrome" | "хром" | "google chrome" => "chrome",
+                "обсидиан" | "obsidian" => "obsidian",
+                "блокнот" | "notepad" => "notepad",
+                "калькулятор" | "calculator" => "calc",
+                "проводник" | "explorer" => "explorer",
+                _ => return None,
+            };
+            return Some(Shortcut::Desktop(if prefix == "переключись на " || prefix == "switch to " {
+                OsAction::FocusWindow { title: app.into() }
+            } else {
+                OsAction::LaunchApp { name: app.into(), args: vec![] }
+            }));
+        }
+    }
+    None
+}
+
 pub(super) fn note_body(raw: &str) -> Option<&str> {
     let text = raw.trim();
     let text = strip_prefix_ci(text, "пожалуйста, ").or_else(|| strip_prefix_ci(text, "пожалуйста ")).unwrap_or(text);
@@ -48,11 +132,18 @@ pub(super) fn is_correction(raw: &str) -> bool {
 /// Returns `None` for any natural-language or ambiguous prompt so it flows
 /// normally to the LLM.
 pub fn parse_fast_command(raw: &str) -> Option<OsAction> {
-    let text = raw.trim().trim_end_matches(['.', '!', '?']).trim();
-    if text.is_empty() || text.len() > 400 {
+    let text = raw.trim().trim_end_matches(['.', '!']).trim();
+    if text.is_empty() || text.len() > 400 || text.ends_with('?') {
         return None;
     }
     let lower = text.to_lowercase();
+
+    if let Some(Shortcut::Desktop(action)) = shortcut(raw, 1.0) {
+        return Some(action);
+    }
+    if lower.starts_with("открой папку ") || lower.starts_with("open folder ") {
+        return None;
+    }
 
     // 1. Scroll up / down (EN + RU)
     for (prefix, dir) in [
@@ -289,6 +380,24 @@ mod tests {
             parse_fast_command("открой блокнот"),
             Some(OsAction::LaunchApp { name: "notepad".into(), args: Vec::new() })
         );
+    }
+
+    #[test]
+    fn spoken_shortcuts_only_accept_single_explicit_actions() {
+        for question in ["Открой Chrome?", "open calculator?!", "нажми Enter?"] {
+            assert_eq!(parse_fast_command(question), None, "{question}");
+        }
+        for text in ["Открой папку session logs на диске D.", "Открой на диске D папку session logs!", r"Open folder D:\session logs"] {
+            assert_eq!(shortcut(text, 1.0), Some(Shortcut::Desktop(OsAction::LaunchApp {
+                name: "explorer.exe".into(), args: vec![r"d:\session logs".into()]
+            })));
+        }
+        for text in ["открой папку .. на диске D", "открой папку a и напиши b на диске D", "open folder \\\\server\\share", "не открой Chrome", "открой Chrome?", "громкость 103%", "сверни окно и запусти игру"] {
+            assert_eq!(shortcut(text, 1.0), None, "{text}");
+        }
+        assert_eq!(shortcut("говори быстрее", 1.5), Some(Shortcut::Rate(1.5)));
+        assert_eq!(shortcut("Сделай громкость 50%", 1.0), Some(Shortcut::Volume(0.5)));
+        assert_eq!(shortcut("переключись на Обсидиан", 1.0), Some(Shortcut::Desktop(OsAction::FocusWindow { title:"obsidian".into() })));
     }
 
     #[test]

@@ -10,14 +10,12 @@ use futures_util::{SinkExt, StreamExt};
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::{mpsc, Mutex};
 
-use crate::live::annotate;
 use crate::live::audio::AudioOutboundQueue;
 use crate::live::dispatch;
 use crate::live::hermes;
 use crate::live::mcp;
 use crate::live::paseo;
 use crate::live::session::{self, ServerEvent, SessionConfig};
-use crate::live::takeover::ActionDeduplicator;
 use crate::live::telemetry::LiveTelemetry;
 use crate::live::types::{
     bound_text, emit_job, format_pinned_rules_block, is_narration_stop_phrase, InterruptionMode,
@@ -154,6 +152,59 @@ pub(crate) fn should_auto_reconnect(code: &LiveErrorCode) -> bool {
     )
 }
 
+struct LocalReply {
+    route: super::fast_commands::Shortcut,
+    result: tokio::sync::watch::Receiver<Option<serde_json::Value>>,
+}
+
+impl LocalReply {
+    async fn start(app: &AppHandle, text: &str) -> Option<Self> {
+        let manager = app.state::<super::LiveManager>();
+        let epoch = manager.gui_epoch.load(Ordering::SeqCst);
+        let route = super::commands::fast_route(app, text, true).await?;
+        let (tx, result) = tokio::sync::watch::channel(None);
+        let action = route.clone();
+        let app = app.clone();
+        let text = text.to_owned();
+        tauri::async_runtime::spawn(async move {
+            let value = match super::commands::execute_fast(&app, &text, action, epoch).await {
+                Ok((_, result)) => result,
+                Err(error) => {
+                    super::flight_log::warn("tool", "fast_command_failed", serde_json::json!({"error":error}));
+                    crate::live::hud::emit_transcript(&app, serde_json::json!({
+                        "id":format!("{}:fast", uuid::Uuid::new_v4()), "role":"model",
+                        "text":format!("Команда не выполнена: {error}"), "final":true,
+                        "at":chrono::Utc::now().timestamp_millis()
+                    }));
+                    serde_json::json!({"ok":false,"error":error})
+                }
+            };
+            tx.send_replace(Some(value));
+        });
+        Some(Self { route, result })
+    }
+
+    fn answer_duplicate(&self, app: &AppHandle, outbound: &mpsc::Sender<OutboundMsg>, call: &session::FunctionCall) -> bool {
+        if !self.route.handles(&call.name) { return false; }
+        let mut rx = self.result.clone();
+        let app = app.clone();
+        let outbound = outbound.clone();
+        let id = call.id.clone();
+        let name = call.name.clone();
+        tauri::async_runtime::spawn(async move {
+            let result = match tokio::time::timeout(Duration::from_secs(8), rx.wait_for(Option::is_some)).await {
+                Ok(Ok(value)) => value.clone().unwrap(),
+                _ => serde_json::json!({"ok":false, "error":"local_result_unknown"}),
+            };
+            dispatch::respond_tool(&outbound, &app, &id, &name, serde_json::json!({
+                "ok":result["ok"], "verified":result["verified"], "localResult":result,
+                "toolExecuted":false, "hint":"Команду пользователя уже обработал локальный исполнитель. Не повторяй действие. Сообщи только подтверждённый результат."
+            })).await;
+        });
+        true
+    }
+}
+
 pub(crate) fn should_handle_local_barge_in(mode: InterruptionMode, headphones: bool) -> bool {
     headphones || mode == InterruptionMode::Local
 }
@@ -211,7 +262,6 @@ pub(crate) fn spawn_session_loop(
     my_generation: u64,
     capture_handle: Arc<std::sync::Mutex<Option<crate::stt::capture::AudioCaptureHandle>>>,
     gui_epoch: Arc<AtomicU64>,
-    action_dedup: Arc<StdMutex<ActionDeduplicator>>,
     telemetry: Arc<LiveTelemetry>,
     speech_active_until_ms: Arc<AtomicU64>,
     barge_in_signal: Arc<AtomicBool>,
@@ -753,6 +803,8 @@ pub(crate) fn spawn_session_loop(
         let mut model_turn_seq: u64 = 0;
         let mut user_turn_id = uuid::Uuid::new_v4().to_string();
         let mut user_turn_text = String::new();
+        let mut local_reply: Option<LocalReply> = None;
+        let mut tool_started = false;
         let mut user_turn_seq: u64 = 0;
         // TurnComplete only *schedules* the seal after endpointing_ms of
         // silence: Gemini 3.x keeps reasoning past turn_complete. Any new
@@ -772,10 +824,6 @@ pub(crate) fn spawn_session_loop(
             } else {
                 std::future::pending::<()>().await;
             }
-        }
-
-        fn local_barge_in(settings: &Arc<RwLock<LiveSettings>>) -> bool {
-            settings.read().unwrap().interruption_mode == InterruptionMode::Local
         }
 
         /// Builds the next continuation prompt if continuous narration mode is active.
@@ -891,10 +939,6 @@ pub(crate) fn spawn_session_loop(
         let mut barge_in_interval = tokio::time::interval(Duration::from_millis(30));
         barge_in_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         barge_in_interval.tick().await;
-        let mut mic_onset_interval = tokio::time::interval(Duration::from_millis(50));
-        mic_onset_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        mic_onset_interval.tick().await;
-        let mut mic_onset_streak: u8 = 0;
         let mut turn_generation_done = false;
         let mut playback_tail_until: Option<std::time::Instant> = None;
         let mut barge_in_suppress_until: Option<std::time::Instant> = None;
@@ -947,6 +991,8 @@ pub(crate) fn spawn_session_loop(
                     let epoch = gui_epoch.load(Ordering::SeqCst);
                     let msg = match msg {
                         OutboundMsg::HotSwapVoice { voice, announce, prev_voice } => {
+                            local_reply = None;
+                            tool_started = false;
                             if generation.load(Ordering::SeqCst) != my_generation {
                                 break 'read;
                             }
@@ -967,8 +1013,7 @@ pub(crate) fn spawn_session_loop(
                             audio_queue.clear();
                             while media_rx.try_recv().is_ok() {}
                             if let Some(sess) = inner.lock().await.as_ref() {
-                                sess.playback.flush();
-                                sess.playback.set_playing_flag(false);
+                                sess.playback.flush_for("voice_switch");
                             }
 
                             let pinned_rules = manager.session_rules.lock().unwrap().clone();
@@ -1061,9 +1106,11 @@ pub(crate) fn spawn_session_loop(
                             let Some(authorized) = other.authorized(epoch, mode, on_pause) else { continue 'read };
                             match &authorized {
                                 OutboundMsg::Text(t) if !t.trim_start().starts_with("[Система]") => {
+                                    local_reply = None;
                                     push_history_turn(&mut conversation_history, "user", t);
                                 }
                                 OutboundMsg::TextWithImage { text, .. } => {
+                                    local_reply = None;
                                     push_history_turn(&mut conversation_history, "user", text);
                                 }
                                 _ => {}
@@ -1215,7 +1262,7 @@ pub(crate) fn spawn_session_loop(
                             }
                         }
                         if let Some(sess) = inner.lock().await.as_ref() {
-                            sess.playback.flush();
+                            sess.playback.flush_for("local_barge_in");
                         }
                         let mut s = state.write().unwrap();
                         if *s == LiveState::Speaking {
@@ -1234,27 +1281,6 @@ pub(crate) fn spawn_session_loop(
                                 },
                             );
                         }
-                    }
-                    continue 'read;
-                }
-                _ = mic_onset_interval.tick(), if local_barge_in(&settings) => {
-                    // Local mode: 3 consecutive 50ms ticks above threshold while speaking
-                    // interrupts without waiting for the server signal.
-                    if *state.read().unwrap() == LiveState::Speaking && capture.level() > 0.10 {
-                        mic_onset_streak = mic_onset_streak.saturating_add(1);
-                        if mic_onset_streak >= 3 {
-                            mic_onset_streak = 0;
-                            turn_generation_done = false;
-                            playback_tail_until = None;
-                            barge_in_suppress_until = Some(std::time::Instant::now() + Duration::from_millis(750));
-                            narration.lock().unwrap().stop();
-                            if let Some(sess) = inner.lock().await.as_ref() {
-                                sess.playback.flush();
-                            }
-                            *state.write().unwrap() = LiveState::Listening;
-                        }
-                    } else {
-                        mic_onset_streak = 0;
                     }
                     continue 'read;
                 }
@@ -1346,13 +1372,15 @@ pub(crate) fn spawn_session_loop(
                                     }
                                 }
                                 ServerEvent::Interrupted => {
+                                    local_reply = None;
+                                    tool_started = false;
                                     super::flight_log::info(
                                         "voice",
                                         "interrupted",
                                         serde_json::json!({ "activeWorkers": workers.lock().await.len() }),
                                     );
                                     if let Some(sess) = inner.lock().await.as_ref() {
-                                        sess.playback.end_turn();
+                                        sess.playback.flush_for("server_interrupted");
                                     }
                                     turn_generation_done = false;
                                     playback_tail_until = None;
@@ -1369,18 +1397,6 @@ pub(crate) fn spawn_session_loop(
                                             );
                                         }
                                     }
-                                    gui_epoch.fetch_add(1, Ordering::SeqCst);
-                                    action_dedup.lock().unwrap().reset();
-                                    annotate::clear_annotations(&app);
-                                    if let Some(sess) = inner.lock().await.as_ref() {
-                                        sess.playback.flush();
-                                    }
-                                    // Barge-in abandons local in-flight work: pending
-                                    // confirms get declined, webview calls dropped,
-                                    // Abandon workers aborted. Hermes runs survive
-                                    // (CancelScope::Survive) — the Hermes poller keeps
-                                    // narrating them to completion.
-                                    dispatch::sweep_abandoned(&pending_os, &pending_tools, &workers, &mcp).await;
                                     let mut s = state.write().unwrap();
                                     *s = LiveState::Listening;
                                     drop(s);
@@ -1398,6 +1414,8 @@ pub(crate) fn spawn_session_loop(
                                     );
                                 }
                                 ServerEvent::TurnComplete => {
+                                    local_reply = None;
+                                    tool_started = false;
                                     if let Some(sess) = inner.lock().await.as_ref() {
                                         sess.playback.end_turn();
                                     }
@@ -1475,6 +1493,9 @@ pub(crate) fn spawn_session_loop(
                                 ServerEvent::InteractionIdle(false) => {}
                                 ServerEvent::InputTranscription { text, is_final } => {
                                     silent_turn_suppressed = false;
+                                    if user_turn_text.is_empty() && !text.trim().is_empty() {
+                                        local_reply = None;
+                                    }
                                     if is_narration_stop_phrase(&text) {
                                         let stopped = {
                                             let mut n = narration.lock().unwrap();
@@ -1491,7 +1512,7 @@ pub(crate) fn spawn_session_loop(
                                         };
                                         if stopped {
                                             if let Some(sess) = inner.lock().await.as_ref() {
-                                                sess.playback.flush();
+                                                sess.playback.flush_for("stop_narration");
                                             }
                                         }
                                     }
@@ -1551,6 +1572,8 @@ pub(crate) fn spawn_session_loop(
                                                 if !super::commands::begin_intent(&app, &sealed_text).await {
                                                     model_turn_text.clear();
                                                     seal_at = None;
+                                                } else if !tool_started {
+                                                    local_reply = LocalReply::start(&app, &sealed_text).await;
                                                 }
                                                 if let Some(requested_vision) = detect_explicit_vision_command(&sealed_text) {
                                                     let cur = *vision_mode.read().unwrap();
@@ -1615,8 +1638,7 @@ pub(crate) fn spawn_session_loop(
                                         if !silent_turn_suppressed {
                                             silent_turn_suppressed = true;
                                             if let Some(sess) = inner.lock().await.as_ref() {
-                                                sess.playback.flush();
-                                                sess.playback.set_playing_flag(false);
+                                                sess.playback.flush_for("ambient_filter");
                                             }
                                             telemetry.inc_ambient_filtered();
                                             telemetry.emit(&app, false);
@@ -1719,11 +1741,13 @@ pub(crate) fn spawn_session_loop(
                                     eprintln!("Gemini Live GoAway received (timeLeft: {time_left:?})");
                                     // Server will close soon; resumption handle will reconnect
                                 }
-                                ServerEvent::ToolCall { function_calls } => {
-                                    if !function_calls.is_empty()
-                                        && function_calls
-                                            .iter()
-                                            .all(|c| c.name == "live_stay_silent")
+                                ServerEvent::ToolCall { mut function_calls } => {
+                                    if let Some(reply) = &local_reply {
+                                        function_calls.retain(|call| !reply.answer_duplicate(&app, &outbound_tx, call));
+                                    }
+                                    if function_calls.is_empty() { continue; }
+                                    tool_started = true;
+                                    if function_calls.iter().all(|c| c.name == "live_stay_silent")
                                     {
                                         silent_turn_suppressed = true;
                                         model_turn_text.clear();
@@ -1824,7 +1848,7 @@ pub(crate) fn spawn_session_loop(
                     audio_queue.clear();
                     while media_rx.try_recv().is_ok() {}
                     if let Some(sess) = inner.lock().await.as_ref() {
-                        sess.playback.flush();
+                        sess.playback.flush_for("reconnect");
                     }
 
                     let reconnect_state = if paused.load(Ordering::SeqCst) { LiveState::Paused } else { LiveState::Reconnecting };

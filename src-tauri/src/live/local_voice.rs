@@ -734,70 +734,9 @@ async fn run_local_text_turn_with(
     // Restore focus to user's target app before any desktop action
     let _ = ctx.focus_tracker.restore_previous();
 
-    // Tier 0: Zero-LLM Fast Command (never a spoken correction / stop)
-    if settings.fast_local_commands && armed && !force_fresh {
-        if let Some(action) = fast_commands::parse_fast_command(text) {
-            let _esc = EscapeHookGuard::arm(
-                &ctx.app,
-                settings.global_escape_stop,
-                Arc::clone(&ctx.gui_epoch),
-            );
-            let mon = *ctx.last_monitor.read().unwrap();
-            let mut exec_opts = build_exec_options(ctx, &settings, monitor_id);
-            exec_opts.expected_epoch = epoch;
-            let app_c = ctx.app.clone();
-            let exec_res = tokio::task::spawn_blocking(move || {
-                os::execute_with_options(action, &app_c, mon.as_ref(), &exec_opts)
-            })
-            .await;
-            let res = match exec_res {
-                Ok(Ok(res)) => res,
-                Ok(Err(e)) => {
-                    let err = e.message;
-                    emit_action_log(
-                        &ctx.app,
-                        "fast",
-                        "Быстрая команда",
-                        &format!("{text} -> {err}"),
-                        "fast",
-                        started.elapsed().as_millis() as u64,
-                        false,
-                    );
-                    emit_model_final(&ctx.app, &turn_id, &format!("Ошибка исполнителя: {err}"));
-                    ctx.telemetry.emit(&ctx.app, false);
-                    return Err(err);
-                }
-                Err(_) => {
-                    let err = "fast_command_panicked".to_string();
-                    emit_action_log(
-                        &ctx.app,
-                        "fast",
-                        "Быстрая команда",
-                        &format!("{text} -> {err}"),
-                        "fast",
-                        started.elapsed().as_millis() as u64,
-                        false,
-                    );
-                    emit_model_final(&ctx.app, &turn_id, &format!("Ошибка исполнителя: {err}"));
-                    ctx.telemetry.emit(&ctx.app, false);
-                    return Err(err);
-                }
-            };
-
-            let (reply, ok) = verdict_summary("Выполнено локально", exec_verdict(&res), &exec_reason(&res));
-            ctx.telemetry.inc_fast_command();
-            emit_action_log(
-                &ctx.app,
-                "fast",
-                "Быстрая команда",
-                &format!("{text} -> {reply}"),
-                "fast",
-                started.elapsed().as_millis() as u64,
-                ok,
-            );
-            emit_model_final(&ctx.app, &turn_id, &reply);
-            ctx.telemetry.emit(&ctx.app, false);
-            return Ok(reply);
+    if !force_fresh {
+        if let Some(route) = super::commands::fast_route(&ctx.app, text, false).await {
+            return super::commands::execute_fast(&ctx.app, text, route, epoch).await.map(|(reply, _)| reply);
         }
     }
 

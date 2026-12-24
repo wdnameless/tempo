@@ -8,11 +8,16 @@
 
 use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpStream};
 use std::path::{Component, Path, PathBuf};
+use std::time::Duration;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+
+const OBSIDIAN_BRIDGE_PROTOCOL: u32 = 1;
+const OBSIDIAN_BRIDGE_MAX_RESPONSE_BYTES: u64 = 1024 * 1024;
 
 const MAX_LIST_ITEMS: usize = 120;
 const MAX_SEARCH_RESULTS: usize = 30;
@@ -565,6 +570,239 @@ fn insert_kanban_card(
     Ok((out, true, column_name))
 }
 
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct ObsidianBridgeDescriptor {
+    #[serde(default)]
+    protocol: u32,
+    enabled: bool,
+    port: u16,
+    token: String,
+}
+
+fn bridge_data_root() -> Option<PathBuf> {
+    if cfg!(windows) {
+        let base = std::env::var_os("LOCALAPPDATA").or_else(|| std::env::var_os("APPDATA"))?;
+        return Some(PathBuf::from(base).join("Tempo").join("obsidian-live-bridge"));
+    }
+    if cfg!(target_os = "macos") {
+        let home = std::env::var_os("HOME")?;
+        return Some(
+            PathBuf::from(home)
+                .join("Library")
+                .join("Application Support")
+                .join("Tempo")
+                .join("obsidian-live-bridge"),
+        );
+    }
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
+    Some(base.join("Tempo").join("obsidian-live-bridge"))
+}
+
+fn bridge_descriptor_path(vault_path: &Path) -> Result<PathBuf, String> {
+    use sha2::{Digest, Sha256};
+    let raw = vault_path.to_string_lossy().replace('\\', "/");
+    let trimmed = raw.trim_end_matches('/');
+    let normalized = if cfg!(windows) {
+        trimmed.to_lowercase()
+    } else {
+        trimmed.to_string()
+    };
+    let digest = format!("{:x}", Sha256::digest(normalized.as_bytes()));
+    let name = format!("obsidian-live-bridge-{}.json", &digest[..16]);
+    let root = bridge_data_root().ok_or_else(|| "obsidian_bridge_appdata_unavailable".to_string())?;
+    Ok(root.join(name))
+}
+
+fn validate_bridge_descriptor(descriptor: &ObsidianBridgeDescriptor) -> Result<(), String> {
+    if !descriptor.enabled {
+        return Err("obsidian_plugin_bridge_disabled".into());
+    }
+    if descriptor.protocol != OBSIDIAN_BRIDGE_PROTOCOL {
+        return Err("obsidian_plugin_bridge_unsupported_protocol".into());
+    }
+    if descriptor.port == 0 {
+        return Err("obsidian_plugin_bridge_invalid_port".into());
+    }
+    if descriptor.token.trim().len() < 16 {
+        return Err("obsidian_plugin_bridge_invalid_token".into());
+    }
+    Ok(())
+}
+
+fn read_bridge_descriptor(vault_path: &Path) -> Result<ObsidianBridgeDescriptor, String> {
+    let path = bridge_descriptor_path(vault_path)?;
+    let raw = fs::read_to_string(&path).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            "obsidian_plugin_bridge_not_enabled: enable the local Tempo Live bridge in Obsidian; silent file fallback is disabled".into()
+        } else {
+            format!("obsidian_plugin_bridge_descriptor_unreadable: {error}")
+        }
+    })?;
+    let descriptor: ObsidianBridgeDescriptor = serde_json::from_str(&raw)
+        .map_err(|_| "obsidian_plugin_bridge_invalid_descriptor".to_string())?;
+    validate_bridge_descriptor(&descriptor)?;
+    Ok(descriptor)
+}
+
+fn decode_chunked_body(raw: &str) -> Result<String, String> {
+    let bytes = raw.as_bytes();
+    let mut pos = 0usize;
+    let mut out = Vec::new();
+    loop {
+        let line_end = bytes[pos..]
+            .windows(2)
+            .position(|w| w == b"\r\n")
+            .map(|offset| pos + offset)
+            .ok_or_else(|| "obsidian_plugin_bridge_invalid_response".to_string())?;
+        let size_line = std::str::from_utf8(&bytes[pos..line_end])
+            .map_err(|_| "obsidian_plugin_bridge_invalid_response".to_string())?;
+        let size = usize::from_str_radix(size_line.split(';').next().unwrap_or("").trim(), 16)
+            .map_err(|_| "obsidian_plugin_bridge_invalid_response".to_string())?;
+        if size == 0 {
+            return String::from_utf8(out)
+                .map_err(|_| "obsidian_plugin_bridge_invalid_response".to_string());
+        }
+        let data_start = line_end + 2;
+        let data_end = data_start.checked_add(size).ok_or("obsidian_plugin_bridge_invalid_response")?;
+        if bytes.get(data_end..).is_none_or(|tail| !tail.starts_with(b"\r\n")) {
+            return Err("obsidian_plugin_bridge_invalid_response".into());
+        }
+        out.extend_from_slice(&bytes[data_start..data_end]);
+        pos = data_end + 2;
+    }
+}
+
+fn bridge_response_body(head: &str, body: &str) -> Result<String, String> {
+    let lower = head.to_ascii_lowercase();
+    if lower.contains("transfer-encoding: chunked") {
+        return decode_chunked_body(body);
+    }
+    if let Some(len) = lower
+        .lines()
+        .find_map(|line| line.strip_prefix("content-length:"))
+        .and_then(|value| value.trim().parse::<usize>().ok())
+    {
+        return body
+            .as_bytes()
+            .get(..len)
+            .and_then(|bytes| std::str::from_utf8(bytes).ok())
+            .map(str::to_string)
+            .ok_or_else(|| "obsidian_plugin_bridge_invalid_response".to_string());
+    }
+    Ok(body.to_string())
+}
+
+fn http_bridge_request_to(
+    port: u16,
+    token: &str,
+    method: &str,
+    path: &str,
+    body: Option<&Value>,
+) -> Result<Value, String> {
+    let payload = body.map(Value::to_string).unwrap_or_default();
+    let address = SocketAddr::from(([127, 0, 0, 1], port));
+    let mut stream = TcpStream::connect_timeout(&address, Duration::from_millis(1500))
+        .map_err(|_| "obsidian_plugin_bridge_unreachable: is Obsidian running with the bridge enabled?".to_string())?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+    let request = format!(
+        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\nAccept: application/json\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+        payload.len()
+    );
+    stream
+        .write_all(request.as_bytes())
+        .map_err(|_| "obsidian_plugin_bridge_write_failed".to_string())?;
+    let mut raw = Vec::new();
+    stream
+        .take(OBSIDIAN_BRIDGE_MAX_RESPONSE_BYTES + 1)
+        .read_to_end(&mut raw)
+        .map_err(|_| "obsidian_plugin_bridge_read_failed".to_string())?;
+    if raw.len() as u64 > OBSIDIAN_BRIDGE_MAX_RESPONSE_BYTES {
+        return Err("obsidian_plugin_bridge_response_too_large".into());
+    }
+    let text = String::from_utf8(raw).map_err(|_| "obsidian_plugin_bridge_invalid_response".to_string())?;
+    let (head, raw_body) = text
+        .split_once("\r\n\r\n")
+        .ok_or_else(|| "obsidian_plugin_bridge_invalid_response".to_string())?;
+    let status = head
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .and_then(|code| code.parse::<u16>().ok())
+        .ok_or_else(|| "obsidian_plugin_bridge_invalid_response".to_string())?;
+    let response_body = bridge_response_body(head, raw_body)?;
+    let value: Value = serde_json::from_str(&response_body)
+        .map_err(|_| "obsidian_plugin_bridge_invalid_response".to_string())?;
+    if (200..300).contains(&status) && value.get("ok").and_then(Value::as_bool) == Some(true) {
+        return Ok(value);
+    }
+    let code = value
+        .pointer("/error/code")
+        .and_then(Value::as_str)
+        .unwrap_or("bridge_error");
+    let message = value
+        .pointer("/error/message")
+        .and_then(Value::as_str)
+        .unwrap_or("Obsidian plugin bridge request failed");
+    Err(format!("obsidian_plugin_bridge_error: {code}: {message}"))
+}
+
+fn bridge_request(
+    vault: &ObsidianVaultInfo,
+    method: &str,
+    path: &str,
+    body: Option<&Value>,
+) -> Result<Value, String> {
+    let descriptor = read_bridge_descriptor(Path::new(&vault.path))?;
+    http_bridge_request_to(descriptor.port, &descriptor.token, method, path, body)
+}
+
+fn bridge_plugin_status(vault: &ObsidianVaultInfo) -> Result<Value, String> {
+    bridge_request(vault, "GET", "/v1/status", None)
+}
+
+fn bridge_open_note(vault: &ObsidianVaultInfo, args: &Value) -> Result<Value, String> {
+    let raw_path = args
+        .get("path")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "missing_path".to_string())?;
+    let (_, rel) = resolve_vault_path(Path::new(&vault.path), raw_path, true)?;
+    let result = bridge_request(vault, "POST", "/v1/open-note", Some(&json!({ "path": rel })))?;
+    if result.get("opened").and_then(Value::as_bool) != Some(true)
+        || result.get("activeFile").and_then(Value::as_str) != Some(rel.as_str()) {
+        return Err("obsidian_plugin_bridge_open_not_confirmed".into());
+    }
+    Ok(result)
+}
+
+fn bridge_open_new_task(vault: &ObsidianVaultInfo, args: &Value) -> Result<Value, String> {
+    if args.get("command").is_some() || args.get("commandId").is_some() {
+        return Err("obsidian_bridge_arbitrary_command_blocked: only commands explicitly allowed inside Obsidian may run".into());
+    }
+    let title = args
+        .get("title")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.chars().take(500).collect::<String>());
+    let body = match title {
+        Some(title) => json!({ "title": title }),
+        None => json!({}),
+    };
+    let result = bridge_request(vault, "POST", "/v1/open-new-task", Some(&body))?;
+    let command_ok = result
+        .get("commandId")
+        .and_then(Value::as_str)
+        .is_some_and(|id| !id.trim().is_empty());
+    if result.get("executed").and_then(Value::as_bool) != Some(true) || !command_ok {
+        return Err("obsidian_plugin_bridge_command_not_confirmed".into());
+    }
+    Ok(result)
+}
+
 fn create_task_in_vault(
     vault: &ObsidianVaultInfo,
     root: &Path,
@@ -839,8 +1077,11 @@ pub fn execute_in_vault(vault: &ObsidianVaultInfo, args: &Value) -> Result<Value
             }))
         }
         "create_task" | "task" => create_task_in_vault(vault, root, args),
+        "plugin_status" => bridge_plugin_status(vault),
+        "open_note" => bridge_open_note(vault, args),
+        "open_new_task" => bridge_open_new_task(vault, args),
         other => Err(format!(
-            "unknown_obsidian_action: {other} (expected info | list | search | read | write | append | patch | create_task)"
+            "unknown_obsidian_action: {other} (expected info | list | search | read | write | append | patch | create_task | plugin_status | open_note | open_new_task)"
         )),
     }
 }
@@ -901,7 +1142,7 @@ pub fn build_environment_manifest(
             let template = kanban.template_path.as_deref().unwrap_or("(встроенный)");
             let column = kanban.target_column.as_deref().unwrap_or("первая колонка");
             lines.push(format!(
-                "- Obsidian Kanban: доска `{board}`, шаблон `{template}`, колонка `{column}`. Для новой карточки/задачи вызывай `obsidian_vault(action='create_task', title='...')`, а НЕ `desktop_act` по кнопке «+ Новая задача»."
+                "- Obsidian Kanban: доска `{board}`, шаблон `{template}`, колонка `{column}`. Для готовой карточки — `obsidian_vault(action='create_task', title='...')`. Для просьбы открыть форму через интерфейс — `open_new_task`, без записи на диск."
             ));
         }
     }
@@ -1080,6 +1321,139 @@ mod tests {
             .filter(|e| e.file_name().to_string_lossy().contains("Финансовая схема"))
             .count();
         assert_eq!(matches, 1);
+    }
+
+    fn start_bridge_server(
+        status: &'static str,
+        body: Value,
+    ) -> (u16, std::sync::mpsc::Receiver<String>, std::thread::JoinHandle<()>) {
+        use std::net::TcpListener;
+        use std::sync::mpsc;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (tx, rx) = mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+            let mut raw = Vec::new();
+            let mut buf = [0u8; 4096];
+            let header_end = loop {
+                let n = stream.read(&mut buf).unwrap();
+                if n == 0 {
+                    panic!("client closed before headers");
+                }
+                raw.extend_from_slice(&buf[..n]);
+                if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                    break pos;
+                }
+            };
+            let head = String::from_utf8_lossy(&raw[..header_end]).to_string();
+            let content_len = head
+                .to_ascii_lowercase()
+                .lines()
+                .find_map(|line| line.strip_prefix("content-length:"))
+                .and_then(|value| value.trim().parse::<usize>().ok())
+                .unwrap_or(0);
+            let total = header_end + 4 + content_len;
+            while raw.len() < total {
+                let n = stream.read(&mut buf).unwrap();
+                if n == 0 {
+                    break;
+                }
+                raw.extend_from_slice(&buf[..n]);
+            }
+            tx.send(String::from_utf8_lossy(&raw[..total.min(raw.len())]).to_string()).unwrap();
+            let payload = body.to_string();
+            let response = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                payload.len()
+            );
+            stream.write_all(response.as_bytes()).unwrap();
+        });
+        (port, rx, handle)
+    }
+
+    #[test]
+    fn bridge_http_client_authorizes_and_surfaces_plugin_errors() {
+        let token = "0123456789abcdef0123456789abcdef";
+        let (port, rx, handle) = start_bridge_server("200 OK", json!({ "ok": true, "protocol": 1 }));
+        let ok = http_bridge_request_to(port, token, "GET", "/v1/status", None).unwrap();
+        assert_eq!(ok["protocol"], 1);
+        let request = rx.recv().unwrap();
+        assert!(request.starts_with("GET /v1/status HTTP/1.1"));
+        assert!(request.contains(&format!("Authorization: Bearer {token}")));
+        handle.join().unwrap();
+
+        let (port, rx, handle) = start_bridge_server(
+            "409 Conflict",
+            json!({ "ok": false, "error": { "code": "new_task_command_unavailable", "message": "missing" } }),
+        );
+        let err = http_bridge_request_to(port, token, "POST", "/v1/open-new-task", Some(&json!({}))).unwrap_err();
+        assert!(err.contains("obsidian_plugin_bridge_error: new_task_command_unavailable"));
+        assert!(rx.recv().unwrap().contains("POST /v1/open-new-task HTTP/1.1"));
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn bridge_actions_are_scoped_and_never_fall_back_to_files() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        let vault = ObsidianVaultInfo {
+            id: "v".into(),
+            name: "v".into(),
+            path: root.to_string_lossy().to_string(),
+            open: true,
+            folders: vec![],
+        };
+        let err = execute_in_vault(&vault, &json!({ "action": "open_new_task", "title": "X" })).unwrap_err();
+        assert!(err.contains("obsidian_plugin_bridge_not_enabled"), "{err}");
+        assert_eq!(fs::read_dir(root).unwrap().count(), 0);
+
+        let err = execute_in_vault(&vault, &json!({ "action": "open_note", "path": "../outside.md" })).unwrap_err();
+        assert_eq!(err, "path_traversal_blocked");
+        assert_eq!(fs::read_dir(root).unwrap().count(), 0);
+
+        let err = execute_in_vault(
+            &vault,
+            &json!({ "action": "open_new_task", "commandId": "evil:run" }),
+        )
+        .unwrap_err();
+        assert!(err.contains("arbitrary_command_blocked"), "{err}");
+        assert_eq!(fs::read_dir(root).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn bridge_descriptor_path_is_stable_and_outside_vault() {
+        let dir = tempdir().unwrap();
+        let root = dir.path();
+        let descriptor = bridge_descriptor_path(root).unwrap();
+        assert!(!descriptor.starts_with(root));
+        assert!(descriptor
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("obsidian-live-bridge-"));
+        assert_eq!(descriptor, bridge_descriptor_path(root).unwrap());
+    }
+
+    #[test]
+    fn bridge_descriptor_validation_rejects_unsafe_configs() {
+        let valid = ObsidianBridgeDescriptor {
+            protocol: OBSIDIAN_BRIDGE_PROTOCOL,
+            enabled: true,
+            port: 4567,
+            token: "a".repeat(32),
+        };
+        assert!(validate_bridge_descriptor(&valid).is_ok());
+        let disabled = ObsidianBridgeDescriptor { enabled: false, ..valid.clone() };
+        assert_eq!(validate_bridge_descriptor(&disabled).unwrap_err(), "obsidian_plugin_bridge_disabled");
+        let weak = ObsidianBridgeDescriptor { token: "short".into(), ..valid.clone() };
+        assert_eq!(validate_bridge_descriptor(&weak).unwrap_err(), "obsidian_plugin_bridge_invalid_token");
+        let wrong_protocol = ObsidianBridgeDescriptor { protocol: 2, ..valid };
+        assert_eq!(
+            validate_bridge_descriptor(&wrong_protocol).unwrap_err(),
+            "obsidian_plugin_bridge_unsupported_protocol"
+        );
     }
 
     #[test]

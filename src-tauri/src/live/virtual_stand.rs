@@ -82,6 +82,51 @@ mod tests {
     use crate::live::scope::{violation, TaskScope};
 
     #[test]
+    fn spoken_folder_requires_final_transcript_and_the_requested_window() {
+        use crate::live::{fast_commands, os, session};
+        let utterance = "Открой папку session logs на диске D.";
+        for finished in [false, true] {
+            let events = session::parse_server_message(&serde_json::json!({
+                "serverContent":{"inputTranscription":{"text":utterance,"finished":finished}}
+            }));
+            let actions: Vec<_> = events.iter().filter_map(|event| match event {
+                session::ServerEvent::InputTranscription { text, is_final: true } => fast_commands::shortcut(text, 1.0),
+                _ => None,
+            }).collect();
+            if !finished {
+                assert!(actions.is_empty());
+                continue;
+            }
+            let [route @ fast_commands::Shortcut::Desktop(OsAction::LaunchApp { name, args })] = actions.as_slice() else {
+                panic!("expected exactly one launch");
+            };
+            assert!(route.handles("desktop_act") && route.handles("os_shell"));
+            assert!(!route.handles("tempo_set_speech_rate"));
+            let request = os::parse_explorer_request(name, args).unwrap();
+            let mut windows = [os::ShellWindowState {
+                hwnd: 91, full_name: "explorer.exe".into(), folder: r"D:\logs".into(), selected: vec![],
+            }];
+            assert!(os::verify_explorer_shell_state(&request, &windows).is_none());
+            windows[0].folder = r"D:\Session Logs".into();
+            assert_eq!(os::verify_explorer_shell_state(&request, &windows).unwrap().hwnd, 91);
+        }
+    }
+
+    #[test]
+    fn gui_worker_stops_on_takeover_or_uncertain_input() {
+        use crate::live::{dispatch, executor};
+        let plan = executor::parse_single_step_plan(r#"{"answer":"Ввод","steps":[{"action":"type","text":"Тест"}]}"#).unwrap();
+        for result in [
+            serde_json::json!({"ok":false,"error":"user_took_control"}),
+            serde_json::json!({"ok":true,"verified":false}),
+            serde_json::json!({"ok":true,"verification":"failed"}),
+            serde_json::json!({"ok":false,"reason":"focus_not_editable"}),
+        ] {
+            assert!(dispatch::delegate_result_continues(&plan.steps[0], &result).is_err());
+        }
+    }
+
+    #[test]
     fn scenario_01_guide_click_is_blocked() {
         let desktop = VirtualDesktop::notepad();
         let verdict = desktop.assess(&click(), RiskPolicy::Guide, "открой файл");

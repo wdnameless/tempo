@@ -5,13 +5,19 @@ use std::num::{NonZeroU16, NonZeroU32};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use base64::Engine as _;
-use rodio::{buffer::SamplesBuffer, OutputStream, OutputStreamHandle, Sink};
+use rodio::{OutputStream, Sink};
 use tokio::sync::Notify;
 use wsola::TimeStretch;
 
 use crate::live::{LiveError, LiveErrorCode};
 use crate::stt::capture::AudioWatcher;
 use super::types::clamp_speech_rate;
+
+#[path = "echo_cancel.rs"]
+mod echo_cancel;
+#[path = "playback_stream.rs"]
+mod playback_stream;
+use echo_cancel::{EchoCanceller, EchoReference};
 
 const MAX_AUDIO_QUEUE_CHUNKS: usize = 50;
 
@@ -242,40 +248,64 @@ pub(crate) fn compute_echo_gate_decision(
 /// Watches input 16 kHz mono f32 samples from microphone, converts to 16-bit PCM LE,
 /// encodes as base64, and pushes to the bounded outbound queue.
 pub struct LiveWatcher {
-    outbound: Arc<AudioOutboundQueue>,
-    /// Shared with `LiveManager.mic_muted`: while set, chunks drop before
-    /// the queue so the model hears silence but the session stays alive.
+    tx: std::sync::mpsc::SyncSender<MicFrame>,
     muted: Arc<AtomicBool>,
-    /// Shared with `Playback`: true while queued agent speech is still playing
-    /// out of the speakers (including after `TurnComplete` until sink drains).
-    agent_playing: Arc<AtomicBool>,
-    /// Shared with `Playback`: live smoothed speaker RMS (`f32::to_bits`).
-    speaker_rms: Arc<AtomicU32>,
-    /// Shared with `LiveManager`: bypasses echo attenuation when wearing headphones.
-    headphones_mode: Arc<AtomicBool>,
-    /// Shared with `session_loop`: raised on sustained user barge-in for instant flush.
-    barge_in_signal: Arc<AtomicBool>,
-    echo_gate: Mutex<EchoGateState>,
+    playing: Arc<AtomicBool>,
+    rms: Arc<AtomicU32>,
+    headphones: Arc<AtomicBool>,
+    reference: Arc<EchoReference>,
+}
+
+struct MicFrame {
+    samples: Vec<f32>,
+    at: usize,
+    playing: bool,
+    rms: f32,
+    headphones: bool,
 }
 
 impl LiveWatcher {
     pub fn new(
         outbound: Arc<AudioOutboundQueue>,
         muted: Arc<AtomicBool>,
-        agent_playing: Arc<AtomicBool>,
-        speaker_rms: Arc<AtomicU32>,
-        headphones_mode: Arc<AtomicBool>,
+        playback: &Playback,
+        headphones: Arc<AtomicBool>,
         barge_in_signal: Arc<AtomicBool>,
-    ) -> Self {
-        Self {
-            outbound,
-            muted,
-            agent_playing,
-            speaker_rms,
-            headphones_mode,
-            barge_in_signal,
-            echo_gate: Mutex::new(EchoGateState::default()),
-        }
+    ) -> Result<Self, String> {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<MicFrame>(12);
+        let reference = playback.reference.clone();
+        let mut echo = EchoCanceller::new(reference.clone());
+        let silence = muted.clone();
+        std::thread::Builder::new().name("live-mic".into()).spawn(move || {
+            let mut gate = EchoGateState::default();
+            let mut bytes = Vec::new();
+            for mut frame in rx {
+                if silence.load(Ordering::Acquire) { continue; }
+                if frame.playing && !frame.headphones {
+                    echo.process_at(&mut frame.samples, frame.at);
+                }
+                let decision = compute_echo_gate_decision(
+                    &frame.samples, frame.playing, frame.rms, frame.headphones, &mut gate,
+                );
+                if decision.barge_in {
+                    barge_in_signal.store(true, Ordering::Release);
+                }
+                bytes.clear();
+                bytes.reserve(frame.samples.len() * 2);
+                for sample in frame.samples {
+                    let value = (sample * decision.gain).clamp(-1.0, 1.0);
+                    let pcm = (value * if value < 0.0 { 32768.0 } else { 32767.0 }) as i16;
+                    bytes.extend_from_slice(&pcm.to_le_bytes());
+                }
+                if !silence.load(Ordering::Acquire) {
+                    outbound.push(base64::engine::general_purpose::STANDARD.encode(&bytes));
+                }
+            }
+        }).map_err(|e| format!("live_mic_worker: {e}"))?;
+        Ok(Self {
+            tx, muted, playing: playback.playing_flag(), rms: playback.rms_atomic(),
+            headphones, reference,
+        })
     }
 }
 
@@ -287,34 +317,13 @@ impl AudioWatcher for LiveWatcher {
         if self.muted.load(Ordering::SeqCst) {
             return;
         }
-        let playing = self.agent_playing.load(Ordering::Relaxed);
-        let spk_rms = f32::from_bits(self.speaker_rms.load(Ordering::Relaxed));
-        let headphones = self.headphones_mode.load(Ordering::Relaxed);
-        let decision = if let Ok(mut gate) = self.echo_gate.lock() {
-            compute_echo_gate_decision(pcm16k_mono, playing, spk_rms, headphones, &mut gate)
-        } else {
-            EchoGateDecision {
-                gain: 1.0,
-                barge_in: false,
-            }
-        };
-        if decision.barge_in {
-            self.barge_in_signal.store(true, Ordering::Release);
-        }
-        let gain = decision.gain;
-        let mut pcm_bytes = Vec::with_capacity(pcm16k_mono.len() * 2);
-        for &s in pcm16k_mono {
-            let clamped = (s * gain).clamp(-1.0, 1.0);
-            let sample_i16 = if clamped < 0.0 {
-                (clamped * 32768.0) as i16
-            } else {
-                (clamped * 32767.0) as i16
-            };
-            pcm_bytes.extend_from_slice(&sample_i16.to_le_bytes());
-        }
-
-        let b64 = base64::engine::general_purpose::STANDARD.encode(&pcm_bytes);
-        self.outbound.push(b64);
+        let _ = self.tx.try_send(MicFrame {
+            at: self.reference.position(),
+            samples: pcm16k_mono.to_vec(),
+            playing: self.playing.load(Ordering::Acquire),
+            rms: f32::from_bits(self.rms.load(Ordering::Relaxed)),
+            headphones: self.headphones.load(Ordering::Relaxed),
+        });
     }
 }
 
@@ -337,6 +346,7 @@ pub struct Playback {
     playing: Arc<AtomicBool>,
     /// Smoothed playback RMS stored as f32 bits for adaptive reference echo-gate.
     current_rms: Arc<AtomicU32>,
+    reference: Arc<EchoReference>,
 }
 
 #[derive(Default)]
@@ -370,12 +380,10 @@ struct PlaybackState {
     enabled: bool,
     gate: TurnGate,
     output: Option<ActiveOutput>,
-    stretcher: TimeStretch,
-    scratch: Vec<f32>,
 }
 
 struct ActiveOutput {
-    handle: OutputStreamHandle,
+    stream: playback_stream::Stream,
     sink: Sink,
     stop_tx: std::sync::mpsc::Sender<()>,
     thread: Option<std::thread::JoinHandle<()>>,
@@ -448,28 +456,27 @@ impl Playback {
     }
 
     pub fn with_output(enabled: bool) -> Result<Self, LiveError> {
-        let output = if enabled {
-            Some(Self::open_output(1.0)?)
-        } else {
-            None
-        };
-        Ok(Self {
+        let mut playback = Self {
             state: Mutex::new(PlaybackState {
                 enabled,
                 gate: TurnGate::default(),
-                output,
-                stretcher: new_stretcher(1.0),
-                scratch: Vec::new(),
+                output: None,
             }),
             level: Mutex::new(0.0),
             volume: Mutex::new(1.0),
             speed: Mutex::new(1.0),
             playing: Arc::new(AtomicBool::new(false)),
-            current_rms: Arc::new(AtomicU32::new(0.0f32.to_bits())),
-        })
+            current_rms: Arc::new(AtomicU32::new(0)),
+            reference: Arc::new(EchoReference::new()),
+        };
+        if enabled {
+            let output = playback.open_output()?;
+            playback.state.get_mut().unwrap().output = Some(output);
+        }
+        Ok(playback)
     }
 
-    fn open_output(volume: f32) -> Result<ActiveOutput, LiveError> {
+    fn open_output(&self) -> Result<ActiveOutput, LiveError> {
         let (init_tx, init_rx) = std::sync::mpsc::sync_channel(1);
         let (stop_tx, stop_rx) = std::sync::mpsc::channel();
 
@@ -518,9 +525,15 @@ impl Playback {
                 });
             }
         };
-        sink.set_volume(volume);
+        let (stream, renderer) = playback_stream::Stream::new(
+            self.volume(), self.speed(), self.playing_flag(), self.rms_atomic(), self.reference.clone()
+        ).map_err(|e| LiveError {
+            code: LiveErrorCode::Unknown,
+            message: format!("Failed to start Live audio worker: {e}"),
+        })?;
+        sink.append(renderer);
         Ok(ActiveOutput {
-            handle,
+            stream,
             sink,
             stop_tx,
             thread: Some(thread),
@@ -553,22 +566,9 @@ impl Playback {
             return;
         }
 
-        let rms = Self::fold_level(&self.level, &samples);
-        self.current_rms.store(rms.to_bits(), Ordering::Relaxed);
-        self.playing.store(true, Ordering::Relaxed);
-        let PlaybackState {
-            stretcher,
-            scratch,
-            output,
-            ..
-        } = &mut *state;
-        let mut stretched = Vec::new();
-        feed_stretcher(stretcher, scratch, &samples, &mut stretched);
-        if !stretched.is_empty() {
-            // Rodio mixer automatically resamples mono 24 kHz to system output rate.
-            if let Some(output) = output.as_ref() {
-                output.sink.append(SamplesBuffer::new(1, 24000, stretched));
-            }
+        Self::fold_level(&self.level, &samples);
+        if let Some(output) = &state.output {
+            output.stream.push(samples);
         }
     }
 
@@ -603,7 +603,7 @@ impl Playback {
         }
         if let Ok(state) = self.state.lock() {
             if let Some(output) = state.output.as_ref() {
-                output.sink.set_volume(v);
+                output.stream.set_volume(v);
             }
         }
     }
@@ -618,8 +618,10 @@ impl Playback {
         if let Ok(mut stored) = self.speed.lock() {
             *stored = v;
         }
-        if let Ok(mut state) = self.state.lock() {
-            state.stretcher.set_tempo(v);
+        if let Ok(state) = self.state.lock() {
+            if let Some(output) = &state.output {
+                output.stream.set_speed(v);
+            }
         }
     }
 
@@ -627,28 +629,21 @@ impl Playback {
         self.speed.lock().map(|v| *v).unwrap_or(1.0)
     }
 
-    /// Barge-in: stops current playback and immediately installs a fresh sink
-    /// on the existing OutputStreamHandle.
     pub fn flush(&self) {
-        self.playing.store(false, Ordering::Relaxed);
-        self.current_rms.store(0.0f32.to_bits(), Ordering::Relaxed);
-        let volume = self.volume();
-        let speed = self.speed();
+        self.flush_for("stop");
+    }
+
+    pub(super) fn flush_for(&self, reason: &'static str) {
         if let Ok(mut state) = self.state.lock() {
-            if let Some(output) = state.output.as_mut() {
-                output.sink.stop();
-                if let Ok(new_sink) = Sink::try_new(&output.handle) {
-                    new_sink.set_volume(volume);
-                    output.sink = new_sink;
-                }
+            state.gate.on_end_turn();
+            if let Some(output) = &state.output {
+                output.stream.flush(reason);
             }
-            state.stretcher.reset();
-            state.stretcher.set_tempo(speed);
+            self.set_playing_flag(false);
         }
     }
 
     pub fn set_output_enabled(&self, enabled: bool) -> Result<(), String> {
-        let volume = self.volume();
         let mut state = self
             .state
             .lock()
@@ -662,11 +657,10 @@ impl Playback {
             if let Ok(mut level) = self.level.lock() {
                 *level = 0.0;
             }
-            state.stretcher.reset();
             drop(state.output.take());
             return Ok(());
         }
-        let output = Self::open_output(volume).map_err(|e| e.message)?;
+        let output = self.open_output().map_err(|e| e.message)?;
         state.output = Some(output);
         state.enabled = true;
         state.gate.on_enabled();
@@ -676,23 +670,8 @@ impl Playback {
     pub fn end_turn(&self) {
         if let Ok(mut state) = self.state.lock() {
             state.gate.on_end_turn();
-            let PlaybackState {
-                enabled,
-                output,
-                stretcher,
-                scratch,
-                ..
-            } = &mut *state;
-            if *enabled {
-                let mut tail = Vec::new();
-                drain_stretcher(stretcher, scratch, &mut tail);
-                if !tail.is_empty() {
-                    if let Some(output) = output.as_ref() {
-                        output.sink.append(SamplesBuffer::new(1, 24000, tail));
-                    }
-                }
-            } else {
-                stretcher.reset();
+            if let Some(output) = &state.output {
+                output.stream.end();
             }
         }
     }
@@ -705,7 +684,7 @@ impl Playback {
                 state
                     .output
                     .as_ref()
-                    .map(|output| !output.sink.empty())
+                    .map(|output| output.stream.active())
                     .unwrap_or(false)
             })
             .unwrap_or(false)
@@ -881,6 +860,30 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires a Windows output device; uses silent PCM and no microphone"]
+    fn device_drains_short_and_accelerated_turns_after_flush() {
+        use std::time::{Duration, Instant};
+        let player = Playback::new().unwrap();
+        let silence = [0u8; 960];
+        for (rate, frames) in [(1.0, 3), (1.2, 24), (1.5, 24), (0.7, 12)] {
+            player.set_speed(rate);
+            player.push(&silence);
+            player.flush_for("test_interrupt");
+            for _ in 0..frames { player.push(&silence); }
+            player.end_turn();
+            let start = Instant::now();
+            let mut heard = false;
+            while player.is_active() {
+                heard |= player.playing.load(std::sync::atomic::Ordering::Acquire);
+                assert!(start.elapsed() < Duration::from_secs(3), "stuck at {rate}");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            assert!(heard, "output stream never consumed PCM at {rate}");
+            player.set_playing_flag(false);
+        }
+    }
+
+    #[test]
     fn muted_playback_needs_no_device_and_drops_audio() {
         let playback = Playback::with_output(false).expect("muted playback must not open a device");
         assert!(!playback.is_active());
@@ -947,14 +950,13 @@ mod tests {
                 enabled: true,
                 gate: TurnGate::default(),
                 output: None,
-                stretcher: new_stretcher(1.0),
-                scratch: Vec::new(),
             }),
             level: Mutex::new(0.0),
             volume: Mutex::new(1.0),
             speed: Mutex::new(1.0),
             playing: Arc::new(AtomicBool::new(false)),
             current_rms: Arc::new(AtomicU32::new(0.0f32.to_bits())),
+            reference: Arc::new(super::EchoReference::new()),
         };
         let loud = [0xFF, 0x7F].repeat(64);
 
