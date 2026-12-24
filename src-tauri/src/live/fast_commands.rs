@@ -132,8 +132,8 @@ pub(super) fn is_correction(raw: &str) -> bool {
 /// Returns `None` for any natural-language or ambiguous prompt so it flows
 /// normally to the LLM.
 pub fn parse_fast_command(raw: &str) -> Option<OsAction> {
-    let text = raw.trim().trim_end_matches(['.', '!', '?']).trim();
-    if text.is_empty() || text.len() > 400 {
+    let text = raw.trim().trim_end_matches(['.', '!']).trim();
+    if text.is_empty() || text.len() > 400 || text.ends_with('?') {
         return None;
     }
     let lower = text.to_lowercase();
@@ -384,6 +384,9 @@ mod tests {
 
     #[test]
     fn spoken_shortcuts_only_accept_single_explicit_actions() {
+        for question in ["Открой Chrome?", "open calculator?!", "нажми Enter?"] {
+            assert_eq!(parse_fast_command(question), None, "{question}");
+        }
         for text in ["Открой папку session logs на диске D.", "Открой на диске D папку session logs!", r"Open folder D:\session logs"] {
             assert_eq!(shortcut(text, 1.0), Some(Shortcut::Desktop(OsAction::LaunchApp {
                 name: "explorer.exe".into(), args: vec![r"d:\session logs".into()]

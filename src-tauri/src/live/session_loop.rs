@@ -1372,6 +1372,8 @@ pub(crate) fn spawn_session_loop(
                                     }
                                 }
                                 ServerEvent::Interrupted => {
+                                    local_reply = None;
+                                    tool_started = false;
                                     super::flight_log::info(
                                         "voice",
                                         "interrupted",
@@ -1412,6 +1414,7 @@ pub(crate) fn spawn_session_loop(
                                     );
                                 }
                                 ServerEvent::TurnComplete => {
+                                    local_reply = None;
                                     tool_started = false;
                                     if let Some(sess) = inner.lock().await.as_ref() {
                                         sess.playback.end_turn();

@@ -3545,8 +3545,7 @@ pub(super) async fn fast_route(
     };
     let class_allowed = match os::classify_action(&action, fg.as_ref()) {
         ActionClass::Safe => true,
-        ActionClass::Armed => manager.os_armed.load(Ordering::SeqCst)
-            || settings.access_level == AccessLevel::Full,
+        ActionClass::Armed => manager.os_armed.load(Ordering::SeqCst),
         ActionClass::Confirm => false,
     };
     let ctx = super::safety::RiskContext::from_foreground(fg.as_ref());
@@ -3596,6 +3595,14 @@ pub(super) async fn execute_fast(
                     if name == "explorer.exe" && args.len() == 1 && !std::path::Path::new(&args[0]).is_dir() {
                         return Ok(serde_json::json!({"ok":false, "verified":false, "error":"folder_not_found"}));
                     }
+                }
+                let mgr = app_bg.state::<LiveManager>();
+                match os::classify_action(&action, os::get_foreground_window_info().as_ref()) {
+                    ActionClass::Confirm => return Ok(serde_json::json!({"ok":false,"error":"approval_required"})),
+                    ActionClass::Armed if !mgr.os_armed.load(Ordering::SeqCst) => {
+                        return Ok(serde_json::json!({"ok":false,"error":"os_not_armed"}));
+                    }
+                    _ => {}
                 }
                 os::execute_with_options(action, &app_bg, mon.as_ref(), &opts)
             }).await.map_err(|_| "fast_exec_panicked".to_string())?.map_err(|e| e.message)?;
