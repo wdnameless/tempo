@@ -154,6 +154,10 @@ pub(crate) fn should_auto_reconnect(code: &LiveErrorCode) -> bool {
     )
 }
 
+pub(crate) fn should_handle_local_barge_in(mode: InterruptionMode, headphones: bool) -> bool {
+    headphones || mode == InterruptionMode::Local
+}
+
 /// Sleeps for `total` while waking every 50 ms to observe `stop()` generation bumps.
 /// Returns `true` when the full delay elapsed and the session is still live.
 async fn cancellable_backoff(
@@ -1173,9 +1177,25 @@ pub(crate) fn spawn_session_loop(
                     continue 'read;
                 }
                 _ = barge_in_interval.tick() => {
-                    if *state.read().unwrap() == LiveState::Speaking
-                        && barge_in_signal.swap(false, Ordering::AcqRel)
-                    {
+                    let signaled = barge_in_signal.swap(false, Ordering::AcqRel);
+                    if *state.read().unwrap() == LiveState::Speaking && signaled {
+                        let (mode, headphones) = {
+                            let s = settings.read().unwrap();
+                            (s.interruption_mode, s.headphones_mode)
+                        };
+                        let handled = should_handle_local_barge_in(mode, headphones);
+                        super::flight_log::info(
+                            "voice",
+                            "local_barge_in",
+                            serde_json::json!({
+                                "handled": handled,
+                                "mode": format!("{mode:?}").to_lowercase(),
+                                "headphones": headphones,
+                            }),
+                        );
+                        if !handled {
+                            continue 'read;
+                        }
                         // Instant local speaker flush when the user speaks over the agent:
                         // silences queued rodio audio immediately while full-gain mic audio
                         // flows to Gemini so the model yields cleanly without double-talk.
@@ -1983,6 +2003,26 @@ mod tests {
         assert!(should_seal_turn(4, 3, "hello"));
         // New generation but empty buffer → nothing to emit.
         assert!(!should_seal_turn(4, 3, "   "));
+    }
+
+    #[test]
+    fn test_local_barge_in_respects_interruption_mode() {
+        assert!(should_handle_local_barge_in(
+            InterruptionMode::Local,
+            false
+        ));
+        assert!(!should_handle_local_barge_in(
+            InterruptionMode::Server,
+            false
+        ));
+        assert!(should_handle_local_barge_in(
+            InterruptionMode::Server,
+            true
+        ));
+        assert!(should_handle_local_barge_in(
+            InterruptionMode::Local,
+            true
+        ));
     }
 
     #[test]

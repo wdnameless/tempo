@@ -775,6 +775,36 @@ mod tests {
     }
 
     #[test]
+    fn wsola_streaming_has_no_discontinuities_at_minimal_and_fast_tempo() {
+        const RATE: f32 = 24_000.0;
+        let input: Vec<i16> = (0..24_000)
+            .map(|i| {
+                let t = i as f32 / RATE;
+                let env = 0.35 + 0.65 * (2.0 * std::f32::consts::PI * 3.0 * t).sin().abs();
+                let sample = env * (2.0 * std::f32::consts::PI * 220.0 * t).sin();
+                (sample * f32::from(i16::MAX)) as i16
+            })
+            .collect();
+        for tempo in [1.0, 1.2, 1.5] {
+            let mut stretcher = new_stretcher(tempo);
+            let mut scratch = Vec::new();
+            let mut out = Vec::new();
+            for chunk in input.chunks(480) {
+                feed_stretcher(&mut stretcher, &mut scratch, chunk, &mut out);
+            }
+            drain_stretcher(&mut stretcher, &mut scratch, &mut out);
+            let max_jump = out
+                .windows(2)
+                .map(|w| (w[1] - w[0]).abs())
+                .fold(0.0f32, f32::max);
+            assert!(
+                max_jump < 0.25,
+                "click/discontinuity at tempo {tempo}: max sample jump {max_jump}"
+            );
+        }
+    }
+
+    #[test]
     fn echo_gate_attenuates_speaker_bleed_but_allows_normal_voice_barge_in() {
         let mut gate = EchoGateState::default();
         let bleed = vec![0.02f32; 320]; // quiet speaker echo during loud playback
