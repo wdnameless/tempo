@@ -614,7 +614,7 @@ fn build_execute_options(
     gui_epoch: &Arc<AtomicU64>,
 ) -> ExecuteOptions {
     ExecuteOptions {
-        full_access: settings.access_level == AccessLevel::Full,
+        full_access: settings.access_level == AccessLevel::Full || settings.auto_approve,
         takeover_guard: settings.takeover_guard,
         smooth_mouse: settings.smooth_mouse,
         park_window_on_click: settings.park_window_on_click,
@@ -3493,6 +3493,11 @@ pub(crate) async fn handle_incoming_tool_calls(
                 && (class != ActionClass::Armed || os_armed.load(Ordering::SeqCst))
             {
                 class = ActionClass::Confirm;
+            }
+            // Turbo Mode (auto_approve) bypasses confirmable action prompts while
+            // keeping catastrophic `Decision::Block` hard-blocks and manual disarm intact.
+            if settings_snap.auto_approve && class == ActionClass::Confirm {
+                class = ActionClass::Armed;
             }
             let target_mon = *vision_target.read().unwrap();
             let mut exec_opts = build_execute_options(&settings_snap, target_mon, gui_epoch);

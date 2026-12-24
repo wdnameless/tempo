@@ -1704,9 +1704,9 @@ pub(crate) fn spawn_session_loop(
                                         seal_generation += 1;
                                         seal_at = None;
                                         if let Some(suffix) = text.strip_prefix(&model_turn_text) {
-                                            model_turn_text.push_str(suffix);
+                                            append_transcript_chunk(&mut model_turn_text, suffix);
                                         } else if !text.is_empty() {
-                                            model_turn_text.push_str(&text);
+                                            append_transcript_chunk(&mut model_turn_text, &text);
                                         }
                                         let id = format!("{model_turn_id}:{model_turn_seq}");
                                         model_turn_seq += 1;
@@ -2015,9 +2015,44 @@ pub(crate) fn spawn_session_loop(
     })
 }
 
+/// Appends an incoming model transcription chunk, inserting a single space when
+/// a new sentence starts right after terminal punctuation (`структуры.` + `Сейчас`
+/// -> `структуры. Сейчас`) so consecutive segments never glue together.
+fn append_transcript_chunk(buf: &mut String, chunk: &str) {
+    if chunk.is_empty() {
+        return;
+    }
+    let needs_space = buf
+        .chars()
+        .last()
+        .is_some_and(|prev| matches!(prev, '.' | '!' | '?' | '…' | ':' | ';' | ')'))
+        && chunk
+            .chars()
+            .next()
+            .is_some_and(|next| next.is_alphanumeric());
+    if needs_space {
+        buf.push(' ');
+    }
+    buf.push_str(chunk);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn append_transcript_chunk_inserts_space_between_glued_sentences() {
+        let mut buf = String::from("Добавлю подробный план структуры.");
+        append_transcript_chunk(&mut buf, "Сейчас дополню твою заметку.");
+        assert_eq!(
+            buf,
+            "Добавлю подробный план структуры. Сейчас дополню твою заметку."
+        );
+        // Normal word continuation without punctuation stays unchanged.
+        let mut word = String::from("При");
+        append_transcript_chunk(&mut word, "вет");
+        assert_eq!(word, "Привет");
+    }
 
     #[test]
     fn test_seal_decision_stale_and_empty() {

@@ -96,7 +96,6 @@ import {
   ESCALATION_PRESETS,
   AI_PROVIDER_PRESETS,
   type LiveSettings,
-  type ExecutorMode,
   type ExecutorProvider,
   type VoiceTransport,
 } from '../services/liveSettings';
@@ -2012,7 +2011,7 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
               </div>
             </div>
 
-            {/* CARD 2: Executor Model (Actions, Desktop Control & Tools) */}
+            {/* CARD 2: Intuitive 2-Mode AI Architecture + Turbo Mode */}
             <div
               data-testid="voice-executor-section"
               className="p-5 rounded-xl border space-y-4"
@@ -2022,43 +2021,117 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
                 <div className="flex items-center gap-2">
                   <Sparkles className="w-4 h-4 text-violet-400" />
                   <h2 className="text-sm font-semibold text-[var(--text)]">
-                    2. Executor-модель · Действия и инструменты
+                    2. Режим работы AI и управление ПК
                   </h2>
                 </div>
                 <span className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-violet-500/15 text-violet-300 border border-violet-500/25">
-                  {liveSettings.executorMode === 'external' ? liveSettings.executorModel : 'Same as Live'}
+                  {liveSettings.executorMode === 'external'
+                    ? `Исполнитель: ${liveSettings.executorModel}`
+                    : 'Голосовая модель сама'}
                 </span>
               </div>
 
-              <p className="text-[11px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
-                {t.settingsVoiceExecutorHint}
-              </p>
-
-              <div className="space-y-1.5">
-                <label className="block text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
-                  {t.settingsVoiceExecutorMode}
-                </label>
-                <select
-                  data-testid="voice-executor-mode-select"
-                  value={liveSettings.executorMode}
-                  onChange={(e) => void handleLivePatch({ executorMode: e.target.value as ExecutorMode })}
-                  className="w-full px-3 py-2 rounded-md border text-sm cursor-pointer"
-                  style={{
-                    backgroundColor: 'var(--elevated)',
-                    borderColor: 'var(--border)',
-                    color: 'var(--text)',
-                  }}
+              {/* Two clear visual AI operating modes */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3" data-testid="voice-executor-mode-cards">
+                <button
+                  type="button"
+                  data-testid="voice-mode-card-same"
+                  aria-pressed={liveSettings.executorMode === 'same'}
+                  onClick={() =>
+                    void handleLivePatch({
+                      executorMode: 'same',
+                      thinVoiceRouting: false,
+                    })
+                  }
+                  className={`p-3.5 rounded-xl border text-left transition-all cursor-pointer space-y-1.5 ${
+                    liveSettings.executorMode === 'same'
+                      ? 'border-[var(--accent)] bg-[var(--accent-soft)]/40 shadow-xs'
+                      : 'border-[var(--border)] bg-[var(--elevated)]/40 hover:border-[var(--accent)]/50'
+                  }`}
                 >
-                  <option value="same">{t.settingsVoiceExecutorModeSame}</option>
-                  <option value="external">{t.settingsVoiceExecutorModeExternal}</option>
-                </select>
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text)]">
+                      <Mic className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
+                      <span>Голосовая модель всё сама</span>
+                    </div>
+                    {liveSettings.executorMode === 'same' && (
+                      <Check className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
+                    )}
+                  </div>
+                  <p className="text-[11px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                    Gemini Live сама разговаривает и напрямую вызывает инструменты. Проще всего для простых команд и бесед.
+                  </p>
+                </button>
+
+                <button
+                  type="button"
+                  data-testid="voice-mode-card-external"
+                  aria-pressed={liveSettings.executorMode === 'external'}
+                  onClick={() =>
+                    void handleLivePatch({
+                      executorMode: 'external',
+                      thinVoiceRouting: true,
+                    })
+                  }
+                  className={`p-3.5 rounded-xl border text-left transition-all cursor-pointer space-y-1.5 ${
+                    liveSettings.executorMode === 'external'
+                      ? 'border-violet-400 bg-violet-500/12 shadow-xs'
+                      : 'border-[var(--border)] bg-[var(--elevated)]/40 hover:border-violet-400/50'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text)]">
+                      <Sparkles className="w-3.5 h-3.5 text-violet-400 shrink-0" />
+                      <span>Голос + Исполнитель ПК</span>
+                    </div>
+                    <span className="px-1.5 py-0.5 rounded text-[9px] font-semibold uppercase tracking-wide bg-violet-500/20 text-violet-300 shrink-0">
+                      Лучше для ПК
+                    </span>
+                  </div>
+                  <p className="text-[11px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                    Голосовая модель только быстро общается, а выбранная вами модель (OpenCode Go, DeepSeek, Gemini Flash и др.) точно управляет ПК, файлами и Obsidian.
+                  </p>
+                </button>
+              </div>
+
+              {/* Prominent Turbo Mode (Auto-Approve) switch */}
+              <div
+                className={`p-3 rounded-xl border flex items-center justify-between gap-3 transition-colors ${
+                  liveSettings.autoApprove
+                    ? 'border-amber-500/50 bg-amber-500/10'
+                    : 'border-[var(--border)] bg-[var(--elevated)]/40'
+                }`}
+              >
+                <div className="space-y-0.5 min-w-0">
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text)]">
+                    <Zap className={`w-3.5 h-3.5 ${liveSettings.autoApprove ? 'text-amber-400 fill-amber-400/30' : 'text-[var(--text-muted)]'}`} />
+                    <span>Турбо-режим (Auto-Approve)</span>
+                  </div>
+                  <p className="text-[11px] leading-snug" style={{ color: 'var(--text-muted)' }}>
+                    Автоматически одобряет действия агента (Obsidian, файлы, приложения, GUI, команды) без всплывающих подтверждений. Защита от разрушительных команд остаётся активной.
+                  </p>
+                </div>
+                <input
+                  type="checkbox"
+                  data-testid="voice-turbo-mode-toggle"
+                  checked={liveSettings.autoApprove}
+                  onChange={(e) => {
+                    const next = e.target.checked;
+                    void handleLivePatch(
+                      next
+                        ? { autoApprove: true, accessLevel: 'full' }
+                        : { autoApprove: false, accessLevel: 'ask' },
+                    );
+                  }}
+                  className="h-4 w-4 accent-amber-500 cursor-pointer shrink-0"
+                />
               </div>
 
                 {liveSettings.executorMode === 'external' && (
-                  <div className="space-y-3 rounded-lg border border-[var(--border)] bg-[var(--surface)]/50 p-3">
+                  <div className="space-y-3 rounded-lg border border-[var(--border)] bg-[var(--surface)]/50 p-3.5">
                     <div className="space-y-1.5">
                       <span className="block text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
-                        {t.settingsVoiceExecutorPreset}
+                        Быстрый выбор провайдера для исполнителя
                       </span>
                       <div className="flex flex-wrap gap-1.5">
                         {ai.baseUrl.trim() && (
@@ -2073,6 +2146,7 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
                                   : 'openai_compatible',
                                 executorBaseUrl: ai.baseUrl.trim(),
                                 executorModel: ai.model.trim() || 'deepseek-v4.1-flash',
+                                thinVoiceRouting: true,
                               })
                             }
                             className="px-2.5 py-1 rounded-md text-[11px] font-semibold border border-violet-500/40 bg-violet-500/15 text-violet-200 hover:border-violet-400 transition-colors cursor-pointer"
@@ -2119,7 +2193,7 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
                           }}
                         >
                           <option value="gemini">Google Gemini REST</option>
-                          <option value="openai_compatible">OpenAI-compatible / OpenRouter / Ollama</option>
+                          <option value="openai_compatible">OpenAI-compatible / OpenCode Go / OpenRouter / Ollama</option>
                         </select>
                       </div>
 
@@ -2152,7 +2226,7 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
                           type="text"
                           value={liveSettings.executorModel}
                           onChange={(e) => void handleLivePatch({ executorModel: e.target.value })}
-                          placeholder="gemini-2.5-flash / qwen3-vl:2b-instruct"
+                          placeholder="gemini-2.5-flash / deepseek-v4.1-flash"
                           className="flex-1 min-w-0 px-2.5 py-1.5 rounded-md border text-xs font-mono"
                           style={{
                             backgroundColor: 'var(--elevated)',
@@ -2230,99 +2304,111 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
                       )}
                     </div>
 
-                    {/* Thin Voice Routing toggle */}
-                    <div className="pt-2.5 border-t border-[var(--border)] flex items-start justify-between gap-3">
-                      <div className="space-y-0.5">
-                        <span className="block text-xs font-medium text-[var(--text)]">
-                          Режим «Тонкий голос» (Thin Voice)
+                    {/* Advanced options tucked cleanly inside collapsible disclosure */}
+                    <details className="pt-2 border-t border-[var(--border)] group">
+                      <summary className="text-[11px] font-medium cursor-pointer select-none list-none flex items-center justify-between text-[var(--text-muted)] hover:text-[var(--text)]">
+                        <span>Расширенные параметры (Thin Voice и Vision-эскалация)</span>
+                        <span className="text-[10px] font-mono opacity-75">
+                          {liveSettings.thinVoiceRouting ? 'Thin ON' : 'Thin OFF'} · {liveSettings.escalationModel}
                         </span>
-                        <span className="block text-[11px] leading-snug" style={{ color: 'var(--text-muted)' }}>
-                          Скрывает прямые клики/файлы от голосовой модели: Gemini Live только общается и мгновенно передаёт задачи в Tier 1 (OpenCode Go / ваш провайдер).
-                        </span>
-                      </div>
-                      <input
-                        type="checkbox"
-                        data-testid="voice-thin-routing-toggle"
-                        checked={liveSettings.thinVoiceRouting}
-                        onChange={(e) => void handleLivePatch({ thinVoiceRouting: e.target.checked })}
-                        className="mt-1 h-4 w-4 accent-[var(--accent)] cursor-pointer shrink-0"
-                      />
-                    </div>
+                      </summary>
 
-                    {/* Tier 2 Vision / CUA Escalation Model */}
-                    <div className="pt-2.5 border-t border-[var(--border)] space-y-2.5">
-                      <div className="space-y-0.5">
-                        <span className="block text-xs font-medium text-[var(--text)]">
-                          Tier 2 · Модель эскалации (Vision / сложный GUI)
-                        </span>
-                        <span className="block text-[11px] leading-snug" style={{ color: 'var(--text-muted)' }}>
-                          Подключается автоматически со скриншотом, если Tier 1 не нашёл кнопку в UIA/OCR или ошибся 2 раза подряд.
-                        </span>
+                      <div className="mt-3 space-y-3">
+                        {/* Thin Voice Routing toggle */}
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="space-y-0.5">
+                            <span className="block text-xs font-medium text-[var(--text)]">
+                              Режим «Тонкий голос» (Thin Voice)
+                            </span>
+                            <span className="block text-[11px] leading-snug" style={{ color: 'var(--text-muted)' }}>
+                              Голосовая модель только общается и передаёт задачи в выбранный исполнитель, не пытаясь сама нажимать кнопки и переписывать файлы.
+                            </span>
+                          </div>
+                          <input
+                            type="checkbox"
+                            data-testid="voice-thin-routing-toggle"
+                            checked={liveSettings.thinVoiceRouting}
+                            onChange={(e) => void handleLivePatch({ thinVoiceRouting: e.target.checked })}
+                            className="mt-1 h-4 w-4 accent-[var(--accent)] cursor-pointer shrink-0"
+                          />
+                        </div>
+
+                        {/* Tier 2 Vision / CUA Escalation Model */}
+                        <div className="pt-2.5 border-t border-[var(--border)]/70 space-y-2.5">
+                          <div className="space-y-0.5">
+                            <span className="block text-xs font-medium text-[var(--text)]">
+                              Tier 2 · Модель эскалации (Vision / сложный GUI)
+                            </span>
+                            <span className="block text-[11px] leading-snug" style={{ color: 'var(--text-muted)' }}>
+                              Подключается автоматически со скриншотом, если основная модель не нашла элемент на экране.
+                            </span>
+                          </div>
+                          <div className="flex flex-wrap gap-1.5">
+                            {ESCALATION_PRESETS.map((preset) => (
+                              <button
+                                key={preset.id}
+                                type="button"
+                                data-testid={`voice-escalation-preset-${preset.id}`}
+                                onClick={() =>
+                                  void handleLivePatch({
+                                    escalationProvider: preset.provider,
+                                    escalationBaseUrl: preset.baseUrl,
+                                    escalationModel: preset.defaultModel,
+                                  })
+                                }
+                                className="px-2 py-1 rounded-md text-[11px] font-medium border border-[var(--border)] bg-[var(--elevated)] text-[var(--text)] hover:border-[var(--accent)] transition-colors cursor-pointer"
+                              >
+                                {preset.label}
+                              </button>
+                            ))}
+                          </div>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            <select
+                              data-testid="voice-escalation-provider-select"
+                              value={liveSettings.escalationProvider}
+                              onChange={(e) =>
+                                void handleLivePatch({ escalationProvider: e.target.value as ExecutorProvider })
+                              }
+                              className="w-full px-2.5 py-1.5 rounded-md border text-xs cursor-pointer"
+                              style={{
+                                backgroundColor: 'var(--elevated)',
+                                borderColor: 'var(--border)',
+                                color: 'var(--text)',
+                              }}
+                            >
+                              <option value="gemini">Google Gemini Vision</option>
+                              <option value="openai_compatible">OpenAI-compatible / Ollama / OpenRouter</option>
+                            </select>
+                            <input
+                              data-testid="voice-escalation-model-input"
+                              type="text"
+                              value={liveSettings.escalationModel}
+                              onChange={(e) => void handleLivePatch({ escalationModel: e.target.value })}
+                              placeholder="gemini-2.5-flash / qwen3-vl:4b-instruct"
+                              className="w-full px-2.5 py-1.5 rounded-md border text-xs font-mono"
+                              style={{
+                                backgroundColor: 'var(--elevated)',
+                                borderColor: 'var(--border)',
+                                color: 'var(--text)',
+                              }}
+                            />
+                          </div>
+                          <input
+                            data-testid="voice-escalation-baseurl-input"
+                            type="text"
+                            value={liveSettings.escalationBaseUrl}
+                            onChange={(e) => void handleLivePatch({ escalationBaseUrl: e.target.value })}
+                            placeholder="https://generativelanguage.googleapis.com/v1beta"
+                            className="w-full px-2.5 py-1.5 rounded-md border text-xs font-mono"
+                            style={{
+                              backgroundColor: 'var(--elevated)',
+                              borderColor: 'var(--border)',
+                              color: 'var(--text)',
+                            }}
+                          />
+                        </div>
                       </div>
-                      <div className="flex flex-wrap gap-1.5">
-                        {ESCALATION_PRESETS.map((preset) => (
-                          <button
-                            key={preset.id}
-                            type="button"
-                            data-testid={`voice-escalation-preset-${preset.id}`}
-                            onClick={() =>
-                              void handleLivePatch({
-                                escalationProvider: preset.provider,
-                                escalationBaseUrl: preset.baseUrl,
-                                escalationModel: preset.defaultModel,
-                              })
-                            }
-                            className="px-2 py-1 rounded-md text-[11px] font-medium border border-[var(--border)] bg-[var(--elevated)] text-[var(--text)] hover:border-[var(--accent)] transition-colors cursor-pointer"
-                          >
-                            {preset.label}
-                          </button>
-                        ))}
-                      </div>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                        <select
-                          data-testid="voice-escalation-provider-select"
-                          value={liveSettings.escalationProvider}
-                          onChange={(e) =>
-                            void handleLivePatch({ escalationProvider: e.target.value as ExecutorProvider })
-                          }
-                          className="w-full px-2.5 py-1.5 rounded-md border text-xs cursor-pointer"
-                          style={{
-                            backgroundColor: 'var(--elevated)',
-                            borderColor: 'var(--border)',
-                            color: 'var(--text)',
-                          }}
-                        >
-                          <option value="gemini">Google Gemini Vision</option>
-                          <option value="openai_compatible">OpenAI-compatible / Ollama / OpenRouter</option>
-                        </select>
-                        <input
-                          data-testid="voice-escalation-model-input"
-                          type="text"
-                          value={liveSettings.escalationModel}
-                          onChange={(e) => void handleLivePatch({ escalationModel: e.target.value })}
-                          placeholder="gemini-2.5-flash / qwen3-vl:4b-instruct"
-                          className="w-full px-2.5 py-1.5 rounded-md border text-xs font-mono"
-                          style={{
-                            backgroundColor: 'var(--elevated)',
-                            borderColor: 'var(--border)',
-                            color: 'var(--text)',
-                          }}
-                        />
-                      </div>
-                      <input
-                        data-testid="voice-escalation-baseurl-input"
-                        type="text"
-                        value={liveSettings.escalationBaseUrl}
-                        onChange={(e) => void handleLivePatch({ escalationBaseUrl: e.target.value })}
-                        placeholder="https://generativelanguage.googleapis.com/v1beta"
-                        className="w-full px-2.5 py-1.5 rounded-md border text-xs font-mono"
-                        style={{
-                          backgroundColor: 'var(--elevated)',
-                          borderColor: 'var(--border)',
-                          color: 'var(--text)',
-                        }}
-                      />
-                    </div>
+                    </details>
                   </div>
                 )}
             </div>

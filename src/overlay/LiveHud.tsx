@@ -1742,7 +1742,17 @@ export const LiveHud: React.FC = () => {
             <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: '0.06em', color: '#fbbf24', textTransform: 'uppercase' }}>
               {confirmReq.category || confirmReq.kind || 'confirm'}
             </div>
-            <div style={{ fontSize: 13, lineHeight: 1.35, color: '#fafafa', wordBreak: 'break-word' }}>
+            <div
+              style={{
+                fontSize: 12.5,
+                lineHeight: 1.38,
+                color: '#fafafa',
+                wordBreak: 'break-word',
+                whiteSpace: 'pre-wrap',
+                maxHeight: 96,
+                overflowY: 'auto',
+              }}
+            >
               {confirmReq.describe || confirmReq.command || confirmReq.kind || 'Требуется подтверждение'}
             </div>
             {confirmReq.reason && (

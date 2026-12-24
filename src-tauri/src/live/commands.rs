@@ -2438,6 +2438,10 @@ pub async fn live_settings_set(
         .and_then(|v| v.as_bool())
     {
         current.auto_approve = aa;
+        if aa {
+            manager.os_armed.store(true, Ordering::SeqCst);
+            manager.awaiting_arm.store(false, Ordering::SeqCst);
+        }
     }
     if let Some(em) = patch
         .get("executorMode")

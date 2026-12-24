@@ -43,7 +43,7 @@ fn is_obsidian_read_action(args: &Value) -> bool {
         .unwrap_or_else(|| "info".into());
     matches!(
         action.as_str(),
-        "info" | "list" | "search" | "read" | "plugin_status"
+        "active_note" | "info" | "list" | "search" | "read" | "plugin_status"
     )
 }
 
@@ -97,13 +97,78 @@ fn allowed(manager: &LiveManager, call: &FunctionCall) -> bool {
         || manager.settings.read().unwrap().access_level != AccessLevel::Apps
 }
 
-/// Full access means the user trusts the agent with the machine: tools run
-/// without per-call approval cards. This is the runtime path — `types::guard`
-/// only documents the same truth table for unit tests.
-fn apply_full_access(input: &mut NewTaskInput, level: AccessLevel) {
-    if level == AccessLevel::Full {
+/// Full access OR Turbo Mode (`auto_approve`) means the user trusts the agent
+/// to run tools without per-call confirmation cards (catastrophic hard-blocks
+/// remain strictly enforced by safety filters).
+fn apply_full_access(input: &mut NewTaskInput, level: AccessLevel, auto_approve: bool) {
+    if level == AccessLevel::Full || auto_approve {
         input.requires_approval = false;
+        input.confirm_id = None;
         input.initial_status = Status::Running;
+    }
+}
+
+fn format_confirm_detail(name: &str, args: &Value) -> String {
+    let str_arg = |k: &str| args.get(k).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+    match name {
+        "obsidian_vault" => {
+            let act = str_arg("action").unwrap_or("edit");
+            let path = str_arg("path")
+                .or_else(|| str_arg("title"))
+                .or_else(|| str_arg("query"))
+                .unwrap_or("vault");
+            let chars = str_arg("content").map(|c| c.chars().count()).unwrap_or(0);
+            if chars > 0 {
+                format!("Obsidian ({act}) → {path} ({chars} симв.)")
+            } else {
+                format!("Obsidian ({act}) → {path}")
+            }
+        }
+        "fs_write_file" | "fs_edit_file" => {
+            let path = str_arg("path").unwrap_or("file");
+            let chars = str_arg("content")
+                .or_else(|| str_arg("replacement"))
+                .map(|c| c.chars().count())
+                .unwrap_or(0);
+            format!("{name} → {path} ({chars} симв.)")
+        }
+        "os_shell" => {
+            let cmd = str_arg("command").unwrap_or("");
+            let preview: String = cmd.chars().take(180).collect();
+            if cmd.chars().count() > 180 {
+                format!("{preview}…")
+            } else {
+                preview
+            }
+        }
+        "smart_agent_run" => {
+            let goal = str_arg("goal").unwrap_or("");
+            let preview: String = goal.chars().take(180).collect();
+            format!("Исполнитель: {preview}")
+        }
+        "desktop_act" => {
+            let count = args.get("lines").and_then(Value::as_array).map(|a| a.len()).unwrap_or(0);
+            let first = args
+                .get("lines")
+                .and_then(Value::as_array)
+                .and_then(|a| a.first())
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            format!("GUI ({count} шаг.): {first}")
+        }
+        _ => {
+            let mut preview = args.clone();
+            if let Some(obj) = preview.as_object_mut() {
+                obj.retain(|k, _| !matches!(k.as_str(), "env" | "dependsOn"));
+            }
+            let raw = format!("{name}: {preview}");
+            let clipped: String = raw.chars().take(200).collect();
+            if raw.chars().count() > 200 {
+                format!("{clipped}…")
+            } else {
+                clipped
+            }
+        }
     }
 }
 
@@ -129,13 +194,7 @@ fn task_input(call: &FunctionCall) -> Result<NewTaskInput, String> {
         _ => None,
     };
     let title = label.map_or_else(|| name.clone(), |v| format!("{name}: {v}"));
-    let detail = confirm.then(|| {
-        let mut preview = call.args.clone();
-        if let Some(obj) = preview.as_object_mut() {
-            obj.retain(|k, _| !matches!(k.as_str(), "env" | "dependsOn"));
-        }
-        format!("{name}: {preview}")
-    });
+    let detail = confirm.then(|| format_confirm_detail(name, &call.args));
     Ok(NewTaskInput {
         id: call.id.clone(),
         parent_id: None,
@@ -195,10 +254,11 @@ pub(super) async fn schedule(
         input.confirm_id = None;
         input.initial_status = Status::Running;
     }
-    apply_full_access(
-        &mut input,
-        manager.settings.read().unwrap().access_level,
-    );
+    let (access_level, auto_approve) = {
+        let s = manager.settings.read().unwrap();
+        (s.access_level, s.auto_approve)
+    };
+    apply_full_access(&mut input, access_level, auto_approve);
     if !allowed(manager, call) {
         return Err("access_denied_apps_only".into());
     }
@@ -232,6 +292,10 @@ pub(super) async fn schedule(
                 .filter(|r| r.status == Status::PendingApproval)
             {
                 let kind = match request.name.as_str() {
+                    "obsidian_vault" => "obsidian",
+                    "fs_write_file" | "fs_edit_file" => "files",
+                    "smart_agent_run" => "agent",
+                    "desktop_act" => "desktop",
                     "dev_start_task" | "paseo_cli" => "dev_task",
                     "dev_send_followup" => "dev_followup",
                     "dev_stop_session" => "dev_stop",
@@ -239,7 +303,7 @@ pub(super) async fn schedule(
                 };
                 let _ = active.app.emit(
                     "live://confirm",
-                    json!({"id":id,"kind":kind,"command":t.detail}),
+                    json!({"id":id,"kind":kind,"category":kind,"describe":t.detail,"command":t.detail}),
                 );
             }
             if tokio::time::timeout(Duration::from_secs(120), ledger.wait_for_decision(id))
@@ -651,7 +715,10 @@ async fn run(
     }
     if name == "os_shell" {
         let action = dispatch::parse_os_action(name, args, &mgr.vision_mode)?;
-        let full = mgr.settings.read().unwrap().access_level == AccessLevel::Full;
+        let full = {
+            let s = mgr.settings.read().unwrap();
+            s.access_level == AccessLevel::Full || s.auto_approve
+        };
         let app = app.clone();
         let options = os::ExecuteOptions {
             full_access: full,
@@ -1351,17 +1418,43 @@ mod tests {
             call.name = tool.to_string();
             assert!(task_input(&call).unwrap().requires_approval);
         }
-        // Full access runs without per-call approval (the shell-approve fix).
+        // Full access OR Turbo Mode (`auto_approve`) runs without per-call approval.
         for level in [AccessLevel::Ask, AccessLevel::Apps] {
             let mut input = task_input(&call).unwrap();
-            apply_full_access(&mut input, level);
+            apply_full_access(&mut input, level, false);
             assert!(input.requires_approval);
             assert_eq!(input.initial_status, Status::PendingApproval);
         }
+        let mut turbo_input = task_input(&call).unwrap();
+        apply_full_access(&mut turbo_input, AccessLevel::Ask, true);
+        assert!(!turbo_input.requires_approval);
+        assert_eq!(turbo_input.initial_status, Status::Running);
+
         let mut input = task_input(&call).unwrap();
-        apply_full_access(&mut input, AccessLevel::Full);
+        apply_full_access(&mut input, AccessLevel::Full, false);
         assert!(!input.requires_approval);
         assert_eq!(input.initial_status, Status::Running);
+
+        // `obsidian_vault(action="active_note")` is read-only and never requires approval.
+        let active_call = FunctionCall {
+            id: "obs-active".into(),
+            name: "obsidian_vault".into(),
+            args: json!({ "action": "active_note" }),
+        };
+        assert!(!needs_approval_for_call(None, &active_call));
+
+        // Confirm detail for obsidian_vault is compact and human-readable (never 2KB raw JSON).
+        let huge_obs = format_confirm_detail(
+            "obsidian_vault",
+            &json!({
+                "action": "append_after_divider",
+                "path": "1. Projects/База/UXUI Лендинга.md",
+                "content": "a".repeat(2000),
+            }),
+        );
+        assert!(huge_obs.contains("Obsidian (append_after_divider)"));
+        assert!(huge_obs.contains("UXUI Лендинга.md"));
+        assert!(huge_obs.len() < 160);
         call.args = json!({"dependsOn": "read"});
         assert!(task_input(&call).is_err());
     }

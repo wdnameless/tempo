@@ -143,6 +143,8 @@ export interface LiveSettings {
   speechRate: number;
   /** What the agent may touch: ask (confirm Hermes), apps (allow-list only), full. */
   accessLevel: 'ask' | 'apps' | 'full';
+  /** Turbo Mode (Auto-Approve): automatically approves confirmable actions without popups (hard-safety blocks still apply). */
+  autoApprove: boolean;
   /** Silence (ms) after TurnComplete before the model turn seals. */
   endpointingMs: number;
   /** Barge-in source: server signal only, or also local mic onset. */
@@ -271,6 +273,7 @@ export const DEFAULT_LIVE_SETTINGS: LiveSettings = {
   agentVolume: 1,
   speechRate: 1,
   accessLevel: 'ask',
+  autoApprove: false,
   endpointingMs: 800,
   interruptionMode: 'server',
   saveSessions: true,
@@ -340,6 +343,7 @@ const FIELD_TO_PREF: Record<keyof LiveSettings, string> = {
   agentVolume: 'tempo_live_agent_volume',
   speechRate: 'tempo_live_speech_rate',
   accessLevel: 'tempo_live_access_level',
+  autoApprove: 'tempo_live_auto_approve',
   endpointingMs: 'tempo_live_endpointing_ms',
   interruptionMode: 'tempo_live_interruption_mode',
   saveSessions: 'tempo_live_save_sessions',
@@ -581,6 +585,10 @@ export function loadLiveSettings(): LiveSettings {
     accessLevel: parseAccessLevel(
       getPref(FIELD_TO_PREF.accessLevel, DEFAULT_LIVE_SETTINGS.accessLevel),
       DEFAULT_LIVE_SETTINGS.accessLevel,
+    ),
+    autoApprove: parseBoolean(
+      getPref(FIELD_TO_PREF.autoApprove, DEFAULT_LIVE_SETTINGS.autoApprove),
+      DEFAULT_LIVE_SETTINGS.autoApprove,
     ),
     endpointingMs: parseEndpointingMs(
       getPref(FIELD_TO_PREF.endpointingMs, DEFAULT_LIVE_SETTINGS.endpointingMs),
@@ -853,6 +861,8 @@ export async function saveLiveSettings(patch: Partial<LiveSettings>): Promise<Li
       patch.speechRate !== undefined ? parseSpeechRate(patch.speechRate, current.speechRate) : current.speechRate,
     accessLevel:
       patch.accessLevel !== undefined ? parseAccessLevel(patch.accessLevel, current.accessLevel) : current.accessLevel,
+    autoApprove:
+      patch.autoApprove !== undefined ? parseBoolean(patch.autoApprove, current.autoApprove) : current.autoApprove,
     endpointingMs:
       patch.endpointingMs !== undefined
         ? parseEndpointingMs(patch.endpointingMs, current.endpointingMs)
@@ -1102,6 +1112,7 @@ export async function saveLiveSettings(patch: Partial<LiveSettings>): Promise<Li
   if (patch.agentVolume !== undefined) backendPatch.agentVolume = merged.agentVolume;
   if (patch.speechRate !== undefined) backendPatch.speechRate = merged.speechRate;
   if (patch.accessLevel !== undefined) backendPatch.accessLevel = merged.accessLevel;
+  if (patch.autoApprove !== undefined) backendPatch.autoApprove = merged.autoApprove;
   if (patch.endpointingMs !== undefined) backendPatch.endpointingMs = merged.endpointingMs;
   if (patch.interruptionMode !== undefined) backendPatch.interruptionMode = merged.interruptionMode;
   if (patch.executorMode !== undefined) backendPatch.executorMode = merged.executorMode;
@@ -1178,6 +1189,7 @@ export async function saveLiveSettings(patch: Partial<LiveSettings>): Promise<Li
               : parseVolume(back.volume ?? back.agentVolume, merged.agentVolume),
           speechRate: parseSpeechRate(back.speechRate ?? back.speech_rate, merged.speechRate),
           accessLevel: parseAccessLevel(back.accessLevel, merged.accessLevel),
+          autoApprove: parseBoolean(back.autoApprove ?? back.auto_approve, merged.autoApprove),
           endpointingMs: parseEndpointingMs(back.endpointingMs, merged.endpointingMs),
           interruptionMode: parseInterruptionMode(back.interruptionMode, merged.interruptionMode),
           executorMode: parseExecutorMode(back.executorMode, merged.executorMode),
@@ -1256,6 +1268,7 @@ export async function saveLiveSettings(patch: Partial<LiveSettings>): Promise<Li
       setPref(FIELD_TO_PREF.agentVolume, result.agentVolume),
       setPref(FIELD_TO_PREF.speechRate, result.speechRate),
       setPref(FIELD_TO_PREF.accessLevel, result.accessLevel),
+      setPref(FIELD_TO_PREF.autoApprove, result.autoApprove),
       setPref(FIELD_TO_PREF.endpointingMs, result.endpointingMs),
       setPref(FIELD_TO_PREF.interruptionMode, result.interruptionMode),
       setPref(FIELD_TO_PREF.saveSessions, result.saveSessions),
@@ -1343,6 +1356,7 @@ export async function applyBackendLiveSettingsSnapshot(back: Record<string, unkn
     agentVolume: parseVolume(back.volume ?? back.agentVolume, current.agentVolume),
     speechRate: parseSpeechRate(back.speechRate ?? back.speech_rate, current.speechRate),
     accessLevel: parseAccessLevel(back.accessLevel ?? back.access_level, current.accessLevel),
+    autoApprove: parseBoolean(back.autoApprove ?? back.auto_approve, current.autoApprove),
     endpointingMs: parseEndpointingMs(back.endpointingMs ?? back.endpointing_ms, current.endpointingMs),
     interruptionMode: parseInterruptionMode(
       back.interruptionMode ?? back.interruption_mode,
@@ -1486,6 +1500,7 @@ export async function applyBackendLiveSettingsSnapshot(back: Record<string, unkn
     setPref(FIELD_TO_PREF.agentVolume, next.agentVolume),
     setPref(FIELD_TO_PREF.speechRate, next.speechRate),
     setPref(FIELD_TO_PREF.accessLevel, next.accessLevel),
+    setPref(FIELD_TO_PREF.autoApprove, next.autoApprove),
     setPref(FIELD_TO_PREF.endpointingMs, next.endpointingMs),
     setPref(FIELD_TO_PREF.interruptionMode, next.interruptionMode),
     setPref(FIELD_TO_PREF.executorMode, next.executorMode),
