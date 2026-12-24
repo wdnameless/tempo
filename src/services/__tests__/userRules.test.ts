@@ -3,6 +3,7 @@ import {
   DEFAULT_PROACTIVE_RULE,
   DEFAULT_USER_RULES,
   REASONING_MODEL_OPTIONS,
+  appendUserRule,
   buildUserRulesPromptBlock,
   loadUserRules,
   saveUserRules,
@@ -57,5 +58,25 @@ describe('userRules service', () => {
       proactiveImprovements: false,
     });
     expect(buildUserRulesPromptBlock()).toBeUndefined();
+  });
+
+  it('appends permanent rules with case-insensitive deduplication and notifies subscribers', () => {
+    let seen = '';
+    const unsub = subscribeUserRules((next) => {
+      seen = next.rules;
+    });
+    appendUserRule('Пишем строго после черты ---', false);
+    expect(loadUserRules().rules).toBe('- Пишем строго после черты ---');
+    expect(seen).toBe('- Пишем строго после черты ---');
+
+    // Duplicate in different case or with leading bullet is ignored
+    appendUserRule('- пишем строго после черты ---', false);
+    expect(loadUserRules().rules).toBe('- Пишем строго после черты ---');
+
+    appendUserRule('Не ломать шаблон заметок', false);
+    expect(loadUserRules().rules).toBe(
+      '- Пишем строго после черты ---\n- Не ломать шаблон заметок',
+    );
+    unsub();
   });
 });

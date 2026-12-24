@@ -6,7 +6,7 @@ import { listen } from '@tauri-apps/api/event';
 import { isTauri } from './platform';
 import { applyBackendLiveSettingsSnapshot, pushLiveSettingsToBackend } from './liveSettings';
 import { buildPreviousSessionContext } from './liveSessions';
-import { buildUserRulesPromptBlock } from './userRules';
+import { appendUserRule, buildUserRulesPromptBlock, syncUserRulesToBackend } from './userRules';
 
 export type LiveState = 'idle' | 'connecting' | 'listening' | 'thinking' | 'speaking' | 'reconnecting' | 'paused' | 'error';
 export type LiveErrorCode = 'no_key' | 'no_mic' | 'auth' | 'quota' | 'network' | 'protocol' | 'busy' | 'unknown';
@@ -262,6 +262,16 @@ if (isTauri()) {
       }
     }),
   ).catch(() => {});
+  // Sync voice-saved permanent rules («запомни ...» -> session_pin_rule) into
+  // persistent frontend User Rules (`localStorage` + `UserRulesPanel`).
+  void Promise.resolve(
+    listen<{ rule?: string }>('live://user-rule-saved', (event) => {
+      const rule = event.payload?.rule;
+      if (typeof rule === 'string' && rule.trim()) {
+        appendUserRule(rule, false);
+      }
+    }),
+  ).catch(() => {});
 }
 
 function bindListener<T>(eventName: string, cb: (payload: T) => void): () => void {
@@ -302,6 +312,7 @@ export class LiveVoice {
     // aborts the start: never swallow it and call live_start again on top of
     // a session/fleet state the backend just refused to reconcile.
     await pushLiveSettingsToBackend();
+    await syncUserRulesToBackend();
     const sessionCtx = resumeContext !== undefined ? resumeContext : buildPreviousSessionContext();
     const rulesBlock = buildUserRulesPromptBlock();
     const ctx = [rulesBlock, sessionCtx].filter(Boolean).join('\n\n') || undefined;

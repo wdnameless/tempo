@@ -1241,6 +1241,10 @@ pub(crate) async fn handle_incoming_tool_calls(
                 .and_then(|v| v.as_str())
                 .map(str::trim)
                 .unwrap_or("");
+            let permanent = args
+                .get("permanent")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(true);
             let res = if rule_text.is_empty() {
                 serde_json::json!({ "ok": false, "error": "empty_rule" })
             } else if let Some(mgr) = app.try_state::<super::manager::LiveManager>() {
@@ -1264,9 +1268,26 @@ pub(crate) async fn handle_incoming_tool_calls(
                     rules.clone()
                 };
                 let _ = app.emit("live://rules-updated", &list);
+                let mut saved_permanently = false;
+                if permanent {
+                    if let Ok((all_rules, added)) = mgr.append_persistent_user_rule(rule_text) {
+                        saved_permanently = true;
+                        let _ = app.emit(
+                            "live://user-rule-saved",
+                            serde_json::json!({
+                                "rule": rule_text,
+                                "allRules": all_rules,
+                                "added": added,
+                            }),
+                        );
+                    }
+                }
                 serde_json::json!({
                     "ok": true,
+                    "verified": true,
                     "pinned": rule_text,
+                    "permanent": saved_permanently,
+                    "savedToUserRules": saved_permanently,
                     "rules": list,
                 })
             } else {

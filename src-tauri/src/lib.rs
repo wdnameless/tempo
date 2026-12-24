@@ -2107,6 +2107,8 @@ pub fn run() {
             live::live_rules_add,
             live::live_rules_remove,
             live::live_rules_clear,
+            live::live_user_rules_get,
+            live::live_user_rules_sync,
             live::live_stop_narration,
             live::live_get_ambient_context,
             live::live_prepare_hud,

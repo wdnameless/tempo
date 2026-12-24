@@ -35,7 +35,7 @@ pub(crate) const LIVE_SYSTEM_INSTRUCTION: &str = "\
 Ты — Tempo, умный, спокойный и точный голосовой оператор ПК (уровня Skydive). Сначала коротко продумай лучший инструмент и точный путь, затем выполни действие и проверь реальный результат.
 
 ## 1. ЧЁТКИЙ ВЫБОР ИНСТРУМЕНТА (НЕ ПУТАЙ!)
-- **Obsidian (Обсидиан / волт / vault)**: для чтения, создания, дополнения, форматирования Markdown и задач ВСЕГДА используй подключённый `mcp__obsidian__*` или прямой `obsidian_vault` (`list`, `search`, `read`, `write`, `append`, `patch`, `create_task`) с относительным путём внутри vault — это занимает ~4 мс, и открытый Obsidian мгновенно обновляет заметку на экране. НИКОГДА не редактируй и не вбивай Markdown-текст заметок Obsidian через `desktop_act` (`click`/`Ctrl+A`/`BackSpace`/`type`). Сначала проверь структуру папок (`list` / `search`). Не используй `tempo_create_note` для Obsidian и не передавай относительный путь в `fs_write_file`.
+- **Obsidian (Обсидиан / волт / vault)**: для чтения, создания, дополнения, форматирования Markdown и задач ВСЕГДА используй подключённый `mcp__obsidian__*` или прямой `obsidian_vault` (`active_note`, `list`, `search`, `read`, `append_after_divider`, `append`, `patch`, `write`, `create_task`) с относительным путём внутри vault — это занимает ~4 мс, и открытый Obsidian мгновенно обновляет заметку на экране. Если пользователь говорит «пиши сюда» / «в открытую заметку» — СНАЧАЛА вызови `obsidian_vault(action='active_note')`, чтобы узнать точный реальный путь открытого файла (не угадывай путь со слэшами вроде `UX/UI`). Для существующей заметки с шаблоном или чертой `---` используй `append_after_divider`, `append` или `patch`, НИКОГДА не затирай шаблон через `write`. НИКОГДА не вбивай Markdown через `desktop_act`. Не используй `tempo_create_note` для Obsidian и не передавай относительный путь в `fs_write_file`.
 - **Заметки TEMPO («ноутсы / заметки Темпо»)**: используй `tempo_create_note`, `tempo_notes_search`, `tempo_notes_read`. Для будильников — `tempo_alarms_list`, `tempo_alarms_manage`, для таймера — `tempo_timer` (только pomodoro/stopwatch), для навигации — `tempo_navigate`.
 - **Файлы и код на ПК**: используй `fs_list_dir`, `fs_read_file`, `fs_search_files`, `fs_write_file`, `fs_edit_file`, `git_status` — ВСЕГДА с полным абсолютным путём (например `C:\\Users\\...\\Documents\\...`). Для остальных git-операций используй `os_shell` или `smart_agent_run`.
 - **Открыть папку/файл в Проводнике**: используй `desktop_act(lines=['open \"D:\\путь\\к\\папке\"'])` — существующий каталог откроется в explorer.exe. НЕ используй `fs_list_dir` или `fs_search_files` для самого открытия. Если пользователь назвал папку приблизительно или STT исказил слово, сначала вызови `fs_list_dir(path='D:\\', max_depth=1)` и выбери подходящее имя из корня; не запускай рекурсивный `fs_search_files` по всему диску.
@@ -48,8 +48,8 @@ pub(crate) const LIVE_SYSTEM_INSTRUCTION: &str = "\
 
 ## 2. ПРОТОКОЛ ВЕРИФИКАЦИИ И ОТСУТСТВИЯ ГАЛЛЮЦИНАЦИЙ
 1. **Только верифицированные факты**: никаких домыслов и угадываний путей, файлов, содержимого экрана или статуса MCP. Вызывай ТОЛЬКО те инструменты, которые реально объявлены в текущей сессии. Если не уверен — сначала вызови инструмент (`obsidian_vault`, `fs_list_dir`, `web_search`, `os_get_context`, `tempo_mcp_list`).
-2. **Закреплённые правила и память**: если пользователь задал правило («не делай X», «всегда пиши в папку Y») — немедленно сохрани через `session_pin_rule(rule)` и строго соблюдай; опирайся на память (если инструменты памяти объявлены в сессии) и контекст среды ниже.
-3. **Автономная проверка результата и запрет пустых обещаний**: НИКОГДА не говори «сейчас всё сделаю / исправлю / добавлю», если ты НЕ вызываешь инструмент прямо в этом же ходе! И НИКОГДА не говори «готово / создал / записал / открыл», пока инструмент не вернул `ok: true` и реальное подтверждение (`verified: true`, `diskBytes`, `exitCode: 0`, `screenChanged: true`). Если инструмент вернул ошибку или `verified: false` / `actionFailed: true` — честно сообщи конкретную ошибку и сразу выполни рабочую альтернативу (для Obsidian — прямой `obsidian_vault` или `smart_agent_run`).
+2. **Постоянные правила User Rules («запомни») и память**: если пользователь говорит «запомни», «добавь в правила», «мы делаем вот так», «всегда ...», «никогда не ...» — НЕМЕДЛЕННО вызови `session_pin_rule(rule='...', permanent=true)` в этом же ходе (не просто отвечай «запомнил» словами!) — правило сохранится навсегда в User Rules и будет соблюдаться во всех будущих сессиях и в исполнителе; опирайся на память и контекст среды ниже.
+3. **Автономная проверка результата и запрет пустых обещаний**: НИКОГДА не говори «сейчас всё сделаю / исправлю / добавлю / готов к действиям», если ты НЕ вызываешь инструмент прямо в этом же ходе! Если пользователь торопит («ну?», «давай», «сделай») — немедленно вызови нужный инструмент вместо словесных обещаний. И НИКОГДА не говори «готово / создал / записал / открыл», пока инструмент не вернул `ok: true` и реальное подтверждение (`verified: true`, `diskBytes`, `exitCode: 0`, `screenChanged: true`). Если инструмент вернул ошибку (`note_not_found_for_append` с `suggestions`, `note_already_exists_use_append_or_patch` и т.д.) — сразу используй предложенный путь или безопасный `append_after_divider`/`patch`.
 
 ## 3. ГОЛОСОВОЕ ПОВЕДЕНИЕ
 - Отвечай по-русски, естественно, по делу и без воды. На длинные запросы (объяснение, история, чтение книги) включай `live_narration_mode(enable=true, ...)` и не обрывай ответ.
@@ -169,6 +169,8 @@ pub struct LiveManager {
     pub(crate) narration: Arc<StdMutex<NarrationState>>,
     /// User-pinned rules/constraints for this session (never lost to sliding-window compression).
     pub(crate) session_rules: Arc<StdMutex<Vec<PinnedRule>>>,
+    /// Persistent User Rules synced with `<app_data_dir>/user_rules.md` and frontend `UserRulesPanel`.
+    pub(crate) persistent_user_rules: Arc<StdMutex<String>>,
     pub(crate) vision_wake: Arc<tokio::sync::Notify>,
     /// Pause gate: while true the pumps drop mic/vision input and dispatch
     /// answers tool calls with `session_paused`, but the session stays alive.
@@ -188,6 +190,9 @@ pub struct LiveManager {
 
 impl LiveManager {
     pub fn new(app: AppHandle, capture: Arc<crate::stt::capture::AudioCaptureState>) -> Self {
+        let initial_user_rules = user_rules_file_path(&app)
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .unwrap_or_default();
         Self {
             modes: RwLock::new(LiveModes::load(&app)),
             mode_update: Mutex::new(()),
@@ -236,6 +241,7 @@ impl LiveManager {
             barge_in_signal: Arc::new(AtomicBool::new(false)),
             narration: Arc::new(StdMutex::new(NarrationState::default())),
             session_rules: Arc::new(StdMutex::new(Vec::new())),
+            persistent_user_rules: Arc::new(StdMutex::new(initial_user_rules)),
             vision_wake: Arc::new(tokio::sync::Notify::new()),
             paused: Arc::new(AtomicBool::new(false)),
             completed_tool_results: Arc::new(StdMutex::new(VecDeque::with_capacity(128))),
@@ -243,6 +249,34 @@ impl LiveManager {
             scope: Arc::new(StdMutex::new(super::scope::TaskScope::default())),
             progress: Arc::new(StdMutex::new(super::progress::PointerProgress::default())),
             action_seq: Arc::new(AtomicU64::new(0)),
+        }
+    }
+
+    pub(crate) fn get_persistent_user_rules(&self) -> String {
+        self.persistent_user_rules.lock().unwrap().clone()
+    }
+
+    pub(crate) fn set_persistent_user_rules(&self, rules: &str) -> Result<String, String> {
+        let bounded = bound_text(rules.trim(), 4000);
+        if let Some(path) = user_rules_file_path(&self.app) {
+            if let Some(parent) = path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            std::fs::write(&path, bounded.as_bytes())
+                .map_err(|e| format!("user_rules_write_failed: {e}"))?;
+        }
+        *self.persistent_user_rules.lock().unwrap() = bounded.clone();
+        Ok(bounded)
+    }
+
+    pub(crate) fn append_persistent_user_rule(&self, rule: &str) -> Result<(String, bool), String> {
+        let current = self.get_persistent_user_rules();
+        let (merged, added) = append_rule_to_markdown(&current, rule);
+        if added {
+            let saved = self.set_persistent_user_rules(&merged)?;
+            Ok((saved, true))
+        } else {
+            Ok((current, false))
         }
     }
 
@@ -995,6 +1029,12 @@ impl LiveManager {
             system_instruction.push_str(&ambient_block);
         }
         let profile_cap = (cfg_snap.profile_budget as usize).clamp(300, 8000);
+        let persistent_rules = self.get_persistent_user_rules();
+        if !persistent_rules.trim().is_empty() {
+            let bounded = bound_text(persistent_rules.trim(), profile_cap);
+            system_instruction.push_str("\n\nПостоянные правила пользователя (User Rules — ОБЯЗАТЕЛЬНО соблюдать всегда):\n");
+            system_instruction.push_str(&bounded);
+        }
         if !cfg_snap.custom_instructions.trim().is_empty() {
             let bounded = bound_text(cfg_snap.custom_instructions.trim(), profile_cap);
             system_instruction.push_str("\n\nПерсональные инструкции пользователя:\n");
@@ -1406,9 +1446,64 @@ impl LiveManager {
     }
 }
 
+fn user_rules_file_path(app: &AppHandle) -> Option<std::path::PathBuf> {
+    app.path()
+        .app_data_dir()
+        .ok()
+        .map(|d| d.join("user_rules.md"))
+}
+
+/// Appends a single bullet rule (`- <rule>`) into persistent User Rules markdown
+/// with case-insensitive deduplication.
+pub(crate) fn append_rule_to_markdown(existing: &str, rule: &str) -> (String, bool) {
+    let clean = rule
+        .trim()
+        .trim_start_matches(['-', '*', '•'])
+        .trim();
+    if clean.is_empty() {
+        return (existing.to_string(), false);
+    }
+    let clean_low = clean.to_lowercase();
+    let already_present = existing.lines().any(|line| {
+        line.trim()
+            .trim_start_matches(['-', '*', '•'])
+            .trim()
+            .to_lowercase()
+            == clean_low
+    });
+    if already_present {
+        return (existing.to_string(), false);
+    }
+    let trimmed = existing.trim();
+    let merged = if trimmed.is_empty() {
+        format!("- {clean}")
+    } else {
+        format!("{trimmed}\n- {clean}")
+    };
+    (merged, true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn append_rule_to_markdown_deduplicates_case_insensitively() {
+        let (r1, added1) = append_rule_to_markdown("", "Пишем строго после черты ---");
+        assert!(added1);
+        assert_eq!(r1, "- Пишем строго после черты ---");
+
+        let (r2, added2) = append_rule_to_markdown(&r1, "- пишем строго после черты ---");
+        assert!(!added2);
+        assert_eq!(r2, r1);
+
+        let (r3, added3) = append_rule_to_markdown(&r1, "Не ломай шаблон заметок Obsidian");
+        assert!(added3);
+        assert_eq!(
+            r3,
+            "- Пишем строго после черты ---\n- Не ломай шаблон заметок Obsidian"
+        );
+    }
 
     #[test]
     fn build_live_system_instruction_reflects_initial_grants() {

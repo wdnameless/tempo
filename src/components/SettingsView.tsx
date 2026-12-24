@@ -1717,6 +1717,36 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
                     {t.settingsCustomModelHint}
                   </p>
                 </div>
+
+                {ai.baseUrl.trim() && (
+                  <div className="pt-2 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border)]">
+                    <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                      {liveSettings.executorMode === 'external' &&
+                      liveSettings.executorBaseUrl.trim() === ai.baseUrl.trim() &&
+                      liveSettings.executorModel.trim() === (ai.model.trim() || liveSettings.executorModel.trim())
+                        ? `Live уже использует этот провайдер (${liveSettings.executorModel}${liveSettings.thinVoiceRouting ? ', Тонкий голос' : ''})`
+                        : 'Подключить этот провайдер как основной исполнитель Live (Tier 1 + Тонкий голос)'}
+                    </span>
+                    <button
+                      type="button"
+                      data-testid="ai-sync-to-live-executor-btn"
+                      onClick={() =>
+                        void handleLivePatch({
+                          executorMode: 'external',
+                          executorProvider: ai.baseUrl.toLowerCase().includes('generativelanguage')
+                            ? 'gemini'
+                            : 'openai_compatible',
+                          executorBaseUrl: ai.baseUrl.trim(),
+                          executorModel: ai.model.trim() || 'deepseek-v4.1-flash',
+                          thinVoiceRouting: true,
+                        })
+                      }
+                      className="px-3 py-1.5 rounded-md text-xs font-semibold border border-violet-500/40 bg-violet-500/15 text-violet-200 hover:border-violet-400 transition-colors cursor-pointer shrink-0"
+                    >
+                      Использовать и в Live (Тонкий голос)
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
           </section>

@@ -5,9 +5,10 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const MS: usize = 24;
-const CAPACITY: usize = 2 * 24_000;
+const CAPACITY: usize = 4 * 24_000;
 const FADE: usize = 6 * MS;
 const MAX_INPUT: usize = 30 * 24_000;
+const MAX_TARGET_MS: usize = 720;
 
 struct Ring {
     pcm: Box<[AtomicU32]>,
@@ -95,7 +96,9 @@ impl Render {
             if self.running && r.sealed.load(Acquire) < pos {
                 r.underruns.fetch_add(1, Relaxed);
                 r.target
-                    .fetch_update(Relaxed, Relaxed, |n| Some((n + 40 * MS).min(300 * MS)))
+                    .fetch_update(Relaxed, Relaxed, |n| {
+                        Some((n + 40 * MS).min(MAX_TARGET_MS * MS))
+                    })
                     .ok();
             }
             self.running = false;
@@ -163,13 +166,19 @@ pub(super) struct Stream {
     worker: Option<std::thread::JoinHandle<()>>,
 }
 
-fn rate(requested: f32, depth: usize, current: f32) -> f32 {
+fn rate_for_target(requested: f32, depth: usize, target: usize, current: f32) -> f32 {
     if requested <= 1.0 {
         return requested;
     }
-    let reserve = (depth as f32 / (180 * MS) as f32).clamp(0.0, 1.0);
+    let cushion = target.max(180 * MS) as f32;
+    let reserve = (depth as f32 / cushion).clamp(0.0, 1.0);
     let desired = 1.0 + (requested - 1.0) * reserve;
     desired.clamp(current - 0.05, current + 0.05)
+}
+
+#[cfg(test)]
+fn rate(requested: f32, depth: usize, current: f32) -> f32 {
+    rate_for_target(requested, depth, 180 * MS, current)
 }
 
 fn run(r: Arc<Ring>, rx: mpsc::Receiver<(usize, Input)>) {
@@ -203,18 +212,31 @@ fn run(r: Arc<Ring>, rx: mpsc::Receiver<(usize, Input)>) {
         match input {
             Input::Audio(samples, at) => {
                 if let Some(last) = previous {
-                    max_gap = max_gap.max(at.duration_since(last).as_millis());
+                    let gap = at.duration_since(last).as_millis();
+                    max_gap = max_gap.max(gap);
+                    // Proactively adapt jitter cushion when WebSocket chunks arrive
+                    // with >220 ms gaps (observed 430-600 ms on Gemini Live) so 1.2x
+                    // playback does not exhaust the ring buffer mid-sentence.
+                    if gap > 220 {
+                        let desired_ms = (gap as usize + 120).min(MAX_TARGET_MS);
+                        r.target
+                            .fetch_update(Relaxed, Relaxed, |cur| {
+                                Some(cur.max(desired_ms * MS))
+                            })
+                            .ok();
+                    }
                 } else {
                     started = at;
                 }
                 previous = Some(at);
                 let requested = f32::from_bits(r.speed.load(Relaxed));
+                let target_depth = r.target.load(Relaxed);
                 let tempo = if received == 0
-                    || r.depth() < r.target.load(Relaxed) && !r.playing.load(Relaxed)
+                    || r.depth() < target_depth && !r.playing.load(Relaxed)
                 {
                     requested
                 } else {
-                    rate(requested, r.depth(), stretch.tempo())
+                    rate_for_target(requested, r.depth(), target_depth, stretch.tempo())
                 };
                 received += samples.len();
                 stretching |= tempo != 1.0;
@@ -450,5 +472,24 @@ mod tests {
         assert_eq!(tempo, 1.0);
         assert_eq!(rate(1.5, 200 * MS, 1.5), 1.5);
         assert_eq!(rate(0.7, 0, 1.2), 0.7);
+    }
+
+    #[test]
+    fn adaptive_jitter_target_scales_above_300ms_and_rate_governor_respects_target() {
+        let (stream, mut output) = pair();
+        let ring = &stream.ring;
+        // Repeated underruns must grow the jitter cushion beyond the old 300ms cap up to 720ms.
+        for _ in 0..16 {
+            let need = ring.target.load(Relaxed);
+            ring.write(&vec![0.25; need + 10 * MS], 0);
+            for _ in 0..(need + 11 * MS) {
+                output.next();
+            }
+        }
+        assert!(ring.target.load(Relaxed) > 400 * MS);
+        assert!(ring.target.load(Relaxed) <= MAX_TARGET_MS * MS);
+        // When target cushion is 600ms and depth is only 200ms, 1.2x speed slows down to preserve cushion.
+        let slowed = rate_for_target(1.2, 200 * MS, 600 * MS, 1.2);
+        assert!(slowed < 1.2, "expected rate governor to slow below 1.2, got {slowed}");
     }
 }
