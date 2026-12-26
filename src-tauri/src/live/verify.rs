@@ -91,7 +91,7 @@ impl Expectation {
                 expected: monitor.map(|m| grid_pixel(*x, *y, m)),
                 missing_reason: "monitor_unavailable",
             },
-            OsAction::Click { .. } => ExpectKind::Click {
+            OsAction::Click { .. } | OsAction::ClickPhysical { .. } => ExpectKind::Click {
                 before: uia::inspect_focused_control(),
             },
             OsAction::TypeText { text } => ExpectKind::TypeText {

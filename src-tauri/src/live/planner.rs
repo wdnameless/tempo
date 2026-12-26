@@ -36,9 +36,14 @@ Allowed actions:
 10. {\"action\": \"status\", \"port\": 3000} (check whether the server/port is listening and its tracked pid)
 11. {\"action\": \"mcp_call\", \"server\": \"obsidian\", \"tool\": \"...\", \"arguments\": {...}}
 12. {\"action\": \"desktop_act\", \"lines\": [\"open \\\"obsidian\\\"\", \"click @\\\"New note\\\"\", \"hover @\\\"Menu\\\"\", \"drag @\\\"Card\\\" @\\\"Done\\\"\", \"scroll until @\\\"Settings\\\" down\", \"type \\\"...\\\"\"]} (to show an interactive PowerShell window use `open \\\"powershell.exe\\\"`)
-13. {\"action\": \"batch\", \"steps\": [ { ... }, { ... } ]} (run 1..4 deterministic sequential actions in one fast round-trip; stops immediately on first error)
-14. {\"action\": \"escalate\", \"reason\": \"need_visual_inspection\"} (hand off to the Tier 2 Vision model with a fresh screenshot when an unlabeled icon/canvas/complex UI cannot be solved from text/UIA alone)
-15. {\"action\": \"done\", \"ok\": true|false, \"summary\": \"Краткий точный отчёт на русском с реальными путями и фактами\"} (`ok` is REQUIRED; omitting it counts as failure)
+13. {\"action\": \"list_windows\"} (list all open desktop windows with titles and process names)
+14. {\"action\": \"focus_window\", \"title\": \"<window title substring>\"} (bring an existing open window to foreground)
+15. {\"action\": \"window_action\", \"title\": \"<window title>\", \"window_action\": \"minimize|maximize|restore|close\"}
+16. {\"action\": \"browser_tabs\"} (list open browser tabs via local CDP)
+17. {\"action\": \"browser_act\", \"op\": \"read_dom|click|fill|navigate\", \"tab_id\": \"...\", \"selector\": \"...\", \"text\": \"...\", \"url\": \"...\"}
+18. {\"action\": \"batch\", \"steps\": [ { ... }, { ... } ]} (run 1..4 deterministic sequential actions in one fast round-trip; stops immediately on first error)
+19. {\"action\": \"escalate\", \"reason\": \"need_visual_inspection\"} (hand off to the Tier 2 Vision model with a fresh screenshot when an unlabeled icon/canvas/complex UI cannot be solved from text/UIA alone)
+20. {\"action\": \"done\", \"ok\": true|false, \"summary\": \"Краткий точный отчёт на русском с реальными путями и фактами\"} (`ok` is REQUIRED; omitting it counts as failure)
 
 STRICT RULES:
 - For Obsidian (Обсидиан / vault / задачи / заметки / Markdown): ALWAYS prefer connected `mcp_call` or direct `obsidian_vault` (`active_note`/`list`/`search`/`read`/`append_after_divider`/`append`/`patch`/`write`/`create_task`) on disk (<5ms; Obsidian auto-reloads open notes immediately). When the user says «пиши сюда / в открытую заметку», call `active_note` FIRST to get the exact file path. For existing notes with templates or `---` dividers, ALWAYS use `append_after_divider`, `append`, or `patch` — NEVER wipe a template with `write`! NEVER click into Obsidian's editor or use `desktop_act` with Ctrl+A/BackSpace/type to edit Markdown text!
@@ -262,7 +267,14 @@ fn completion_verdict(
         outcomes.iter().rev().find(|o| matches!(o.action.as_str(), "start_server" | "stop_server"))
             .is_some_and(|o| o.success && o.action == "start_server")
     } else {
-        outcomes.iter().any(|o| o.success && o.launch)
+        outcomes.iter().any(|o| {
+            o.success
+                && (o.launch
+                    || matches!(
+                        o.action.as_str(),
+                        "desktop_act" | "focus_window" | "window_action" | "browser_act"
+                    ))
+        })
     };
     if goal_requests_launch(goal) && !launch_verified {
         return CompletionVerdict {
@@ -600,6 +612,131 @@ async fn execute_planner_action(
                 .unwrap_or_default();
             match desktop_act::execute_desktop_act(mgr, &lines, epoch).await {
                 Ok((val, _)) => val,
+                Err(e) => json!({ "ok": false, "error": e }),
+            }
+        }
+        "list_windows" => {
+            let windows = tokio::task::spawn_blocking(super::os::list_open_windows)
+                .await
+                .unwrap_or_default();
+            json!({ "ok": true, "verified": true, "count": windows.len(), "windows": windows })
+        }
+        "focus_window" => {
+            let title = p.get("title").and_then(Value::as_str).unwrap_or("").trim().to_string();
+            if title.is_empty() {
+                return json!({ "ok": false, "error": "missing_window_title" });
+            }
+            let settings = mgr.settings.read().unwrap().clone();
+            let opts = super::os::ExecuteOptions {
+                full_access: settings.access_level == super::types::AccessLevel::Full,
+                takeover_guard: settings.takeover_guard,
+                smooth_mouse: settings.smooth_mouse,
+                park_window_on_click: settings.park_window_on_click,
+                monitor_id: *mgr.vision_target.read().unwrap(),
+                epoch: Some(std::sync::Arc::clone(&mgr.gui_epoch)),
+                expected_epoch: epoch,
+                skip_dedup: false,
+            };
+            let app_bg = mgr.app.clone();
+            let mon = *mgr.last_monitor.read().unwrap();
+            match tokio::task::spawn_blocking(move || {
+                super::os::execute_with_options(
+                    super::os::OsAction::FocusWindow { title },
+                    &app_bg,
+                    mon.as_ref(),
+                    &opts,
+                )
+            })
+            .await
+            {
+                Ok(Ok(v)) => v,
+                Ok(Err(e)) => json!({ "ok": false, "error": e.message }),
+                Err(_) => json!({ "ok": false, "error": "focus_window_panicked" }),
+            }
+        }
+        "window_action" => {
+            let title = p.get("title").and_then(Value::as_str).unwrap_or("").trim().to_string();
+            let act_raw = p
+                .get("window_action")
+                .or_else(|| p.get("op"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let win_act = match act_raw.trim().to_ascii_lowercase().as_str() {
+                "minimize" => super::os::WindowAction::Minimize,
+                "maximize" => super::os::WindowAction::Maximize,
+                "restore" => super::os::WindowAction::Restore,
+                "close" => super::os::WindowAction::Close,
+                other => return json!({ "ok": false, "error": format!("unknown_window_action: {other}") }),
+            };
+            let settings = mgr.settings.read().unwrap().clone();
+            let opts = super::os::ExecuteOptions {
+                full_access: settings.access_level == super::types::AccessLevel::Full,
+                takeover_guard: settings.takeover_guard,
+                smooth_mouse: settings.smooth_mouse,
+                park_window_on_click: settings.park_window_on_click,
+                monitor_id: *mgr.vision_target.read().unwrap(),
+                epoch: Some(std::sync::Arc::clone(&mgr.gui_epoch)),
+                expected_epoch: epoch,
+                skip_dedup: false,
+            };
+            let app_bg = mgr.app.clone();
+            let mon = *mgr.last_monitor.read().unwrap();
+            match tokio::task::spawn_blocking(move || {
+                super::os::execute_with_options(
+                    super::os::OsAction::WindowAction { title, action: win_act },
+                    &app_bg,
+                    mon.as_ref(),
+                    &opts,
+                )
+            })
+            .await
+            {
+                Ok(Ok(v)) => v,
+                Ok(Err(e)) => json!({ "ok": false, "error": e.message }),
+                Err(_) => json!({ "ok": false, "error": "window_action_panicked" }),
+            }
+        }
+        "browser_tabs" => {
+            let port = p
+                .get("port")
+                .and_then(Value::as_u64)
+                .map(|n| n as u16)
+                .unwrap_or(super::cdp::DEFAULT_CDP_PORT);
+            match super::cdp::list_tabs(port).await {
+                Ok(tabs) => json!({ "ok": true, "verified": true, "count": tabs.len(), "tabs": tabs }),
+                Err(e) => json!({ "ok": false, "error": e }),
+            }
+        }
+        "browser_act" => {
+            let port = p
+                .get("port")
+                .and_then(Value::as_u64)
+                .map(|n| n as u16)
+                .unwrap_or(super::cdp::DEFAULT_CDP_PORT);
+            let tab_id = p.get("tab_id").and_then(Value::as_str);
+            let op = p
+                .get("op")
+                .or_else(|| p.get("operation"))
+                .and_then(Value::as_str)
+                .unwrap_or("read_dom");
+            let cdp_act = match op.trim().to_ascii_lowercase().as_str() {
+                "read_dom" | "dom" => super::cdp::CdpAction::ReadDom {
+                    max_elements: p.get("max_elements").and_then(Value::as_u64).unwrap_or(60) as usize,
+                },
+                "click" => super::cdp::CdpAction::Click {
+                    selector: p.get("selector").and_then(Value::as_str).unwrap_or("").to_string(),
+                },
+                "fill" => super::cdp::CdpAction::Fill {
+                    selector: p.get("selector").and_then(Value::as_str).unwrap_or("").to_string(),
+                    text: p.get("text").and_then(Value::as_str).unwrap_or("").to_string(),
+                },
+                "navigate" => super::cdp::CdpAction::Navigate {
+                    url: p.get("url").and_then(Value::as_str).unwrap_or("").to_string(),
+                },
+                other => return json!({ "ok": false, "error": format!("unknown_browser_op: {other}") }),
+            };
+            match super::cdp::execute_cdp_action(port, tab_id, cdp_act).await {
+                Ok(v) => v,
                 Err(e) => json!({ "ok": false, "error": e }),
             }
         }
@@ -1417,5 +1554,16 @@ mod tests {
         assert_eq!(res["verified"], false);
         assert_eq!(res["error"], "planner_max_steps");
         assert_eq!(res["verifiedSteps"], 1);
+    }
+
+    #[test]
+    fn gui_click_satisfies_non_server_open_goal_without_false_negative() {
+        let clicked = classify_step_outcome(
+            "desktop_act",
+            &json!({"lines": ["click @\"Настройки\""]}),
+            &json!({"ok": true, "verified": true}),
+        );
+        let v = completion_verdict("открой настройки и включи тёмную тему", true, None, &[clicked]);
+        assert!(v.ok && v.verified);
     }
 }

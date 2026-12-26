@@ -621,6 +621,7 @@ fn build_execute_options(
         monitor_id,
         epoch: Some(Arc::clone(gui_epoch)),
         expected_epoch: gui_epoch.load(Ordering::SeqCst),
+        skip_dedup: false,
     }
 }
 

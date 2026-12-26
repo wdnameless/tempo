@@ -787,7 +787,7 @@ mod wgc_slot {
         });
         let settings = Settings::new(
             wgc_mon,
-            CursorCaptureSettings::WithCursor,
+            CursorCaptureSettings::WithoutCursor,
             DrawBorderSettings::WithoutBorder,
             SecondaryWindowSettings::Default,
             MinimumUpdateIntervalSettings::Custom(Duration::from_millis(100)),

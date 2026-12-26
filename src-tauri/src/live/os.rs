@@ -154,6 +154,7 @@ pub struct ExecuteOptions {
     pub monitor_id: Option<u32>,
     pub epoch: Option<Arc<AtomicU64>>,
     pub expected_epoch: u64,
+    pub skip_dedup: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -753,8 +754,20 @@ fn collect_lnk_shortcuts(dir: &Path, depth: u8, out: &mut HashMap<String, String
 
 /// Discovers installed Start Menu `.lnk` shortcuts on Windows so `os_list_apps`
 /// and `os_launch_app` cover the user's real applications (browsers, IDEs,
-/// messengers) in addition to `apps.json`.
+/// messengers) in addition to `apps.json`. Cached for 60s so repeated launches
+/// don't re-walk the filesystem on every call.
 fn discover_start_menu_apps() -> HashMap<String, String> {
+    use std::sync::{Mutex, OnceLock};
+    use std::time::Instant;
+    static CACHE: OnceLock<Mutex<(Instant, HashMap<String, String>)>> = OnceLock::new();
+    const TTL: Duration = Duration::from_secs(60);
+
+    let cell = CACHE.get_or_init(|| Mutex::new((Instant::now() - TTL - Duration::from_secs(1), HashMap::new())));
+    if let Ok(guard) = cell.lock() {
+        if guard.0.elapsed() < TTL && !guard.1.is_empty() {
+            return guard.1.clone();
+        }
+    }
     let mut map = HashMap::new();
     for env_var in ["APPDATA", "ProgramData"] {
         if let Some(base) = std::env::var_os(env_var) {
@@ -765,6 +778,9 @@ fn discover_start_menu_apps() -> HashMap<String, String> {
                 .join("Programs");
             collect_lnk_shortcuts(&programs, 3, &mut map);
         }
+    }
+    if let Ok(mut guard) = cell.lock() {
+        *guard = (Instant::now(), map.clone());
     }
     map
 }
@@ -1021,6 +1037,29 @@ pub fn cli_anything_discover(app_query: Option<&str>) -> serde_json::Value {
     })
 }
 
+/// Allow-listed safe URI schemes that Windows Explorer can open directly
+/// (matching built-in `desktop_act::resolve_open_alias` targets).
+pub(crate) fn is_safe_app_uri(query: &str) -> bool {
+    let lower = query.trim().to_ascii_lowercase();
+    if lower.is_empty() || lower.chars().any(char::is_whitespace) {
+        return false;
+    }
+    const ALLOWED_PREFIXES: &[&str] = &[
+        "https://",
+        "http://",
+        "ms-settings:",
+        "obsidian://",
+        "spotify:",
+        "tg://",
+        "mailto:",
+        "ms-windows-store:",
+        "vscode://",
+        "discord://",
+        "slack://",
+    ];
+    ALLOWED_PREFIXES.iter().any(|p| lower.starts_with(p))
+}
+
 /// Resolves an arbitrary executable or URL when the user opted into Full PC
 /// Control (`access_level == Full`).
 fn resolve_full_access_launch(query: &str) -> Option<(String, bool)> {
@@ -1028,7 +1067,7 @@ fn resolve_full_access_launch(query: &str) -> Option<(String, bool)> {
     if trimmed.is_empty() {
         return None;
     }
-    if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
+    if is_safe_app_uri(trimmed) {
         return Some((trimmed.to_string(), true));
     }
     let p = Path::new(trimmed);
@@ -1783,9 +1822,49 @@ pub(super) fn prepare_click_target_window(px: i32, py: i32) -> Result<bool, Stri
                     "focus_before_click",
                     serde_json::json!({ "px": px, "py": py, "pid": pid, "class": class_name }),
                 );
+                // Use AttachThreadInput so Windows allows foreground transfer from
+                // a non-foreground helper process (prevents Chromium/Electron from
+                // swallowing the first click with MA_ACTIVATEANDEAT).
+                let current_tid =
+                    windows_sys::Win32::System::Threading::GetCurrentThreadId();
+                let fg_tid = GetWindowThreadProcessId(fg, std::ptr::null_mut());
+                let target_tid = GetWindowThreadProcessId(root, std::ptr::null_mut());
+                if fg_tid != 0 && fg_tid != current_tid {
+                    windows_sys::Win32::System::Threading::AttachThreadInput(
+                        current_tid,
+                        fg_tid,
+                        1,
+                    );
+                }
+                if target_tid != 0 && target_tid != current_tid && target_tid != fg_tid {
+                    windows_sys::Win32::System::Threading::AttachThreadInput(
+                        current_tid,
+                        target_tid,
+                        1,
+                    );
+                }
                 let _ = BringWindowToTop(root);
                 let _ = SetForegroundWindow(root);
-                std::thread::sleep(Duration::from_millis(40));
+                if target_tid != 0 && target_tid != current_tid && target_tid != fg_tid {
+                    windows_sys::Win32::System::Threading::AttachThreadInput(
+                        current_tid,
+                        target_tid,
+                        0,
+                    );
+                }
+                if fg_tid != 0 && fg_tid != current_tid {
+                    windows_sys::Win32::System::Threading::AttachThreadInput(
+                        current_tid,
+                        fg_tid,
+                        0,
+                    );
+                }
+                for _ in 0..4 {
+                    if GetForegroundWindow() == root {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(15));
+                }
                 return Ok(true);
             }
         }
@@ -2120,7 +2199,7 @@ pub fn execute_with_options(
         Err(error) => return Ok(serde_json::json!({"ok":false,"error":error,"verification":"failed","verificationReason":error})),
     };
     let mut dedup_sig: Option<String> = None;
-    if !is_dedup_exempt_action(&action) {
+    if !opts.skip_dedup && !is_dedup_exempt_action(&action) {
         use super::takeover::DedupVerdict;
         use std::hash::{DefaultHasher, Hash, Hasher};
         let mut hash = DefaultHasher::new();
@@ -2268,6 +2347,8 @@ fn execute_inner(
                     .and_then(|e| e.to_str())
                     .is_some_and(|e| e.eq_ignore_ascii_case("lnk"));
                 (p, is_shortcut)
+            } else if is_safe_app_uri(&name) {
+                (name.trim().to_string(), true)
             } else if full_access {
                 match resolve_full_access_launch(&name) {
                     Some(pair) => pair,

@@ -538,7 +538,7 @@ pub fn build_gemini_vision_body(system_prompt: &str, user_prompt: &str, jpeg_b64
         }],
         "generationConfig": {
             "temperature": 0.0,
-            "maxOutputTokens": 512,
+            "maxOutputTokens": 4096,
             "responseMimeType": "application/json"
         }
     })
@@ -555,7 +555,7 @@ pub fn build_openai_vision_body(
     json!({
         "model": model,
         "temperature": 0.0,
-        "max_tokens": 512,
+        "max_tokens": 2048,
         "messages": [
             { "role": "system", "content": system_prompt },
             {
@@ -586,7 +586,7 @@ pub fn build_gemini_text_body(system_prompt: &str, user_prompt: &str) -> Value {
         }],
         "generationConfig": {
             "temperature": 0.0,
-            "maxOutputTokens": 512,
+            "maxOutputTokens": 4096,
             "responseMimeType": "application/json"
         }
     })
@@ -597,7 +597,7 @@ pub fn build_openai_text_body(model: &str, system_prompt: &str, user_prompt: &st
     json!({
         "model": model,
         "temperature": 0.0,
-        "max_tokens": 512,
+        "max_tokens": 2048,
         "messages": [
             { "role": "system", "content": system_prompt },
             { "role": "user", "content": user_prompt }
@@ -1159,7 +1159,7 @@ pub async fn call_planner_json(
             let clean_model = model.trim_start_matches("models/");
             let url = format!("{base}/models/{clean_model}:generateContent");
             let mut body = build_gemini_text_body(system_prompt, user_prompt);
-            body["generationConfig"]["maxOutputTokens"] = json!(1400);
+            body["generationConfig"]["maxOutputTokens"] = json!(2048);
             let resp = client
                 .post(&url)
                 .header("x-goog-api-key", key.trim())
@@ -1192,7 +1192,7 @@ pub async fn call_planner_json(
                 format!("{base}/chat/completions")
             };
             let mut body = build_openai_text_body(model, system_prompt, user_prompt);
-            body["max_tokens"] = json!(1400);
+            body["max_tokens"] = json!(2048);
             let mut req = client
                 .post(&url)
                 .header("Content-Type", "application/json")

@@ -406,16 +406,71 @@ pub fn parse_act_line(raw: &str) -> Result<ActCmd, String> {
                         dy: dy.clamp(-20, 20),
                     });
                 }
+                match tokens[0].to_ascii_lowercase().as_str() {
+                    "down" | "вниз" => {
+                        return Ok(ActCmd::Scroll {
+                            target: None,
+                            dx: 0,
+                            dy: -5,
+                        });
+                    }
+                    "up" | "вверх" => {
+                        return Ok(ActCmd::Scroll {
+                            target: None,
+                            dx: 0,
+                            dy: 5,
+                        });
+                    }
+                    _ => {}
+                }
+            }
+            if tokens.len() == 2 {
+                let dir = tokens[0].to_ascii_lowercase();
+                if let Ok(mag) = tokens[1].parse::<i32>() {
+                    let abs = mag.abs().clamp(1, 20);
+                    if matches!(dir.as_str(), "down" | "вниз") {
+                        return Ok(ActCmd::Scroll {
+                            target: None,
+                            dx: 0,
+                            dy: -abs,
+                        });
+                    }
+                    if matches!(dir.as_str(), "up" | "вверх") {
+                        return Ok(ActCmd::Scroll {
+                            target: None,
+                            dx: 0,
+                            dy: abs,
+                        });
+                    }
+                }
             }
             let (target, tail) = parse_target(rest)?;
+            let tail_low = tail.to_ascii_lowercase();
+            let dir_up = tail_low.contains("up") || tail_low.contains("вверх");
+            let dir_down = tail_low.contains("down") || tail_low.contains("вниз");
             let nums: Vec<i32> = tail
                 .split_whitespace()
                 .filter_map(|s| s.parse::<i32>().ok())
                 .collect();
             let (dx, dy) = match nums.as_slice() {
                 [dx, dy, ..] => ((*dx).clamp(-20, 20), (*dy).clamp(-20, 20)),
-                [dy] => (0, (*dy).clamp(-20, 20)),
-                [] => (0, 5),
+                [n] => {
+                    let v = (*n).clamp(-20, 20);
+                    if dir_down && v > 0 {
+                        (0, -v)
+                    } else if dir_up && v < 0 {
+                        (0, -v)
+                    } else {
+                        (0, v)
+                    }
+                }
+                [] => {
+                    if dir_up && !dir_down {
+                        (0, 5)
+                    } else {
+                        (0, -5)
+                    }
+                }
             };
             Ok(ActCmd::Scroll {
                 target: Some(target),
@@ -785,13 +840,20 @@ pub async fn execute_desktop_act(
         )
     });
 
+    let _esc_guard = super::escape_hook::EscapeHookGuard::arm(
+        &mgr.app,
+        settings.global_escape_stop,
+        std::sync::Arc::clone(&mgr.gui_epoch),
+    );
+    let active_scope = mgr.scope.lock().unwrap().clone();
     let target_window = uia::resolve_target_desktop_hwnd();
-    let preferred_hwnd = target_window.map(|(h, _)| h);
-    let preferred_rect = target_window.map(|(_, r)| r);
+    let mut preferred_hwnd = target_window.map(|(h, _)| h);
+    let mut preferred_rect = target_window.map(|(_, r)| r);
 
     // Capture ONE raw full-res RGBA baseline before actions (shared with OCR & diff)
     let mut raw_cache: Option<vision::RawCapture> = if vision_on || needs_screen {
-        tokio::task::spawn_blocking(move || vision::capture_raw_monitor(target_mon, preferred_hwnd))
+        let hwnd_init = preferred_hwnd;
+        tokio::task::spawn_blocking(move || vision::capture_raw_monitor(target_mon, hwnd_init))
             .await
             .ok()
             .and_then(Result::ok)
@@ -812,24 +874,21 @@ pub async fn execute_desktop_act(
     for (idx, cmd) in cmds.iter().enumerate() {
         mgr.check_desktop(epoch).map_err(|e| e.to_string())?;
         if matches!(cmd, ActCmd::Type { .. }) {
-            if let Err(last_focus) = wait_for_editable_focus(Duration::from_millis(800)).await {
-                let mut payload = json!({
-                    "ok": false,
-                    "verified": false,
-                    "error": "focus_not_editable",
-                    "completedSteps": idx,
-                    "totalSteps": cmds.len(),
-                    "stepResults": step_results,
-                });
-                if let Some(info) = last_focus {
-                    payload["focusedControl"] = json!({
-                        "name": info.name,
-                        "controlType": info.control_type,
-                        "isEditable": info.is_editable,
-                    });
-                }
-                attach_ui_insight(mgr, &mut payload, "focus_not_editable", idx, &cmds).await;
-                return Ok((payload, None));
+            // Brief wait for UIA editable focus, but do NOT hard-fail on custom
+            // Electron/Canvas/TUI fields that omit ValuePattern/TextEditPattern.
+            if let Err(last_focus) = wait_for_editable_focus(Duration::from_millis(200)).await {
+                super::flight_log::warn(
+                    "desktop_act",
+                    "type_focus_unconfirmed_continuing",
+                    json!({
+                        "step": idx,
+                        "focusedControl": last_focus.map(|i| json!({
+                            "name": i.name,
+                            "controlType": i.control_type,
+                            "isEditable": i.is_editable,
+                        })),
+                    }),
+                );
             }
         }
         let opts = ExecuteOptions {
@@ -840,6 +899,7 @@ pub async fn execute_desktop_act(
             monitor_id: target_mon,
             epoch: Some(std::sync::Arc::clone(&mgr.gui_epoch)),
             expected_epoch: epoch,
+            skip_dedup: false,
         };
 
         let (action_opt, via, resolved_pt, phys_pt) = match cmd {
@@ -1186,6 +1246,64 @@ pub async fn execute_desktop_act(
         let mut step_matched_window: Value = Value::Null;
         let mut step_request_kind: Value = Value::Null;
         let (step_ok, err_msg) = if let Some(action) = action_opt {
+            let semantic_ctx_label = match cmd {
+                ActCmd::Click { target: ActTarget::Semantic(l), .. }
+                | ActCmd::Move { target: ActTarget::Semantic(l) }
+                | ActCmd::Hover { target: ActTarget::Semantic(l) } => Some(l.as_str()),
+                _ => None,
+            };
+            if let Some(viol) = super::scope::violation(&action, &active_scope, semantic_ctx_label) {
+                return Ok((
+                    json!({
+                        "ok": false,
+                        "verified": false,
+                        "error": format!("scope_{}", viol.code),
+                        "hint": viol.hint,
+                        "completedSteps": idx,
+                        "totalSteps": cmds.len(),
+                        "stepResults": step_results,
+                    }),
+                    None,
+                ));
+            }
+            let fg_now = os::get_foreground_window_info();
+            let mut risk_ctx = super::safety::RiskContext::from_foreground(fg_now.as_ref());
+            risk_ctx.label = semantic_ctx_label.map(str::to_string);
+            let verdict = super::safety::assess_os_action(&action, settings.risk_policy, &risk_ctx);
+            if verdict.decision == super::safety::Decision::Block {
+                return Ok((
+                    json!({
+                        "ok": false,
+                        "verified": false,
+                        "error": "blocked_by_safety",
+                        "category": verdict.category,
+                        "reason": verdict.reason,
+                        "completedSteps": idx,
+                        "totalSteps": cmds.len(),
+                        "stepResults": step_results,
+                    }),
+                    None,
+                ));
+            }
+            if verdict.decision == super::safety::Decision::Confirm
+                && settings.access_level != super::types::AccessLevel::Full
+                && !settings.auto_approve
+            {
+                return Ok((
+                    json!({
+                        "ok": false,
+                        "verified": false,
+                        "error": "confirmation_required",
+                        "category": verdict.category,
+                        "reason": verdict.reason,
+                        "completedSteps": idx,
+                        "totalSteps": cmds.len(),
+                        "stepResults": step_results,
+                    }),
+                    None,
+                ));
+            }
+
             let mon = *mgr.last_monitor.read().unwrap();
             let app_bg = mgr.app.clone();
             let res = tokio::task::spawn_blocking(move || {
@@ -1282,6 +1400,20 @@ pub async fn execute_desktop_act(
             if settle_ms > 0 {
                 tokio::time::sleep(Duration::from_millis(settle_ms)).await;
             }
+            // Refresh target window context across steps so after `open` or a
+            // dialog-spawning click the next step captures and searches the new window.
+            if matches!(
+                cmd,
+                ActCmd::Open { .. }
+                    | ActCmd::Click { .. }
+                    | ActCmd::Press { .. }
+                    | ActCmd::Drag { .. }
+            ) {
+                if let Some((h, r)) = uia::resolve_target_desktop_hwnd() {
+                    preferred_hwnd = Some(h);
+                    preferred_rect = Some(r);
+                }
+            }
         }
     }
 
@@ -1317,10 +1449,14 @@ pub async fn execute_desktop_act(
     if needs_visual_settle {
         tokio::time::sleep(Duration::from_millis(65)).await;
     }
+    if let Some((h, _)) = uia::resolve_target_desktop_hwnd() {
+        preferred_hwnd = Some(h);
+    }
     let mut after_fg = os::get_foreground_window_info();
     let mut after_raw: Option<vision::RawCapture> = if vision_on || before_raw.is_some() {
+        let hwnd_after = preferred_hwnd;
         tokio::task::spawn_blocking(move || {
-            vision::capture_raw_monitor_fresh(target_mon, preferred_hwnd)
+            vision::capture_raw_monitor_fresh(target_mon, hwnd_after)
         })
         .await
         .ok()
@@ -1416,10 +1552,11 @@ pub async fn execute_desktop_act(
                     monitor_id: target_mon,
                     epoch: Some(std::sync::Arc::clone(&mgr.gui_epoch)),
                     expected_epoch: epoch,
+                    skip_dedup: true,
                 };
                 let app_bg = mgr.app.clone();
                 let mon_opt = Some(retry_pt.monitor);
-                let _ = tokio::task::spawn_blocking(move || {
+                let retry_res = tokio::task::spawn_blocking(move || {
                     os::execute_with_options(
                         OsAction::ClickPhysical {
                             px: retry_pt.phys_x,
@@ -1435,12 +1572,22 @@ pub async fn execute_desktop_act(
                     )
                 })
                 .await;
+                if let Ok(Ok(ref v)) = retry_res {
+                    if v.get("ok").and_then(Value::as_bool) != Some(true) {
+                        super::flight_log::warn(
+                            "desktop_act",
+                            "refocus_click_retry_failed",
+                            json!({ "result": v }),
+                        );
+                    }
+                }
 
                 // Check diff around the retried physical point too
                 tokio::time::sleep(Duration::from_millis(120)).await;
                 after_fg = os::get_foreground_window_info();
+                let hwnd_retry = preferred_hwnd;
                 if let Ok(Ok(retry_raw)) = tokio::task::spawn_blocking(move || {
-                    vision::capture_raw_monitor(target_mon, preferred_hwnd)
+                    vision::capture_raw_monitor(target_mon, hwnd_retry)
                 })
                 .await
                 {
@@ -1458,8 +1605,9 @@ pub async fn execute_desktop_act(
             } else {
                 tokio::time::sleep(Duration::from_millis(120)).await;
                 after_fg = os::get_foreground_window_info();
+                let hwnd_retry = preferred_hwnd;
                 if let Ok(Ok(retry_raw)) = tokio::task::spawn_blocking(move || {
-                    vision::capture_raw_monitor(target_mon, preferred_hwnd)
+                    vision::capture_raw_monitor(target_mon, hwnd_retry)
                 })
                 .await
                 {
@@ -1833,5 +1981,42 @@ mod tests {
             compute_act_verification(true, true, false, &[], false, false, true),
             (true, None)
         );
+    }
+
+    #[test]
+    fn scroll_direction_words_match_win32_wheel_sign() {
+        let lines = vec![
+            r#"scroll @"List" down"#.to_string(),
+            r#"scroll @"List" up"#.to_string(),
+            r#"scroll @"List" down 8"#.to_string(),
+            r#"scroll @"List" up 4"#.to_string(),
+            "scroll down".to_string(),
+            "scroll up 3".to_string(),
+            "scroll вниз".to_string(),
+            "scroll вверх".to_string(),
+        ];
+        let cmds = parse_act_lines(&lines).unwrap();
+        assert_eq!(cmds[0], ActCmd::Scroll { target: Some(ActTarget::Semantic("List".into())), dx: 0, dy: -5 });
+        assert_eq!(cmds[1], ActCmd::Scroll { target: Some(ActTarget::Semantic("List".into())), dx: 0, dy: 5 });
+        assert_eq!(cmds[2], ActCmd::Scroll { target: Some(ActTarget::Semantic("List".into())), dx: 0, dy: -8 });
+        assert_eq!(cmds[3], ActCmd::Scroll { target: Some(ActTarget::Semantic("List".into())), dx: 0, dy: 4 });
+        assert_eq!(cmds[4], ActCmd::Scroll { target: None, dx: 0, dy: -5 });
+        assert_eq!(cmds[5], ActCmd::Scroll { target: None, dx: 0, dy: 3 });
+        assert_eq!(cmds[6], ActCmd::Scroll { target: None, dx: 0, dy: -5 });
+        assert_eq!(cmds[7], ActCmd::Scroll { target: None, dx: 0, dy: 5 });
+    }
+
+    #[test]
+    fn open_aliases_resolve_to_safe_app_uris() {
+        for alias in ["settings", "настройки", "obsidian", "spotify", "telegram"] {
+            let (uri, _) = resolve_open_alias(alias);
+            assert!(
+                os::is_safe_app_uri(&uri),
+                "built-in alias `{alias}` -> `{uri}` must pass os::is_safe_app_uri"
+            );
+        }
+        assert!(!os::is_safe_app_uri("file:///C:/Windows/System32/cmd.exe"));
+        assert!(!os::is_safe_app_uri("javascript:alert(1)"));
+        assert!(!os::is_safe_app_uri("ms-settings: && calc"));
     }
 }

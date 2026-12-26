@@ -2123,7 +2123,7 @@ pub async fn live_set_vision(
             if let Some(tx) = tx_opt {
                 let _ = tx
                     .send(OutboundMsg::ContextInject(
-                        "[Система] Пользователь включил непрерывный просмотр экрана (vision=continuous). Теперь можно вызывать os_look_at_screen и кликать по экрану.".into(),
+                        "[Система] Пользователь включил непрерывный просмотр экрана (vision=continuous). Экран виден в потоке; для действий на экране используй desktop_act (или smart_agent_run).".into(),
                     ))
                     .await;
             }
@@ -3699,6 +3699,7 @@ pub(super) async fn execute_fast(
                 monitor_id: *manager.vision_target.read().unwrap(),
                 epoch: Some(manager.gui_epoch.clone()),
                 expected_epoch: epoch,
+                skip_dedup: false,
             };
             let app_bg = app.clone();
             let result = tokio::task::spawn_blocking(move || {

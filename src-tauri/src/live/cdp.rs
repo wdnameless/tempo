@@ -66,7 +66,30 @@ pub fn build_cdp_js(action: &CdpAction) -> Result<String, String> {
             let cap = (*max_elements).clamp(5, 80);
             Ok(format!(
                 "(() => {{ \
-                  const els = Array.from(document.querySelectorAll('a,button,input,textarea,select,[role=\"button\"],[role=\"tab\"],[role=\"textbox\"]')); \
+                  const buildSel = (el) => {{ \
+                    if (el.id) return '#' + CSS.escape(el.id); \
+                    const tag = el.tagName.toLowerCase(); \
+                    for (const attr of ['data-testid', 'aria-label', 'name', 'placeholder', 'title']) {{ \
+                      const val = el.getAttribute(attr); \
+                      if (val) {{ \
+                        const cand = tag + '[' + attr + '=' + JSON.stringify(val) + ']'; \
+                        if (document.querySelectorAll(cand).length === 1) return cand; \
+                      }} \
+                    }} \
+                    const parts = []; \
+                    let cur = el; \
+                    while (cur && cur.nodeType === 1 && cur !== document.body && parts.length < 5) {{ \
+                      let seg = cur.tagName.toLowerCase(); \
+                      if (cur.id) {{ parts.unshift('#' + CSS.escape(cur.id)); break; }} \
+                      let nth = 1, sib = cur.previousElementSibling; \
+                      while (sib) {{ if (sib.tagName === cur.tagName) nth++; sib = sib.previousElementSibling; }} \
+                      seg += ':nth-of-type(' + nth + ')'; \
+                      parts.unshift(seg); \
+                      cur = cur.parentElement; \
+                    }} \
+                    return parts.join(' > '); \
+                  }}; \
+                  const els = Array.from(document.querySelectorAll('a,button,input,textarea,select,[contenteditable=\"true\"],[role=\"button\"],[role=\"tab\"],[role=\"textbox\"],[role=\"menuitem\"]')); \
                   const out = []; \
                   for (const el of els) {{ \
                     if (out.length >= {cap}) break; \
@@ -82,7 +105,7 @@ pub fn build_cdp_js(action: &CdpAction) -> Result<String, String> {
                       text: (el.innerText || el.value || '').trim().slice(0, 80), \
                       placeholder: el.getAttribute('placeholder') || '', \
                       isPassword: isPwd, \
-                      selector: el.id ? '#' + CSS.escape(el.id) : (el.getAttribute('aria-label') ? el.tagName.toLowerCase() + '[aria-label=' + JSON.stringify(el.getAttribute('aria-label')) + ']' : '') \
+                      selector: buildSel(el) \
                     }}); \
                   }} \
                   return JSON.stringify({{ title: document.title, url: location.href, count: out.length, elements: out }}); \
@@ -122,10 +145,15 @@ pub fn build_cdp_js(action: &CdpAction) -> Result<String, String> {
                   }} \
                   el.scrollIntoView({{ block: 'center', inline: 'center' }}); \
                   el.focus(); \
+                  if (el.isContentEditable) {{ \
+                    el.textContent = {text_json}; \
+                    el.dispatchEvent(new InputEvent('input', {{ bubbles: true, inputType: 'insertReplacementText', data: {text_json} }})); \
+                    return JSON.stringify({{ ok: true, verified: (el.textContent || '') === {text_json} }}); \
+                  }} \
                   const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype; \
                   const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set; \
                   if (setter) setter.call(el, {text_json}); else el.value = {text_json}; \
-                  el.dispatchEvent(new Event('input', {{ bubbles: true }})); \
+                  el.dispatchEvent(new InputEvent('input', {{ bubbles: true, inputType: 'insertReplacementText', data: {text_json} }})); \
                   el.dispatchEvent(new Event('change', {{ bubbles: true }})); \
                   return JSON.stringify({{ ok: true, verified: el.value === {text_json} }}); \
                 }})()"

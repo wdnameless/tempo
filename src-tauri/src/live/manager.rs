@@ -1023,13 +1023,13 @@ impl LiveManager {
         if cfg_snap.executor_mode == ExecutorMode::External {
             if cfg_snap.thin_voice_routing {
                 system_instruction.push_str(&format!(
-                    "\nТонкий голос (исполнитель: {}, Vision: {}). Приложения, окна и серверы запускай напрямую доступными os_* инструментами. Для остальных задач с ПК, файлами, браузером и Obsidian вызывай `smart_agent_run` с полной целью и ограничениями пользователя. Для визуальных задач — `os_delegate_gui`. Не объявляй делегирование без вызова инструмента.",
+                    "\nТонкий голос (исполнитель: {}, Vision: {}). Приложения, окна и серверы запускай напрямую доступными os_* инструментами. Для остальных задач с ПК, визуального GUI, файлов, браузера и Obsidian вызывай `smart_agent_run` с полной целью и ограничениями пользователя. Не объявляй делегирование без вызова инструмента.",
                     cfg_snap.executor_model, cfg_snap.escalation_model
                 ));
             } else {
                 system_instruction.push_str("\nДля записи, дополнения и форматирования заметок/задач в Obsidian ВСЕГДА используй прямой obsidian_vault (active_note/append_after_divider/append/patch/create_task) или smart_agent_run — не вбивай Markdown через GUI. Не запускай повторное действие после локального выполнения.");
                 system_instruction.push_str(&format!(
-                    " Включён внешний мозг-исполнитель ({}): делегируй сложные задачи с Obsidian, файлами, shell и многошаговыми действиями в smart_agent_run(goal='...'), а чисто визуальные GUI-сценарии — в os_delegate_gui. Не дублируй его действия.",
+                    " Включён внешний мозг-исполнитель ({}): делегируй сложные задачи с Obsidian, файлами, shell и многошаговыми GUI-действиями в smart_agent_run(goal='...'), а быстрые точечные GUI-шаги выполняй через desktop_act. Не дублируй его действия.",
                     cfg_snap.executor_model
                 ));
             }
