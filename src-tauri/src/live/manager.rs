@@ -312,9 +312,18 @@ impl LiveManager {
     }
 
     pub(super) fn acquire_desktop(&self, epoch: u64) -> Result<tokio::sync::OwnedMutexGuard<()>, &'static str> {
-        let guard = Arc::clone(&self.desktop).try_lock_owned().map_err(|_| "desktop_busy")?;
-        self.check_desktop(epoch)?;
-        Ok(guard)
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1200);
+        loop {
+            self.check_desktop(epoch)?;
+            if let Ok(guard) = Arc::clone(&self.desktop).try_lock_owned() {
+                self.check_desktop(epoch)?;
+                return Ok(guard);
+            }
+            if std::time::Instant::now() >= deadline {
+                return Err("desktop_busy");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
     }
 
     pub(crate) fn local_turn_ctx(&self) -> LocalTurnContext {

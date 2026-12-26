@@ -3644,7 +3644,7 @@ fn execute_inner(
 /// returning exit code 0 (`ok: true`).
 pub(crate) fn wrap_powershell_strict(command: &str) -> String {
     format!(
-        "$ErrorActionPreference = 'Stop'\n[Console]::OutputEncoding = [System.Text.Encoding]::UTF8\n$OutputEncoding = [System.Text.Encoding]::UTF8\n$global:LASTEXITCODE = 0\ntry {{\n{command}\nif ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) {{ exit $LASTEXITCODE }}\n}} catch {{\n[Console]::Error.WriteLine($_.Exception.Message)\nexit 1\n}}"
+        "$ErrorActionPreference = 'Stop'\n[Console]::OutputEncoding = [System.Text.Encoding]::UTF8\n$OutputEncoding = [System.Text.Encoding]::UTF8\n$PSDefaultParameterValues['Get-Content:Encoding'] = 'utf8'\n$PSDefaultParameterValues['Out-File:Encoding'] = 'utf8'\n$PSDefaultParameterValues['Set-Content:Encoding'] = 'utf8'\n$global:LASTEXITCODE = 0\ntry {{\n{command}\nif ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) {{ exit $LASTEXITCODE }}\n}} catch {{\n[Console]::Error.WriteLine($_.Exception.Message)\nexit 1\n}}"
     )
 }
 

@@ -484,6 +484,26 @@ pub fn should_escalate_result(
     None
 }
 
+fn extract_planner_path(p: &Value) -> String {
+    for key in [
+        "path",
+        "file_path",
+        "filepath",
+        "file",
+        "target_path",
+        "dir_path",
+        "directory",
+        "folder",
+        "root",
+        "search_directory",
+    ] {
+        if let Some(s) = p.get(key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+            return s.to_string();
+        }
+    }
+    String::new()
+}
+
 async fn execute_planner_action(
     mgr: &LiveManager,
     step: &PlannerStep,
@@ -501,7 +521,7 @@ async fn execute_planner_action(
             }
         }
         "fs_list" => {
-            let path = p.get("path").and_then(Value::as_str).unwrap_or("").to_string();
+            let path = extract_planner_path(p);
             let depth = p.get("max_depth").and_then(Value::as_u64).map(|n| n as usize);
             match tokio::task::spawn_blocking(move || fs_tools::list_dir(&path, depth)).await {
                 Ok(Ok(v)) => v,
@@ -510,7 +530,7 @@ async fn execute_planner_action(
             }
         }
         "fs_read" => {
-            let path = p.get("path").and_then(Value::as_str).unwrap_or("").to_string();
+            let path = extract_planner_path(p);
             let s = p.get("start_line").and_then(Value::as_u64).map(|n| n as usize);
             let e = p.get("end_line").and_then(Value::as_u64).map(|n| n as usize);
             match tokio::task::spawn_blocking(move || fs_tools::read_file(&path, s, e)).await {
@@ -520,7 +540,7 @@ async fn execute_planner_action(
             }
         }
         "fs_write" => {
-            let path = p.get("path").and_then(Value::as_str).unwrap_or("").to_string();
+            let path = extract_planner_path(p);
             let content = p.get("content").and_then(Value::as_str).unwrap_or("").to_string();
             let append = p.get("append").and_then(Value::as_bool).unwrap_or(false);
             match tokio::task::spawn_blocking(move || fs_tools::write_file(&path, &content, append))
@@ -532,7 +552,7 @@ async fn execute_planner_action(
             }
         }
         "fs_edit" => {
-            let path = p.get("path").and_then(Value::as_str).unwrap_or("").to_string();
+            let path = extract_planner_path(p);
             let target = p.get("target").and_then(Value::as_str).unwrap_or("").to_string();
             let repl = p
                 .get("replacement")
@@ -550,14 +570,15 @@ async fn execute_planner_action(
         "fs_search" | "search" => {
             let root = p
                 .get("root")
-                .or_else(|| p.get("path"))
-                .or_else(|| p.get("search_directory"))
                 .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| extract_planner_path(p));
             let query = p
                 .get("query")
                 .or_else(|| p.get("match_pattern"))
+                .or_else(|| p.get("pattern"))
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_string();

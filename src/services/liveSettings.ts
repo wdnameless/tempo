@@ -332,7 +332,7 @@ export const DEFAULT_LIVE_SETTINGS: LiveSettings = {
   thinVoiceRouting: true,
   escalationProvider: 'gemini',
   escalationBaseUrl: 'https://generativelanguage.googleapis.com/v1beta',
-  escalationModel: 'gemini-2.5-flash',
+  escalationModel: '',
 };
 
 const FIELD_TO_PREF: Record<keyof LiveSettings, string> = {

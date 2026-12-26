@@ -155,15 +155,17 @@ pub(crate) struct EchoGateDecision {
     pub barge_in: bool,
 }
 
-/// Floor threshold during quiet gaps / headphones mode (normal human voice is ~0.028–0.07 RMS).
-const ECHO_GATE_MIN_BARGE_IN_RMS: f32 = 0.026;
-/// Ceiling threshold even when speakers are very loud so deliberate speech always breaks through.
-const ECHO_GATE_MAX_BARGE_IN_RMS: f32 = 0.040;
-/// Attenuation applied to low-level speaker bleed while agent speaks (-24 dB).
-const ECHO_GATE_ATTENUATION: f32 = 0.06;
+/// Floor threshold during speaker playback without headphones (blocks speaker echo).
+const ECHO_GATE_MIN_BARGE_IN_RMS: f32 = 0.055;
+/// Ceiling threshold during loud speaker playback so loud speakers don't self-interrupt,
+/// while deliberate close-mic user speech still breaks through.
+const ECHO_GATE_MAX_BARGE_IN_RMS: f32 = 0.18;
+/// Mute speaker bleed completely (0.0) while agent speaks without headphones so
+/// Gemini Live's server-side AGC/VAD never hears its own voice and self-interrupts.
+const ECHO_GATE_ATTENUATION: f32 = 0.0;
 /// Keep mic wide open for 1.2s after barge-in onset so the full interrupting phrase reaches Gemini.
 const ECHO_GATE_HANGOVER_SAMPLES: usize = 16_000 * 1200 / 1000;
-const ECHO_GATE_BARGE_IN_SAMPLES: usize = 16_000 * 280 / 1000;
+const ECHO_GATE_BARGE_IN_SAMPLES: usize = 16_000 * 360 / 1000;
 
 pub(crate) fn compute_echo_gate_decision(
     pcm16k_mono: &[f32],
@@ -206,9 +208,9 @@ pub(crate) fn compute_echo_gate_decision(
         };
     }
 
-    // Dynamic threshold scales with real-time speaker RMS so pauses between words
-    // drop to ECHO_GATE_MIN_BARGE_IN_RMS while loud playback stays echo-resistant.
-    let dynamic_threshold = (speaker_rms * state.bleed_ratio * 2.1)
+    // Dynamic threshold scales with real-time speaker RMS so loud speaker bleed
+    // stays muted (gain=0.0) while deliberate close-mic speech breaks through.
+    let dynamic_threshold = (speaker_rms * state.bleed_ratio * 2.6)
         .clamp(ECHO_GATE_MIN_BARGE_IN_RMS, ECHO_GATE_MAX_BARGE_IN_RMS);
 
     if rms >= dynamic_threshold {
@@ -792,25 +794,25 @@ mod tests {
     fn echo_gate_attenuates_speaker_bleed_but_allows_normal_voice_barge_in() {
         let mut gate = EchoGateState::default();
         let bleed = vec![0.02f32; 320]; // quiet speaker echo during loud playback
-        let normal_voice = vec![0.075f32; 320]; // normal user speech interrupting
+        let normal_voice = vec![0.14f32; 320]; // deliberate close-mic speech interrupting
 
         // Idle: full gain, no barge-in
         let idle = compute_echo_gate_decision(&bleed, false, 0.20, false, &mut gate);
         assert!((idle.gain - 1.0).abs() < 1e-6);
         assert!(!idle.barge_in);
 
-        // Agent speaking loudly + quiet speaker bleed -> attenuated
+        // Agent speaking loudly + quiet speaker bleed -> muted (gain=0.0)
         let d1 = compute_echo_gate_decision(&bleed, true, 0.22, false, &mut gate);
         assert!((d1.gain - ECHO_GATE_ATTENUATION).abs() < 1e-6);
         assert!(!d1.barge_in);
 
-        // Single transient loud click -> still attenuated (sustained onset required)
+        // Single transient loud click -> still muted (sustained onset required)
         let d2 = compute_echo_gate_decision(&normal_voice, true, 0.22, false, &mut gate);
         assert!((d2.gain - ECHO_GATE_ATTENUATION).abs() < 1e-6);
         assert!(!d2.barge_in);
 
-        // Sustained user speech (>=280ms) -> opens full gain + raises barge_in + hangover keeps mic open
-        let sustained_voice = vec![0.075f32; ECHO_GATE_BARGE_IN_SAMPLES];
+        // Sustained deliberate user speech (>=360ms) -> opens full gain + raises barge_in
+        let sustained_voice = vec![0.14f32; ECHO_GATE_BARGE_IN_SAMPLES];
         let d3 = compute_echo_gate_decision(&sustained_voice, true, 0.22, false, &mut gate);
         assert!((d3.gain - 1.0).abs() < 1e-6);
         assert!(d3.barge_in);
@@ -819,15 +821,17 @@ mod tests {
     }
 
     #[test]
-    fn echo_gate_lets_normal_voice_interrupt_loud_playback() {
+    fn echo_gate_blocks_loud_speaker_echo_and_allows_deliberate_barge_in() {
         let mut gate = EchoGateState::default();
-        let bleed = vec![0.02f32; 320];
-        let voice = vec![0.045f32; ECHO_GATE_BARGE_IN_SAMPLES];
-        let quiet = compute_echo_gate_decision(&bleed, true, 0.35, false, &mut gate);
-        assert!((quiet.gain - ECHO_GATE_ATTENUATION).abs() < 1e-6);
-        assert!(!quiet.barge_in);
-        let spoken = compute_echo_gate_decision(&voice, true, 0.35, false, &mut gate);
-        assert!(spoken.barge_in, "normal voice must interrupt loud playback");
+        let speaker_echo = vec![0.045f32; ECHO_GATE_BARGE_IN_SAMPLES];
+        let deliberate_voice = vec![0.20f32; ECHO_GATE_BARGE_IN_SAMPLES];
+        // Speaker echo at 0.045 RMS during loud playback must stay muted (0.0) and never self-interrupt
+        let muted = compute_echo_gate_decision(&speaker_echo, true, 0.35, false, &mut gate);
+        assert_eq!(muted.gain, 0.0);
+        assert!(!muted.barge_in, "speaker echo must not self-interrupt");
+        // Deliberate close-mic speech breaks through
+        let spoken = compute_echo_gate_decision(&deliberate_voice, true, 0.35, false, &mut gate);
+        assert!(spoken.barge_in, "deliberate speech must interrupt playback");
         assert!((spoken.gain - 1.0).abs() < 1e-6);
     }
 

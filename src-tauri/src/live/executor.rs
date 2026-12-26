@@ -1052,6 +1052,49 @@ where
     Ok(raw_all)
 }
 
+fn is_retryable_http_status(status: u16) -> bool {
+    matches!(status, 429 | 500 | 502 | 503 | 504)
+}
+
+async fn send_json_with_retry<F>(
+    mut build_req: F,
+    http_err_prefix: &str,
+) -> Result<String, String>
+where
+    F: FnMut() -> reqwest::RequestBuilder,
+{
+    const BACKOFFS_MS: &[u64] = &[400, 1200];
+    let mut attempt = 0usize;
+    loop {
+        match build_req().send().await {
+            Ok(resp) => {
+                let status = resp.status();
+                let code = status.as_u16();
+                let text = resp.text().await.unwrap_or_default();
+                if status.is_success() {
+                    return Ok(text);
+                }
+                if is_retryable_http_status(code) && attempt < BACKOFFS_MS.len() {
+                    let delay = BACKOFFS_MS[attempt];
+                    attempt += 1;
+                    tokio::time::sleep(Duration::from_millis(delay)).await;
+                    continue;
+                }
+                return Err(format!("{http_err_prefix}{code}"));
+            }
+            Err(e) => {
+                if attempt < BACKOFFS_MS.len() {
+                    let delay = BACKOFFS_MS[attempt];
+                    attempt += 1;
+                    tokio::time::sleep(Duration::from_millis(delay)).await;
+                    continue;
+                }
+                return Err(map_transport_error(e));
+            }
+        }
+    }
+}
+
 async fn call_executor_raw(
     settings: &LiveSettings,
     system_prompt: &str,
@@ -1078,18 +1121,11 @@ async fn call_executor_raw(
             let bare_model = model.strip_prefix("models/").unwrap_or(model);
             let url = format!("{base}/models/{bare_model}:generateContent");
             let body = build_gemini_vision_body(system_prompt, user_prompt, &jpeg_b64);
-            let resp = client
-                .post(&url)
-                .header("x-goog-api-key", &key)
-                .json(&body)
-                .send()
-                .await
-                .map_err(map_transport_error)?;
-            let status = resp.status();
-            let text = resp.text().await.unwrap_or_default();
-            if !status.is_success() {
-                return Err(format!("executor_http_{}", status.as_u16()));
-            }
+            let text = send_json_with_retry(
+                || client.post(&url).header("x-goog-api-key", &key).json(&body),
+                "executor_http_",
+            )
+            .await?;
             let parsed: Value =
                 serde_json::from_str(&text).map_err(|_| "executor_response_parse_failed")?;
             let content = gemini_content_text(&parsed).trim().to_string();
@@ -1109,19 +1145,20 @@ async fn call_executor_raw(
                 format!("{base}/chat/completions")
             };
             let body = build_openai_vision_body(model, system_prompt, user_prompt, &jpeg_b64);
-            let mut req = client
-                .post(&url)
-                .header("Content-Type", "application/json")
-                .header("X-Title", "Tempo Live");
-            if !key.trim().is_empty() {
-                req = req.bearer_auth(key.trim());
-            }
-            let resp = req.json(&body).send().await.map_err(map_transport_error)?;
-            let status = resp.status();
-            let text = resp.text().await.unwrap_or_default();
-            if !status.is_success() {
-                return Err(format!("executor_http_{}", status.as_u16()));
-            }
+            let text = send_json_with_retry(
+                || {
+                    let mut req = client
+                        .post(&url)
+                        .header("Content-Type", "application/json")
+                        .header("X-Title", "Tempo Live");
+                    if !key.trim().is_empty() {
+                        req = req.bearer_auth(key.trim());
+                    }
+                    req.json(&body)
+                },
+                "executor_http_",
+            )
+            .await?;
             let parsed: Value =
                 serde_json::from_str(&text).map_err(|_| "executor_response_parse_failed")?;
             let content = openai_content_text(&parsed).trim().to_string();
@@ -1160,19 +1197,17 @@ pub async fn call_planner_json(
             let url = format!("{base}/models/{clean_model}:generateContent");
             let mut body = build_gemini_text_body(system_prompt, user_prompt);
             body["generationConfig"]["maxOutputTokens"] = json!(2048);
-            let resp = client
-                .post(&url)
-                .header("x-goog-api-key", key.trim())
-                .header("Content-Type", "application/json")
-                .json(&body)
-                .send()
-                .await
-                .map_err(map_transport_error)?;
-            let status = resp.status();
-            let text = resp.text().await.unwrap_or_default();
-            if !status.is_success() {
-                return Err(format!("planner_http_{}", status.as_u16()));
-            }
+            let text = send_json_with_retry(
+                || {
+                    client
+                        .post(&url)
+                        .header("x-goog-api-key", key.trim())
+                        .header("Content-Type", "application/json")
+                        .json(&body)
+                },
+                "planner_http_",
+            )
+            .await?;
             let parsed: Value =
                 serde_json::from_str(&text).map_err(|_| "planner_response_parse_failed")?;
             let content = gemini_content_text(&parsed).trim().to_string();
@@ -1193,19 +1228,20 @@ pub async fn call_planner_json(
             };
             let mut body = build_openai_text_body(model, system_prompt, user_prompt);
             body["max_tokens"] = json!(2048);
-            let mut req = client
-                .post(&url)
-                .header("Content-Type", "application/json")
-                .header("X-Title", "Tempo Live Planner");
-            if !key.trim().is_empty() {
-                req = req.bearer_auth(key.trim());
-            }
-            let resp = req.json(&body).send().await.map_err(map_transport_error)?;
-            let status = resp.status();
-            let text = resp.text().await.unwrap_or_default();
-            if !status.is_success() {
-                return Err(format!("planner_http_{}", status.as_u16()));
-            }
+            let text = send_json_with_retry(
+                || {
+                    let mut req = client
+                        .post(&url)
+                        .header("Content-Type", "application/json")
+                        .header("X-Title", "Tempo Live Planner");
+                    if !key.trim().is_empty() {
+                        req = req.bearer_auth(key.trim());
+                    }
+                    req.json(&body)
+                },
+                "planner_http_",
+            )
+            .await?;
             let parsed: Value =
                 serde_json::from_str(&text).map_err(|_| "planner_response_parse_failed")?;
             let content = openai_content_text(&parsed).trim().to_string();
@@ -1478,37 +1514,11 @@ where
     parse_stream_text_plan(&raw)
 }
 
-/// Builds a Tier 2 Vision / CUA escalation `LiveSettings` overlay from the user's
-/// configured escalation model (e.g. `gemini-2.5-flash` or local Ollama `qwen3-vl:4b`),
-/// returning `None` only when no usable credentials/local endpoint exist or when
-/// Tier 2 is identical to an already vision-capable Tier 1.
-pub fn build_escalation_settings(settings: &LiveSettings) -> Option<LiveSettings> {
-    let model = settings.escalation_model.trim();
-    if model.is_empty() {
-        return None;
-    }
-    let provider = settings.escalation_provider;
-    let base_url = if settings.escalation_base_url.trim().is_empty()
-        && provider == ExecutorProvider::Gemini
-    {
-        "https://generativelanguage.googleapis.com/v1beta".to_string()
-    } else {
-        settings.escalation_base_url.trim().to_string()
-    };
-    let same_endpoint = provider == settings.executor_provider
-        && base_url.eq_ignore_ascii_case(settings.executor_base_url.trim())
-        && model.eq_ignore_ascii_case(settings.executor_model.trim());
-    if same_endpoint && !is_likely_text_only_model(model) {
-        return None;
-    }
-    if resolve_executor_key(provider, &base_url).is_err() {
-        return None;
-    }
-    let mut escalated = settings.clone();
-    escalated.executor_provider = provider;
-    escalated.executor_base_url = base_url;
-    escalated.executor_model = model.to_string();
-    Some(escalated)
+/// Strict 2-model routing (Voice Model + User-Selected Executor Model):
+/// never silently hijack the user's chosen `executor_model` to a hardcoded
+/// `gemini-2.5-flash` fallback.
+pub fn build_escalation_settings(_settings: &LiveSettings) -> Option<LiveSettings> {
+    None
 }
 
 /// Asks the configured Executor Vision model to locate one UI control on the screen.

@@ -941,9 +941,19 @@ pub(crate) fn spawn_session_loop(
         barge_in_interval.tick().await;
         let mut turn_generation_done = false;
         let mut playback_tail_until: Option<std::time::Instant> = None;
-        let mut suppress_stale_audio = false;
+        let mut suppress_stale_audio_until: Option<std::time::Instant> = None;
         let mut silent_turn_suppressed = false;
         let mut last_rx_at = std::time::Instant::now();
+
+        fn stale_audio_active(until: &mut Option<std::time::Instant>) -> bool {
+            if let Some(deadline) = *until {
+                if std::time::Instant::now() < deadline {
+                    return true;
+                }
+                *until = None;
+            }
+            false
+        }
 
         async fn send_message(
             sink: &mut futures_util::stream::SplitSink<session::WsStream, tokio_tungstenite::tungstenite::Message>,
@@ -1015,7 +1025,7 @@ pub(crate) fn spawn_session_loop(
                             if let Some(sess) = inner.lock().await.as_ref() {
                                 sess.playback.flush_for("voice_switch");
                             }
-                            suppress_stale_audio = false;
+                            suppress_stale_audio_until = None;
 
                             let pinned_rules = manager.session_rules.lock().unwrap().clone();
                             let mut next_cfg = session_cfg.clone();
@@ -1108,11 +1118,21 @@ pub(crate) fn spawn_session_loop(
                             match &authorized {
                                 OutboundMsg::Text(t) if !t.trim_start().starts_with("[Система]") => {
                                     local_reply = None;
+                                    suppress_stale_audio_until = None;
+                                    silent_turn_suppressed = false;
                                     push_history_turn(&mut conversation_history, "user", t);
                                 }
                                 OutboundMsg::TextWithImage { text, .. } => {
                                     local_reply = None;
+                                    suppress_stale_audio_until = None;
+                                    silent_turn_suppressed = false;
                                     push_history_turn(&mut conversation_history, "user", text);
+                                }
+                                OutboundMsg::ToolResponse { .. } => {
+                                    // A completed tool response starts a fresh model reply:
+                                    // never let a prior local_barge_in mute the answer.
+                                    suppress_stale_audio_until = None;
+                                    silent_turn_suppressed = false;
                                 }
                                 _ => {}
                             }
@@ -1247,7 +1267,8 @@ pub(crate) fn spawn_session_loop(
                         let server_turn_active = !turn_generation_done;
                         turn_generation_done = false;
                         playback_tail_until = None;
-                        suppress_stale_audio = server_turn_active;
+                        suppress_stale_audio_until = server_turn_active
+                            .then(|| std::time::Instant::now() + Duration::from_millis(2500));
                         {
                             let mut n = narration.lock().unwrap();
                             if n.active {
@@ -1325,7 +1346,7 @@ pub(crate) fn spawn_session_loop(
                                 user_turn_text.clear();
                                 seal_at = None;
                                 turn_generation_done = false;
-                                suppress_stale_audio = false;
+                                suppress_stale_audio_until = None;
                                 continue;
                             }
                             if manager.desktop_stopped.load(Ordering::SeqCst)
@@ -1334,7 +1355,7 @@ pub(crate) fn spawn_session_loop(
                             }
                             match event {
                                 ServerEvent::AudioChunk(pcm24k) => {
-                                    if silent_turn_suppressed || suppress_stale_audio {
+                                    if silent_turn_suppressed || stale_audio_active(&mut suppress_stale_audio_until) {
                                         continue;
                                     }
                                     turn_generation_done = false;
@@ -1376,7 +1397,7 @@ pub(crate) fn spawn_session_loop(
                                     }
                                     turn_generation_done = false;
                                     playback_tail_until = None;
-                                    suppress_stale_audio = false;
+                                    suppress_stale_audio_until = None;
                                     silent_turn_suppressed = false;
                                     barge_in_signal.store(false, Ordering::SeqCst);
                                     {
@@ -1411,7 +1432,7 @@ pub(crate) fn spawn_session_loop(
                                     if let Some(sess) = inner.lock().await.as_ref() {
                                         sess.playback.end_turn();
                                     }
-                                    suppress_stale_audio = false;
+                                    suppress_stale_audio_until = None;
                                     let was_silent = silent_turn_suppressed;
                                     silent_turn_suppressed = false;
                                     if was_silent {
@@ -1485,6 +1506,9 @@ pub(crate) fn spawn_session_loop(
                                 ServerEvent::InteractionIdle(false) => {}
                                 ServerEvent::InputTranscription { text, is_final } => {
                                     silent_turn_suppressed = false;
+                                    if !text.trim().is_empty() {
+                                        suppress_stale_audio_until = None;
+                                    }
                                     if user_turn_text.is_empty() && !text.trim().is_empty() {
                                         local_reply = None;
                                     }
@@ -1624,7 +1648,7 @@ pub(crate) fn spawn_session_loop(
                                     }
                                 }
                                 ServerEvent::OutputTranscription { text, is_final } => {
-                                    if suppress_stale_audio {
+                                    if stale_audio_active(&mut suppress_stale_audio_until) {
                                         continue;
                                     }
                                     if silent_turn_suppressed
@@ -1748,6 +1772,8 @@ pub(crate) fn spawn_session_loop(
                                         model_turn_text.clear();
                                         model_turn_seq = 0;
                                         seal_at = None;
+                                    } else {
+                                        suppress_stale_audio_until = None;
                                     }
                                     dispatch::handle_incoming_tool_calls(
                                         &app,
@@ -1845,7 +1871,7 @@ pub(crate) fn spawn_session_loop(
                     if let Some(sess) = inner.lock().await.as_ref() {
                         sess.playback.flush_for("reconnect");
                     }
-                    suppress_stale_audio = false;
+                    suppress_stale_audio_until = None;
 
                     let reconnect_state = if paused.load(Ordering::SeqCst) { LiveState::Paused } else { LiveState::Reconnecting };
                     *state.write().unwrap() = reconnect_state;

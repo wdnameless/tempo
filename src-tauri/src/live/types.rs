@@ -463,8 +463,9 @@ pub struct LiveSettings {
     /// Base URL for Tier 2 escalation model (defaults to Gemini REST when provider=Gemini).
     #[serde(default = "default_executor_base_url")]
     pub escalation_base_url: String,
-    /// Model ID for Tier 2 Vision / CUA escalation (e.g. `gemini-2.5-flash` or local `qwen3-vl:4b-instruct`).
-    #[serde(default = "default_executor_model")]
+    /// Optional legacy escalation field (kept empty by default so the planner
+    /// always uses the user's selected `executor_model` without switching to Gemini 2.5).
+    #[serde(default)]
     pub escalation_model: String,
 }
 
@@ -653,7 +654,7 @@ impl Default for LiveSettings {
             thin_voice_routing: true,
             escalation_provider: ExecutorProvider::Gemini,
             escalation_base_url: default_executor_base_url(),
-            escalation_model: default_executor_model(),
+            escalation_model: String::new(),
         }
     }
 }

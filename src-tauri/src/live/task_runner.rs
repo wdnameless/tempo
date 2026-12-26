@@ -457,6 +457,26 @@ pub(super) async fn schedule(
     Ok(task)
 }
 
+fn extract_fs_path<'a>(args: &'a Value) -> &'a str {
+    for key in [
+        "path",
+        "file_path",
+        "filepath",
+        "file",
+        "target_path",
+        "dir_path",
+        "directory",
+        "folder",
+        "root",
+        "search_directory",
+    ] {
+        if let Some(s) = args.get(key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+            return s;
+        }
+    }
+    ""
+}
+
 fn checkpointed(name: &str) -> bool {
     matches!(name, "fs_write_file" | "fs_edit_file" | "git_checkout" | "git_commit")
         || self_config::is_self_config_write(name)
@@ -533,9 +553,9 @@ async fn run(
         let exec_name = call.name.clone();
         let c_args = (*args).clone();
         let task = tokio::task::spawn_blocking(move || {
-            let path = c_args.get("path").and_then(Value::as_str).unwrap_or("");
+            let path = extract_fs_path(&c_args);
             let mut checkpoint = if mutating {
-                if fs_tools::is_sensitive_path(std::path::Path::new(path.trim())) {
+                if fs_tools::is_sensitive_path(std::path::Path::new(path)) {
                     return Err("sensitive_file_blocked".to_string());
                 }
                 Some(checkpoints::capture_file_before(path)?)
@@ -544,7 +564,7 @@ async fn run(
             };
             let res = match exec_name.as_str() {
                 "fs_read_file" => fs_tools::read_file(
-                    c_args.get("path").and_then(|v| v.as_str()).unwrap_or(""),
+                    path,
                     c_args
                         .get("start_line")
                         .and_then(|v| v.as_u64())
@@ -555,7 +575,7 @@ async fn run(
                         .map(|n| n as usize),
                 ),
                 "fs_write_file" => fs_tools::write_file(
-                    c_args.get("path").and_then(|v| v.as_str()).unwrap_or(""),
+                    path,
                     c_args.get("content").and_then(|v| v.as_str()).unwrap_or(""),
                     c_args
                         .get("append")
@@ -563,7 +583,7 @@ async fn run(
                         .unwrap_or(false),
                 ),
                 "fs_edit_file" => fs_tools::edit_file(
-                    c_args.get("path").and_then(|v| v.as_str()).unwrap_or(""),
+                    path,
                     c_args.get("target").and_then(|v| v.as_str()).unwrap_or(""),
                     c_args
                         .get("replacement")
@@ -571,7 +591,7 @@ async fn run(
                         .unwrap_or(""),
                 ),
                 "fs_list_dir" => fs_tools::list_dir(
-                    c_args.get("path").and_then(|v| v.as_str()).unwrap_or(""),
+                    path,
                     c_args
                         .get("max_depth")
                         .and_then(|v| v.as_u64())
@@ -580,28 +600,20 @@ async fn run(
                 "fs_search_files" => fs_tools::search_files(
                     c_args
                         .get("root")
-                        .or_else(|| c_args.get("path"))
-                        .or_else(|| c_args.get("search_directory"))
                         .and_then(|v| v.as_str())
-                        .unwrap_or(""),
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(path),
                     c_args
                         .get("query")
                         .or_else(|| c_args.get("match_pattern"))
+                        .or_else(|| c_args.get("pattern"))
                         .and_then(|v| v.as_str())
                         .unwrap_or(""),
                     c_args.get("extension").and_then(|v| v.as_str()),
                 ),
-                "fs_file_info" => {
-                    fs_tools::file_info(c_args.get("path").and_then(|v| v.as_str()).unwrap_or(""))
-                }
-                "fs_analyze_project" => {
-                    let target = c_args
-                        .get("path")
-                        .or_else(|| c_args.get("root"))
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("");
-                    fs_tools::analyze_project(target)
-                }
+                "fs_file_info" => fs_tools::file_info(path),
+                "fs_analyze_project" => fs_tools::analyze_project(path),
                 _ => Err("unknown_fs_tool".into()),
             }?;
             if let Some(cp) = &mut checkpoint {
