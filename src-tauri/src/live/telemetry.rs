@@ -298,8 +298,22 @@ pub fn emit_action_log(
     duration_ms: u64,
     ok: bool,
 ) {
+    emit_tool_action_log(app, &uuid::Uuid::new_v4().to_string(), kind, label, detail, source, duration_ms, ok);
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn emit_tool_action_log(
+    app: &AppHandle,
+    id: &str,
+    kind: &str,
+    label: &str,
+    detail: &str,
+    source: &str,
+    duration_ms: u64,
+    ok: bool,
+) {
     let ev = LiveActionLogEvent {
-        id: uuid::Uuid::new_v4().to_string(),
+        id: id.into(),
         at_ms: now_ms(),
         kind: kind.to_string(),
         label: label.to_string(),

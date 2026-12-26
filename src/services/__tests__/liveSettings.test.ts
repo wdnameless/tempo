@@ -123,13 +123,23 @@ describe('liveSettings mcpServers persistence', () => {
     const saved = await saveLiveSettings({ autoApprove: true });
     expect(saved.autoApprove).toBe(true);
     expect(coreApi.invoke).toHaveBeenCalledWith('live_settings_set', {
-      patch: { autoApprove: true },
+      patch: { autoApprove: true, accessLevel: 'full' },
     });
     expect(loadLiveSettings().autoApprove).toBe(true);
 
     const synced = await applyBackendLiveSettingsSnapshot({ autoApprove: false });
     expect(synced.autoApprove).toBe(false);
     expect(loadLiveSettings().autoApprove).toBe(false);
+  });
+
+  it('keeps PC access and auto approval together and fails closed on IPC errors', async () => {
+    await saveLiveSettings({ accessLevel: 'full' });
+    expect(loadLiveSettings().autoApprove).toBe(true);
+    await saveLiveSettings({ accessLevel: 'ask' });
+    expect(loadLiveSettings().autoApprove).toBe(false);
+    vi.mocked(coreApi.invoke).mockRejectedValueOnce(new Error('ipc unavailable'));
+    await expect(saveLiveSettings({ accessLevel: 'full' })).rejects.toThrow('ipc unavailable');
+    expect(loadLiveSettings().accessLevel).toBe('ask');
   });
 
   it('forwards the normalized fleet and persists it on success', async () => {

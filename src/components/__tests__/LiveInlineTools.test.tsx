@@ -1,9 +1,11 @@
-import { act, render, screen, within } from '@testing-library/react';
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { LiveVoicePanel } from '../LiveVoicePanel';
 import {
   LiveVoice,
   type LiveActionLogEvent,
+  type LiveJob,
+  type LiveStatus,
   type LiveToolCall,
   type LiveToolDoneEvent,
   type LiveTurn,
@@ -26,6 +28,8 @@ describe('LiveVoicePanel inline tools & context window', () => {
   let onToolDone: ((e: LiveToolDoneEvent) => void) | null = null;
   let onActionLog: ((e: LiveActionLogEvent) => void) | null = null;
   let onTelemetry: ((s: LiveTelemetrySnapshot) => void) | null = null;
+  let onJob: ((j: LiveJob) => void) | null = null;
+  let onStatus: ((s: LiveStatus) => void) | null = null;
 
   beforeEach(() => {
     onTranscript = null;
@@ -33,6 +37,8 @@ describe('LiveVoicePanel inline tools & context window', () => {
     onToolDone = null;
     onActionLog = null;
     onTelemetry = null;
+    onJob = null;
+    onStatus = null;
     localStorage.clear();
 
     vi.spyOn(LiveVoice, 'status').mockReturnValue({
@@ -44,7 +50,10 @@ describe('LiveVoicePanel inline tools & context window', () => {
       sinceMs: Date.now(),
       error: null,
     });
-    vi.spyOn(LiveVoice, 'subscribe').mockReturnValue(() => {});
+    vi.spyOn(LiveVoice, 'subscribe').mockImplementation((cb) => {
+      onStatus = cb;
+      return () => {};
+    });
     vi.spyOn(LiveVoice, 'subscribeTranscript').mockImplementation((cb) => {
       onTranscript = cb;
       return () => {};
@@ -66,7 +75,10 @@ describe('LiveVoicePanel inline tools & context window', () => {
       return () => {};
     });
     vi.spyOn(LiveVoice, 'subscribeCursor').mockReturnValue(() => {});
-    vi.spyOn(LiveVoice, 'subscribeJobs').mockReturnValue(() => {});
+    vi.spyOn(LiveVoice, 'subscribeJobs').mockImplementation((cb) => {
+      onJob = cb;
+      return () => {};
+    });
     vi.spyOn(LiveVoice, 'subscribeTakeover').mockReturnValue(() => {});
     vi.spyOn(LiveVoice, 'listMonitors').mockResolvedValue([]);
     vi.spyOn(LiveVoice, 'listModels').mockResolvedValue([
@@ -94,6 +106,10 @@ describe('LiveVoicePanel inline tools & context window', () => {
     vi.spyOn(LiveVoice, 'setVolume').mockResolvedValue();
   });
 
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it('renders tool calls inline inside chat history (never in top strip) and resolves gemini-4-live 1M window', async () => {
     render(<LiveVoicePanel />);
 
@@ -111,7 +127,7 @@ describe('LiveVoicePanel inline tools & context window', () => {
         backendHandled: true,
       });
       onActionLog?.({
-        id: 'act-1',
+        id: 'call-1',
         atMs: t0 + 150,
         kind: 'gui',
         label: 'Ввод в поле',
@@ -166,5 +182,187 @@ describe('LiveVoicePanel inline tools & context window', () => {
     expect(meter.getAttribute('data-level')).toBe('normal');
     expect(screen.getByTestId('live-context-meter-percent').textContent).toBe('22%');
     expect(screen.getByTestId('live-context-meter-tokens').textContent).toBe('235k/1.0M');
+  });
+
+  it('merges live://job progress into the matching tool row by id, ticks elapsed, and keeps steps and terminal tail', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-26T10:00:00Z'));
+    render(<LiveVoicePanel />);
+
+    await act(async () => {
+      onTool?.({ id: 'call-shell', name: 'os_shell', args: { command: 'dir' }, backendHandled: true });
+      onJob?.({
+        id: 'call-shell',
+        kind: 'shell',
+        label: 'os_shell',
+        status: 'running',
+        message: 'первая строка',
+      });
+    });
+
+    const stream = screen.getByTestId('live-transcript-stream');
+    expect(within(stream).getAllByTestId('live-inline-tool')).toHaveLength(1);
+    expect(screen.getByTestId('live-inline-tool-progress').textContent).toContain('первая строка');
+    expect(screen.getByTestId('live-inline-tool-elapsed').textContent).toBe('0:00');
+
+    await act(async () => {
+      vi.advanceTimersByTime(2000);
+    });
+    expect(screen.getByTestId('live-inline-tool-elapsed').textContent).toBe('0:02');
+
+    await act(async () => {
+      onJob?.({
+        id: 'call-shell',
+        kind: 'shell',
+        label: 'os_shell',
+        status: 'running',
+        message: 'вторая строка',
+      });
+      onJob?.({
+        id: 'call-shell',
+        kind: 'shell',
+        label: 'os_shell',
+        status: 'failed',
+        message: 'line1\nline2\nerror tail',
+      });
+      onToolDone?.({ id: 'call-shell', ok: false });
+    });
+
+    expect(within(stream).getAllByTestId('live-inline-tool')).toHaveLength(1);
+    const card = within(stream).getByTestId('live-inline-tool');
+    expect(card.getAttribute('data-tool-status')).toBe('error');
+    expect(card.getAttribute('data-tool-source')).toBe('SHELL');
+    expect(card.textContent).toContain('2.0s');
+
+    fireEvent.click(within(card).getByRole('button'));
+    expect(screen.getByTestId('live-inline-tool-steps').textContent).toContain('первая строка');
+    expect(screen.getByTestId('live-inline-tool-steps').textContent).toContain('вторая строка');
+    expect(screen.getByTestId('live-inline-tool-output').textContent).toContain('error tail');
+  });
+
+  it('shows job rows on their own id (Shell, not MCP) and retains completed jobs without duplicates', async () => {
+    render(<LiveVoicePanel />);
+
+    await act(async () => {
+      onJob?.({
+        id: 'sh-1',
+        kind: 'shell',
+        label: 'os_shell · npm test',
+        status: 'running',
+        message: 'collecting…',
+      });
+      onJob?.({
+        id: 'sh-1',
+        kind: 'shell',
+        label: 'os_shell · npm test',
+        status: 'completed',
+        message: '12 passed\nlast line tail',
+      });
+    });
+
+    const stream = screen.getByTestId('live-transcript-stream');
+    const rows = within(stream).getAllByTestId('live-inline-tool');
+    expect(rows).toHaveLength(1);
+    expect(rows[0].getAttribute('data-tool-status')).toBe('done');
+    expect(rows[0].getAttribute('data-tool-source')).toBe('SHELL');
+    expect(rows[0].textContent).toContain('os_shell · npm test');
+
+    fireEvent.click(within(rows[0]).getByRole('button'));
+    expect(screen.getByTestId('live-inline-tool-output').textContent).toContain('last line tail');
+  });
+
+  it('correlates action-log by state and id, never by a time window', async () => {
+    render(<LiveVoicePanel />);
+    const base = Date.now();
+
+    await act(async () => {
+      onTool?.({ id: 'call-uia', name: 'os_fill_field', args: { target: 'Email', text: 'a@b.c' }, backendHandled: true });
+      onActionLog?.({
+        id: 'call-uia',
+        atMs: base,
+        kind: 'gui',
+        label: 'Ввод в поле',
+        detail: 'Email via uia',
+        source: 'uia',
+        durationMs: 90,
+        ok: true,
+      });
+    });
+    let rows = within(screen.getByTestId('live-transcript-stream')).getAllByTestId('live-inline-tool');
+    expect(rows).toHaveLength(1);
+
+    await act(async () => {
+      onToolDone?.({ id: 'call-uia', ok: true });
+      onActionLog?.({
+        id: 'act-late',
+        atMs: base,
+        kind: 'memory',
+        label: 'Hindsight Retain',
+        detail: 'saved fact',
+        source: 'memory',
+        durationMs: 15,
+        ok: true,
+      });
+      onActionLog?.({
+        id: 'act-late',
+        atMs: base,
+        kind: 'memory',
+        label: 'Hindsight Retain',
+        detail: 'saved fact',
+        source: 'memory',
+        durationMs: 15,
+        ok: true,
+      });
+    });
+
+    rows = within(screen.getByTestId('live-transcript-stream')).getAllByTestId('live-inline-tool');
+    expect(rows).toHaveLength(2);
+    const uia = rows.find((row) => row.getAttribute('data-tool-source') === 'UIA');
+    const memory = rows.find((row) => row.getAttribute('data-tool-source') === 'MEMORY');
+    expect(uia?.getAttribute('data-tool-status')).toBe('done');
+    expect(uia?.textContent).toContain('90ms');
+    expect(memory?.textContent).toContain('Hindsight Retain');
+    expect(memory?.textContent).toContain('15ms');
+  });
+
+  it('marks running activity stopped when the session ends and keeps finished rows visible', async () => {
+    render(<LiveVoicePanel />);
+
+    await act(async () => {
+      onJob?.({
+        id: 'run-1',
+        kind: 'hermes',
+        label: 'Hermes: поиск',
+        status: 'running',
+        message: 'Планирование…',
+      });
+      onJob?.({
+        id: 'run-2',
+        kind: 'hermes',
+        label: 'Hermes: сбор',
+        status: 'completed',
+        message: 'готово',
+      });
+    });
+
+    const stream = screen.getByTestId('live-transcript-stream');
+    expect(within(stream).getAllByTestId('live-inline-tool')).toHaveLength(2);
+
+    await act(async () => {
+      onStatus?.({
+        state: 'idle',
+        model: 'gemini-4-live',
+        vision: 'off',
+        osArmed: false,
+        awaitingArm: false,
+        sinceMs: null,
+        error: null,
+      });
+    });
+
+    const rows = within(stream).getAllByTestId('live-inline-tool');
+    expect(rows).toHaveLength(2);
+    expect(rows[0].getAttribute('data-tool-status')).toBe('cancelled');
+    expect(rows[1].getAttribute('data-tool-status')).toBe('done');
   });
 });

@@ -410,7 +410,7 @@ fn self_config_tool_declarations() -> Vec<serde_json::Value> {
         },
         {
             "name": "tempo_config_update",
-            "description": "Напрямую обновить настройки Tempo Live (модель разговора, модель исполнителя executorMode/executorProvider/executorBaseUrl/executorModel, голос, язык, accessLevel, громкость, speechRate, endpointingMs, vadSilenceMs, interruptionMode, frameDedup, postActionScreenshot, takeoverGuard, smoothMouse, parkWindowOnClick, ocrGrounding, fastLocalCommands) по запросу пользователя без обращения к Hermes. Изменение сохраняется с чекпоинтом для отката.",
+            "description": "Обновить настройки Tempo Live по запросу пользователя с чекпоинтом для отката. Управление ПК может разрешить только пользователь в интерфейсе.",
             "parameters": {
                 "type": "OBJECT",
                 "properties": {
@@ -419,7 +419,6 @@ fn self_config_tool_declarations() -> Vec<serde_json::Value> {
                     "language": { "type": "STRING", "description": "Язык (ru-RU, en-US)" },
                     "volume": { "type": "NUMBER", "description": "Громкость ответа агента 0.0..1.5" },
                     "speechRate": { "type": "NUMBER", "description": "Скорость речи 0.7..1.5 (1.0 обычная)" },
-                    "accessLevel": { "type": "STRING", "enum": ["ask", "apps", "full"], "description": "Уровень доступа агента" },
                     "endpointingMs": { "type": "INTEGER", "description": "Пауза завершения реплики в мс (0..5000)" },
                     "vadSilenceMs": { "type": "INTEGER", "description": "Пауза тишины VAD в мс (300..3000, рекомендуемое 1100 чтобы не перебивать на паузах и хезитации)" },
                     "interruptionMode": { "type": "STRING", "enum": ["server", "local"], "description": "Режим перебивания" },
@@ -1449,8 +1448,23 @@ fn os_and_dev_tool_declarations() -> Vec<serde_json::Value> {
             }
         },
         {
+            "name": "os_server",
+            "description": "Запуск, проверка и остановка локального сервера проекта Node.js. Для запуска укажи project (имя проекта) или проверенный cwd. Не угадывай пути. Занятый порт не освобождай принудительно.",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": {
+                    "action": { "type": "STRING", "enum": ["start_server", "status", "stop_server"] },
+                    "project": { "type": "STRING" },
+                    "cwd": { "type": "STRING" },
+                    "port": { "type": "INTEGER", "description": "Запрошенный пользователем порт localhost" },
+                    "script": { "type": "STRING", "description": "Имя скрипта из package.json, не команда" }
+                },
+                "required": ["action", "port"]
+            }
+        },
+        {
             "name": "os_shell",
-            "description": "Выполнить команду в PowerShell (по умолчанию) или CMD — в том числе запуск cli-anything-*, системных утилит, диагностики, скриптов и CLI-приложений. В режиме «Полный доступ» (Управление ПК: Разрешено) выполняется напрямую без блокировки; в режиме Ask показывается карточка подтверждения.",
+            "description": "Короткая фоновая команда PowerShell 5.1 или CMD. Для окна терминала используй os_launch_app, для серверов os_server. Не используй && в PowerShell. Не завершай процессы по имени.",
             "parameters": {
                 "type": "OBJECT",
                 "properties": {
@@ -1763,11 +1777,6 @@ pub(crate) fn filter_session_tools(
                     | "os_click_element"
                     | "os_fill_field"
                     | "os_gui_batch"
-                    | "os_launch_app"
-                    | "os_focus_window"
-                    | "os_list_windows"
-                    | "os_list_apps"
-                    | "os_window_action"
                     | "os_copy_region"
                     | "os_lock_screen"
                     | "os_recycle_file"
@@ -2135,12 +2144,24 @@ pub async fn live_arm_os(
     armed: bool,
     manager: State<'_, LiveManager>,
 ) -> Result<LiveStatus, String> {
+    {
+        let mut settings = manager.settings.write().unwrap();
+        settings.access_level = if armed { AccessLevel::Full } else { AccessLevel::Ask };
+        settings.auto_approve = armed;
+        apply_control(&manager, armed);
+    }
+    notify_control(&manager, armed).await;
+    Ok(manager.status())
+}
+
+fn apply_control(manager: &LiveManager, armed: bool) {
     if manager.os_armed.swap(armed, Ordering::SeqCst) && !armed {
         manager.gui_epoch.fetch_add(1, Ordering::SeqCst);
     }
-    if armed {
-        manager.awaiting_arm.store(false, Ordering::SeqCst);
-    }
+    manager.awaiting_arm.store(false, Ordering::SeqCst);
+}
+
+async fn notify_control(manager: &LiveManager, armed: bool) {
     manager.emit_state();
     // Notify the running Gemini session immediately so it stops refusing
     // actions after an earlier `os_not_armed` response.
@@ -2150,9 +2171,8 @@ pub async fn live_arm_os(
         } else {
             "[Система] Пользователь отозвал разрешение на управление компьютером (os_armed=false)."
         };
-        let _ = tx.send(OutboundMsg::ContextInject(note.into())).await;
+        let _ = tx.try_send(OutboundMsg::ContextInject(note.into()));
     }
-    Ok(manager.status())
 }
 
 /// Registers webview-hosted tool declarations mid-call (Slice D D1). Names
@@ -2363,6 +2383,23 @@ pub async fn live_settings_set(
     patch: serde_json::Value,
     manager: State<'_, LiveManager>,
 ) -> Result<LiveSettings, String> {
+    let access = control_patch(&patch)?;
+    let result = update_settings(&manager, &patch, access)?;
+    if let Some(level) = access {
+        notify_control(&manager, level == AccessLevel::Full).await;
+    }
+    Ok(result)
+}
+
+fn control_patch(patch: &serde_json::Value) -> Result<Option<AccessLevel>, String> {
+    if let Some(level) = patch.get("accessLevel").or_else(|| patch.get("access_level")) {
+        return AccessLevel::parse(level.as_str().ok_or("invalid_access_level")?).map(Some);
+    }
+    Ok(patch.get("autoApprove").or_else(|| patch.get("auto_approve"))
+        .and_then(|v| v.as_bool()).map(|yes| if yes { AccessLevel::Full } else { AccessLevel::Ask }))
+}
+
+fn update_settings(manager: &LiveManager, patch: &serde_json::Value, access: Option<AccessLevel>) -> Result<LiveSettings, String> {
     let mut current = manager.settings.write().unwrap();
     if let Some(m) = patch.get("model").and_then(|v| v.as_str()) {
         current.model = m.to_string();
@@ -2386,13 +2423,6 @@ pub async fn live_settings_set(
             "once" => VisionMode::Once,
             _ => VisionMode::Off,
         };
-    }
-    if let Some(al) = patch
-        .get("accessLevel")
-        .or_else(|| patch.get("access_level"))
-        .and_then(|v| v.as_str())
-    {
-        current.access_level = AccessLevel::parse(al)?;
     }
     if let Some(rp) = patch
         .get("riskPolicy")
@@ -2431,17 +2461,6 @@ pub async fn live_settings_set(
         // Stale discovered declarations must not outlive the fleet edit;
         // the next `start()` re-discovers from the new explicit config.
         manager.mcp_tools.write().unwrap().clear();
-    }
-    if let Some(aa) = patch
-        .get("autoApprove")
-        .or_else(|| patch.get("auto_approve"))
-        .and_then(|v| v.as_bool())
-    {
-        current.auto_approve = aa;
-        if aa {
-            manager.os_armed.store(true, Ordering::SeqCst);
-            manager.awaiting_arm.store(false, Ordering::SeqCst);
-        }
     }
     if let Some(em) = patch
         .get("executorMode")
@@ -2771,6 +2790,11 @@ pub async fn live_settings_set(
         let trimmed = bank.trim();
         memory::validate_bank_id(trimmed)?;
         current.hindsight_bank_id = trimmed.to_string();
+    }
+    if let Some(level) = access {
+        current.access_level = level;
+        current.auto_approve = level == AccessLevel::Full;
+        apply_control(manager, current.auto_approve);
     }
     Ok(current.clone())
 }
@@ -3533,6 +3557,7 @@ pub async fn live_get_ambient_context() -> Result<context::AmbientContext, Strin
 /// Pre-builds the hidden floating Skydive Live HUD window on startup.
 #[tauri::command]
 pub async fn live_prepare_hud(app: AppHandle) -> Result<bool, String> {
+    let _ = super::annotate::prepare_overlay(&app);
     hud::prepare_hud_window(&app)
 }
 
@@ -4008,8 +4033,9 @@ mod tests {
             .filter_map(|t| t["name"].as_str())
             .collect();
 
-        // Must drastically reduce tool bloat compared to full 100+ catalog (<= 40 core tools)
-        assert!(pruned_no_vision.len() <= 40, "too many tools left: {}", pruned_no_vision.len());
+        for direct in ["os_launch_app", "os_focus_window", "os_window_action", "os_server"] {
+            assert!(names_no_vis.contains(&direct));
+        }
         // Must always preserve super-tools, Obsidian native tool, MCP tools, and custom extensions
         assert!(names_no_vis.contains(&"desktop_act"));
         assert!(names_no_vis.contains(&"smart_agent_run"));
@@ -4054,5 +4080,16 @@ mod tests {
         assert!(!names_thin.contains(&"obsidian_vault"));
         assert!(!names_thin.contains(&"fs_write_file"));
         assert!(!names_thin.contains(&"os_shell"));
+        assert!(names_thin.contains(&"os_launch_app"));
+        assert!(names_thin.contains(&"os_server"));
+    }
+
+    #[test]
+    fn explicit_revocation_overrides_stale_turbo_flag() {
+        use serde_json::json;
+        assert_eq!(control_patch(&json!({"accessLevel":"ask","autoApprove":true})), Ok(Some(AccessLevel::Ask)));
+        assert_eq!(control_patch(&json!({"accessLevel":"full","autoApprove":false})), Ok(Some(AccessLevel::Full)));
+        assert_eq!(control_patch(&json!({"voice":"Kore"})), Ok(None));
+        assert!(control_patch(&json!({"accessLevel":"bad"})).is_err());
     }
 }

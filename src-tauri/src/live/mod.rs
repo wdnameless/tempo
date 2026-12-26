@@ -32,6 +32,7 @@ mod verify;
 pub mod os;
 pub mod paseo;
 pub mod planner;
+mod processes;
 pub mod progress;
 pub mod safety;
 pub mod scope;

@@ -563,6 +563,7 @@ function parseLocalPort(val: unknown, fallback: number): number {
 }
 
 export function loadLiveSettings(): LiveSettings {
+  const accessLevel = parseAccessLevel(getPref(FIELD_TO_PREF.accessLevel, DEFAULT_LIVE_SETTINGS.accessLevel), DEFAULT_LIVE_SETTINGS.accessLevel);
   return {
     model: parseString(getPref(FIELD_TO_PREF.model, DEFAULT_LIVE_SETTINGS.model), DEFAULT_LIVE_SETTINGS.model),
     voice: parseString(getPref(FIELD_TO_PREF.voice, DEFAULT_LIVE_SETTINGS.voice), DEFAULT_LIVE_SETTINGS.voice),
@@ -582,14 +583,8 @@ export function loadLiveSettings(): LiveSettings {
       getPref(FIELD_TO_PREF.speechRate, DEFAULT_LIVE_SETTINGS.speechRate),
       DEFAULT_LIVE_SETTINGS.speechRate,
     ),
-    accessLevel: parseAccessLevel(
-      getPref(FIELD_TO_PREF.accessLevel, DEFAULT_LIVE_SETTINGS.accessLevel),
-      DEFAULT_LIVE_SETTINGS.accessLevel,
-    ),
-    autoApprove: parseBoolean(
-      getPref(FIELD_TO_PREF.autoApprove, DEFAULT_LIVE_SETTINGS.autoApprove),
-      DEFAULT_LIVE_SETTINGS.autoApprove,
-    ),
+    accessLevel,
+    autoApprove: accessLevel === 'full',
     endpointingMs: parseEndpointingMs(
       getPref(FIELD_TO_PREF.endpointingMs, DEFAULT_LIVE_SETTINGS.endpointingMs),
       DEFAULT_LIVE_SETTINGS.endpointingMs,
@@ -847,6 +842,10 @@ export function loadLiveSettings(): LiveSettings {
 
 export async function saveLiveSettings(patch: Partial<LiveSettings>): Promise<LiveSettings> {
   const current = loadLiveSettings();
+  if (patch.accessLevel !== undefined || patch.autoApprove !== undefined) {
+    const accessLevel = patch.accessLevel ?? (patch.autoApprove ? 'full' : 'ask');
+    patch = { ...patch, accessLevel, autoApprove: accessLevel === 'full' };
+  }
   const merged: LiveSettings = {
     model: patch.model !== undefined ? parseString(patch.model, current.model) : current.model,
     voice: patch.voice !== undefined ? parseString(patch.voice, current.voice) : current.voice,
@@ -1255,7 +1254,7 @@ export async function saveLiveSettings(patch: Partial<LiveSettings>): Promise<Li
       }
     } catch (err) {
       invokeFailed = true;
-      if (patch.mcpServers !== undefined) throw err;
+      if (patch.mcpServers !== undefined || patch.accessLevel !== undefined) throw err;
     }
   }
 
@@ -1347,6 +1346,9 @@ export async function pushLiveSettingsToBackend(): Promise<LiveSettings> {
  */
 export async function applyBackendLiveSettingsSnapshot(back: Record<string, unknown>): Promise<LiveSettings> {
   const current = loadLiveSettings();
+  const auto = back.autoApprove ?? back.auto_approve;
+  const accessLevel = parseAccessLevel(back.accessLevel ?? back.access_level,
+    typeof auto === 'boolean' ? (auto ? 'full' : 'ask') : current.accessLevel);
   const next: LiveSettings = {
     ...current,
     model: parseString(back.model, current.model),
@@ -1355,8 +1357,8 @@ export async function applyBackendLiveSettingsSnapshot(back: Record<string, unkn
     mcpServers: parseMcpServers(back.mcpServers ?? back.mcp_servers, current.mcpServers),
     agentVolume: parseVolume(back.volume ?? back.agentVolume, current.agentVolume),
     speechRate: parseSpeechRate(back.speechRate ?? back.speech_rate, current.speechRate),
-    accessLevel: parseAccessLevel(back.accessLevel ?? back.access_level, current.accessLevel),
-    autoApprove: parseBoolean(back.autoApprove ?? back.auto_approve, current.autoApprove),
+    accessLevel,
+    autoApprove: accessLevel === 'full',
     endpointingMs: parseEndpointingMs(back.endpointingMs ?? back.endpointing_ms, current.endpointingMs),
     interruptionMode: parseInterruptionMode(
       back.interruptionMode ?? back.interruption_mode,

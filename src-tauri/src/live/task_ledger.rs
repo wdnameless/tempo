@@ -230,6 +230,8 @@ impl TaskLedger {
             input.initial_status
         };
         let ts = now_ms();
+        let cancellable = matches!(status, AgentTaskStatus::PendingApproval | AgentTaskStatus::Blocked)
+            || (status == AgentTaskStatus::Running && super::task_runner::cancellable(input.tool_name.as_deref()));
         let mut rec = AgentTaskRecord {
             id: input.id.clone(),
             parent_id: input.parent_id,
@@ -240,7 +242,7 @@ impl TaskLedger {
             detail: input.detail,
             status,
             requires_approval: input.requires_approval,
-            cancellable: matches!(status, AgentTaskStatus::PendingApproval | AgentTaskStatus::Blocked),
+            cancellable,
             job_id: None,
             expected: None,
             confirm_id: input.confirm_id,
@@ -301,7 +303,8 @@ impl TaskLedger {
             return changed;
         }
         rec.status = status;
-        rec.cancellable = status == AgentTaskStatus::Running && rec.job_id.is_some();
+        rec.cancellable = status == AgentTaskStatus::Running
+            && (rec.job_id.is_some() || super::task_runner::cancellable(rec.tool_name.as_deref()));
         rec.updated_at_ms = now_ms().max(rec.updated_at_ms + 1);
         if status != AgentTaskStatus::PendingApproval {
             rec.confirm_id = None;
@@ -333,7 +336,8 @@ impl TaskLedger {
                         } else {
                             AgentTaskStatus::Running
                         };
-                        dep_task.cancellable = dep_task.requires_approval;
+                        dep_task.cancellable = dep_task.requires_approval
+                            || super::task_runner::cancellable(dep_task.tool_name.as_deref());
                         dep_task.updated_at_ms = now_ms().max(dep_task.updated_at_ms + 1);
                         LedgerInner::push_log(
                             dep_task,
@@ -375,6 +379,16 @@ impl TaskLedger {
         loop {
             let notified = self.changed.notified();
             if !self.inner.lock().unwrap().tasks.get(id).is_some_and(|t| t.status == AgentTaskStatus::PendingApproval) {
+                return;
+            }
+            notified.await;
+        }
+    }
+
+    pub async fn wait_until_stopped(&self, id: &str) {
+        loop {
+            let notified = self.changed.notified();
+            if !self.inner.lock().unwrap().tasks.get(id).is_some_and(|t| t.status == AgentTaskStatus::Running) {
                 return;
             }
             notified.await;

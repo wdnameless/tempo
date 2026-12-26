@@ -27,7 +27,7 @@ use super::fs_tools::is_sensitive_path;
 use super::manager::LiveManager;
 use super::mcp::{self, McpClient, McpServerSpec, McpSupervisor};
 use super::types::{
-    clamp_speech_rate, AccessLevel, ExecutorMode, ExecutorProvider, InterruptionMode, LiveSettings,
+    clamp_speech_rate, ExecutorMode, ExecutorProvider, InterruptionMode, LiveSettings,
     OutboundMsg, VoiceTransport,
 };
 
@@ -145,7 +145,7 @@ fn checkpoints_dir_for(app: &AppHandle) -> PathBuf {
 /// Applies a validated self-config patch to `LiveSettings`. Refuses silent
 /// `autoApprove` escalation (that bypass remains strictly user-toggled in UI).
 pub fn apply_config_patch(settings: &mut LiveSettings, patch: &Value) -> Result<Vec<String>, String> {
-    if patch.get("autoApprove").is_some() || patch.get("auto_approve").is_some() {
+    if ["autoApprove", "auto_approve", "accessLevel", "access_level"].iter().any(|key| patch.get(*key).is_some()) {
         return Err("auto_approve_ui_only".into());
     }
 
@@ -193,14 +193,6 @@ pub fn apply_config_patch(settings: &mut LiveSettings, patch: &Value) -> Result<
         }
         settings.speech_rate = clamp_speech_rate(rate as f32);
         updated.push("speechRate".into());
-    }
-    if let Some(al) = patch
-        .get("accessLevel")
-        .or_else(|| patch.get("access_level"))
-        .and_then(|v| v.as_str())
-    {
-        settings.access_level = AccessLevel::parse(al)?;
-        updated.push("accessLevel".into());
     }
     if let Some(ms) = patch
         .get("endpointingMs")
@@ -1426,7 +1418,6 @@ mod tests {
             &json!({
                 "voice": "Kore",
                 "language": "en-US",
-                "accessLevel": "full",
                 "endpointingMs": 1200,
                 "interruptionMode": "local",
                 "volume": 1.25,
@@ -1436,12 +1427,15 @@ mod tests {
         .unwrap();
         assert_eq!(s.voice, "Kore");
         assert_eq!(s.language, "en-US");
-        assert_eq!(s.access_level, AccessLevel::Full);
+        for key in ["accessLevel", "access_level"] {
+            assert!(apply_config_patch(&mut s, &json!({(key): "full"})).is_err());
+            assert_eq!(s.access_level, super::super::types::AccessLevel::Ask);
+        }
         assert_eq!(s.endpointing_ms, 1200);
         assert_eq!(s.interruption_mode, InterruptionMode::Local);
         assert!((s.volume - 1.25).abs() < 0.001);
         assert!((s.speech_rate - 1.2).abs() < 0.001);
-        assert_eq!(fields.len(), 7);
+        assert_eq!(fields.len(), 6);
 
         // Silent self-escalation of autoApprove must fail closed.
         let err = apply_config_patch(&mut s, &json!({ "autoApprove": true })).unwrap_err();

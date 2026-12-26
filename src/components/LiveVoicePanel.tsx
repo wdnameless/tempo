@@ -119,9 +119,14 @@ interface InlineLiveTool {
   label: string;
   detail: string;
   argsPreview?: string;
-  status: 'running' | 'done' | 'error';
+  status: 'running' | 'done' | 'error' | 'cancelled';
   at: number;
   durationMs?: number;
+  endedAt?: number;
+  progress?: string;
+  steps?: string[];
+  output?: string;
+  jobKind?: string;
 }
 
 function summarizeToolCall(name: string, args: Record<string, unknown> | undefined): {
@@ -136,6 +141,12 @@ function summarizeToolCall(name: string, args: Record<string, unknown> | undefin
     return typeof v === 'string' ? v.trim() : '';
   };
 
+  if (name === 'os_server') {
+    const action = str('action');
+    const label = action === 'status' ? 'Проверка сервера' : action === 'stop_server' ? 'Остановка сервера' : 'Запуск сервера';
+    const detail = [str('project') || str('cwd'), safeArgs.port && `localhost:${safeArgs.port}`].filter(Boolean).join(' · ');
+    return { source: 'SHELL', label, detail: detail || label, argsPreview: JSON.stringify(safeArgs, null, 2).slice(0, 600) };
+  }
   let source = 'TOOL';
   if (name === 'os_ui_tree' || name === 'os_find_element' || name === 'os_fill_field' || name === 'os_click_element') {
     source = 'UIA';
@@ -169,6 +180,7 @@ function summarizeToolCall(name: string, args: Record<string, unknown> | undefin
     str('url') ||
     str('name') ||
     str('task') ||
+    str('goal') ||
     str('input') ||
     str('prompt') ||
     str('text');
@@ -192,7 +204,7 @@ function summarizeToolCall(name: string, args: Record<string, unknown> | undefin
 
   return {
     source,
-    label: name,
+    label: name === 'smart_agent_run' ? 'Исполнитель' : name,
     detail: compactDetail,
     argsPreview,
   };
@@ -216,6 +228,111 @@ function renderInlineToolIcon(source: string) {
     return <Brain className="w-3 h-3 shrink-0" />;
   }
   return <Wrench className="w-3 h-3 shrink-0" />;
+}
+
+function formatElapsedClock(ms: number): string {
+  const total = Math.max(0, Math.floor(ms / 1000));
+  const minutes = Math.floor(total / 60);
+  const seconds = total % 60;
+  return `${minutes}:${String(seconds).padStart(2, '0')}`;
+}
+
+function formatInlineDuration(ms?: number): string {
+  if (typeof ms !== 'number' || !Number.isFinite(ms)) return '';
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  return `${(ms / 1000).toFixed(1)}s`;
+}
+
+function appendActivityStep(steps: string[] | undefined, raw?: string): string[] {
+  const text = (raw ?? '').trim();
+  const base = steps ?? [];
+  if (!text || base[base.length - 1] === text) return base;
+  const next = [...base, text];
+  return next.length > 12 ? next.slice(-12) : next;
+}
+
+function tailSnippet(raw?: string, maxLines = 4, maxChars = 320): string | undefined {
+  const text = (raw ?? '').replace(/\r\n/g, '\n').trim();
+  if (!text) return undefined;
+  const lines = text.split('\n');
+  let tail = lines.slice(-maxLines).join('\n').trim();
+  if (tail.length > maxChars) tail = `…${tail.slice(-maxChars)}`;
+  return tail;
+}
+
+function jobKindInfo(kind: string): { source: string; badge: string } {
+  switch (kind) {
+    case 'hermes':
+      return { source: 'HERMES', badge: 'Hermes' };
+    case 'paseo':
+      return { source: 'PASEO', badge: 'OMP / Paseo' };
+    case 'shell':
+      return { source: 'SHELL', badge: 'Shell' };
+    default:
+      return { source: 'MCP', badge: 'MCP' };
+  }
+}
+
+function mapJobStatus(status: LiveJobStatus): InlineLiveTool['status'] {
+  switch (status) {
+    case 'completed':
+      return 'done';
+    case 'failed':
+      return 'error';
+    case 'cancelled':
+      return 'cancelled';
+    default:
+      return 'running';
+  }
+}
+
+function mergeActivityStatus(prev: InlineLiveTool['status'], next: InlineLiveTool['status']): InlineLiveTool['status'] {
+  if (next === 'running') return prev;
+  if (next === 'error') return prev === 'cancelled' ? prev : 'error';
+  if (next === 'cancelled') return prev === 'error' ? prev : 'cancelled';
+  return prev === 'error' || prev === 'cancelled' ? prev : next;
+}
+
+function applyJobToInlineTools(prev: InlineLiveTool[], job: LiveJob): InlineLiveTool[] {
+  const now = Date.now();
+  const kindKey = String(job.kind ?? 'mcp');
+  const kind = jobKindInfo(kindKey);
+  const mapped = mapJobStatus(job.status);
+  const terminal = mapped !== 'running';
+  const message = typeof job.message === 'string' ? job.message.trim() : '';
+  const idx = prev.findIndex((item) => item.id === job.id);
+  if (idx >= 0) {
+    const existing = prev[idx];
+    const endedAt = terminal ? (existing.endedAt ?? now) : existing.endedAt;
+    const next = prev.slice();
+    next[idx] = {
+      ...existing,
+      status: terminal ? mergeActivityStatus(existing.status, mapped) : existing.status,
+      jobKind: existing.jobKind ?? kindKey,
+      progress: message || existing.progress,
+      steps: terminal ? existing.steps : appendActivityStep(existing.steps, message),
+      output: terminal ? tailSnippet(message) ?? existing.output ?? existing.progress : existing.output,
+      endedAt,
+      durationMs: terminal
+        ? existing.durationMs ?? Math.max(0, (endedAt ?? now) - existing.at)
+        : existing.durationMs,
+    };
+    return next;
+  }
+  const entry: InlineLiveTool = {
+    id: job.id,
+    source: kind.source,
+    label: job.label || kind.badge,
+    detail: job.label || kind.badge,
+    status: mapped,
+    at: now,
+    endedAt: terminal ? now : undefined,
+    progress: message || undefined,
+    steps: terminal ? [] : appendActivityStep([], message),
+    output: terminal ? tailSnippet(message) : undefined,
+    jobKind: kindKey,
+  };
+  return [...prev.slice(-79), entry];
 }
 
 export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
@@ -275,6 +392,13 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
 
   const [inlineTools, setInlineTools] = useState<InlineLiveTool[]>([]);
   const [expandedToolIds, setExpandedToolIds] = useState<Record<string, boolean>>({});
+  const [inlineClockNow, setInlineClockNow] = useState(() => Date.now());
+  const hasRunningInline = inlineTools.some((item) => item.status === 'running');
+  useEffect(() => {
+    if (!hasRunningInline) return;
+    const id = window.setInterval(() => setInlineClockNow(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [hasRunningInline]);
 
   const prevControlledSessionRef = useRef(controlledSessionId);
   useEffect(() => {
@@ -447,6 +571,22 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
         setJobError(null);
         setMicMuted(false);
         setNarrationBanner(null);
+        const now = Date.now();
+        setInlineTools((prev) => {
+          let changed = false;
+          const next = prev.map((item) => {
+            if (item.status !== 'running') return item;
+            changed = true;
+            const endedAt = item.endedAt ?? now;
+            return {
+              ...item,
+              status: 'cancelled' as const,
+              endedAt,
+              durationMs: item.durationMs ?? Math.max(0, endedAt - item.at),
+            };
+          });
+          return changed ? next : prev;
+        });
       }
     });
 
@@ -549,6 +689,7 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
               }
               return [...prev, job];
             });
+            setInlineTools((prev) => applyJobToInlineTools(prev, job));
           })
         : () => {};
 
@@ -599,10 +740,12 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
               if (idx < 0) return prev;
               const next = [...prev];
               const existing = next[idx];
+              const endedAt = existing.endedAt ?? Date.now();
               next[idx] = {
                 ...existing,
-                status: done.ok ? 'done' : 'error',
-                durationMs: existing.durationMs ?? Math.max(1, Date.now() - existing.at),
+                status: mergeActivityStatus(existing.status, done.ok ? 'done' : 'error'),
+                endedAt,
+                durationMs: existing.durationMs ?? Math.max(1, endedAt - existing.at),
               };
               return next;
             });
@@ -613,40 +756,40 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
       typeof LiveVoice.subscribeActionLog === 'function'
         ? LiveVoice.subscribeActionLog((ev: LiveActionLogEvent) => {
             const at = ev.atMs > 0 ? ev.atMs : Date.now();
+            const source = (ev.source || 'tool').toUpperCase();
+            const detail = ev.detail || ev.label || '';
+            const stepText = ev.label && detail && ev.label !== detail ? `${ev.label}: ${detail}` : ev.label || detail;
             setInlineTools((prev) => {
-              // Merge into an active/recent matching `live://tool` card if one was just
-              // emitted within 2.5s so UIA/OCR/Executor calls never show duplicate rows.
-              const matchIdx = (() => {
-                for (let i = prev.length - 1; i >= 0; i -= 1) {
-                  const item = prev[i];
-                  if (Math.abs(at - item.at) > 2500) break;
-                  if (item.toolName && item.status === 'running') {
-                    return i;
-                  }
-                }
-                return -1;
-              })();
-              if (matchIdx >= 0) {
+              const idMatch = ev.id ? prev.findIndex((item) => item.id === ev.id) : -1;
+              if (idMatch >= 0) {
                 const next = [...prev];
-                const existing = next[matchIdx];
-                next[matchIdx] = {
+                const existing = next[idMatch];
+                next[idMatch] = {
                   ...existing,
-                  source: ev.source.toUpperCase(),
+                  source,
                   label: ev.label || existing.label,
-                  detail: ev.detail || existing.detail,
-                  status: ev.ok ? 'done' : 'error',
-                  durationMs: ev.durationMs,
+                  detail: detail || existing.detail,
+                  status: mergeActivityStatus(existing.status, ev.ok ? 'done' : 'error'),
+                  durationMs: ev.durationMs ?? existing.durationMs,
+                  endedAt: existing.endedAt ?? at,
+                  progress: ev.label || existing.progress,
+                  steps: appendActivityStep(existing.steps, stepText),
+                  output: tailSnippet(detail) ?? existing.output,
                 };
                 return next;
               }
               const entry: InlineLiveTool = {
                 id: ev.id || `act-${at}`,
-                source: ev.source.toUpperCase(),
+                source,
                 label: ev.label,
-                detail: ev.detail,
+                detail,
                 status: ev.ok ? 'done' : 'error',
                 at,
                 durationMs: ev.durationMs,
+                endedAt: at,
+                progress: ev.label || undefined,
+                steps: [],
+                output: tailSnippet(detail),
               };
               return [...prev.slice(-79), entry];
             });
@@ -1278,37 +1421,6 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
                 </button>
               </span>
             )}
-            <button
-              type="button"
-              data-testid="live-turbo-toggle"
-              aria-pressed={liveCfg.autoApprove}
-              onClick={() => {
-                const next = !liveCfg.autoApprove;
-                void saveLiveSettings(
-                  next
-                    ? { autoApprove: true, accessLevel: 'full' }
-                    : { autoApprove: false, accessLevel: 'ask' },
-                ).then((saved) => {
-                  setLiveCfg(saved);
-                  if (next && live && typeof LiveVoice.armOs === 'function') {
-                    void LiveVoice.armOs(true).catch(() => {});
-                  }
-                });
-              }}
-              title={
-                liveCfg.autoApprove
-                  ? 'Турбо-режим (Auto-Approve) включён: действия с ПК, файлами и Obsidian одобряются автоматически. Нажмите, чтобы вернуть подтверждения.'
-                  : 'Включить Турбо-режим (Auto-Approve): автоматически одобрять все действия с ПК, файлами и Obsidian без карточек подтверждения.'
-              }
-              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[11px] font-semibold transition-colors cursor-pointer ${
-                liveCfg.autoApprove
-                  ? 'border-amber-500/60 bg-amber-500/15 text-amber-400 shadow-[0_0_8px_rgba(245,158,11,0.18)]'
-                  : 'border-[var(--border)]/70 bg-[var(--elevated)]/60 text-[var(--text-muted)] hover:text-[var(--text)] hover:border-amber-500/40'
-              }`}
-            >
-              <Zap className={`w-3 h-3 ${liveCfg.autoApprove ? 'text-amber-400 fill-amber-400/40' : ''}`} />
-              <span>Турбо</span>
-            </button>
             <ContextMeter usage={liveContextUsage} testId="live-context-meter" />
             {(() => {
               const sessionMemOn = liveCfg.saveSessions || liveCfg.injectPreviousContext;
@@ -1841,11 +1953,18 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
               {timelineItems.map((entry) => {
                 if (entry.kind === 'tool') {
                   const item = entry.tool;
-                  const expandable = Boolean(item.argsPreview || item.detail.length > 56);
+                  const steps = item.steps ?? [];
+                  const isRunning = item.status === 'running';
+                  const expandable = Boolean(
+                    item.argsPreview || item.detail.length > 56 || item.progress || item.output || steps.length > 0,
+                  );
                   const expanded = Boolean(expandedToolIds[item.id]);
                   const compactArg = item.argsPreview
                     ? item.argsPreview.replace(/\s+/g, ' ').slice(0, 110)
                     : null;
+                  const timestampLabel = isRunning
+                    ? formatElapsedClock(Math.max(0, inlineClockNow - item.at))
+                    : formatInlineDuration(item.durationMs);
                   const statusLabel =
                     item.status === 'running'
                       ? isRu
@@ -1855,14 +1974,20 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
                         ? isRu
                           ? 'Готово'
                           : 'Done'
-                        : isRu
-                          ? 'Ошибка'
-                          : 'Error';
+                        : item.status === 'cancelled'
+                          ? isRu
+                            ? 'Остановлено'
+                            : 'Stopped'
+                          : isRu
+                            ? 'Ошибка'
+                            : 'Error';
                   return (
                     <div
                       key={`tool-${item.id}`}
                       data-testid="live-inline-tool"
                       data-tool-status={item.status}
+                      data-tool-source={item.source}
+                      data-job-kind={item.jobKind}
                       className="flex justify-start"
                     >
                       <div
@@ -1871,10 +1996,12 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
                             ? 'border-[var(--danger-border)] bg-[var(--danger-soft)]/70 text-[var(--danger)]'
                             : item.status === 'running'
                               ? 'border-[var(--accent)]/50 bg-[var(--surface)] text-[var(--text)] shadow-sm'
-                              : 'border-[var(--border)]/65 bg-[var(--surface)]/80 text-[var(--text-muted)]'
+                              : item.status === 'cancelled'
+                                ? 'border-[var(--border)]/65 bg-[var(--surface)]/70 text-[var(--text-muted)]'
+                                : 'border-[var(--border)]/65 bg-[var(--surface)]/80 text-[var(--text-muted)]'
                         }`}
                       >
-                        {item.status === 'running' && (
+                        {isRunning && (
                           <span
                             aria-hidden="true"
                             className="pointer-events-none absolute inset-x-0 bottom-0 h-[2px] bg-gradient-to-r from-transparent via-[var(--accent)] to-transparent animate-pulse"
@@ -1891,10 +2018,12 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
                             expandable ? 'cursor-pointer' : 'cursor-default'
                           }`}
                         >
-                          {item.status === 'running' ? (
+                          {isRunning ? (
                             <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--accent)] shrink-0" />
                           ) : item.status === 'done' ? (
                             <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                          ) : item.status === 'cancelled' ? (
+                            <Square className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
                           ) : (
                             <XCircle className="w-3.5 h-3.5 text-[var(--danger)] shrink-0" />
                           )}
@@ -1912,13 +2041,17 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
                                   ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
                                   : item.status === 'done'
                                     ? 'bg-emerald-500/12 text-emerald-500'
-                                    : 'bg-[var(--danger-soft)] text-[var(--danger)]'
+                                    : item.status === 'cancelled'
+                                      ? 'bg-[var(--elevated)] text-[var(--text-muted)]'
+                                      : 'bg-[var(--danger-soft)] text-[var(--danger)]'
                               }`}
                             >
                               {statusLabel}
                             </span>
-                            {typeof item.durationMs === 'number' && (
-                              <span className="opacity-70">{item.durationMs}ms</span>
+                            {timestampLabel && (
+                              <span data-testid="live-inline-tool-elapsed" className="opacity-70 tabular-nums">
+                                {timestampLabel}
+                              </span>
                             )}
                             {item.at > 0 && <span className="opacity-60">{formatTurnTime(item.at)}</span>}
                             {expandable &&
@@ -1929,7 +2062,19 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
                               ))}
                           </span>
                         </button>
-                        {!expanded && compactArg && (
+                        {item.jobKind && item.status === 'running' && liveTasks.hasLedger && (
+                          <button type="button" className="float-right ml-2 text-xs text-[var(--danger)]"
+                            onClick={() => void handleCancelJob(item.id)}>{t.liveJobCancel}</button>
+                        )}
+                        {!expanded && item.progress && (
+                          <div
+                            data-testid="live-inline-tool-progress"
+                            className="mt-1 pl-5 text-[10.5px] font-mono text-[var(--text)]/85 truncate"
+                          >
+                            {item.progress}
+                          </div>
+                        )}
+                        {!expanded && compactArg && !item.progress && (
                           <div className="mt-1 pl-5 text-[10.5px] font-mono text-[var(--text-muted)]/85 truncate">
                             {compactArg}
                           </div>
@@ -1942,6 +2087,30 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
                             <pre className="p-2 rounded-lg bg-[var(--bg)]/70 border border-[var(--border)]/45 text-[10.5px] font-mono text-[var(--text)] whitespace-pre-wrap break-words max-h-44 overflow-y-auto">
                               {item.argsPreview ?? item.detail}
                             </pre>
+                            {steps.length > 0 && (
+                              <div data-testid="live-inline-tool-steps" className="space-y-1">
+                                <div className="text-[10px] uppercase tracking-wider font-semibold text-[var(--text-muted)]">
+                                  {isRu ? 'Этапы' : 'Steps'}
+                                </div>
+                                <ol className="p-2 rounded-lg bg-[var(--bg)]/70 border border-[var(--border)]/45 text-[10.5px] font-mono text-[var(--text-muted)] space-y-0.5 max-h-32 overflow-y-auto">
+                                  {steps.map((step, idx) => (
+                                    <li key={`${idx}-${step}`} className="break-words">
+                                      {step}
+                                    </li>
+                                  ))}
+                                </ol>
+                              </div>
+                            )}
+                            {item.output && (
+                              <div data-testid="live-inline-tool-output" className="space-y-1">
+                                <div className="text-[10px] uppercase tracking-wider font-semibold text-[var(--text-muted)]">
+                                  {isRu ? 'Вывод' : 'Output'}
+                                </div>
+                                <pre className="p-2 rounded-lg bg-[var(--bg)]/70 border border-[var(--border)]/45 text-[10.5px] font-mono text-[var(--text)] whitespace-pre-wrap break-words max-h-44 overflow-y-auto">
+                                  {item.output}
+                                </pre>
+                              </div>
+                            )}
                           </div>
                         )}
                       </div>
@@ -1996,7 +2165,7 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
           {!liveTasks.hasLedger && !liveTasks.tasks.length && jobs.length > 0 && (
             <div data-testid="live-jobs" className="max-h-[24vh] overflow-y-auto rounded-xl border border-[var(--border)] bg-[var(--surface)] p-2 text-xs">
               {jobs.map((job) => {
-                const kind = job.kind === 'hermes' ? 'Hermes' : job.kind === 'paseo' ? 'OMP / Paseo' : 'MCP';
+                const kind = jobKindInfo(String(job.kind ?? 'mcp')).badge;
                 const completed = job.status === 'completed';
                 return (
                   <div key={job.id} className="px-1 py-1">
@@ -2020,9 +2189,9 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
                   </div>
                 );
               })}
-              {jobError && <p data-testid="live-job-error" className="text-[var(--danger)]">{jobError}</p>}
             </div>
           )}
+          {jobError && <p role="alert" data-testid="live-job-error" className="text-xs text-[var(--danger)]">{jobError}</p>}
         </div>
         <div
           data-testid="live-chat-composer"

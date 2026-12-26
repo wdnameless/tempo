@@ -284,6 +284,7 @@ describe('LiveHud', () => {
     act(() => {
       listeners.get('live://state')?.({ payload: { state: 'paused' } });
     });
+    expect(screen.queryByTestId('live-hud-pause-btn')).toBeNull();
     expect(screen.getByTestId('live-hud-status-btn').textContent).toBe('Пауза');
     fireEvent.click(screen.getByTestId('live-hud-resume-btn'));
     await waitFor(() => expect(invokeMock).toHaveBeenCalledWith('live_resume'));
@@ -415,5 +416,227 @@ describe('LiveHud', () => {
     });
     expect(screen.getByTestId('live-hud-status-btn').textContent).not.toContain('Aoede');
     expect(screen.getByTestId('live-hud-orb').getAttribute('data-state-icon')).toBe('recording');
+  });
+
+  it('counts one server once across tool, ledger and process progress events', async () => {
+    render(<LiveHud />);
+    await waitFor(() => expect(listeners.has('live://job')).toBe(true));
+    act(() => {
+      const id = 'server-a';
+      listeners.get('live://state')?.({ payload: { state: 'listening' } });
+      listeners.get('live://tool')?.({ payload: { id, name: 'os_server', args: { action: 'start_server', project: 'demo', port: 4000 } } });
+      listeners.get('live://task-updated')?.({ payload: { id, status: 'running', kind: 'shell' } });
+      listeners.get('live://job')?.({ payload: { id, status: 'running', kind: 'shell', message: 'HTTP' } });
+    });
+    const text = screen.getByTestId('live-hud-status-btn').textContent;
+    expect(text).toContain('localhost:4000');
+    expect(text).not.toContain('(+1)');
+    fireEvent.click(screen.getByTestId('live-hud-pause-btn'));
+    expect(invokeMock).toHaveBeenCalledWith('live_pause');
+  });
+
+  it('merges live://job message progress into the matching tool row, ticks elapsed, and keeps the terminal tail', async () => {
+    render(<LiveHud />);
+    await waitFor(() => expect(listeners.has('live://job')).toBe(true));
+    act(() => {
+      listeners.get('live://state')?.({ payload: { state: 'listening' } });
+    });
+    vi.useFakeTimers();
+
+    act(() => {
+      listeners.get('live://tool')?.({
+        payload: { id: 'call-shell', name: 'os_shell', args: { command: 'npm test' } },
+      });
+    });
+    expect(screen.getByTestId('live-hud-activity')).toBeTruthy();
+    expect(screen.getByTestId('live-hud-activity-label').textContent).toContain('npm test');
+    expect(screen.getByTestId('live-hud-activity-elapsed').textContent).toBe('0:00');
+
+    act(() => {
+      vi.advanceTimersByTime(1000);
+    });
+    expect(screen.getByTestId('live-hud-activity-elapsed').textContent).toBe('0:01');
+
+    act(() => {
+      listeners.get('live://job')?.({
+        payload: {
+          id: 'call-shell',
+          kind: 'shell',
+          label: 'os_shell',
+          status: 'running',
+          message: 'строка 1\nстрока 2',
+        },
+      });
+    });
+    expect(screen.getAllByTestId('live-hud-activity-current')).toHaveLength(1);
+    expect(screen.getByTestId('live-hud-activity-output').textContent).toContain('строка 2');
+    expect(screen.queryAllByTestId('live-hud-activity-row')).toHaveLength(0);
+
+    act(() => {
+      listeners.get('live://tool-done')?.({ payload: { id: 'call-shell', ok: true } });
+    });
+    expect(screen.getByTestId('live-hud-activity').getAttribute('data-status')).toBe('done');
+    expect(screen.getByTestId('live-hud-activity-output').textContent).toContain('строка 2');
+
+    act(() => {
+      listeners.get('live://job')?.({
+        payload: {
+          id: 'call-shell',
+          kind: 'shell',
+          label: 'os_shell',
+          status: 'failed',
+          message: 'exit 1: boom tail',
+        },
+      });
+    });
+    expect(screen.getByTestId('live-hud-activity').getAttribute('data-status')).toBe('error');
+    expect(screen.getByTestId('live-hud-activity-output').textContent).toContain('boom tail');
+    expect(screen.getAllByTestId('live-hud-activity-current')).toHaveLength(1);
+  });
+
+  it('keeps one row per job, retains terminal results as history, and is visible when a ledger exists without captions', async () => {
+    render(<LiveHud />);
+    await waitFor(() => expect(listeners.has('live://job')).toBe(true));
+    act(() => {
+      listeners.get('live://state')?.({ payload: { state: 'listening' } });
+    });
+
+    act(() => {
+      listeners.get('live://job')?.({
+        payload: { id: 'run-1', kind: 'hermes', label: 'Hermes: поиск', status: 'running', message: 'Планирование…' },
+      });
+      listeners.get('live://job')?.({
+        payload: { id: 'run-1', kind: 'hermes', label: 'Hermes: поиск', status: 'running', message: 'Шаг 2' },
+      });
+    });
+    expect(screen.queryByTestId('live-hud-caption')).toBeNull();
+    expect(screen.getAllByTestId('live-hud-activity-current')).toHaveLength(1);
+    expect(screen.getByTestId('live-hud-activity-steps').textContent).toContain('Событий: 2');
+    expect(screen.getByTestId('live-hud-activity-output').textContent).toContain('Шаг 2');
+
+    act(() => {
+      listeners.get('live://job')?.({
+        payload: { id: 'run-1', kind: 'hermes', label: 'Hermes: поиск', status: 'completed', message: 'готово' },
+      });
+    });
+    expect(screen.getByTestId('live-hud-activity').getAttribute('data-status')).toBe('done');
+
+    act(() => {
+      listeners.get('live://job')?.({
+        payload: { id: 'run-2', kind: 'paseo', label: 'OMP', status: 'running' },
+      });
+    });
+    expect(screen.getByTestId('live-hud-activity').getAttribute('data-status')).toBe('running');
+    let rows = screen.getAllByTestId('live-hud-activity-row');
+    expect(rows).toHaveLength(1);
+    expect(rows[0].getAttribute('data-status')).toBe('done');
+    expect(rows[0].textContent).toContain('готово');
+
+    act(() => {
+      listeners.get('live://state')?.({ payload: { state: 'idle' } });
+    });
+    expect(screen.getByTestId('live-hud-activity').getAttribute('data-status')).toBe('cancelled');
+    rows = screen.getAllByTestId('live-hud-activity-row');
+    expect(rows).toHaveLength(1);
+    expect(rows[0].getAttribute('data-status')).toBe('done');
+  });
+
+  it('correlates action-log by state and explicit id, never by a time window', async () => {
+    render(<LiveHud />);
+    await waitFor(() => expect(listeners.has('live://action-log')).toBe(true));
+    act(() => {
+      listeners.get('live://state')?.({ payload: { state: 'listening' } });
+    });
+
+    act(() => {
+      listeners.get('live://tool')?.({
+        payload: { id: 'call-click', name: 'os_click_element', args: { target: 'OK' } },
+      });
+      listeners.get('live://action-log')?.({
+        payload: {
+          id: 'call-click',
+          atMs: Date.now(),
+          kind: 'gui',
+          label: 'Клик по элементу',
+          detail: 'OK via uia',
+          source: 'uia',
+          durationMs: 42,
+          ok: true,
+        },
+      });
+    });
+    expect(screen.getAllByTestId('live-hud-activity-current')).toHaveLength(1);
+    expect(screen.getByTestId('live-hud-activity-output').textContent).toContain('OK via uia');
+
+    act(() => {
+      listeners.get('live://tool-done')?.({ payload: { id: 'call-click', ok: true } });
+      listeners.get('live://action-log')?.({
+        payload: {
+          id: 'act-late',
+          atMs: Date.now(),
+          kind: 'gui',
+          label: 'Клик по элементу',
+          detail: 'OK',
+          source: 'uia',
+          durationMs: 42,
+          ok: true,
+        },
+      });
+      listeners.get('live://action-log')?.({
+        payload: {
+          id: 'act-late',
+          atMs: Date.now(),
+          kind: 'gui',
+          label: 'Клик по элементу',
+          detail: 'OK',
+          source: 'uia',
+          durationMs: 42,
+          ok: true,
+        },
+      });
+    });
+    expect(screen.getAllByTestId('live-hud-activity-current')).toHaveLength(1);
+    expect(screen.getByTestId('live-hud-activity-label').textContent).toContain('Клик по элементу');
+    expect(screen.getByTestId('live-hud-activity-output').textContent).toContain('OK');
+    const rows = screen.getAllByTestId('live-hud-activity-row');
+    expect(rows).toHaveLength(1);
+    expect(rows[0].textContent).toContain('OK');
+  });
+
+  it('surfaces hydrated running tasks from the task ledger and folds task updates into the same row', async () => {
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === 'live_tasks_list') {
+        return [
+          {
+            id: 'run-9',
+            kind: 'shell',
+            title: 'npm run build',
+            status: 'running',
+            updatedAtMs: Date.now() - 3000,
+          },
+        ];
+      }
+      return { state: 'listening' };
+    });
+    render(<LiveHud />);
+    await waitFor(() => expect(listeners.has('live://task-updated')).toBe(true));
+    await waitFor(() => {
+      expect(screen.getByTestId('live-hud-activity-label').textContent).toContain('npm run build');
+    });
+
+    act(() => {
+      listeners.get('live://task-updated')?.({
+        payload: {
+          id: 'run-9',
+          kind: 'shell',
+          title: 'npm run build',
+          status: 'completed',
+          logs: [{ atMs: Date.now(), level: 'info', message: 'build ok tail' }],
+        },
+      });
+    });
+    expect(screen.getAllByTestId('live-hud-activity-current')).toHaveLength(1);
+    expect(screen.getByTestId('live-hud-activity').getAttribute('data-status')).toBe('done');
+    expect(screen.getByTestId('live-hud-activity-output').textContent).toContain('build ok tail');
   });
 });

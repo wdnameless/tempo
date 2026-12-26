@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, act, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, act, waitFor, within } from '@testing-library/react';
 import { LiveVoicePanel } from '../LiveVoicePanel';
 import { LiveVoice, type LiveStatus, type LiveTurn, type LiveJob } from '../../services/liveVoice';
 import { resetSettingsCacheForTesting } from '../../services/settings';
@@ -35,7 +35,7 @@ vi.mock('../../services/liveTools', () => ({
 }));
 
 const liveTasksMock = vi.hoisted(() => ({
-  state: { tasks: [] as unknown[], mirror: false, error: null as string | null },
+  state: { tasks: [] as unknown[], mirror: false, error: null as string | null, hasLedger: false },
   setMirror: vi.fn(),
   approveLiveTask: vi.fn(async () => {}),
   cancelLiveTask: vi.fn(async () => {}),
@@ -48,6 +48,7 @@ vi.mock('../../services/liveTasks', () => ({
     tasks: liveTasksMock.state.tasks,
     mirror: liveTasksMock.state.mirror,
     error: liveTasksMock.state.error,
+    hasLedger: liveTasksMock.state.hasLedger,
     setMirror: liveTasksMock.setMirror,
   }),
   approveLiveTask: liveTasksMock.approveLiveTask,
@@ -126,6 +127,7 @@ describe('LiveVoicePanel', () => {
     liveTasksMock.state.tasks = [];
     liveTasksMock.state.mirror = false;
     liveTasksMock.state.error = null;
+    liveTasksMock.state.hasLedger = false;
     liveModesMock.setReplyMode.mockReset();
     liveModesMock.setReplyMode.mockResolvedValue(undefined);
     liveModesMock.setInputMode.mockReset();
@@ -687,6 +689,38 @@ describe('LiveVoicePanel', () => {
     });
     expect(screen.getByTestId('live-jobs')).toBeTruthy();
     expect(screen.queryByTestId('live-tasks-drawer')).toBeNull();
+  });
+
+  it('removes the redundant Turbo toggle while keeping the single PC control button', () => {
+    const toggle = vi.fn();
+    render(<LiveVoicePanel onTogglePcControl={toggle} />);
+    expect(screen.queryByTestId('live-turbo-toggle')).toBeNull();
+    expect(screen.queryByText('Турбо')).toBeNull();
+    const pcBtn = screen.getByTestId('live-hub-pc-control-btn');
+    expect(pcBtn).toBeTruthy();
+    fireEvent.click(pcBtn);
+    expect(toggle).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows shell job progress in the inline chat history even when the task ledger exists', () => {
+    liveTasksMock.state.hasLedger = true;
+    render(<LiveVoicePanel />);
+    act(() => {
+      emitLiveJob({
+        id: 'sh-1',
+        kind: 'shell' as unknown as LiveJob['kind'],
+        label: 'os_shell',
+        status: 'running',
+        message: 'строка вывода',
+      });
+    });
+    expect(screen.queryByTestId('live-jobs')).toBeNull();
+    const stream = screen.getByTestId('live-transcript-stream');
+    const card = within(stream).getByTestId('live-inline-tool');
+    expect(card.getAttribute('data-tool-status')).toBe('running');
+    expect(card.getAttribute('data-tool-source')).toBe('SHELL');
+    expect(card.textContent).toContain('os_shell');
+    expect(card.textContent).toContain('строка вывода');
   });
 
   it('toggles reply output while idle and mid-session without touching mic mute', async () => {

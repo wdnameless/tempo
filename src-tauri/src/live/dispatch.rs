@@ -18,7 +18,7 @@ use super::memory::{self, HindsightConfig};
 use super::os::{self, classify_action, ActionClass, ExecuteOptions, GuiStep, OsAction, WindowAction};
 use super::session::{FunctionCall, SessionConfig};
 use super::som;
-use super::telemetry::emit_action_log;
+use super::telemetry::emit_tool_action_log;
 use super::uia;
 use super::web;
 use base64::Engine as _;
@@ -1141,8 +1141,8 @@ pub(crate) async fn handle_incoming_tool_calls(
                     "label": category.label_ru(),
                 }),
             );
-            emit_action_log(
-                app,
+            emit_tool_action_log(
+                app, &call_id,
                 "filtered",
                 "Фильтр смыслов",
                 category.label_ru(),
@@ -1500,8 +1500,8 @@ pub(crate) async fn handle_incoming_tool_calls(
                                 mgr.telemetry.inc_uia_hit();
                                 mgr.telemetry.emit(&app_h, false);
                             }
-                            emit_action_log(
-                                &app_h,
+                            emit_tool_action_log(
+                                &app_h, &c_id,
                                 "uia",
                                 "UI Automation",
                                 &format!("{} ({} controls)", snap.window_title, snap.controls.len()),
@@ -1604,8 +1604,8 @@ pub(crate) async fn handle_incoming_tool_calls(
                                 }
                                 leg
                             };
-                            emit_action_log(
-                                &app_h,
+                            emit_tool_action_log(
+                                &app_h, &c_id,
                                 "som",
                                 if is_roi { "ROI 2x Zoom" } else { "Set-of-Mark" },
                                 &if is_roi {
@@ -1751,8 +1751,8 @@ pub(crate) async fn handle_incoming_tool_calls(
                         obj.insert("controlType".into(), serde_json::json!(mark.control_type));
                     }
                     let ok = payload.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
-                    emit_action_log(
-                        &app_h,
+                    emit_tool_action_log(
+                        &app_h, &c_id,
                         "som",
                         &format!("Click [{}] {}", mark.id, mark.name),
                         &format!("{} ({},{})", mark.control_type, mark.x, mark.y),
@@ -1874,8 +1874,8 @@ pub(crate) async fn handle_incoming_tool_calls(
                     let started = Instant::now();
                     match tokio::task::spawn_blocking(context::collect_ambient_context).await {
                         Ok(ctx) => {
-                            emit_action_log(
-                                &app_h,
+                            emit_tool_action_log(
+                                &app_h, &c_id,
                                 "context",
                                 "Контекст ПК",
                                 ctx.foreground_title.as_deref().unwrap_or("desktop"),
@@ -1951,8 +1951,8 @@ pub(crate) async fn handle_incoming_tool_calls(
                                         mgr.telemetry.inc_memory_recall();
                                         mgr.telemetry.emit(&app_h, false);
                                     }
-                                    emit_action_log(
-                                        &app_h,
+                                    emit_tool_action_log(
+                                        &app_h, &c_id,
                                         "memory",
                                         "Hindsight Recall",
                                         &format!("{q} ({} hits)", items.len()),
@@ -1997,8 +1997,8 @@ pub(crate) async fn handle_incoming_tool_calls(
                                         mgr.telemetry.inc_memory_retain();
                                         mgr.telemetry.emit(&app_h, false);
                                     }
-                                    emit_action_log(
-                                        &app_h,
+                                    emit_tool_action_log(
+                                        &app_h, &c_id,
                                         "memory",
                                         "Hindsight Retain",
                                         "Факт сохранён в память",
@@ -2026,8 +2026,8 @@ pub(crate) async fn handle_incoming_tool_calls(
                                         mgr.telemetry.inc_memory_recall();
                                         mgr.telemetry.emit(&app_h, false);
                                     }
-                                    emit_action_log(
-                                        &app_h,
+                                    emit_tool_action_log(
+                                        &app_h, &c_id,
                                         "memory",
                                         "Hindsight Reflect",
                                         "Синтез по памяти готов",
@@ -2146,8 +2146,8 @@ pub(crate) async fn handle_incoming_tool_calls(
                             mgr.telemetry.inc_uia_hit();
                             mgr.telemetry.emit(&app_h, false);
                         }
-                        emit_action_log(
-                            &app_h,
+                        emit_tool_action_log(
+                            &app_h, &c_id,
                             "uia",
                             "Поиск элемента",
                             &format!("'{target_label}' @ ({},{})", pt.x, pt.y),
@@ -2260,8 +2260,8 @@ pub(crate) async fn handle_incoming_tool_calls(
                                 mgr.telemetry.inc_ocr_hit();
                                 mgr.telemetry.emit(&app_h, false);
                             }
-                            emit_action_log(
-                                &app_h,
+                            emit_tool_action_log(
+                                &app_h, &c_id,
                                 "ocr",
                                 "WinRT OCR",
                                 &format!("'{target_label}' @ ({},{})", pt.x, pt.y),
@@ -2341,8 +2341,8 @@ pub(crate) async fn handle_incoming_tool_calls(
                                     mgr.telemetry.inc_executor_call();
                                     mgr.telemetry.emit(&app_h, false);
                                 }
-                                emit_action_log(
-                                    &app_h,
+                                emit_tool_action_log(
+                                    &app_h, &c_id,
                                     "executor",
                                     "Vision Executor",
                                     &format!("'{target_label}' @ ({},{})", pt.x, pt.y),
@@ -2561,7 +2561,7 @@ pub(crate) async fn handle_incoming_tool_calls(
                             if result["ok"] == true {
                                 app_h.state::<super::LiveManager>().telemetry.inc_uia_hit();
                             }
-                            emit_action_log(&app_h, "gui", "Ввод в поле", &target_label, "uia", started.elapsed().as_millis() as u64, result["fieldVerified"] == true);
+                            emit_tool_action_log(&app_h, &c_id, "gui", "Ввод в поле", &target_label, "uia", started.elapsed().as_millis() as u64, result["fieldVerified"] == true);
                             respond_tool(&out_tx, &app_h, &c_id, &c_name, result).await;
                             return;
                         }
@@ -2669,7 +2669,7 @@ pub(crate) async fn handle_incoming_tool_calls(
                         request.point = Some(os::grid_to_physical_pixel(loc.x, loc.y, &active_mon));
                         let mut result = run_field_input(&app_h, &request).await;
                         result["grounding"] = serde_json::json!(loc.source);
-                        emit_action_log(&app_h, "gui", "Ввод в поле", &target_label, loc.source, started.elapsed().as_millis() as u64, result["fieldVerified"] == true);
+                        emit_tool_action_log(&app_h, &c_id, "gui", "Ввод в поле", &target_label, loc.source, started.elapsed().as_millis() as u64, result["fieldVerified"] == true);
                         respond_tool(&out_tx, &app_h, &c_id, &c_name, result).await;
                         return;
                     }
@@ -2732,7 +2732,7 @@ pub(crate) async fn handle_incoming_tool_calls(
                         }
                     };
                     let ok = exec_res.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
-                    emit_action_log(&app_h, loc.source, "Клик по элементу", &target_label, loc.source, started.elapsed().as_millis() as u64, ok);
+                    emit_tool_action_log(&app_h, &c_id, loc.source, "Клик по элементу", &target_label, loc.source, started.elapsed().as_millis() as u64, ok);
                     let (post_img, after_fp) = if ok {
                         tokio::time::sleep(Duration::from_millis(120)).await;
                         drop_cached_frame();
@@ -3296,8 +3296,8 @@ pub(crate) async fn handle_incoming_tool_calls(
                         }
                     }
                     let log_ok = payload.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
-                    emit_action_log(
-                        &app_h,
+                    emit_tool_action_log(
+                        &app_h, &c_id,
                         "executor",
                         &final_model,
                         &format!("{} ({} steps)", answer, executed_count),
@@ -3615,8 +3615,8 @@ pub(crate) async fn handle_incoming_tool_calls(
                                     serde_json::json!({ "ok": false, "error": "exec_task_panicked" })
                                 }
                             };
-                            emit_action_log(
-                                &app_h,
+                            emit_tool_action_log(
+                                &app_h, &c_id,
                                 "gui",
                                 &c_name,
                                 "GUI action",

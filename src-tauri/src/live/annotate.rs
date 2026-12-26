@@ -109,16 +109,14 @@ pub fn show_annotation(
         &payload.text,
     )?;
 
-    let (mx, my, mw, mh) = if let Some(m) = monitor {
-        (m.x, m.y, m.w.max(100), m.h.max(100))
-    } else if let Ok(Some(primary)) = app.primary_monitor() {
-        let pos = primary.position();
-        let size = primary.size();
-        (pos.x, pos.y, size.width.max(100), size.height.max(100))
-    } else {
-        (0, 0, 1920, 1080)
-    };
+    let win = prepare_overlay(app)?;
+    display_overlay(app, &win, monitor)?;
+    let _ = app.emit("live://annotate", &payload);
+    hide_after(app, payload.ttl_ms.clamp(600, 10_000));
+    Ok(())
+}
 
+pub(super) fn prepare_overlay(app: &AppHandle) -> Result<tauri::WebviewWindow, String> {
     let win = if let Some(existing) = app.get_webview_window(ANNOTATE_WINDOW_LABEL) {
         existing
     } else {
@@ -148,31 +146,28 @@ pub fn show_annotation(
         apply_clickthrough_styles(&created);
         created
     };
+    Ok(win)
+}
 
+fn display_overlay(app: &AppHandle, win: &tauri::WebviewWindow, monitor: Option<&MonitorRect>) -> Result<(), String> {
+    let (mx, my, mw, mh) = if let Some(m) = monitor {
+        (m.x, m.y, m.w.max(100), m.h.max(100))
+    } else if let Ok(Some(primary)) = app.primary_monitor() {
+        let pos = primary.position();
+        let size = primary.size();
+        (pos.x, pos.y, size.width.max(100), size.height.max(100))
+    } else {
+        return Err("monitor_unavailable".into());
+    };
     let _ = win.set_position(tauri::PhysicalPosition::new(mx, my));
     let _ = win.set_size(tauri::PhysicalSize::new(mw, mh));
     let _ = win.set_ignore_cursor_events(true);
-    apply_clickthrough_styles(&win);
-    #[cfg(windows)]
-    if let Ok(hwnd) = win.hwnd() {
-        unsafe {
-            windows_sys::Win32::UI::WindowsAndMessaging::ShowWindow(
-                hwnd.0 as windows_sys::Win32::Foundation::HWND,
-                windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNOACTIVATE,
-            );
-        }
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = win.show();
-    }
+    apply_clickthrough_styles(win);
+    crate::show_overlay_no_activate(win)
+}
 
-    let _ = app.emit("live://annotate", &payload);
-
-    // Rust-side TTL auto-hide guarantee: never let an invisible fullscreen
-    // annotation overlay linger over Tempo or other desktop windows.
+fn hide_after(app: &AppHandle, ttl_ms: u64) {
     let epoch = ANNOTATE_EPOCH.fetch_add(1, Ordering::SeqCst) + 1;
-    let ttl_ms = payload.ttl_ms.clamp(600, 10_000);
     let app_clone = app.clone();
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(Duration::from_millis(ttl_ms)).await;
@@ -182,8 +177,6 @@ pub fn show_annotation(
             }
         }
     });
-
-    Ok(())
 }
 
 /// Emits a click-through Action Presence ripple + optional micro-label on `live-annotate`
@@ -199,21 +192,10 @@ pub fn emit_cursor_presence(
     if !(0..=1000).contains(&x) || !(0..=1000).contains(&y) {
         return;
     }
-    let (mx, my, mw, mh) = if let Some(m) = monitor {
-        (m.x, m.y, m.w.max(100), m.h.max(100))
-    } else if let Ok(Some(primary)) = app.primary_monitor() {
-        let pos = primary.position();
-        let size = primary.size();
-        (pos.x, pos.y, size.width.max(100), size.height.max(100))
-    } else {
-        (0, 0, 1920, 1080)
-    };
-    if let Some(win) = app.get_webview_window(ANNOTATE_WINDOW_LABEL) {
-        let _ = win.set_position(tauri::PhysicalPosition::new(mx, my));
-        let _ = win.set_size(tauri::PhysicalSize::new(mw, mh));
-        let _ = win.set_ignore_cursor_events(true);
-        apply_clickthrough_styles(&win);
-        let _ = crate::show_overlay_no_activate(&win);
+    if let Ok(win) = prepare_overlay(app) {
+        let _ = display_overlay(app, &win, monitor);
+        let _ = win.set_content_protected(true);
+        hide_after(app, 950);
     }
     let _ = app.emit(
         "live://cursor",

@@ -642,9 +642,18 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
     return LIVE_VOICES.includes(current) ? '' : current;
   });
 
-  const handleLiveAccessChange = async (accessLevel: LiveSettings['accessLevel']) => {
-    const updated = await saveLiveSettings({ accessLevel });
-    setLiveSettings(updated);
+  const [controlBusy, setControlBusy] = useState(false);
+  const [controlError, setControlError] = useState('');
+  const handleLiveAccessChange = async (enabled: boolean) => {
+    setControlBusy(true);
+    setControlError('');
+    try {
+      setLiveSettings(await saveLiveSettings({ accessLevel: enabled ? 'full' : 'ask' }));
+    } catch (error) {
+      setControlError(String(error));
+    } finally {
+      setControlBusy(false);
+    }
   };
 
   const handleLiveEndpointingChange = async (endpointingMs: number) => {
@@ -2094,7 +2103,6 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
                 </button>
               </div>
 
-              {/* Prominent Turbo Mode (Auto-Approve) switch */}
               <div
                 className={`p-3 rounded-xl border flex items-center justify-between gap-3 transition-colors ${
                   liveSettings.autoApprove
@@ -2105,27 +2113,22 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
                 <div className="space-y-0.5 min-w-0">
                   <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text)]">
                     <Zap className={`w-3.5 h-3.5 ${liveSettings.autoApprove ? 'text-amber-400 fill-amber-400/30' : 'text-[var(--text-muted)]'}`} />
-                    <span>Турбо-режим (Auto-Approve)</span>
+                    <label htmlFor="voice-pc-control">{t.livePcControl}</label>
                   </div>
                   <p className="text-[11px] leading-snug" style={{ color: 'var(--text-muted)' }}>
-                    Автоматически одобряет действия агента (Obsidian, файлы, приложения, GUI, команды) без всплывающих подтверждений. Защита от разрушительных команд остаётся активной.
+                    Разрешает запуск приложений и серверов, команды, ввод и изменение файлов без подтверждений. Трансляция экрана включается отдельно.
                   </p>
                 </div>
                 <input
                   type="checkbox"
-                  data-testid="voice-turbo-mode-toggle"
-                  checked={liveSettings.autoApprove}
-                  onChange={(e) => {
-                    const next = e.target.checked;
-                    void handleLivePatch(
-                      next
-                        ? { autoApprove: true, accessLevel: 'full' }
-                        : { autoApprove: false, accessLevel: 'ask' },
-                    );
-                  }}
+                  id="voice-pc-control"
+                  disabled={controlBusy}
+                  checked={liveSettings.accessLevel === 'full'}
+                  onChange={(e) => void handleLiveAccessChange(e.target.checked)}
                   className="h-4 w-4 accent-amber-500 cursor-pointer shrink-0"
                 />
               </div>
+              {controlError && <p role="alert" className="text-xs text-[var(--danger)]">{controlError}</p>}
 
                 {liveSettings.executorMode === 'external' && (
                   <div className="space-y-3 rounded-lg border border-[var(--border)] bg-[var(--surface)]/50 p-3.5">
@@ -2423,28 +2426,6 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
                 <h2 className="text-sm font-semibold text-[var(--text)]">
                   3. Управление ПК, тайминги и память
                 </h2>
-              </div>
-
-              {/* Access level select */}
-              <div className="space-y-2 pt-2 border-t border-[var(--border)]">
-                <label className="block text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
-                  {t.settingsVoiceAccess}
-                </label>
-                <select
-                  data-testid="voice-access-select"
-                  value={liveSettings.accessLevel}
-                  onChange={(e) => handleLiveAccessChange(e.target.value as LiveSettings['accessLevel'])}
-                  className="w-full px-3 py-2 rounded-md border text-sm cursor-pointer"
-                  style={{
-                    backgroundColor: 'var(--elevated)',
-                    borderColor: 'var(--border)',
-                    color: 'var(--text)',
-                  }}
-                >
-                  <option value="ask">{t.settingsVoiceAccessAsk}</option>
-                  <option value="apps">{t.settingsVoiceAccessApps}</option>
-                  <option value="full">{t.settingsVoiceAccessFull}</option>
-                </select>
               </div>
 
               {/* Endpointing delay */}

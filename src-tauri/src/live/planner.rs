@@ -13,10 +13,11 @@ use serde_json::{json, Value};
 
 use super::types::{bound_text, emit_job, LiveJobEvent, LiveJobKind, LiveJobStatus};
 use super::vision::{self, VisionMode};
-use super::{desktop_act, executor, fs_tools, mcp, obsidian, os, uia, LiveManager};
+use super::{desktop_act, executor, fs_tools, mcp, obsidian, uia, LiveManager};
 
 const MAX_PLANNER_STEPS: usize = 8;
 const MAX_BATCH_SUBSTEPS: usize = 4;
+const MAX_DESKTOP_BUSY_ATTEMPTS: usize = 2;
 
 const PLANNER_SYSTEM_PROMPT: &str = "\
 You are Tempo's Smart Planner Agent — a precise, autonomous Windows desktop & knowledge-base operator.
@@ -29,19 +30,27 @@ Allowed actions:
 4. {\"action\": \"fs_write\", \"path\": \"<absolute_path>\", \"content\": \"...\", \"append\": false}
 5. {\"action\": \"fs_edit\", \"path\": \"<absolute_path>\", \"target\": \"...\", \"replacement\": \"...\"}
 6. {\"action\": \"fs_search\", \"root\": \"<absolute_path>\", \"query\": \"...\", \"extension\": \"md\"}
-7. {\"action\": \"os_shell\", \"command\": \"...\", \"cwd\": \"...\"}
-8. {\"action\": \"mcp_call\", \"server\": \"obsidian\", \"tool\": \"...\", \"arguments\": {...}}
-9. {\"action\": \"desktop_act\", \"lines\": [\"open \\\"obsidian\\\"\", \"click @\\\"New note\\\"\", \"hover @\\\"Menu\\\"\", \"drag @\\\"Card\\\" @\\\"Done\\\"\", \"scroll until @\\\"Settings\\\" down\", \"type \\\"...\\\"\"]}
-10. {\"action\": \"batch\", \"steps\": [ { ... }, { ... } ]} (run 1..4 deterministic sequential actions in one fast round-trip; stops immediately on first error)
-11. {\"action\": \"escalate\", \"reason\": \"need_visual_inspection\"} (hand off to the Tier 2 Vision model with a fresh screenshot when an unlabeled icon/canvas/complex UI cannot be solved from text/UIA alone)
-12. {\"action\": \"done\", \"ok\": true|false, \"summary\": \"Краткий точный отчёт на русском с реальными путями и фактами\"}
+7. {\"action\": \"os_shell\", \"command\": \"...\", \"cwd\": \"...\"} (one-shot shell command; alias \"shell\" works too)
+8. {\"action\": \"start_server\", \"cwd\": \"C:\\\\absolute\\\\project_path OR project_name\", \"port\": 3000, \"script\": \"dev\"} (start a dev/server in background; cwd is an absolute path or a known project name, script is optional)
+9. {\"action\": \"stop_server\", \"port\": 3000} (stop ONLY the server tracked on that port)
+10. {\"action\": \"status\", \"port\": 3000} (check whether the server/port is listening and its tracked pid)
+11. {\"action\": \"mcp_call\", \"server\": \"obsidian\", \"tool\": \"...\", \"arguments\": {...}}
+12. {\"action\": \"desktop_act\", \"lines\": [\"open \\\"obsidian\\\"\", \"click @\\\"New note\\\"\", \"hover @\\\"Menu\\\"\", \"drag @\\\"Card\\\" @\\\"Done\\\"\", \"scroll until @\\\"Settings\\\" down\", \"type \\\"...\\\"\"]} (to show an interactive PowerShell window use `open \\\"powershell.exe\\\"`)
+13. {\"action\": \"batch\", \"steps\": [ { ... }, { ... } ]} (run 1..4 deterministic sequential actions in one fast round-trip; stops immediately on first error)
+14. {\"action\": \"escalate\", \"reason\": \"need_visual_inspection\"} (hand off to the Tier 2 Vision model with a fresh screenshot when an unlabeled icon/canvas/complex UI cannot be solved from text/UIA alone)
+15. {\"action\": \"done\", \"ok\": true|false, \"summary\": \"Краткий точный отчёт на русском с реальными путями и фактами\"} (`ok` is REQUIRED; omitting it counts as failure)
 
 STRICT RULES:
 - For Obsidian (Обсидиан / vault / задачи / заметки / Markdown): ALWAYS prefer connected `mcp_call` or direct `obsidian_vault` (`active_note`/`list`/`search`/`read`/`append_after_divider`/`append`/`patch`/`write`/`create_task`) on disk (<5ms; Obsidian auto-reloads open notes immediately). When the user says «пиши сюда / в открытую заметку», call `active_note` FIRST to get the exact file path. For existing notes with templates or `---` dividers, ALWAYS use `append_after_divider`, `append`, or `patch` — NEVER wipe a template with `write`! NEVER click into Obsidian's editor or use `desktop_act` with Ctrl+A/BackSpace/type to edit Markdown text!
 - Prefer `batch` whenever 2–4 independent/predictable steps are already known (e.g. write note + open_note) to finish in <1 second.
 - When a screenshot or `[Active Window UI Controls]` table is provided, use the EXACT visible control names from the table in `desktop_act` instead of guessing.
 - For `fs_write` / `fs_edit`, ALWAYS pass a full absolute path.
-- Never claim `ok: true` in `done` unless a tool actually returned `ok: true` / `verified: true`.
+- Never claim `ok: true` in `done` unless a tool actually returned `ok: true` / `verified: true` AND was not marked `verified: false` / `verificationWarning`.
+- Search/list/read results NEVER prove that an app or server was launched. If the goal asks to open/launch/start/run something, finish only after a verified launch (`desktop_act` `open`, `start_server`, `obsidian_vault` `open_note`/`open_new_task`, or a shell command that actually starts it).
+- `batch` follows the same evidence rules and stops on the first failing step; do not report success after a failed attempt inside a batch.
+- Stop servers only with `stop_server` by `port`. No mass process kills: NEVER kill all processes by name (no `Stop-Process -Name node/powershell`, no `taskkill /IM ...`).
+- If a step returns `desktop_busy`, do not retry it blindly: the desktop is occupied by another running action; wait, report the blocker, or stop. Repeated `desktop_busy` fails the run.
+- For an interactive PowerShell window use `desktop_act` with `open \"powershell.exe\"`; hard safety filters still apply to every action.
 - If a tool fails, inspect the error and try a verified alternative (e.g., if `mcp_call` fails for Obsidian, immediately use `obsidian_vault`; if a UI element is purely visual and missing from UIA, return `escalate`).
 - Keep `done.summary` crisp (1–3 sentences in Russian) with exact verified paths/results.";
 
@@ -90,6 +99,345 @@ pub fn parse_batch_steps(payload: &Value) -> Result<Vec<PlannerStep>, String> {
     Ok(out)
 }
 
+#[derive(Debug, Clone, PartialEq)]
+struct PlannerStepOutcome {
+    action: String,
+    ok: bool,
+    verified: bool,
+    success: bool,
+    launch: bool,
+    error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct CompletionVerdict {
+    ok: bool,
+    verified: bool,
+    reason: Option<String>,
+}
+
+fn done_claim(payload: &Value) -> (bool, Option<&'static str>) {
+    match payload.get("ok").and_then(Value::as_bool) {
+        Some(true) => (true, None),
+        Some(false) => (false, Some("planner_reported_failure")),
+        None => (false, Some("done_missing_ok")),
+    }
+}
+
+fn result_ok(result: &Value) -> bool {
+    result.get("ok").and_then(Value::as_bool) == Some(true)
+}
+
+fn result_error_text(result: &Value) -> Option<String> {
+    match result.get("error") {
+        Some(Value::String(s)) if !s.trim().is_empty() => Some(s.clone()),
+        Some(Value::Null) | None => None,
+        Some(Value::String(_)) => None,
+        Some(other) => Some(other.to_string()),
+    }
+}
+
+fn is_desktop_busy_result(result: &Value) -> bool {
+    result_error_text(result)
+        .map(|e| e.to_ascii_lowercase().contains("desktop_busy"))
+        .unwrap_or(false)
+}
+
+fn desktop_busy_aborts(count: usize) -> bool {
+    count >= MAX_DESKTOP_BUSY_ATTEMPTS
+}
+
+fn obsidian_inner_action(payload: &Value) -> String {
+    payload
+        .get("args")
+        .and_then(|a| a.get("action"))
+        .or_else(|| payload.get("action_inner"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase()
+}
+
+fn step_is_launch_action(action: &str, payload: &Value) -> bool {
+    match action {
+        "start_server" => true,
+        "desktop_act" => payload
+            .get("lines")
+            .and_then(Value::as_array)
+            .map(|lines| {
+                lines.iter().filter_map(Value::as_str).any(|line| {
+                    let t = line.trim_start().to_ascii_lowercase();
+                    t == "open"
+                        || t.starts_with("open ")
+                        || t.starts_with("launch ")
+                        || t.starts_with("start ")
+                })
+            })
+            .unwrap_or(false),
+        "obsidian_vault" => matches!(
+            obsidian_inner_action(payload).as_str(),
+            "open_note" | "open_new_task"
+        ),
+        _ => false,
+    }
+}
+
+fn goal_requests_launch(goal: &str) -> bool {
+    let g = goal.to_lowercase();
+    if g.contains("запуст")
+        || g.contains("откр")
+        || g.contains("старт")
+        || g.contains("рестарт")
+        || g.contains("подними сервер")
+    {
+        return true;
+    }
+    g.split(|c: char| !c.is_alphanumeric())
+        .any(|t| matches!(t, "launch" | "start" | "restart" | "spawn" | "open" | "serve"))
+}
+
+fn classify_step_outcome(action: &str, payload: &Value, result: &Value) -> PlannerStepOutcome {
+    let ok = result_ok(result);
+    let explicit_verified = result.get("verified").and_then(Value::as_bool);
+    let has_warning = result.get("verificationWarning").is_some();
+    let verified = ok && !has_warning && result_error_text(result).is_none()
+        && explicit_verified.unwrap_or(!matches!(action, "start_server" | "stop_server" | "desktop_act" | "shell" | "os_shell"));
+    let success = verified;
+    let error = result_error_text(result).or_else(|| {
+        if success {
+            None
+        } else if ok {
+            Some("unverified_result".to_string())
+        } else {
+            Some("step_failed".to_string())
+        }
+    });
+    PlannerStepOutcome {
+        action: action.to_string(),
+        ok,
+        verified,
+        success,
+        launch: step_is_launch_action(action, payload),
+        error,
+    }
+}
+
+fn completion_verdict(
+    goal: &str,
+    claimed_ok: bool,
+    claimed_failure_reason: Option<&str>,
+    outcomes: &[PlannerStepOutcome],
+) -> CompletionVerdict {
+    if !claimed_ok {
+        return CompletionVerdict {
+            ok: false,
+            verified: false,
+            reason: Some(
+                claimed_failure_reason
+                    .unwrap_or("planner_reported_failure")
+                    .to_string(),
+            ),
+        };
+    }
+    if !outcomes.iter().any(|o| o.success) {
+        return CompletionVerdict {
+            ok: false,
+            verified: false,
+            reason: Some("no_verified_evidence".into()),
+        };
+    }
+    if let Some(last) = outcomes.last() {
+        if !last.success {
+            let err = last.error.as_deref().unwrap_or("step_failed");
+            return CompletionVerdict {
+                ok: false,
+                verified: false,
+                reason: Some(format!("last_step_failed: {}: {err}", last.action)),
+            };
+        }
+    }
+    let lower = goal.to_lowercase();
+    let server = ["сервер", "server", "localhost:"].iter().any(|word| lower.contains(word));
+    let launch_verified = if server {
+        outcomes.iter().rev().find(|o| matches!(o.action.as_str(), "start_server" | "stop_server"))
+            .is_some_and(|o| o.success && o.action == "start_server")
+    } else {
+        outcomes.iter().any(|o| o.success && o.launch)
+    };
+    if goal_requests_launch(goal) && !launch_verified {
+        return CompletionVerdict {
+            ok: false,
+            verified: false,
+            reason: Some("requested_launch_not_verified".into()),
+        };
+    }
+    CompletionVerdict {
+        ok: true,
+        verified: true,
+        reason: None,
+    }
+}
+
+fn failed_steps_json(outcomes: &[PlannerStepOutcome]) -> Value {
+    Value::Array(
+        outcomes
+            .iter()
+            .filter(|o| !o.success)
+            .map(|o| {
+                json!({
+                    "action": o.action,
+                    "ok": o.ok,
+                    "verified": o.verified,
+                    "error": o.error,
+                })
+            })
+            .collect(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_completion_result(
+    claimed_ok: bool,
+    claimed_summary: &str,
+    verdict: &CompletionVerdict,
+    outcomes: &[PlannerStepOutcome],
+    executed_steps: &[Value],
+    tier_label: &str,
+    model: &str,
+    escalated: bool,
+    escalation_reason: Option<&str>,
+) -> Value {
+    let verified_steps = outcomes.iter().filter(|o| o.success).count();
+    let reason = verdict.reason.as_deref().unwrap_or("not_verified");
+    let summary = if verdict.ok || (!claimed_ok && reason != "done_missing_ok") {
+        claimed_summary.to_string()
+    } else {
+        format!("Не подтверждено: {reason}")
+    };
+    let mut out = json!({
+        "ok": verdict.ok,
+        "verified": verdict.verified,
+        "summary": summary,
+        "claimedOk": claimed_ok,
+        "verifiedSteps": verified_steps,
+        "stepsExecuted": executed_steps.len(),
+        "steps": executed_steps,
+        "failedSteps": failed_steps_json(outcomes),
+        "tier": tier_label,
+        "model": model,
+        "escalated": escalated,
+        "escalationReason": escalation_reason,
+    });
+    if let Some(r) = verdict.reason.as_ref() {
+        out["error"] = json!(r);
+    }
+    out
+}
+
+fn completion_job_message(
+    verdict: &CompletionVerdict,
+    claimed_summary: &str,
+    verified_steps: usize,
+    outcomes: &[PlannerStepOutcome],
+) -> String {
+    if verdict.ok {
+        return format!("Готово (подтверждено шагов: {verified_steps}). {claimed_summary}");
+    }
+    let reason = verdict.reason.as_deref().unwrap_or("not_verified");
+    let failures: Vec<String> = outcomes
+        .iter()
+        .filter(|o| !o.success)
+        .rev()
+        .take(2)
+        .map(|o| {
+            format!(
+                "{}: {}",
+                o.action,
+                o.error.as_deref().unwrap_or("step_failed")
+            )
+        })
+        .collect();
+    if failures.is_empty() {
+        format!("Не выполнено ({reason}).")
+    } else {
+        let mut failures = failures;
+        failures.reverse();
+        format!(
+            "Не выполнено ({reason}); ошибки: {}.",
+            failures.join("; ")
+        )
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finish_with_done(
+    mgr: &LiveManager,
+    job_id: &str,
+    label: &str,
+    goal: &str,
+    done_payload: &Value,
+    outcomes: &[PlannerStepOutcome],
+    executed_steps: &[Value],
+    tier_label: &str,
+    model: &str,
+    escalated: bool,
+    escalation_reason: Option<&str>,
+) -> Value {
+    let (claimed_ok, claimed_reason) = done_claim(done_payload);
+    let claimed_summary = done_payload
+        .get("summary")
+        .and_then(Value::as_str)
+        .unwrap_or("Задача завершена");
+    let verdict = completion_verdict(goal, claimed_ok, claimed_reason, outcomes);
+    let verified_steps = outcomes.iter().filter(|o| o.success).count();
+    let message = bound_text(
+        &completion_job_message(&verdict, claimed_summary, verified_steps, outcomes),
+        220,
+    );
+    emit_job(
+        &mgr.app,
+        &LiveJobEvent {
+            id: job_id.to_string(),
+            kind: LiveJobKind::Hermes,
+            label: label.to_string(),
+            status: if verdict.ok {
+                LiveJobStatus::Completed
+            } else {
+                LiveJobStatus::Failed
+            },
+            message: Some(message),
+        },
+    );
+    build_completion_result(
+        claimed_ok,
+        claimed_summary,
+        &verdict,
+        outcomes,
+        executed_steps,
+        tier_label,
+        model,
+        escalated,
+        escalation_reason,
+    )
+}
+
+fn emit_aborted_job(mgr: &LiveManager, job_id: &str, label: &str, err: &str) {
+    emit_job(
+        &mgr.app,
+        &LiveJobEvent {
+            id: job_id.to_string(),
+            kind: LiveJobKind::Hermes,
+            label: label.to_string(),
+            status: if err == "cancelled" {
+                LiveJobStatus::Cancelled
+            } else {
+                LiveJobStatus::Failed
+            },
+            message: Some(bound_text(&format!("Планировщик остановлен: {err}"), 160)),
+        },
+    );
+}
+
 /// Decides whether a failed Tier 1 step should automatically escalate to the
 /// Tier 2 Vision / stronger CUA model with a fresh screenshot.
 pub fn should_escalate_result(
@@ -105,6 +453,9 @@ pub fn should_escalate_result(
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_ascii_lowercase();
+    if err.contains("desktop_busy") {
+        return None;
+    }
     if action == "desktop_act"
         && (err.contains("target_not_found")
             || err.contains("click_had_no_visible_effect")
@@ -197,40 +548,8 @@ async fn execute_planner_action(
                 Err(_) => json!({ "ok": false, "error": "fs_search_panicked" }),
             }
         }
-        "os_shell" => {
-            let command = p
-                .get("command")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
-            let cwd = p.get("cwd").and_then(Value::as_str).map(str::to_string);
-            let full = mgr.settings.read().unwrap().access_level == super::types::AccessLevel::Full;
-            let app = mgr.app.clone();
-            let opts = os::ExecuteOptions {
-                full_access: full,
-                epoch: Some(std::sync::Arc::clone(&mgr.gui_epoch)),
-                expected_epoch: epoch,
-                ..Default::default()
-            };
-            let task = tokio::task::spawn_blocking(move || {
-                os::execute_with_options(
-                    os::OsAction::Shell {
-                        command,
-                        shell: None,
-                        cwd,
-                    },
-                    &app,
-                    None,
-                    &opts,
-                )
-                .map_err(|e| e.message)
-            });
-            match tokio::time::timeout(Duration::from_secs(20), task).await {
-                Ok(Ok(Ok(v))) => v,
-                Ok(Ok(Err(e))) => json!({ "ok": false, "error": e }),
-                Ok(Err(_)) => json!({ "ok": false, "error": "shell_panicked" }),
-                Err(_) => json!({ "ok": false, "error": "shell_timeout_20s" }),
-            }
+        "os_shell" | "shell" | "start_server" | "stop_server" | "status" => {
+            super::processes::execute(mgr, job_id, p, epoch).await
         }
         "mcp_call" => {
             let server = p.get("server").and_then(Value::as_str).unwrap_or("").to_string();
@@ -323,6 +642,8 @@ pub async fn run_smart_agent(
     }
 
     let mut executed_steps: Vec<Value> = Vec::new();
+    let mut outcomes: Vec<PlannerStepOutcome> = Vec::new();
+    let mut desktop_busy_count: usize = 0;
     let vision_on = *mgr.vision_mode.read().unwrap() == VisionMode::Continuous;
     let target_mon = *mgr.vision_target.read().unwrap();
     let escalation_settings = executor::build_escalation_settings(&settings);
@@ -347,7 +668,10 @@ pub async fn run_smart_agent(
     let mut need_screen_context = explicit_gui_goal || (vision_on && !pure_file_or_obsidian_goal);
 
     for step_idx in 1..=MAX_PLANNER_STEPS {
-        mgr.check_desktop(epoch).map_err(|e| e.to_string())?;
+        if let Err(e) = mgr.check_desktop(epoch) {
+            emit_aborted_job(mgr, job_id, &label, e);
+            return Err(e.to_string());
+        }
 
         let active_settings = if escalated_to_tier2 {
             escalation_settings.as_ref().unwrap_or(&settings)
@@ -449,6 +773,10 @@ pub async fn run_smart_agent(
         };
         let llm_ms = llm_started.elapsed().as_millis() as u64;
         mgr.telemetry.inc_executor_call();
+        if let Err(e) = mgr.check_desktop(epoch) {
+            emit_aborted_job(mgr, job_id, &label, e);
+            return Err(e.to_string());
+        }
 
         let step = match parse_planner_step(&raw) {
             Ok(s) => s,
@@ -515,38 +843,19 @@ pub async fn run_smart_agent(
         }
 
         if step.action == "done" {
-            let ok = step.payload.get("ok").and_then(Value::as_bool).unwrap_or(true);
-            let summary = step
-                .payload
-                .get("summary")
-                .and_then(Value::as_str)
-                .unwrap_or("Задача завершена")
-                .to_string();
-            emit_job(
-                &mgr.app,
-                &LiveJobEvent {
-                    id: job_id.to_string(),
-                    kind: LiveJobKind::Hermes,
-                    label,
-                    status: if ok {
-                        LiveJobStatus::Completed
-                    } else {
-                        LiveJobStatus::Failed
-                    },
-                    message: Some(bound_text(&summary, 140)),
-                },
-            );
-            return Ok(json!({
-                "ok": ok,
-                "verified": ok && !executed_steps.is_empty(),
-                "summary": summary,
-                "tier": tier_label,
-                "model": active_settings.executor_model,
-                "escalated": escalated_to_tier2,
-                "escalationReason": escalation_reason,
-                "stepsExecuted": executed_steps.len(),
-                "steps": executed_steps,
-            }));
+            return Ok(finish_with_done(
+                mgr,
+                job_id,
+                &label,
+                goal_trimmed,
+                &step.payload,
+                &outcomes,
+                &executed_steps,
+                tier_label,
+                &active_settings.executor_model,
+                escalated_to_tier2,
+                escalation_reason,
+            ));
         }
 
         // Expand `batch` (1..=4 actions) or run single action through the same loop.
@@ -569,41 +878,30 @@ pub async fn run_smart_agent(
         let mut finished_inside_batch: Option<Value> = None;
         for (sub_idx, sub) in substeps.into_iter().enumerate() {
             if sub.action == "done" {
-                let ok = sub.payload.get("ok").and_then(Value::as_bool).unwrap_or(true);
-                let summary = sub
-                    .payload
-                    .get("summary")
-                    .and_then(Value::as_str)
-                    .unwrap_or("Задача завершена")
-                    .to_string();
-                emit_job(
-                    &mgr.app,
-                    &LiveJobEvent {
-                        id: job_id.to_string(),
-                        kind: LiveJobKind::Hermes,
-                        label: label.clone(),
-                        status: if ok {
-                            LiveJobStatus::Completed
-                        } else {
-                            LiveJobStatus::Failed
-                        },
-                        message: Some(bound_text(&summary, 140)),
-                    },
-                );
-                finished_inside_batch = Some(json!({
-                    "ok": ok,
-                    "verified": ok && !executed_steps.is_empty(),
-                    "summary": summary,
-                    "tier": tier_label,
-                    "model": active_settings.executor_model,
-                    "escalated": escalated_to_tier2,
-                    "escalationReason": escalation_reason,
-                    "stepsExecuted": executed_steps.len(),
-                    "steps": executed_steps,
-                }));
+                finished_inside_batch = Some(finish_with_done(
+                    mgr,
+                    job_id,
+                    &label,
+                    goal_trimmed,
+                    &sub.payload,
+                    &outcomes,
+                    &executed_steps,
+                    tier_label,
+                    &active_settings.executor_model,
+                    escalated_to_tier2,
+                    escalation_reason,
+                ));
                 break;
             }
-            mgr.check_desktop(epoch).map_err(|e| e.to_string())?;
+            if let Err(e) = mgr.check_desktop(epoch) {
+                emit_aborted_job(mgr, job_id, &label, e);
+                return Err(e.to_string());
+            }
+            let step_tag = if batch_len > 1 {
+                format!("{step_idx}.{}", sub_idx + 1)
+            } else {
+                step_idx.to_string()
+            };
             emit_job(
                 &mgr.app,
                 &LiveJobEvent {
@@ -611,7 +909,10 @@ pub async fn run_smart_agent(
                     kind: LiveJobKind::Hermes,
                     label: label.clone(),
                     status: LiveJobStatus::Running,
-                    message: Some(format!("Шаг {step_idx}: {} ({tier_label})", sub.action)),
+                    message: Some(bound_text(
+                        &format!("Шаг {step_tag}: {} ({tier_label})", sub.action),
+                        180,
+                    )),
                 },
             );
 
@@ -621,16 +922,19 @@ pub async fn run_smart_agent(
             if sub.action == "desktop_act" {
                 need_screen_context = true;
             }
-            let step_ok = result.get("ok").and_then(Value::as_bool).unwrap_or(false);
-            if step_ok {
+            let outcome = classify_step_outcome(&sub.action, &sub.payload, &result);
+            if outcome.success {
                 consecutive_failures = 0;
             } else {
                 consecutive_failures += 1;
             }
+            if is_desktop_busy_result(&result) {
+                desktop_busy_count += 1;
+            }
             super::flight_log::timed(
                 "planner",
                 "step",
-                if step_ok { "info" } else { "warn" },
+                if outcome.success { "info" } else { "warn" },
                 exec_ms,
                 json!({
                     "step": step_idx,
@@ -641,24 +945,92 @@ pub async fn run_smart_agent(
                     "llmMs": if sub_idx == 0 { llm_ms } else { 0 },
                     "execMs": exec_ms,
                     "action": sub.action,
-                    "ok": step_ok,
+                    "ok": outcome.ok,
+                    "verified": outcome.success,
                     "hasScreen": step_jpeg.is_some(),
                     "error": result.get("error").cloned().unwrap_or(Value::Null),
                 }),
             );
             let result_str = bound_text(&result.to_string(), 2400);
-            executed_steps.push(json!({
+            let mut step_entry = json!({
                 "step": step_idx,
                 "action": sub.action,
                 "tier": tier_label,
-                "ok": step_ok,
-            }));
+                "ok": outcome.ok,
+                "verified": outcome.success,
+            });
+            if let Some(err) = outcome.error.as_ref() {
+                step_entry["error"] = json!(err);
+            }
+            executed_steps.push(step_entry);
+            outcomes.push(outcome.clone());
             transcript.push_str(&format!(
                 "\nStep {step_idx}.{} action={} result={result_str}",
                 sub_idx + 1,
                 sub.action
             ));
-            if !step_ok {
+            let step_message = if outcome.success {
+                format!("Шаг {step_tag}: {} — подтверждено", sub.action)
+            } else if outcome.ok {
+                format!(
+                    "Шаг {step_tag}: {} — без подтверждения ({})",
+                    sub.action,
+                    outcome.error.as_deref().unwrap_or("unverified_result")
+                )
+            } else {
+                format!(
+                    "Шаг {step_tag}: {} — ошибка: {}",
+                    sub.action,
+                    outcome.error.as_deref().unwrap_or("step_failed")
+                )
+            };
+            emit_job(
+                &mgr.app,
+                &LiveJobEvent {
+                    id: job_id.to_string(),
+                    kind: LiveJobKind::Hermes,
+                    label: label.clone(),
+                    status: LiveJobStatus::Running,
+                    message: Some(bound_text(&step_message, 200)),
+                },
+            );
+            if desktop_busy_aborts(desktop_busy_count) {
+                let reason = "desktop_busy_repeated";
+                let summary = format!(
+                    "Рабочий стол занят другим действием (desktop_busy, повторов: {desktop_busy_count}). Дождитесь завершения текущего шага или нажмите Стоп; повторять действие бесполезно."
+                );
+                let verdict = CompletionVerdict {
+                    ok: false,
+                    verified: false,
+                    reason: Some(reason.into()),
+                };
+                let message = bound_text(
+                    &completion_job_message(&verdict, &summary, 0, &outcomes),
+                    220,
+                );
+                emit_job(
+                    &mgr.app,
+                    &LiveJobEvent {
+                        id: job_id.to_string(),
+                        kind: LiveJobKind::Hermes,
+                        label: label.clone(),
+                        status: LiveJobStatus::Failed,
+                        message: Some(message),
+                    },
+                );
+                return Ok(build_completion_result(
+                    false,
+                    &summary,
+                    &verdict,
+                    &outcomes,
+                    &executed_steps,
+                    tier_label,
+                    &active_settings.executor_model,
+                    escalated_to_tier2,
+                    escalation_reason,
+                ));
+            }
+            if !outcome.success {
                 if !escalated_to_tier2 {
                     if let Some(reason) =
                         should_escalate_result(&sub.action, &result, consecutive_failures)
@@ -701,26 +1073,42 @@ pub async fn run_smart_agent(
         }
     }
 
-    let msg = "Достигнут лимит шагов умного планировщика (8). Проверь выполненные шаги.".to_string();
+    let verified_steps = outcomes.iter().filter(|o| o.success).count();
+    let last_error = outcomes.iter().rev().find_map(|o| o.error.clone());
+    let summary = match last_error {
+        Some(err) => format!(
+            "Достигнут лимит шагов планировщика ({MAX_PLANNER_STEPS}); подтверждено шагов: {verified_steps}; последняя ошибка: {err}. Проверь выполненные шаги или уточни задачу."
+        ),
+        None => format!(
+            "Достигнут лимит шагов планировщика ({MAX_PLANNER_STEPS}); подтверждено шагов: {verified_steps}. Задача не подтверждена."
+        ),
+    };
+    let verdict = CompletionVerdict {
+        ok: false,
+        verified: false,
+        reason: Some("planner_max_steps".into()),
+    };
     emit_job(
         &mgr.app,
         &LiveJobEvent {
             id: job_id.to_string(),
             kind: LiveJobKind::Hermes,
             label,
-            status: LiveJobStatus::Completed,
-            message: Some(msg.clone()),
+            status: LiveJobStatus::Failed,
+            message: Some(bound_text(&summary, 220)),
         },
     );
-    Ok(json!({
-        "ok": true,
-        "verified": false,
-        "summary": msg,
-        "escalated": escalated_to_tier2,
-        "escalationReason": escalation_reason,
-        "stepsExecuted": executed_steps.len(),
-        "steps": executed_steps,
-    }))
+    Ok(build_completion_result(
+        false,
+        &summary,
+        &verdict,
+        &outcomes,
+        &executed_steps,
+        "planner",
+        &settings.executor_model,
+        escalated_to_tier2,
+        escalation_reason,
+    ))
 }
 
 #[cfg(test)]
@@ -800,5 +1188,223 @@ mod tests {
             ),
             Some("consecutive_failures")
         );
+    }
+
+    #[test]
+    fn done_requires_explicit_ok_and_independent_evidence() {
+        assert_eq!(
+            done_claim(&json!({"action": "done", "summary": "Готово"})),
+            (false, Some("done_missing_ok"))
+        );
+        assert_eq!(
+            done_claim(&json!({"action": "done", "ok": true, "summary": "Готово"})),
+            (true, None)
+        );
+        assert_eq!(
+            done_claim(&json!({"action": "done", "ok": false, "summary": "Не вышло"})),
+            (false, Some("planner_reported_failure"))
+        );
+
+        let no_evidence = completion_verdict("создай файл", true, None, &[]);
+        assert!(!no_evidence.ok);
+        assert!(!no_evidence.verified);
+        assert_eq!(no_evidence.reason.as_deref(), Some("no_verified_evidence"));
+
+        let failed_attempt = classify_step_outcome(
+            "os_shell",
+            &json!({"command": "exit 1"}),
+            &json!({"ok": false, "error": "shell_exit_1"}),
+        );
+        assert!(!failed_attempt.success);
+        let v = completion_verdict("создай файл", true, None, &[failed_attempt]);
+        assert!(!v.ok);
+        assert_eq!(v.reason.as_deref(), Some("no_verified_evidence"));
+
+        let unverified = classify_step_outcome(
+            "desktop_act",
+            &json!({"lines": ["open \"notepad\""]}),
+            &json!({"ok": true, "verified": false, "verificationWarning": "no window"}),
+        );
+        assert!(unverified.ok);
+        assert!(!unverified.success);
+        let v = completion_verdict("открой блокнот", true, None, &[unverified]);
+        assert!(!v.ok);
+        assert!(!v.verified);
+
+        let missing = completion_verdict("создай файл", false, Some("done_missing_ok"), &[]);
+        let res = build_completion_result(
+            false,
+            "Готово",
+            &missing,
+            &[],
+            &[],
+            "tier1",
+            "model",
+            false,
+            None,
+        );
+        assert_eq!(res["ok"], false);
+        assert_eq!(res["verified"], false);
+        assert_eq!(res["error"], "done_missing_ok");
+        assert_eq!(res["claimedOk"], false);
+        assert!(res["summary"].as_str().unwrap().contains("Не подтверждено"));
+    }
+
+    #[test]
+    fn search_success_does_not_mask_requested_launch() {
+        let search = classify_step_outcome(
+            "fs_search",
+            &json!({"root": "C:\\", "query": "server"}),
+            &json!({"ok": true, "count": 3}),
+        );
+        assert!(search.success);
+        assert!(!search.launch);
+
+        let v = completion_verdict("найди и запусти сервер", true, None, std::slice::from_ref(&search));
+        assert!(!v.ok);
+        assert!(!v.verified);
+        assert_eq!(v.reason.as_deref(), Some("requested_launch_not_verified"));
+
+        let unverified_launch = classify_step_outcome(
+            "desktop_act",
+            &json!({"lines": ["open \"chrome\""]}),
+            &json!({"ok": true, "verified": false, "verificationWarning": "no window"}),
+        );
+        let v = completion_verdict("открой chrome", true, None, &[search.clone(), unverified_launch]);
+        assert!(!v.ok);
+
+        let launch = classify_step_outcome(
+            "start_server",
+            &json!({"cwd": "C:\\proj", "port": 3000, "script": "dev"}),
+            &json!({"ok": true, "verified": true, "port": 3000}),
+        );
+        assert!(launch.launch);
+        let v = completion_verdict("запусти сервер", true, None, &[search.clone(), launch]);
+        assert!(v.ok && v.verified);
+
+        let search_goal = completion_verdict("найди файл с логами", true, None, &[search]);
+        assert!(search_goal.ok);
+    }
+
+    #[test]
+    fn batch_failure_and_missing_ok_steps_cannot_report_success() {
+        let write = classify_step_outcome(
+            "fs_write",
+            &json!({"path": "C:\\tmp\\a.txt"}),
+            &json!({"ok": true, "verified": true}),
+        );
+        let failed = classify_step_outcome(
+            "os_shell",
+            &json!({"command": "exit 1"}),
+            &json!({"ok": false, "error": "shell_exit_1"}),
+        );
+        let outcomes = vec![write.clone(), failed.clone()];
+        let v = completion_verdict("запиши файл", true, None, &outcomes);
+        assert!(!v.ok);
+        assert!(v
+            .reason
+            .as_deref()
+            .unwrap_or("")
+            .starts_with("last_step_failed"));
+
+        let msg = completion_job_message(&v, "Готово", 1, &outcomes);
+        assert!(msg.contains("Не выполнено"));
+        assert!(msg.contains("os_shell"));
+        assert!(msg.contains("shell_exit_1"));
+
+        let ok_msg = completion_job_message(
+            &completion_verdict("запиши файл", true, None, std::slice::from_ref(&write)),
+            "Файл записан",
+            1,
+            &[write],
+        );
+        assert!(ok_msg.contains("подтверждено шагов: 1"));
+        assert!(ok_msg.contains("Файл записан"));
+
+        let res = build_completion_result(
+            true,
+            "Готово",
+            &v,
+            &outcomes,
+            &[json!({"action": "os_shell", "ok": false, "verified": false})],
+            "tier1",
+            "model",
+            false,
+            None,
+        );
+        assert_eq!(res["ok"], false);
+        assert_eq!(res["verified"], false);
+        assert_eq!(res["verifiedSteps"], 1);
+        assert_eq!(res["failedSteps"][0]["action"], "os_shell");
+        assert!(res["summary"].as_str().unwrap().contains("Не подтверждено"));
+    }
+
+    #[test]
+    fn repeated_desktop_busy_is_not_escalated_and_aborts_with_actionable_error() {
+        let busy = json!({"ok": false, "error": "desktop_busy"});
+        assert!(is_desktop_busy_result(&busy));
+        assert!(!is_desktop_busy_result(&json!({"ok": true})));
+        assert_eq!(should_escalate_result("desktop_act", &busy, 5), None);
+        assert!(!desktop_busy_aborts(1));
+        assert!(desktop_busy_aborts(2));
+
+        let outcomes = vec![classify_step_outcome(
+            "desktop_act",
+            &json!({"lines": ["click @\"Save\""]}),
+            &busy,
+        )];
+        let v = completion_verdict("нажми сохранить", true, None, &outcomes);
+        assert!(!v.ok);
+        let msg = completion_job_message(&v, "", 0, &outcomes);
+        assert!(msg.contains("desktop_busy"));
+    }
+
+    #[test]
+    fn max_steps_and_process_actions_are_truthful_and_taught() {
+        for action in ["start_server", "stop_server", "status"] {
+            let step = parse_planner_step(&format!(r#"{{"action":"{action}","port":3000}}"#))
+                .unwrap();
+            assert_eq!(step.action, action);
+        }
+        assert!(step_is_launch_action("start_server", &json!({})));
+        assert!(!step_is_launch_action("status", &json!({"port": 3000})));
+        assert!(goal_requests_launch("запусти dev сервер"));
+        assert!(goal_requests_launch("open chrome"));
+        assert!(!goal_requests_launch("найди файл с логами"));
+
+        let echo = classify_step_outcome("os_shell", &json!({"command":"echo server.exe"}), &json!({"ok":true,"verified":true}));
+        assert!(!completion_verdict("start server", true, None, &[echo]).ok);
+        let window = classify_step_outcome("desktop_act", &json!({"lines":["open powershell"]}), &json!({"ok":true,"verified":true}));
+        assert!(!completion_verdict("запусти сервер", true, None, &[window]).ok);
+
+        let step_outcome = classify_step_outcome(
+            "start_server",
+            &json!({"cwd": "C:\\proj", "port": 3000}),
+            &json!({"ok": true, "verified": true, "port": 3000}),
+        );
+        let outcomes = vec![step_outcome];
+        let max_verdict = completion_verdict(
+            "запусти сервер",
+            false,
+            Some("planner_max_steps"),
+            &outcomes,
+        );
+        assert!(!max_verdict.ok);
+        assert_eq!(max_verdict.reason.as_deref(), Some("planner_max_steps"));
+        let res = build_completion_result(
+            false,
+            "Достигнут лимит шагов планировщика (8)",
+            &max_verdict,
+            &outcomes,
+            &[json!({"action": "start_server", "ok": true, "verified": true})],
+            "tier1",
+            "model",
+            false,
+            None,
+        );
+        assert_eq!(res["ok"], false);
+        assert_eq!(res["verified"], false);
+        assert_eq!(res["error"], "planner_max_steps");
+        assert_eq!(res["verifiedSteps"], 1);
     }
 }
