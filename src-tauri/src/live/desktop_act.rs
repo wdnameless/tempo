@@ -805,7 +805,7 @@ async fn attach_ui_insight(
     payload["completedSteps"] = json!(idx);
     payload["totalSteps"] = json!(cmds.len());
     let mon = *mgr.last_monitor.read().unwrap();
-    if let Some((win_title, table)) = uia::inspect_target_uia_summary(mon, 25).await {
+    if let Some((win_title, table)) = uia::inspect_target_uia_summary(mon, 48).await {
         payload["activeWindow"] = json!(win_title);
         payload["visibleControls"] = json!(table);
     }
@@ -979,7 +979,10 @@ pub async fn execute_desktop_act(
     let mut step_results = Vec::with_capacity(cmds.len());
     let mut open_verifications: Vec<Value> = Vec::new();
     let mut type_verifications: Vec<String> = Vec::new();
+    let mut typed_text_accum = String::new();
     let mut last_click: Option<(ResolvedTarget, Option<String>, Button, u8)> = None;
+    let mut last_scroll: Option<(i32, i32, i32)> = None;
+    let mut any_uia_activated = false;
 
     for (idx, cmd) in cmds.iter().enumerate() {
         mgr.check_desktop(epoch).map_err(|e| e.to_string())?;
@@ -1018,8 +1021,79 @@ pub async fn execute_desktop_act(
                 button,
                 count,
             } => {
+                // Pre-check scope & safety BEFORE native UIA Invoke can fire
+                let pre_label = match target {
+                    ActTarget::Semantic(l) => Some(l.as_str()),
+                    ActTarget::Grid(_, _) => None,
+                };
+                let dummy_click = OsAction::Click {
+                    x: 0,
+                    y: 0,
+                    button: *button,
+                    count: *count,
+                };
+                if let Some(viol) = super::scope::violation(&dummy_click, &active_scope, pre_label) {
+                    return Ok((
+                        json!({
+                            "ok": false,
+                            "verified": false,
+                            "error": format!("scope_{}", viol.code),
+                            "hint": viol.hint,
+                            "completedSteps": idx,
+                            "totalSteps": cmds.len(),
+                            "stepResults": step_results,
+                        }),
+                        None,
+                    ));
+                }
+                let fg_pre = os::get_foreground_window_info();
+                let mut risk_pre = super::safety::RiskContext::from_foreground(fg_pre.as_ref());
+                risk_pre.label = pre_label.map(str::to_string);
+                let pre_verdict = super::safety::assess_os_action(
+                    &dummy_click,
+                    settings.risk_policy,
+                    &risk_pre,
+                );
+                if pre_verdict.decision == super::safety::Decision::Block {
+                    return Ok((
+                        json!({
+                            "ok": false,
+                            "verified": false,
+                            "error": "blocked_by_safety",
+                            "category": pre_verdict.category,
+                            "reason": pre_verdict.reason,
+                            "completedSteps": idx,
+                            "totalSteps": cmds.len(),
+                            "stepResults": step_results,
+                        }),
+                        None,
+                    ));
+                }
+                if pre_verdict.decision == super::safety::Decision::Confirm
+                    && settings.access_level != super::types::AccessLevel::Full
+                    && !settings.auto_approve
+                {
+                    return Ok((
+                        json!({
+                            "ok": false,
+                            "verified": false,
+                            "error": "confirmation_required",
+                            "category": pre_verdict.category,
+                            "reason": pre_verdict.reason,
+                            "completedSteps": idx,
+                            "totalSteps": cmds.len(),
+                            "stepResults": step_results,
+                        }),
+                        None,
+                    ));
+                }
+
                 let (resolved, semantic_label) = match target {
                     ActTarget::Semantic(label) => {
+                        // Opensky `InvokePattern` parity: for plain left single-clicks on
+                        // buttons/tabs/checkboxes, allow two-phase native UIA activation
+                        // directly without moving the user's mouse.
+                        let allow_native_invoke = *button == Button::Left && *count == 1;
                         match resolve_semantic_target(
                             mgr,
                             label,
@@ -1027,7 +1101,7 @@ pub async fn execute_desktop_act(
                             target_mon,
                             preferred_hwnd,
                             preferred_rect,
-                            false,
+                            allow_native_invoke,
                         )
                         .await
                         {
@@ -1037,7 +1111,7 @@ pub async fn execute_desktop_act(
                                 // actual visible buttons/inputs in the target window so it
                                 // never has to ask the user or blindly guess again.
                                 let mon_override = *mgr.last_monitor.read().unwrap();
-                                let visible = uia::inspect_target_uia_summary(mon_override, 25).await;
+                                let visible = uia::inspect_target_uia_summary(mon_override, 48).await;
                                 let mut payload = json!({
                                     "ok": false,
                                     "verified": false,
@@ -1077,6 +1151,7 @@ pub async fn execute_desktop_act(
                     }
                 };
                 if resolved.already_activated {
+                    any_uia_activated = true;
                     super::annotate::emit_cursor_presence(&mgr.app, Some(&resolved.monitor),
                         resolved.grid_x, resolved.grid_y, "click", Some("UI Automation"));
                 }
@@ -1299,8 +1374,9 @@ pub async fn execute_desktop_act(
                 }
             }
             ActCmd::Scroll { target, dx, dy } => {
+                let mut scroll_phys = super::takeover::current_cursor_pos();
                 if let Some(t) = target {
-                    let (x, y) = match t {
+                    let (x, y, px, py) = match t {
                         ActTarget::Semantic(label) => {
                             let r = resolve_semantic_target(
                                 mgr,
@@ -1312,10 +1388,20 @@ pub async fn execute_desktop_act(
                                 false,
                             )
                             .await?;
-                            (r.grid_x, r.grid_y)
+                            (r.grid_x, r.grid_y, r.phys_x, r.phys_y)
                         }
-                        ActTarget::Grid(x, y) => (*x, *y),
+                        ActTarget::Grid(x, y) => {
+                            let mon = raw_cache
+                                .as_ref()
+                                .map(|r| r.monitor)
+                                .or_else(|| *mgr.last_monitor.read().unwrap());
+                            let (px, py) = mon
+                                .map(|m| os::grid_to_physical_pixel(*x, *y, &m))
+                                .unwrap_or(scroll_phys);
+                            (*x, *y, px, py)
+                        }
                     };
+                    scroll_phys = (px, py);
                     let mon = *mgr.last_monitor.read().unwrap();
                     let app_bg = mgr.app.clone();
                     let move_opts = opts.clone();
@@ -1329,14 +1415,18 @@ pub async fn execute_desktop_act(
                     })
                     .await;
                 }
+                last_scroll = Some((scroll_phys.0, scroll_phys.1, *dy));
                 (Some(OsAction::Scroll { dx: *dx, dy: *dy }), "direct", None, None)
             }
-            ActCmd::Type { text } => (
-                Some(OsAction::TypeText { text: text.clone() }),
-                "direct",
-                None,
-                None,
-            ),
+            ActCmd::Type { text } => {
+                typed_text_accum.push_str(text);
+                (
+                    Some(OsAction::TypeText { text: text.clone() }),
+                    "direct",
+                    None,
+                    None,
+                )
+            }
             ActCmd::Press { keys } => (
                 Some(OsAction::PressKeys { keys: keys.clone() }),
                 "direct",
@@ -1582,6 +1672,44 @@ pub async fn execute_desktop_act(
         last_click.as_ref().map(|(r, _, _, _)| r),
         after_fg.as_ref(),
     );
+    // Opensky `leftText` + `scrollMoved` directional verification:
+    // 1. If text was typed and UIA didn't confirm ValuePattern, check real glyph
+    //    appearance (ignoring 1px blinking carets) instead of relying only on 32x18 grid.
+    if has_type && !screen_changed {
+        if let (Some(br), Some(ar)) = (before_raw.as_ref(), after_raw.as_ref()) {
+            let text_region = last_click.as_ref().map(|(r, _, _, _)| {
+                (r.phys_x - 240, r.phys_y - 45, r.phys_x + 240, r.phys_y + 45)
+            });
+            if vision::verify_typed_text_rendered(
+                &br.rgba,
+                &ar.rgba,
+                &ar.monitor,
+                text_region.or(preferred_rect),
+                &typed_text_accum,
+            ) {
+                screen_changed = true;
+            }
+        }
+    }
+    // 2. If scrolling ran, verify directional content motion via column-shift optical flow.
+    let scroll_moved: Option<bool> = match (last_scroll, before_raw.as_ref(), after_raw.as_ref()) {
+        (Some((sx, sy, sdy)), Some(br), Some(ar)) => Some(vision::verify_scroll_moved(
+            &br.rgba,
+            &ar.rgba,
+            &ar.monitor,
+            sx,
+            sy,
+            sdy,
+        )),
+        _ => None,
+    };
+    if scroll_moved == Some(true) {
+        screen_changed = true;
+    }
+    if any_uia_activated {
+        // Two-phase UIA Invoke / Toggle / SelectionItem already verified on the control.
+        patch_changed = true;
+    }
     let has_open = cmds.iter().any(|cmd| matches!(cmd, ActCmd::Open { .. }));
     let open_verified = !has_open || (!open_verifications.is_empty()
         && open_verifications.iter().all(|entry| entry["verified"] == true));
@@ -1777,8 +1905,14 @@ pub async fn execute_desktop_act(
         "foregroundChanged": foreground_changed,
         "screenChanged": screen_changed,
         "patchChanged": patch_changed,
+        "scrollMoved": scroll_moved,
         "stepResults": step_results,
     });
+    if scroll_moved == Some(false) && !has_click && !has_type && !has_open {
+        payload["scrollWarning"] = json!(
+            "Scroll sent, but pane pixels did not shift in the requested direction (end of list or pointer outside scrollable pane)."
+        );
+    }
     if truncated_before_next_click {
         payload["truncatedBeforeNextClick"] = json!(true);
         payload["remainingSteps"] = json!(remaining_cmds.len());
@@ -1797,7 +1931,7 @@ pub async fn execute_desktop_act(
         });
         payload["error"] = json!(err_code);
         let mon_override = *mgr.last_monitor.read().unwrap();
-        if let Some((win_title, table)) = uia::inspect_target_uia_summary(mon_override, 25).await {
+        if let Some((win_title, table)) = uia::inspect_target_uia_summary(mon_override, 48).await {
             payload["activeWindow"] = json!(win_title);
             payload["visibleControls"] = json!(table);
         }

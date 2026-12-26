@@ -332,6 +332,7 @@ mod tests {
             phys_bottom: y + 18,
             has_keyboard_focus: false,
             activated_via_uia: false,
+            control_state: None,
         }
     }
 

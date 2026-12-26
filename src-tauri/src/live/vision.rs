@@ -1169,6 +1169,331 @@ pub fn global_raw_diff(before: &image::RgbaImage, after: &image::RgbaImage) -> b
     changed_tiles >= 3 || mean >= 2.2
 }
 
+/// Opensky `controls/review.js` `leftText()` parity: verifies that typed text
+/// visibly appeared inside `region_px` (or the full frame if `None`) without
+/// false positives from a 1px blinking caret or focus ring.
+///
+/// Trims top/bottom 15% of a field box to ignore focus borders, counts unique
+/// changed columns and rows (L1 RGB delta > 48), and requires at least
+/// `clamp(4..=40, letters * 1.5)` distinct changed columns and >= 2 rows.
+pub fn verify_typed_text_rendered(
+    before: &image::RgbaImage,
+    after: &image::RgbaImage,
+    mon: &MonitorRect,
+    region_px: Option<(i32, i32, i32, i32)>,
+    text: &str,
+) -> bool {
+    let (bw, bh) = (before.width() as i32, before.height() as i32);
+    if bw == 0 || bh == 0 || before.dimensions() != after.dimensions() || mon.w == 0 || mon.h == 0 {
+        return false;
+    }
+    let letters = text.chars().filter(|c| !c.is_whitespace()).count();
+    if letters == 0 {
+        return true;
+    }
+    let scale_x = bw as f64 / mon.w as f64;
+    let scale_y = bh as f64 / mon.h as f64;
+    let (x0, y0, x1, y1) = match region_px {
+        Some((l, t, r, b)) if r > l + 6 && b > t + 6 => {
+            let lx = (((l - mon.x) as f64) * scale_x).round() as i32;
+            let ty = (((t - mon.y) as f64) * scale_y).round() as i32;
+            let rx = (((r - mon.x) as f64) * scale_x).round() as i32;
+            let by = (((b - mon.y) as f64) * scale_y).round() as i32;
+            let pad_y = (((by - ty) as f32) * 0.15).round() as i32;
+            let pad_x = 3.min((rx - lx) / 6);
+            (
+                (lx + pad_x).clamp(0, bw - 1),
+                (ty + pad_y).clamp(0, bh - 1),
+                (rx - pad_x).clamp(0, bw - 1),
+                (by - pad_y).clamp(0, bh - 1),
+            )
+        }
+        _ => (0, 0, bw - 1, bh - 1),
+    };
+    if x1 <= x0 || y1 <= y0 {
+        return false;
+    }
+    let width = (x1 - x0 + 1) as usize;
+    let height = (y1 - y0 + 1) as usize;
+    let min_cols = ((letters as f32 * 1.5).round() as usize)
+        .clamp(4, 40)
+        .min((width / 2).max(2));
+    let step_x = if width > 640 { 2 } else { 1 };
+    let step_y = if height > 480 { 2 } else { 1 };
+
+    let b_raw = before.as_raw();
+    let a_raw = after.as_raw();
+    let stride = bw as usize;
+    let mut changed_cols = vec![false; width];
+    let mut changed_rows = vec![false; height];
+    let mut col_count = 0usize;
+    let mut row_count = 0usize;
+
+    let mut y = y0;
+    while y <= y1 {
+        let row_off = (y as usize) * stride;
+        let ry = (y - y0) as usize;
+        let mut x = x0;
+        while x <= x1 {
+            let idx = (row_off + x as usize) * 4;
+            let l1 = u16::from(b_raw[idx].abs_diff(a_raw[idx]))
+                + u16::from(b_raw[idx + 1].abs_diff(a_raw[idx + 1]))
+                + u16::from(b_raw[idx + 2].abs_diff(a_raw[idx + 2]));
+            if l1 > 48 {
+                let cx = (x - x0) as usize;
+                if !changed_cols[cx] {
+                    changed_cols[cx] = true;
+                    col_count += 1;
+                }
+                if !changed_rows[ry] {
+                    changed_rows[ry] = true;
+                    row_count += 1;
+                }
+                if col_count >= min_cols && row_count >= 2 {
+                    return true;
+                }
+            }
+            x += step_x as i32;
+        }
+        y += step_y as i32;
+    }
+    col_count >= min_cols && row_count >= 2
+}
+
+/// Opensky `controls/outcome.js` `scrollMoved()` parity: directional column-shift
+/// optical-flow verifier that detects whether scrolling at `(phys_x, phys_y)`
+/// actually shifted pane content in the requested Win32 wheel direction
+/// (`dy < 0` = scroll down -> pixels move UP; `dy > 0` = scroll up -> pixels move DOWN).
+///
+/// Automatically locates the scroll pane's vertical boundaries around the pointer
+/// so unrelated clocks/animations elsewhere on screen never cause false positives,
+/// and rejects opposite-direction shifts or end-of-list bounces.
+pub fn verify_scroll_moved(
+    before: &image::RgbaImage,
+    after: &image::RgbaImage,
+    mon: &MonitorRect,
+    phys_x: i32,
+    phys_y: i32,
+    dy: i32,
+) -> bool {
+    if dy == 0 {
+        return false;
+    }
+    let (bw, bh) = (before.width() as i32, before.height() as i32);
+    if bw < 64 || bh < 64 || before.dimensions() != after.dimensions() || mon.w == 0 || mon.h == 0 {
+        return false;
+    }
+    let scale_x = bw as f64 / mon.w as f64;
+    let scale_y = bh as f64 / mon.h as f64;
+    let cx = (((phys_x - mon.x) as f64) * scale_x).round() as i32;
+    let cy = (((phys_y - mon.y) as f64) * scale_y).round() as i32;
+    let cx = cx.clamp(0, bw - 1);
+    let cy = cy.clamp(0, bh - 1);
+
+    // Sample vertical columns around the pointer (skipping a 24px cursor mask).
+    let col_w = (bw / 34).clamp(12, 48);
+    let mut col_starts = Vec::new();
+    for offset in [-3, -2, -1, 0, 1, 2, 3] {
+        let sx = cx + offset * col_w - col_w / 2;
+        if sx >= 0 && sx + col_w <= bw {
+            col_starts.push(sx);
+        }
+    }
+    if col_starts.len() < 2 {
+        return false;
+    }
+
+    let b_raw = before.as_raw();
+    let a_raw = after.as_raw();
+    let stride = bw as usize;
+    let row_step: i32 = if bh > 1200 { 2 } else { 1 };
+    let rows = (bh / row_step) as usize;
+    if rows < 24 {
+        return false;
+    }
+
+    // Build 16-sample row signatures for each column with [1, 2, 1]/4 vertical blur.
+    let sample_col = |raw: &[u8], sx: i32| -> Vec<[u8; 16]> {
+        let mut sigs = vec![[0u8; 16]; rows];
+        for r in 0..rows {
+            let py = (r as i32 * row_step).clamp(0, bh - 1);
+            let py_prev = (py - 1).max(0);
+            let py_next = (py + 1).min(bh - 1);
+            for p in 0..16usize {
+                let px = (sx + ((p as i32 * (col_w - 1)) / 15)).clamp(0, bw - 1) as usize;
+                let ch = p % 3;
+                let v0 = u16::from(raw[(py_prev as usize * stride + px) * 4 + ch]);
+                let v1 = u16::from(raw[(py as usize * stride + px) * 4 + ch]);
+                let v2 = u16::from(raw[(py_next as usize * stride + px) * 4 + ch]);
+                sigs[r][p] = ((v0 + 2 * v1 + v2 + 2) / 4) as u8;
+            }
+        }
+        sigs
+    };
+
+    let row_dist = |u: &[u8; 16], v: &[u8; 16]| -> u32 {
+        let mut s = 0u32;
+        for i in 0..16 {
+            s += u32::from(u[i].abs_diff(v[i]));
+        }
+        s
+    };
+    let row_contrast = |u: &[u8; 16]| -> u8 {
+        let mut lo = 255u8;
+        let mut hi = 0u8;
+        for &v in u {
+            lo = lo.min(v);
+            hi = hi.max(v);
+        }
+        hi - lo
+    };
+
+    // Win32 wheel: dy < 0 scrolls DOWN (content moves UP: after[r] matches before[r + shift]).
+    //              dy > 0 scrolls UP   (content moves DOWN: after[r] matches before[r - shift]).
+    let forward_sign: isize = if dy < 0 { 1 } else { -1 };
+    let max_shift = ((rows as f32) * 0.85) as usize;
+    let min_shift = (2usize).max((4 / row_step as usize).max(1));
+
+    let mut fwd_votes = vec![0.0f32; max_shift + 2];
+    let mut bwd_votes = vec![0.0f32; max_shift + 2];
+    let mut fwd_cols = vec![0u32; max_shift + 2];
+    let mut fwd_bands = vec![0u32; max_shift + 2];
+    let mut total_weight = 0.0f32;
+
+    let cy_row = ((cy / row_step) as usize).min(rows - 1);
+
+    for (col_idx, &sx) in col_starts.iter().enumerate() {
+        let b_sig = sample_col(b_raw, sx);
+        let a_sig = sample_col(a_raw, sx);
+
+        // Scan outward from pointer row to find the scroll pane's top & bottom bounds.
+        let mut top = cy_row;
+        let mut still = 0usize;
+        for r in (0..cy_row).rev() {
+            if row_contrast(&b_sig[r]) >= 12 && row_dist(&b_sig[r], &a_sig[r]) <= 24 {
+                still += 1;
+                if still >= 3 {
+                    top = r + still;
+                    break;
+                }
+            } else {
+                still = 0;
+                top = r;
+            }
+        }
+        let mut bottom = cy_row;
+        still = 0;
+        for r in cy_row..rows {
+            if row_contrast(&b_sig[r]) >= 12 && row_dist(&b_sig[r], &a_sig[r]) <= 24 {
+                still += 1;
+                if still >= 3 {
+                    bottom = r.saturating_sub(still);
+                    break;
+                }
+            } else {
+                still = 0;
+                bottom = r;
+            }
+        }
+        if bottom <= top + min_shift + 4 {
+            continue;
+        }
+        let pane_h = bottom - top + 1;
+        let band_size = (pane_h / 8).max(1);
+        let col_bit = 1u32 << (col_idx.min(31));
+
+        for r in top..=bottom {
+            // Skip rows right on top of the scroll pointer if inside center column
+            let py = r as i32 * row_step;
+            if (sx <= cx && cx < sx + col_w) && (py - cy).abs() <= 16 {
+                continue;
+            }
+            let contrast = row_contrast(&a_sig[r]);
+            if contrast < 10 {
+                continue;
+            }
+            // Skip vertically flat interior strips (aperture problem): only vote on
+            // horizontal edges / text glyphs that change from the previous row so
+            // solid card fills don't smear one match across 10 identical shifts.
+            if r > top && row_dist(&a_sig[r], &a_sig[r - 1]) <= 16 {
+                continue;
+            }
+            if row_dist(&a_sig[r], &b_sig[r]) <= 28 {
+                continue; // unchanged row
+            }
+            let worth = if contrast < 24 { 0.25f32 } else { 1.0f32 };
+            let band_bit = 1u32 << (((r - top) / band_size).min(31));
+
+            let mut fwd_fits = Vec::new();
+            let mut bwd_fits = Vec::new();
+            let upper_s = max_shift.min(pane_h.saturating_sub(1));
+            for s in min_shift..=upper_s {
+                let src_fwd = r as isize + forward_sign * (s as isize);
+                if src_fwd >= top as isize && src_fwd <= bottom as isize {
+                    if row_dist(&a_sig[r], &b_sig[src_fwd as usize]) <= 36 {
+                        fwd_fits.push(s);
+                    }
+                }
+                let src_bwd = r as isize - forward_sign * (s as isize);
+                if src_bwd >= top as isize && src_bwd <= bottom as isize {
+                    if row_dist(&a_sig[r], &b_sig[src_bwd as usize]) <= 36 {
+                        bwd_fits.push(s);
+                    }
+                }
+            }
+            if fwd_fits.is_empty() && bwd_fits.is_empty() {
+                // Newly revealed edge rows scrolled in from outside the viewport don't
+                // have a match in `before`; don't dilute explainable shift share.
+                continue;
+            }
+            total_weight += worth;
+            if !fwd_fits.is_empty() && fwd_fits.len() <= 24 {
+                let w_each = worth / (fwd_fits.len() as f32);
+                for s in fwd_fits {
+                    fwd_votes[s] += w_each;
+                    fwd_cols[s] |= col_bit;
+                    fwd_bands[s] |= band_bit;
+                }
+            }
+            if !bwd_fits.is_empty() && bwd_fits.len() <= 24 {
+                let w_each = worth / (bwd_fits.len() as f32);
+                for s in bwd_fits {
+                    bwd_votes[s] += w_each;
+                }
+            }
+        }
+    }
+
+    if total_weight < 5.0 {
+        return false;
+    }
+    let mut best_fwd = 0.0f32;
+    let mut best_cols = 0u32;
+    let mut best_bands = 0u32;
+    for s in min_shift..max_shift {
+        let score = fwd_votes[s] + fwd_votes[s + 1];
+        if score > best_fwd {
+            best_fwd = score;
+            best_cols = (fwd_cols[s] | fwd_cols[s + 1]).count_ones();
+            best_bands = (fwd_bands[s] | fwd_bands[s + 1]).count_ones();
+        }
+    }
+    let mut best_bwd = 0.0f32;
+    for s in min_shift..max_shift {
+        let score = bwd_votes[s] + bwd_votes[s + 1];
+        if score > best_bwd {
+            best_bwd = score;
+        }
+    }
+    let fwd_share = best_fwd / total_weight;
+    let bwd_share = best_bwd / total_weight;
+    best_cols >= 2
+        && best_bands >= 3
+        && best_fwd >= 5.0
+        && fwd_share >= 0.35
+        && (best_fwd * fwd_share) > 3.0 * (best_bwd * bwd_share)
+}
+
 /// Returns the geometry of the monitor `capture_frame` would use, without capturing pixels.
 pub fn target_monitor_rect(monitor_id: Option<u32>) -> Result<MonitorRect, LiveError> {
     select_monitor(monitor_id).map(|(_, rect)| rect)
@@ -1839,6 +2164,79 @@ mod tests {
         assert!(crop_raw_zoom_jpeg(&raw, 0, 0, 600, 200).is_err());
         assert!(crop_raw_zoom_jpeg(&raw, 900, 0, 200, 200).is_err());
         assert!(crop_raw_zoom_jpeg(&raw, 100, 100, 5, 100).is_err());
+    }
+
+    #[test]
+    fn verify_typed_text_rendered_ignores_1px_caret_and_detects_short_text() {
+        let mon = MonitorRect { x: 0, y: 0, w: 400, h: 200, scale: 1.0 };
+        let before = image::RgbaImage::from_pixel(400, 200, image::Rgba([255, 255, 255, 255]));
+        let field = Some((50, 80, 300, 120));
+
+        // 1px blinking caret must NOT falsely verify typing
+        let mut caret_only = before.clone();
+        for y in 90..110 {
+            caret_only.put_pixel(60, y, image::Rgba([0, 0, 0, 255]));
+        }
+        assert!(!verify_typed_text_rendered(&before, &caret_only, &mon, field, "hello"));
+
+        // Actual short text glyphs (~28px wide x 10px tall) MUST verify
+        let mut with_text = before.clone();
+        for y in 94..104 {
+            for x in 60..88 {
+                if (x + y) % 2 == 0 {
+                    with_text.put_pixel(x, y, image::Rgba([20, 20, 20, 255]));
+                }
+            }
+        }
+        assert!(verify_typed_text_rendered(&before, &with_text, &mon, field, "hello"));
+    }
+
+    #[test]
+    fn verify_scroll_moved_detects_correct_direction_and_rejects_reverse_or_static() {
+        let mon = MonitorRect { x: 0, y: 0, w: 320, h: 240, scale: 1.0 };
+        // Synthesize a scrollable list with distinct textured rows (y=30..210)
+        // surrounded by static header (y=0..30) and footer (y=210..240).
+        let render = |scroll_offset: i32| -> image::RgbaImage {
+            let mut img = image::RgbaImage::from_pixel(320, 240, image::Rgba([245, 245, 245, 255]));
+            // Static header & footer
+            for y in 0..30 {
+                for x in 0..320 {
+                    img.put_pixel(x, y, image::Rgba([40, 45, 55, 255]));
+                }
+            }
+            for y in 210..240 {
+                for x in 0..320 {
+                    img.put_pixel(x, y, image::Rgba([40, 45, 55, 255]));
+                }
+            }
+            // Non-periodic unique rows inside scroll pane
+            for y in 30..210 {
+                let content_y = y + scroll_offset;
+                let item = content_y / 18;
+                let in_item = content_y % 18;
+                if in_item >= 4 && in_item <= 12 {
+                    let seed = ((item.wrapping_mul(73) + 19) & 0xff) as u32;
+                    for x in 20..300 {
+                        let hash = ((x as u32).wrapping_mul(31) ^ seed.wrapping_mul(17)) & 0x7;
+                        if hash < 3 {
+                            let r = (30 + (seed * 3) % 160) as u8;
+                            let g = (40 + (seed * 7) % 150) as u8;
+                            let b = (50 + (seed * 11) % 140) as u8;
+                            img.put_pixel(x as u32, y as u32, image::Rgba([r, g, b, 255]));
+                        }
+                    }
+                }
+            }
+            img
+        };
+
+        let before = render(0);
+        let scrolled_down = render(36); // content moved UP by 36px -> Win32 dy < 0
+        assert!(verify_scroll_moved(&before, &scrolled_down, &mon, 160, 120, -5));
+        // Wrong direction (claimed UP when moved DOWN) must fail
+        assert!(!verify_scroll_moved(&before, &scrolled_down, &mon, 160, 120, 5));
+        // Unchanged screen must fail
+        assert!(!verify_scroll_moved(&before, &before, &mon, 160, 120, -5));
     }
 }
 #[cfg(test)]

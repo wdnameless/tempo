@@ -343,6 +343,7 @@ mod tests {
             phys_bottom: 110,
             has_keyboard_focus: false,
             activated_via_uia: false,
+            control_state: None,
         }
     }
 
