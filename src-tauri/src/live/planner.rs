@@ -549,7 +549,7 @@ async fn execute_planner_action(
             }
         }
         "os_shell" | "shell" | "start_server" | "stop_server" | "status" => {
-            super::processes::execute(mgr, job_id, p, epoch).await
+            super::processes::execute(mgr, job_id, p, epoch, false).await
         }
         "mcp_call" => {
             let server = p.get("server").and_then(Value::as_str).unwrap_or("").to_string();

@@ -756,7 +756,7 @@ async fn run(
             ("os_server", Some("start_server" | "stop_server" | "status")) => {}
             _ => return Err("invalid_process_action".into()),
         }
-        return Ok(super::processes::execute(mgr, id, args, epoch).await);
+        return Ok(super::processes::execute(mgr, id, args, epoch, true).await);
     }
     if matches!(name, "hermes_cli" | "paseo_cli") {
         let cli_args: Vec<String> =

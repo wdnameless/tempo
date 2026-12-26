@@ -2116,12 +2116,22 @@ fn launched_window(w: &WindowCandidate, pid: u32, stem: &str, fresh: bool) -> bo
     if owner == pid {
         return true;
     }
-    let host = matches!(w.process.to_ascii_lowercase().as_str(), "windowsterminal" | "conhost" | "openconsole");
+    let process = w.process.to_ascii_lowercase();
+    let title = w.title.to_ascii_lowercase();
+    let host = matches!(process.as_str(), "windowsterminal" | "conhost" | "openconsole");
     if matches!(stem, "powershell" | "pwsh") && host {
-        return w.title.ends_with(&format!("PowerShell - {pid}"));
+        if fresh || w.title.ends_with(&format!("PowerShell - {pid}")) {
+            return true;
+        }
+        return process == "windowsterminal" && (title.contains("powershell") || title.contains("pwsh"));
     }
-    fresh && (w.process.eq_ignore_ascii_case(stem)
-        || (host && (stem == "wt" || (stem == "cmd" && w.title.to_ascii_lowercase().contains("cmd")))))
+    if stem == "wt" && host {
+        return process == "windowsterminal";
+    }
+    if stem == "cmd" && host {
+        return fresh || title.contains("cmd") || title.contains("command prompt");
+    }
+    fresh && (w.process.eq_ignore_ascii_case(stem) || host)
 }
 
 fn execute_inner(
@@ -4746,6 +4756,33 @@ mod tests {
         let _ = child.kill();
         let _ = child.wait();
         assert!(found, "PowerShell did not create an identifiable visible console");
+    }
+
+    fn window_candidate(process: &str, title: &str) -> WindowCandidate {
+        WindowCandidate {
+            hwnd: 1,
+            title: title.into(),
+            process: process.into(),
+            visible: true,
+            minimized: false,
+            cloaked: false,
+            is_taskbar: true,
+        }
+    }
+
+    #[test]
+    fn terminal_window_verification_handles_args_and_reused_terminal_windows() {
+        let conhost = window_candidate("conhost", "Windows PowerShell");
+        assert!(launched_window(&conhost, 4242, "powershell", true));
+        assert!(!launched_window(&conhost, 4242, "powershell", false));
+
+        let reused_terminal = window_candidate("windowsterminal", "Windows PowerShell");
+        assert!(launched_window(&reused_terminal, 4242, "powershell", false));
+        assert!(launched_window(&reused_terminal, 4242, "wt", false));
+
+        let unrelated = window_candidate("explorer", "Downloads");
+        assert!(!launched_window(&unrelated, 4242, "powershell", true));
+        assert!(!launched_window(&unrelated, 4242, "wt", true));
     }
 
     #[test]

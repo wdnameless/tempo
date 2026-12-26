@@ -1151,14 +1151,20 @@ export const LiveHud: React.FC = () => {
       if (!mounted) return;
       clearToolTimer();
       heldToolRef.current = null;
-      const clearedIds = Array.from(inFlightToolsRef.current.keys());
-      inFlightToolsRef.current.clear();
+      const switchedIds: string[] = [];
+      for (const [id, entry] of inFlightToolsRef.current.entries()) {
+        if (entry.tool.verb.toLowerCase().includes('voice')) {
+          inFlightToolsRef.current.delete(id);
+          switchedIds.push(id);
+        }
+      }
       recomputeActiveDisplay();
+      if (switchedIds.length === 0) return;
       const now = Date.now();
       setLedger((prev) => {
         let changed = false;
         const next = prev.map((item) => {
-          if (!clearedIds.includes(item.id) || item.status !== 'running') return item;
+          if (!switchedIds.includes(item.id) || item.status !== 'running') return item;
           changed = true;
           const endedAt = item.endedAt ?? now;
           return {

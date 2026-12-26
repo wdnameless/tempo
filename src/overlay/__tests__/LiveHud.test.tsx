@@ -418,6 +418,21 @@ describe('LiveHud', () => {
     expect(screen.getByTestId('live-hud-orb').getAttribute('data-state-icon')).toBe('recording');
   });
 
+  it('does not mark an unrelated running tool done when voice switches', async () => {
+    render(<LiveHud />);
+    await waitFor(() => expect(listeners.has('live://voice-switched')).toBe(true));
+    act(() => {
+      listeners.get('live://state')?.({ payload: { state: 'listening' } });
+      listeners.get('live://tool')?.({ payload: { id: 'shell-1', name: 'os_shell', args: { command: 'npm run dev' } } });
+      listeners.get('live://job')?.({ payload: { id: 'shell-1', kind: 'shell', status: 'running', message: 'pid 42' } });
+    });
+    act(() => {
+      listeners.get('live://voice-switched')?.({ payload: { voice: 'Aoede', prevVoice: 'Puck' } });
+    });
+    expect(screen.getByTestId('live-hud-activity')?.getAttribute('data-status')).toBe('running');
+    expect(screen.getByTestId('live-hud-activity-output')?.textContent).toContain('pid 42');
+  });
+
   it('counts one server once across tool, ledger and process progress events', async () => {
     render(<LiveHud />);
     await waitFor(() => expect(listeners.has('live://job')).toBe(true));

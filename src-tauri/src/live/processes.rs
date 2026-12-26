@@ -11,6 +11,8 @@ use serde_json::{json, Value};
 use super::LiveManager;
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+#[cfg(windows)]
+const CREATE_SUSPENDED: u32 = 0x0000_0004;
 const MAX_CAPTURE_BYTES: usize = 64 * 1024;
 const MAX_COMMAND_CHARS: usize = 16_000;
 const DEFAULT_SHELL_TIMEOUT_MS: u64 = 60_000;
@@ -23,9 +25,16 @@ type ProgressSink<'a> = dyn Fn(&str, &str, Option<&str>) + Send + Sync + 'a;
 struct Ctx<'a> {
     emit: Box<ProgressSink<'a>>,
     check: Box<dyn FnMut() -> Result<(), &'static str> + Send + 'a>,
+    terminal_owner: bool,
 }
 
-pub(super) async fn execute(mgr: &LiveManager, id: &str, args: &Value, epoch: u64) -> Value {
+pub(super) async fn execute(
+    mgr: &LiveManager,
+    id: &str,
+    args: &Value,
+    epoch: u64,
+    terminal_owner: bool,
+) -> Value {
     if let Err(error) = mgr.check_desktop(epoch) {
         return json!({"ok":false, "error":error});
     }
@@ -42,6 +51,7 @@ pub(super) async fn execute(mgr: &LiveManager, id: &str, args: &Value, epoch: u6
             emit_job_update(&mgr.app, id, label, status, message);
         }),
         check: Box::new(move || mgr.check_desktop(epoch)),
+        terminal_owner,
     };
     match action {
         "" | "shell" | "os_shell" => run_shell(args, &mut ctx).await,
@@ -332,6 +342,42 @@ impl Drop for JobHandle {
     }
 }
 
+#[cfg(windows)]
+fn resume_main_thread(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Thread32First, Thread32Next, THREADENTRY32, TH32CS_SNAPTHREAD,
+    };
+    use windows_sys::Win32::System::Threading::{
+        OpenThread, ResumeThread, THREAD_SUSPEND_RESUME,
+    };
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
+    if snapshot.is_null() || snapshot == INVALID_HANDLE_VALUE {
+        return false;
+    }
+    let mut entry: THREADENTRY32 = unsafe { std::mem::zeroed() };
+    entry.dwSize = std::mem::size_of::<THREADENTRY32>() as u32;
+    let mut ok = unsafe { Thread32First(snapshot, &mut entry) != 0 };
+    let mut resumed = false;
+    while ok {
+        if entry.th32OwnerProcessID == pid {
+            let thread = unsafe { OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32ThreadID) };
+            if !thread.is_null() {
+                resumed = unsafe { ResumeThread(thread) } != u32::MAX;
+                unsafe {
+                    CloseHandle(thread);
+                }
+            }
+            break;
+        }
+        ok = unsafe { Thread32Next(snapshot, &mut entry) != 0 };
+    }
+    unsafe {
+        CloseHandle(snapshot);
+    }
+    resumed
+}
+
 #[derive(Clone)]
 struct ProcessTree {
     #[cfg(windows)]
@@ -347,6 +393,10 @@ impl ProcessTree {
             if !job.assign(child) {
                 job.terminate();
                 return Err("job_assign_failed");
+            }
+            if !resume_main_thread(child.id()) {
+                job.terminate();
+                return Err("resume_failed");
             }
             Ok(Self {
                 job: Some(Arc::new(job)),
@@ -462,7 +512,7 @@ async fn run_shell(args: &Value, ctx: &mut Ctx<'_>) -> Value {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        cmd.creation_flags(CREATE_NO_WINDOW);
+        cmd.creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED);
     }
 
     let mut child = match cmd.spawn() {
@@ -576,7 +626,14 @@ async fn run_shell(args: &Value, ctx: &mut Ctx<'_>) -> Value {
     } else {
         format!("pid {pid} · {suffix} · {tail}")
     };
-    emit_running(ctx, label, &final_msg);
+    let final_status = if cancelled.is_some() {
+        "cancelled"
+    } else if ok {
+        "completed"
+    } else {
+        "failed"
+    };
+    emit_final(ctx, label, &final_msg, final_status);
     payload
 }
 
@@ -778,7 +835,12 @@ fn probe_http(addr: SocketAddr) -> bool {
     let _ = stream.flush();
     let mut buf = [0u8; 64];
     match stream.read(&mut buf) {
-        Ok(n) if n >= 12 => buf[..n].starts_with(b"HTTP/1.") && matches!(buf[9], b'2' | b'3'),
+        Ok(n) if n >= 12 => {
+            buf[..n].starts_with(b"HTTP/")
+                && buf[9].is_ascii_digit()
+                && buf[10].is_ascii_digit()
+                && buf[11].is_ascii_digit()
+        }
         _ => false,
     }
 }
@@ -1072,6 +1134,18 @@ fn emit_running(ctx: &Ctx<'_>, label: &str, message: &str) {
     (ctx.emit)(label, "running", Some(message));
 }
 
+fn emit_final(ctx: &Ctx<'_>, label: &str, message: &str, status: &str) {
+    (ctx.emit)(
+        label,
+        if ctx.terminal_owner {
+            status
+        } else {
+            "running"
+        },
+        Some(message),
+    );
+}
+
 async fn start_server(args: &Value, ctx: &mut Ctx<'_>) -> Value {
     let port = match parse_port(args) {
         Ok(p) => p,
@@ -1158,7 +1232,7 @@ async fn start_server(args: &Value, ctx: &mut Ctx<'_>) -> Value {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        cmd.creation_flags(CREATE_NO_WINDOW);
+        cmd.creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED);
     }
     let mut child = match cmd.spawn() {
         Ok(c) => c,
@@ -1202,7 +1276,7 @@ async fn start_server(args: &Value, ctx: &mut Ctx<'_>) -> Value {
             } else {
                 format!("pid {pid} cancelled · {tail}")
             };
-            emit_running(ctx, &label, &message);
+            emit_final(ctx, &label, &message, "cancelled");
             let snap = out.snapshot();
             let (stdout, stderr) = snapshot_strings(&snap);
             return json!({
@@ -1231,7 +1305,7 @@ async fn start_server(args: &Value, ctx: &mut Ctx<'_>) -> Value {
                 } else {
                     format!("pid {pid} exited {code} · {tail}")
                 };
-                emit_running(ctx, &label, &message);
+                emit_final(ctx, &label, &message, "failed");
                 return json!({
                     "ok": false,
                     "error": "server_exited",
@@ -1250,6 +1324,7 @@ async fn start_server(args: &Value, ctx: &mut Ctx<'_>) -> Value {
         if !listeners.is_empty() && listeners.iter().all(|pid| owned.contains(pid)) {
             if let Ok(Some(url)) = tokio::task::spawn_blocking(move || http_ready(port)).await {
                 if let Err(reason) = (ctx.check)() {
+                    emit_final(ctx, &label, &format!("pid {pid} cancelled"), "cancelled");
                     return json!({"ok":false, "error":reason, "cancelled":true, "pid":pid});
                 }
                 let listener_pid = listeners[0];
@@ -1263,7 +1338,7 @@ async fn start_server(args: &Value, ctx: &mut Ctx<'_>) -> Value {
                 } else {
                     format!("pid {pid} ready {url} · {tail}")
                 };
-                emit_running(ctx, &label, &message);
+                emit_final(ctx, &label, &message, "completed");
                 let server = ManagedServer {
                     project: spec.dir.clone(),
                     script: spec.script.clone(),
@@ -1307,7 +1382,7 @@ async fn start_server(args: &Value, ctx: &mut Ctx<'_>) -> Value {
             } else {
                 format!("pid {pid} start timeout · {tail}")
             };
-            emit_running(ctx, &label, &message);
+            emit_final(ctx, &label, &message, "failed");
             return json!({
                 "ok": false,
                 "error": "server_start_timeout",
@@ -1370,7 +1445,12 @@ fn stop_server(args: &Value, ctx: &mut Ctx<'_>) -> Value {
     } else {
         format!("pid {pid} stopped · {tail}")
     };
-    emit_running(ctx, &label, &message);
+    emit_final(
+        ctx,
+        &label,
+        &message,
+        if released { "completed" } else { "failed" },
+    );
     if released {
         json!({
             "ok": true,
@@ -1407,11 +1487,12 @@ fn status(args: &Value) -> Value {
         if !running {
             remove = true;
         }
+        let ready = running && listener_pid.is_some() && http_ready(port).is_some();
         json!({
             "ok": true,
             "managed": true,
             "running": running,
-            "ready": running && listener_pid.is_some(),
+            "ready": ready,
             "port": port,
             "pid": server.pid,
             "listenerPid": listener_pid,
@@ -1468,6 +1549,7 @@ mod tests {
                     Ok(())
                 }
             }),
+            terminal_owner: true,
         }
     }
 
@@ -1505,7 +1587,7 @@ mod tests {
         .unwrap();
         std::fs::write(
             dir.join("server.js"),
-            "const http=require('http');const port=Number(process.env.PORT||0);const host='127.0.0.1';const server=http.createServer((req,res)=>{res.writeHead(200,{'Content-Type':'text/plain'});res.end('ok');});server.listen(port,host,()=>{console.log('listening '+port);});process.on('SIGTERM',()=>server.close());\n",
+            "const http=require('http');const port=Number(process.env.PORT||0);const host='127.0.0.1';const server=http.createServer((req,res)=>{res.writeHead(404,{'Content-Type':'text/plain'});res.end('not found');});server.listen(port,host,()=>{console.log('listening '+port);});process.on('SIGTERM',()=>server.close());\n",
         )
         .unwrap();
     }
@@ -1537,9 +1619,12 @@ mod tests {
                     .as_deref()
                     .is_some_and(|m| m.contains(&format!("pid {pid}")))
         }));
-        assert!(events
-            .iter()
-            .any(|(_, _, msg)| { msg.as_deref().is_some_and(|m| m.contains("timeout")) }));
+        assert!(events.iter().any(|(_, status, msg)| {
+            status == "failed"
+                && msg
+                    .as_deref()
+                    .is_some_and(|m| m.contains("timeout"))
+        }));
         std::thread::sleep(Duration::from_millis(250));
         assert!(!pid_alive(pid));
     }
