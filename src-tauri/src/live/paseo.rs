@@ -267,9 +267,13 @@ impl PaseoCli {
         let resources = bundled.parent()?.parent()?;
         let exe = resources.parent()?.join("Paseo.exe");
         let runner = resources.join("app.asar.unpacked/dist/daemon/node-entrypoint-runner.js");
-        let cli_js =
-            resources.join("app.asar/node_modules/@getpaseo/cli/dist/index.js");
-        if !exe.is_file() || !runner.is_file() || !cli_js.is_file() {
+        let asar = resources.join("app.asar");
+        let cli_js = asar.join("node_modules/@getpaseo/cli/dist/index.js");
+        // On Windows `app.asar` is a single archive file, not an OS directory, so
+        // `cli_js.is_file()` always fails under std::fs; Electron resolves inside
+        // `app.asar` at runtime via patched `fs`. Accept either the packed archive
+        // file or an unpacked dev `cli_js`.
+        if !exe.is_file() || !runner.is_file() || !(asar.is_file() || cli_js.is_file()) {
             return None;
         }
         Some(Self {
@@ -534,5 +538,29 @@ mod tests {
         assert_eq!(tail_chars("abc", 10), "abc");
         assert_eq!(tail_chars("привет", 3), "вет");
         assert_eq!(tail_chars("abc", 0), "");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn test_from_bundled_accepts_packed_app_asar_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let resources = root.join("resources");
+        let bin = resources.join("bin");
+        let runner = resources.join("app.asar.unpacked/dist/daemon/node-entrypoint-runner.js");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(runner.parent().unwrap()).unwrap();
+        std::fs::write(root.join("Paseo.exe"), b"mz").unwrap();
+        let bundled = bin.join("paseo.cmd");
+        std::fs::write(&bundled, b"@echo off\n").unwrap();
+        std::fs::write(&runner, b"// runner\n").unwrap();
+        // Packed Electron archive is a regular file on disk, never a directory.
+        std::fs::write(resources.join("app.asar"), b"asar").unwrap();
+
+        let cli = PaseoCli::from_bundled(&bundled).expect("packed app.asar must resolve");
+        assert!(cli.program.ends_with("Paseo.exe"));
+        assert_eq!(cli.prefix_args.len(), 4);
+        assert!(cli.prefix_args[3].ends_with("index.js"));
+        assert_eq!(cli.bundled_cmd.as_deref(), Some(bundled.as_path()));
     }
 }

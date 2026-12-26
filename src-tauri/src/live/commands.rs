@@ -1777,14 +1777,12 @@ pub(crate) fn filter_session_tools(
                     | "os_click_element"
                     | "os_fill_field"
                     | "os_gui_batch"
+                    | "os_delegate_gui"
                     | "os_copy_region"
                     | "os_lock_screen"
                     | "os_recycle_file"
                     | "os_volume"
             ) {
-                return false;
-            }
-            if name == "os_delegate_gui" && !external_exec {
                 return false;
             }
             if name == "os_find_element" && !external_exec {
@@ -4064,17 +4062,18 @@ mod tests {
         assert!(!names_vis.contains(&"os_look_at_screen"));
         assert!(names_vis.contains(&"memory_recall"));
         assert!(!names_vis.contains(&"os_find_element"));
-        // External executor without Thin Voice keeps direct tools + delegate tools
+        // External executor without Thin Voice keeps direct tools + find_element,
+        // while `os_delegate_gui` stays hidden (redundant vision loop that 400s on text-only models).
         let external = filter_session_tools(merge_tool_declarations(&extra, &mcp), false, false, true, true, false, false);
         let names_external: Vec<&str> = external.iter().filter_map(|t| t["name"].as_str()).collect();
         assert!(names_external.contains(&"os_find_element"));
-        assert!(names_external.contains(&"os_delegate_gui"));
+        assert!(!names_external.contains(&"os_delegate_gui"));
         assert!(names_external.contains(&"desktop_act"));
         // Thin Voice mode prunes raw PC/desktop/Obsidian tools so Gemini Live routes cleanly via smart_agent_run
         let thin = filter_session_tools(merge_tool_declarations(&extra, &mcp), true, false, true, true, true, false);
         let names_thin: Vec<&str> = thin.iter().filter_map(|t| t["name"].as_str()).collect();
         assert!(names_thin.contains(&"smart_agent_run"));
-        assert!(names_thin.contains(&"os_delegate_gui"));
+        assert!(!names_thin.contains(&"os_delegate_gui"));
         assert!(names_thin.contains(&"tempo_set_speech_rate"));
         assert!(!names_thin.contains(&"desktop_act"));
         assert!(!names_thin.contains(&"obsidian_vault"));

@@ -578,8 +578,17 @@ async fn run(
                         .map(|n| n as usize),
                 ),
                 "fs_search_files" => fs_tools::search_files(
-                    c_args.get("root").and_then(|v| v.as_str()).unwrap_or(""),
-                    c_args.get("query").and_then(|v| v.as_str()).unwrap_or(""),
+                    c_args
+                        .get("root")
+                        .or_else(|| c_args.get("path"))
+                        .or_else(|| c_args.get("search_directory"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(""),
+                    c_args
+                        .get("query")
+                        .or_else(|| c_args.get("match_pattern"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(""),
                     c_args.get("extension").and_then(|v| v.as_str()),
                 ),
                 "fs_file_info" => {

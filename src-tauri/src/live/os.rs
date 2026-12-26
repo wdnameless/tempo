@@ -15,7 +15,9 @@ use crate::live::vision::{
     copy_region_to_clipboard, physical_pixel_to_sendinput, MonitorRect, VisionMode,
 };
 use crate::live::{LiveError, LiveErrorCode};
-use crate::stt::dictation::{build_direct_sequence, send_key_actions, KeyAction};
+use crate::stt::dictation::{
+    self, build_direct_sequence, build_paste_chord, send_key_actions, KeyAction, PasteMethod,
+};
 use tauri::{Emitter, Manager};
 
 const VK_RETURN: u16 = 13;
@@ -1901,6 +1903,99 @@ fn check_foreground_sensitive(hwnd: Hwnd) -> Result<(), serde_json::Value> {
     Ok(())
 }
 
+/// Prefer atomic clipboard paste for non-ASCII (e.g. Cyrillic), multiline, or
+/// longer text where Windows `SendInput(KEYEVENTF_UNICODE)` frequently drops
+/// characters in Electron/Chromium editors (Paseo, VS Code, Chrome, Obsidian).
+pub(crate) fn should_use_clipboard_paste(text: &str) -> bool {
+    !text.is_empty()
+        && (text.chars().count() > 16 || text.contains(['\n', '\r']) || !text.is_ascii())
+}
+
+pub(crate) fn paste_method_for_window(kind: WindowKind) -> PasteMethod {
+    match kind {
+        WindowKind::Mintty | WindowKind::PuTTY | WindowKind::Console => PasteMethod::ShiftInsert,
+        WindowKind::Other
+        | WindowKind::WindowsTerminal
+        | WindowKind::VsCodeTerminal
+        | WindowKind::BrowserShell
+        | WindowKind::RunDialog => PasteMethod::CtrlV,
+    }
+}
+
+fn try_clipboard_paste(
+    text: &str,
+    initial_fg: Hwnd,
+    guard: &mut TakeoverGuard,
+    check_target: &impl Fn() -> bool,
+) -> Result<bool, serde_json::Value> {
+    if let Err(reason) = guard.check(true) {
+        return Err(user_took_control_value(reason));
+    }
+    let current_fg =
+        unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
+    if current_fg != initial_fg || !check_target() {
+        return Err(serde_json::json!({ "ok": false, "error": "focus_changed" }));
+    }
+
+    let method = get_foreground_window_info()
+        .map(|fg| paste_method_for_window(fg.kind))
+        .unwrap_or(PasteMethod::CtrlV);
+    let saved_clipboard = dictation::get_clipboard_text();
+    if dictation::set_clipboard_text(text).is_err() {
+        return Ok(false);
+    }
+    let seq_after_set = dictation::clipboard_sequence_number();
+    let restore_now = |saved: Option<String>| {
+        if let Some(prev) = saved {
+            if dictation::should_restore_clipboard(
+                seq_after_set,
+                dictation::clipboard_sequence_number(),
+            ) {
+                let _ = dictation::set_clipboard_text(&prev);
+            }
+        }
+    };
+
+    if let Err(reason) = guard.wait(Duration::from_millis(25), false) {
+        restore_now(saved_clipboard);
+        return Err(user_took_control_value(reason));
+    }
+    let current_fg =
+        unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
+    if current_fg != initial_fg || !check_target() {
+        restore_now(saved_clipboard);
+        return Err(serde_json::json!({ "ok": false, "error": "focus_changed" }));
+    }
+
+    let paste_seq = build_paste_chord(method);
+    if let Err(e) = send_key_actions_cleanup(&paste_seq) {
+        restore_now(saved_clipboard);
+        return Err(serde_json::json!({
+            "ok": false,
+            "error": format!("SendInput failed: {e}")
+        }));
+    }
+
+    // Give Electron/Chromium time to consume WM_PASTE before post-action UIA/pixel checks.
+    let _ = guard.wait(Duration::from_millis(80), false);
+
+    if let Some(prev) = saved_clipboard {
+        let restore_delay = dictation::clipboard_restore_delay_ms(350);
+        let _ = std::thread::Builder::new()
+            .name("tempo-clipboard-restore".into())
+            .spawn(move || {
+                std::thread::sleep(Duration::from_millis(restore_delay));
+                if dictation::should_restore_clipboard(
+                    seq_after_set,
+                    dictation::clipboard_sequence_number(),
+                ) {
+                    let _ = dictation::set_clipboard_text(&prev);
+                }
+            });
+    }
+    Ok(true)
+}
+
 pub(super) fn type_text_chunked(
     text: &str,
     guard: &mut TakeoverGuard,
@@ -1912,6 +2007,10 @@ pub(super) fn type_text_chunked(
         return Err(serde_json::json!({ "ok": false, "error": "no_foreground_window" }));
     }
     check_foreground_sensitive(initial_fg)?;
+
+    if should_use_clipboard_paste(text) && try_clipboard_paste(text, initial_fg, guard, &check_target)? {
+        return Ok(());
+    }
 
     let chars: Vec<char> = text.chars().collect();
     const CHUNK_LEN: usize = 48;
@@ -2020,13 +2119,15 @@ pub fn execute_with_options(
         Ok(guard) => guard,
         Err(error) => return Ok(serde_json::json!({"ok":false,"error":error,"verification":"failed","verificationReason":error})),
     };
+    let mut dedup_sig: Option<String> = None;
     if !is_dedup_exempt_action(&action) {
         use super::takeover::DedupVerdict;
         use std::hash::{DefaultHasher, Hash, Hasher};
         let mut hash = DefaultHasher::new();
         format!("{action:?}").hash(&mut hash);
+        let sig = hash.finish().to_string();
         let verdict = manager.action_dedup.lock().unwrap()
-            .check_and_record(&hash.finish().to_string(), std::time::Instant::now());
+            .check_and_record(&sig, std::time::Instant::now());
         let error = match verdict {
             DedupVerdict::Allow => None,
             DedupVerdict::SkipDuplicate => Some("duplicate_action"),
@@ -2035,6 +2136,7 @@ pub fn execute_with_options(
         if let Some(error) = error {
             return Ok(serde_json::json!({"ok":false,"skipped":true,"error":error,"verification":"failed","verificationReason":error}));
         }
+        dedup_sig = Some(sig);
     }
     let expectation = super::verify::Expectation::before(&action, app, last_monitor);
     let mut result = execute_inner(action, app, last_monitor, opts)?;
@@ -2043,6 +2145,11 @@ pub fn execute_with_options(
         manager.gui_epoch.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
     expectation.check(&mut result);
+    if result.get("ok").and_then(|v| v.as_bool()) != Some(true) {
+        if let Some(ref sig) = dedup_sig {
+            manager.action_dedup.lock().unwrap().forget(sig);
+        }
+    }
     Ok(result)
 }
 
@@ -5001,5 +5108,19 @@ mod tests {
         };
         let (px, py) = grid_to_physical_pixel(250, 750, &primary_4k);
         assert_eq!((px, py), (960, 1620));
+    }
+
+    #[test]
+    fn clipboard_paste_heuristic_picks_paste_for_cyrillic_multiline_and_long_text() {
+        assert!(!should_use_clipboard_paste(""));
+        assert!(!should_use_clipboard_paste("hello"));
+        assert!(!should_use_clipboard_paste("git status"));
+        assert!(should_use_clipboard_paste("Привет"));
+        assert!(should_use_clipboard_paste("line1\nline2"));
+        assert!(should_use_clipboard_paste("this sentence is longer than 16 chars"));
+        assert_eq!(paste_method_for_window(WindowKind::Other), PasteMethod::CtrlV);
+        assert_eq!(paste_method_for_window(WindowKind::WindowsTerminal), PasteMethod::CtrlV);
+        assert_eq!(paste_method_for_window(WindowKind::Console), PasteMethod::ShiftInsert);
+        assert_eq!(paste_method_for_window(WindowKind::Mintty), PasteMethod::ShiftInsert);
     }
 }

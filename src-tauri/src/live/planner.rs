@@ -534,9 +534,20 @@ async fn execute_planner_action(
                 Err(_) => json!({ "ok": false, "error": "fs_edit_panicked" }),
             }
         }
-        "fs_search" => {
-            let root = p.get("root").and_then(Value::as_str).unwrap_or("").to_string();
-            let query = p.get("query").and_then(Value::as_str).unwrap_or("").to_string();
+        "fs_search" | "search" => {
+            let root = p
+                .get("root")
+                .or_else(|| p.get("path"))
+                .or_else(|| p.get("search_directory"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let query = p
+                .get("query")
+                .or_else(|| p.get("match_pattern"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
             let ext = p.get("extension").and_then(Value::as_str).map(str::to_string);
             match tokio::task::spawn_blocking(move || {
                 fs_tools::search_files(&root, &query, ext.as_deref())

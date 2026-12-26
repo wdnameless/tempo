@@ -9,8 +9,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const VK_ESCAPE: i32 = 0x1B;
 /// Maximum pointer drift (physical px) tolerated before assuming the user
-/// grabbed the mouse to take over.
-pub const TAKEOVER_DRIFT_PX: f64 = 6.0;
+/// grabbed the mouse to take over. High enough to ignore optical sensor jitter
+/// and desk bumps on HiDPI displays while catching deliberate hand movement.
+pub const TAKEOVER_DRIFT_PX: f64 = 36.0;
 
 fn now_unix_ms() -> u64 {
     SystemTime::now()
@@ -33,12 +34,14 @@ unsafe extern "system" fn ll_mouse_hook_proc(
     lparam: windows_sys::Win32::Foundation::LPARAM,
 ) -> windows_sys::Win32::Foundation::LRESULT {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CallNextHookEx, HC_ACTION, MSLLHOOKSTRUCT, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_RBUTTONDOWN,
-        WM_MOUSEWHEEL,
+        CallNextHookEx, HC_ACTION, MSLLHOOKSTRUCT, WM_LBUTTONDOWN, WM_MOUSEWHEEL, WM_RBUTTONDOWN,
     };
     if code == HC_ACTION as i32 && lparam != 0 {
         let msg = wparam as u32;
-        if matches!(msg, WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MOUSEWHEEL) {
+        // Only intentional button clicks and wheel scrolls trigger immediate hook takeover;
+        // raw WM_MOUSEMOVE is gated by `TAKEOVER_DRIFT_PX` in `TakeoverGuard::check` so
+        // 1px optical-mouse jitter never aborts in-flight desktop actions.
+        if matches!(msg, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MOUSEWHEEL) {
             let info = &*(lparam as *const MSLLHOOKSTRUCT);
             if info.dwExtraInfo != super::os::TEMPO_SYNTHETIC_INPUT_TAG {
                 LAST_USER_MOUSE_MS.store(now_unix_ms(), Ordering::Relaxed);
@@ -297,6 +300,14 @@ impl ActionDeduplicator {
         self.last_at = None;
         self.skipped_once = false;
     }
+
+    /// Removes a recorded signature when its execution failed so a legitimate
+    /// retry (e.g. after fixing focus) is not blocked as `duplicate_action`.
+    pub fn forget(&mut self, signature: &str) {
+        if self.last_signature.as_deref() == Some(signature) {
+            self.reset();
+        }
+    }
 }
 
 #[cfg(test)]
@@ -305,10 +316,24 @@ mod tests {
 
     #[test]
     fn cursor_drift_threshold_detects_human_takeover() {
-        assert!(!cursor_drifted((100, 100), (103, 104), TAKEOVER_DRIFT_PX)); // hypot = 5.0
-        assert!(!cursor_drifted((100, 100), (106, 100), TAKEOVER_DRIFT_PX)); // hypot = 6.0
-        assert!(cursor_drifted((100, 100), (107, 100), TAKEOVER_DRIFT_PX)); // hypot = 7.0
-        assert!(cursor_drifted((100, 100), (105, 105), TAKEOVER_DRIFT_PX)); // hypot ~ 7.07
+        // Small optical sensor jitter / desk bumps must not trip takeover.
+        assert!(!cursor_drifted((100, 100), (112, 108), TAKEOVER_DRIFT_PX)); // hypot ~ 14.4
+        assert!(!cursor_drifted((100, 100), (136, 100), TAKEOVER_DRIFT_PX)); // hypot = 36.0
+        // Deliberate movement beyond threshold trips takeover immediately.
+        assert!(cursor_drifted((100, 100), (137, 100), TAKEOVER_DRIFT_PX)); // hypot = 37.0
+        assert!(cursor_drifted((100, 100), (130, 130), TAKEOVER_DRIFT_PX)); // hypot ~ 42.4
+    }
+
+    #[test]
+    fn action_deduplicator_forget_allows_retry_after_failure() {
+        let mut dedup = ActionDeduplicator::default();
+        let t0 = Instant::now();
+        assert_eq!(dedup.check_and_record("click:500,500", t0), DedupVerdict::Allow);
+        dedup.forget("click:500,500");
+        assert_eq!(
+            dedup.check_and_record("click:500,500", t0 + Duration::from_millis(200)),
+            DedupVerdict::Allow
+        );
     }
 
     #[test]

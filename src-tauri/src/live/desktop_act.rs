@@ -423,7 +423,7 @@ pub fn parse_act_line(raw: &str) -> Result<ActCmd, String> {
                 dy,
             })
         }
-        "type" => {
+        "type" | "typewrite" | "write" => {
             let text = if let Some((q, _)) = extract_quoted(rest) {
                 q
             } else {
@@ -434,7 +434,7 @@ pub fn parse_act_line(raw: &str) -> Result<ActCmd, String> {
             }
             Ok(ActCmd::Type { text })
         }
-        "press" | "key" | "hotkey" => Ok(ActCmd::Press {
+        "press" | "key" | "hotkey" | "shortcut" => Ok(ActCmd::Press {
             keys: parse_chord(rest)?,
         }),
         "open" | "launch" => {
@@ -711,7 +711,7 @@ async fn attach_ui_insight(
 ) {
     let hint = match error {
         "focus_not_editable" => "Фокус не в редактируемом поле: диалог или поле ещё не открылось. Не повторяй весь пакет — дождись открытия окна, нажми поле ввода и повтори только type.",
-        "typed_text_not_in_field" => "Введённый текст не подтвердился в поле. Проверь activeWindow/visibleControls, кликни поле ввода и повтори только type; не дублируй пакет.",
+        "typed_text_not_in_field" | "typed_text_unverified" => "Введённый текст не подтвердился в поле. Проверь activeWindow/visibleControls, кликни поле ввода и повтори только type; не дублируй пакет.",
         "duplicate_action" | "duplicate_action_skipped" => "Это действие уже выполнялось недавно и пропущено как дубль. Проверь activeWindow/visibleControls: возможно, действие уже сработало; не повторяй пакет.",
         "target_not_found" => "Цель не найдена на свежем снимке. Проверь activeWindow/visibleControls и укажи точное имя элемента; не угадывай.",
         "click_had_no_visible_effect" => "Клик не дал видимого эффекта. Проверь activeWindow/visibleControls и выбери другой элемент или добавь wait.",
@@ -725,6 +725,36 @@ async fn attach_ui_insight(
         payload["activeWindow"] = json!(win_title);
         payload["visibleControls"] = json!(table);
     }
+}
+
+/// Evaluates honest post-action verification for a `desktop_act` sequence.
+///
+/// Crucially, when a sequence contains `type`, a local 72px `patch_changed`
+/// around a preceding click (often just cursor arrival or button hover) MUST
+/// NEVER count as proof that text landed in an input field.
+fn compute_act_verification(
+    open_verified: bool,
+    has_click: bool,
+    has_type: bool,
+    type_verifications: &[String],
+    foreground_changed: bool,
+    screen_changed: bool,
+    patch_changed: bool,
+) -> (bool, Option<&'static str>) {
+    if !open_verified {
+        return (false, Some("window_not_verified"));
+    }
+    if has_type {
+        let uia_confirmed = !type_verifications.is_empty()
+            && type_verifications.iter().all(|v| v == "verified");
+        if !uia_confirmed && !screen_changed {
+            return (false, Some("typed_text_unverified"));
+        }
+    }
+    if has_click && !(foreground_changed || screen_changed || patch_changed) {
+        return (false, Some("click_had_no_visible_effect"));
+    }
+    (true, None)
 }
 
 pub async fn execute_desktop_act(
@@ -741,6 +771,7 @@ pub async fn execute_desktop_act(
     let has_click = cmds
         .iter()
         .any(|c| matches!(c, ActCmd::Click { .. } | ActCmd::Drag { .. }));
+    let has_type = cmds.iter().any(|c| matches!(c, ActCmd::Type { .. }));
     let needs_screen = cmds.iter().any(|c| {
         matches!(
             c,
@@ -750,6 +781,7 @@ pub async fn execute_desktop_act(
                 | ActCmd::Drag { .. }
                 | ActCmd::ScrollUntil { .. }
                 | ActCmd::Scroll { target: Some(_), .. }
+                | ActCmd::Type { .. }
         )
     });
 
@@ -774,6 +806,7 @@ pub async fn execute_desktop_act(
 
     let mut step_results = Vec::with_capacity(cmds.len());
     let mut open_verifications: Vec<Value> = Vec::new();
+    let mut type_verifications: Vec<String> = Vec::new();
     let mut last_click: Option<(ResolvedTarget, Option<String>, Button, u8)> = None;
 
     for (idx, cmd) in cmds.iter().enumerate() {
@@ -1221,6 +1254,14 @@ pub async fn execute_desktop_act(
                 }));
             }
         }
+        if matches!(cmd, ActCmd::Type { .. }) {
+            type_verifications.push(
+                step_verification
+                    .as_str()
+                    .unwrap_or("unknown")
+                    .to_string(),
+            );
+        }
         raw_cache = None;
         if idx + 1 < cmds.len() {
             let settle_ms = match cmd {
@@ -1297,12 +1338,22 @@ pub async fn execute_desktop_act(
     let has_open = cmds.iter().any(|cmd| matches!(cmd, ActCmd::Open { .. }));
     let open_verified = !has_open || (!open_verifications.is_empty()
         && open_verifications.iter().all(|entry| entry["verified"] == true));
-    let mut verified = open_verified && (!has_click || foreground_changed || screen_changed || patch_changed);
+    let click_observed = foreground_changed || screen_changed || patch_changed;
+    let (mut verified, mut verify_error) = compute_act_verification(
+        open_verified,
+        has_click,
+        has_type,
+        &type_verifications,
+        foreground_changed,
+        screen_changed,
+        patch_changed,
+    );
     let mut retried = false;
     let mut retry_via: Option<&'static str> = None;
 
-    // Smart 1-shot auto-retry if a click produced zero observable effect
-    if has_click && !verified {
+    // Smart 1-shot auto-retry ONLY when a click itself produced zero observable effect
+    // (never blindly re-click when the failure was unverified typing).
+    if has_click && !click_observed && !has_type {
         if let Some((orig, semantic_label, button, count)) = last_click {
             retried = true;
             let mut invoked_natively = false;
@@ -1424,7 +1475,17 @@ pub async fn execute_desktop_act(
                     after_raw = Some(retry_raw);
                 }
             }
-            verified = open_verified && (foreground_changed || screen_changed || patch_changed);
+            let (v, err) = compute_act_verification(
+                open_verified,
+                has_click,
+                has_type,
+                &type_verifications,
+                foreground_changed,
+                screen_changed,
+                patch_changed,
+            );
+            verified = v;
+            verify_error = err;
         }
     }
 
@@ -1461,7 +1522,12 @@ pub async fn execute_desktop_act(
         payload["openVerification"] = json!(open_verifications);
     }
     if !overall_ok {
-        payload["error"] = json!(if !open_verified { "window_not_verified" } else { "click_had_no_visible_effect" });
+        let err_code = verify_error.unwrap_or(if !open_verified {
+            "window_not_verified"
+        } else {
+            "click_had_no_visible_effect"
+        });
+        payload["error"] = json!(err_code);
         let mon_override = *mgr.last_monitor.read().unwrap();
         if let Some((win_title, table)) = uia::inspect_target_uia_summary(mon_override, 25).await {
             payload["activeWindow"] = json!(win_title);
@@ -1722,5 +1788,50 @@ mod tests {
         assert!(parse_act_lines(&["press ctrl+alt+del".into()]).is_err());
         let too_many = vec!["wait 100".to_string(); MAX_ACT_LINES + 1];
         assert!(parse_act_lines(&too_many).is_err());
+    }
+
+    #[test]
+    fn accepts_common_shortcut_and_typewrite_aliases() {
+        let lines = vec![
+            "shortcut ctrl+a".to_string(),
+            r#"typewrite "Привет""#.to_string(),
+            r#"write "мир""#.to_string(),
+        ];
+        let cmds = parse_act_lines(&lines).unwrap();
+        assert_eq!(
+            cmds[0],
+            ActCmd::Press {
+                keys: vec!["CTRL".into(), "A".into()]
+            }
+        );
+        assert_eq!(cmds[1], ActCmd::Type { text: "Привет".into() });
+        assert_eq!(cmds[2], ActCmd::Type { text: "мир".into() });
+    }
+
+    #[test]
+    fn click_patch_diff_alone_never_verifies_unconfirmed_typing() {
+        // Reproduces the Paseo.exe false positive: click caused local cursor/hover
+        // patch_changed=true, UIA returned unknown, global screen_changed=false.
+        let unknown = vec!["unknown".to_string()];
+        assert_eq!(
+            compute_act_verification(true, true, true, &unknown, false, false, true),
+            (false, Some("typed_text_unverified"))
+        );
+        // Global screen_changed=true (text actually rendered on screen) verifies typing.
+        assert_eq!(
+            compute_act_verification(true, true, true, &unknown, false, true, true),
+            (true, None)
+        );
+        // UIA-verified typing succeeds even without a global screen diff.
+        let verified = vec!["verified".to_string()];
+        assert_eq!(
+            compute_act_verification(true, true, true, &verified, false, false, true),
+            (true, None)
+        );
+        // Click-only sequence still verifies on local patch_changed.
+        assert_eq!(
+            compute_act_verification(true, true, false, &[], false, false, true),
+            (true, None)
+        );
     }
 }

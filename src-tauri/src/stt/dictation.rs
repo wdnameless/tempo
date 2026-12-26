@@ -92,9 +92,14 @@ pub fn should_restore_clipboard(seq_after_set: u32, seq_now: u32) -> bool {
 }
 
 #[cfg(windows)]
-fn clipboard_sequence_number() -> u32 {
+pub(crate) fn clipboard_sequence_number() -> u32 {
     use windows_sys::Win32::System::DataExchange::GetClipboardSequenceNumber;
     unsafe { GetClipboardSequenceNumber() }
+}
+
+#[cfg(not(windows))]
+pub(crate) fn clipboard_sequence_number() -> u32 {
+    0
 }
 
 pub const VK_RETURN: u16 = 13;

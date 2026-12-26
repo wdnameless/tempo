@@ -1445,7 +1445,8 @@ pub fn inspect_focused_control() -> Option<FocusedControlInfo> {
         COINIT_MULTITHREADED,
     };
     use windows::Win32::UI::Accessibility::{
-        CUIAutomation, IUIAutomation, IUIAutomationValuePattern, UIA_ValuePatternId,
+        CUIAutomation, IUIAutomation, IUIAutomationValuePattern, UIA_TextEditPatternId,
+        UIA_ValuePatternId,
     };
 
     unsafe {
@@ -1478,6 +1479,9 @@ pub fn inspect_focused_control() -> Option<FocusedControlInfo> {
                         let s = val.to_string();
                         value_preview = Some(s.chars().take(400).collect());
                     }
+                }
+                if !is_editable && elem.GetCurrentPattern(UIA_TextEditPatternId).is_ok() {
+                    is_editable = true;
                 }
             }
 
