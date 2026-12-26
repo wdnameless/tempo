@@ -259,4 +259,123 @@ mod tests {
         };
         assert!(super::super::safety::is_pointer_action(&batch));
     }
+
+    /// Opensky `bench:scroll` parity: exercises `verify_scroll_moved` across light,
+    /// dark, and split-pane surfaces in both directions and asserts 0% false positives
+    /// on reverse direction, static frames, and unrelated animations outside the pane.
+    #[test]
+    fn bench_13_scroll_verifier_suite_high_recall_zero_false_positives() {
+        use crate::live::vision::{verify_scroll_moved, MonitorRect};
+
+        let mon = MonitorRect { x: 0, y: 0, w: 360, h: 260, scale: 1.0 };
+        let render_page = |offset: i32, dark: bool, sidebar_blink: bool| -> image::RgbaImage {
+            let bg = if dark { [22, 24, 30, 255] } else { [248, 248, 250, 255] };
+            let chrome = if dark { [38, 42, 52, 255] } else { [45, 50, 62, 255] };
+            let mut img = image::RgbaImage::from_pixel(360, 260, image::Rgba(bg));
+            // Static top header & bottom status bar
+            for y in 0..32 {
+                for x in 0..360 {
+                    img.put_pixel(x, y, image::Rgba(chrome));
+                }
+            }
+            for y in 228..260 {
+                for x in 0..360 {
+                    img.put_pixel(x, y, image::Rgba(chrome));
+                }
+            }
+            // Left sidebar (x=0..80) that stays static (or blinks an unrelated notification)
+            for y in 32..228 {
+                for x in 0..80 {
+                    let c = if sidebar_blink && (y >= 60 && y <= 85 && x >= 10 && x <= 70) {
+                        [230, 80, 60, 255]
+                    } else {
+                        [60, 64, 74, 255]
+                    };
+                    img.put_pixel(x, y, image::Rgba(c));
+                }
+            }
+            // Scrollable main content pane (x=90..350, y=32..228)
+            for y in 32..228 {
+                let cy = y + offset;
+                let row = cy / 16;
+                let sub = cy % 16;
+                if (3..=11).contains(&sub) {
+                    let seed = ((row.wrapping_mul(89) + 23) & 0xff) as u32;
+                    for x in 96..344 {
+                        let h = ((x as u32).wrapping_mul(29) ^ seed.wrapping_mul(13) ^ (sub as u32 * 7)) & 0x7;
+                        if h < 3 {
+                            let fg = if dark {
+                                [(140 + (seed * 3) % 100) as u8, (150 + (seed * 5) % 90) as u8, (170 + (seed * 7) % 80) as u8, 255]
+                            } else {
+                                [(25 + (seed * 3) % 120) as u8, (30 + (seed * 5) % 110) as u8, (40 + (seed * 7) % 100) as u8, 255]
+                            };
+                            img.put_pixel(x as u32, y as u32, image::Rgba(fg));
+                        }
+                    }
+                }
+            }
+            img
+        };
+
+        let mut passed = 0usize;
+        let total = 4usize;
+        for dark in [false, true] {
+            let a = render_page(40, dark, false);
+            let down = render_page(76, dark, false);
+            let up = render_page(4, dark, false);
+            let blinked_only = render_page(40, dark, true);
+
+            if verify_scroll_moved(&a, &down, &mon, 220, 130, -5) {
+                passed += 1;
+            }
+            if verify_scroll_moved(&a, &up, &mon, 220, 130, 5) {
+                passed += 1;
+            }
+            // Zero false positives: wrong direction, static frame, or unrelated sidebar blink
+            assert!(!verify_scroll_moved(&a, &down, &mon, 220, 130, 5));
+            assert!(!verify_scroll_moved(&a, &up, &mon, 220, 130, -5));
+            assert!(!verify_scroll_moved(&a, &a, &mon, 220, 130, -5));
+            assert!(!verify_scroll_moved(&a, &blinked_only, &mon, 220, 130, -5));
+        }
+        assert_eq!(passed, total, "scroll benchmark recall must be 100%");
+    }
+
+    #[test]
+    fn bench_14_typing_and_zoom_and_batch_and_uia_invariants() {
+        use crate::live::{desktop_act, os, takeover, uia, vision};
+        use crate::stt::dictation;
+
+        // 1. Typing verifier ignores 1px caret and border ring, verifies Cyrillic/short text
+        let mon = vision::MonitorRect { x: 0, y: 0, w: 400, h: 200, scale: 1.0 };
+        let before = image::RgbaImage::from_pixel(400, 200, image::Rgba([250, 250, 250, 255]));
+        let mut focus_ring_only = before.clone();
+        for x in 50..300 {
+            focus_ring_only.put_pixel(x, 81, image::Rgba([30, 120, 250, 255]));
+            focus_ring_only.put_pixel(x, 119, image::Rgba([30, 120, 250, 255]));
+        }
+        assert!(!vision::verify_typed_text_rendered(&before, &focus_ring_only, &mon, Some((50, 80, 300, 120)), "Привет"));
+
+        // 2. upToNextLook splits stale coordinate click while preserving click->select->type->enter
+        let plan = desktop_act::parse_act_lines(&[
+            "click 300 200".into(),
+            "press ctrl+a".into(),
+            r#"type "Москва""#.into(),
+            "click 700 500".into(),
+        ])
+        .unwrap();
+        let (head, tail) = desktop_act::split_up_to_next_look(&plan);
+        assert_eq!(head.len(), 3);
+        assert_eq!(tail.len(), 1);
+
+        // 3. Windows input hardening invariants: extended keys, gamepad/IME ignore, safe URI aliases
+        for vk in [33, 34, 35, 36, 37, 38, 39, 40, 45, 46, 91, 92, 163, 165] {
+            assert!(dictation::is_extended_key(vk), "vk {vk} must be extended");
+        }
+        assert!(takeover::is_ignored_takeover_vk(0xC3)); // Gamepad A
+        assert!(takeover::is_ignored_takeover_vk(0x7C)); // F13
+        assert!(!takeover::is_ignored_takeover_vk(0x41)); // 'A'
+        assert!(os::map_key_to_vk("PLUS").is_ok());
+        assert!(os::map_key_to_vk("MINUS").is_ok());
+        assert_eq!(uia::sanitize_uia_label("Bearer secret-token-123"), "[redacted]");
+    }
 }

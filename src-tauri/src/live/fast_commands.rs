@@ -4,7 +4,30 @@
 //! commands (scroll, click, open app, press shortcut, type text, label,
 //! screenshot) in < 15 ms for $0 without sending a request to any model.
 
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
 use super::os::{AnnotateKind, Button, OsAction};
+
+/// Tracks the last local scroll direction (`-1` down, `+1` up) for 15 seconds
+/// so follow-ups like "a little more" / "ещё чуть-чуть" scroll locally with
+/// zero screenshots and zero LLM calls (Opensky `LocalCommands` parity).
+static LAST_SCROLL_DIR: OnceLock<Mutex<Option<(i32, Instant)>>> = OnceLock::new();
+const SCROLL_FOLLOWUP_TTL: Duration = Duration::from_secs(15);
+
+fn record_scroll_dir(dir: i32) {
+    let cell = LAST_SCROLL_DIR.get_or_init(|| Mutex::new(None));
+    if let Ok(mut g) = cell.lock() {
+        *g = Some((dir.signum(), Instant::now()));
+    }
+}
+
+fn recent_scroll_dir() -> Option<i32> {
+    let cell = LAST_SCROLL_DIR.get_or_init(|| Mutex::new(None));
+    let g = cell.lock().ok()?;
+    let (dir, at) = (*g)?;
+    (at.elapsed() <= SCROLL_FOLLOWUP_TTL && dir != 0).then_some(dir)
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Shortcut {
@@ -149,7 +172,39 @@ pub fn parse_fast_command(raw: &str) -> Option<OsAction> {
         return None;
     }
 
-    // 1. Scroll up / down (EN + RU)
+    // 1. Scroll up / down (EN + RU) + small increments + 15s stateful follow-up
+    if matches!(
+        lower.as_str(),
+        "a little more"
+            | "a bit more"
+            | "scroll a bit more"
+            | "ещё чуть-чуть"
+            | "еще чуть-чуть"
+            | "ещё немного"
+            | "еще немного"
+            | "прокрути ещё"
+            | "прокрути еще"
+    ) {
+        if let Some(dir) = recent_scroll_dir() {
+            record_scroll_dir(dir);
+            return Some(OsAction::Scroll { dx: 0, dy: dir * 2 });
+        }
+        return None;
+    }
+    if matches!(
+        lower.as_str(),
+        "scroll down a bit" | "scroll down a little" | "прокрути чуть вниз" | "чуть ниже"
+    ) {
+        record_scroll_dir(-1);
+        return Some(OsAction::Scroll { dx: 0, dy: -2 });
+    }
+    if matches!(
+        lower.as_str(),
+        "scroll up a bit" | "scroll up a little" | "прокрути чуть вверх" | "чуть выше"
+    ) {
+        record_scroll_dir(1);
+        return Some(OsAction::Scroll { dx: 0, dy: 2 });
+    }
     for (prefix, dir) in [
         ("scroll down", -1),
         ("scroll up", 1),
@@ -163,6 +218,7 @@ pub fn parse_fast_command(raw: &str) -> Option<OsAction> {
         ("вверх", 1),
     ] {
         if lower == prefix {
+            record_scroll_dir(dir);
             return Some(OsAction::Scroll {
                 dx: 0,
                 dy: dir * 5,
@@ -176,12 +232,40 @@ pub fn parse_fast_command(raw: &str) -> Option<OsAction> {
                 } else {
                     amount.abs().clamp(1, 25)
                 };
+                record_scroll_dir(dir);
                 return Some(OsAction::Scroll {
                     dx: 0,
                     dy: dir * notches,
                 });
             }
         }
+    }
+
+    // 1b. Zero-LLM browser, navigation & text shortcuts (Opensky `shortcuts.js` parity)
+    let nav_chord: Option<&[&str]> = match lower.as_str() {
+        "new tab" | "open a new tab" | "новая вкладка" | "открой новую вкладку" => Some(&["CTRL", "T"]),
+        "close tab" | "закрой вкладку" => Some(&["CTRL", "W"]),
+        "reopen closed tab" | "верни вкладку" | "открой закрытую вкладку" => Some(&["CTRL", "SHIFT", "T"]),
+        "next tab" | "go to the next tab" | "следующая вкладка" => Some(&["CTRL", "TAB"]),
+        "previous tab" | "предыдущая вкладка" => Some(&["CTRL", "SHIFT", "TAB"]),
+        "go back" | "назад" => Some(&["ALT", "LEFT"]),
+        "go forward" | "вперёд" | "вперед" => Some(&["ALT", "RIGHT"]),
+        "address bar" | "адресная строка" => Some(&["CTRL", "L"]),
+        "find on page" | "поиск на странице" => Some(&["CTRL", "F"]),
+        "zoom in" | "приблизь" | "увеличь масштаб" => Some(&["CTRL", "PLUS"]),
+        "zoom out" | "отдали" | "уменьши масштаб" => Some(&["CTRL", "MINUS"]),
+        "reset zoom" | "сбрось масштаб" => Some(&["CTRL", "0"]),
+        "select all" | "выдели всё" | "выдели все" => Some(&["CTRL", "A"]),
+        "copy selection" | "скопируй" => Some(&["CTRL", "C"]),
+        "page up" | "страница вверх" => Some(&["PAGEUP"]),
+        "page down" | "страница вниз" => Some(&["PAGEDOWN"]),
+        "switch apps" | "переключи окно" => Some(&["ALT", "TAB"]),
+        _ => None,
+    };
+    if let Some(keys) = nav_chord {
+        return Some(OsAction::PressKeys {
+            keys: keys.iter().map(|s| (*s).to_string()).collect(),
+        });
     }
 
     // 2. Screenshot -> copy full screen to clipboard
@@ -516,5 +600,33 @@ mod tests {
         assert_eq!(parse_fast_command("открой chrome и найди погоду в москве"), None);
         assert_eq!(parse_fast_command("покажи где кнопка сохранить"), None);
         assert_eq!(parse_fast_command("как дела"), None);
+    }
+
+    #[test]
+    fn opensky_navigation_shortcuts_and_stateful_scroll_followup() {
+        assert_eq!(
+            parse_fast_command("новая вкладка"),
+            Some(OsAction::PressKeys { keys: vec!["CTRL".into(), "T".into()] })
+        );
+        assert_eq!(
+            parse_fast_command("zoom in"),
+            Some(OsAction::PressKeys { keys: vec!["CTRL".into(), "PLUS".into()] })
+        );
+        assert_eq!(
+            parse_fast_command("scroll down"),
+            Some(OsAction::Scroll { dx: 0, dy: -5 })
+        );
+        assert_eq!(
+            parse_fast_command("ещё чуть-чуть"),
+            Some(OsAction::Scroll { dx: 0, dy: -2 })
+        );
+        assert_eq!(
+            parse_fast_command("scroll up a bit"),
+            Some(OsAction::Scroll { dx: 0, dy: 2 })
+        );
+        assert_eq!(
+            parse_fast_command("a little more"),
+            Some(OsAction::Scroll { dx: 0, dy: 2 })
+        );
     }
 }

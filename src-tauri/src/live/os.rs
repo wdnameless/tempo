@@ -684,6 +684,8 @@ pub fn map_key_to_vk(key: &str) -> Result<u16, String> {
         "F10" => Ok(121),
         "F11" => Ok(122),
         "F12" => Ok(123),
+        "PLUS" | "EQUAL" | "=" | "+" => Ok(0xBB),
+        "MINUS" | "-" => Ok(0xBD),
         _ => {
             // `len()` is byte length, so a single non-ASCII character falls through
             // to the error rather than producing a bogus virtual-key code.
