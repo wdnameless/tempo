@@ -205,8 +205,8 @@ impl LocalReply {
     }
 }
 
-pub(crate) fn should_handle_local_barge_in(mode: InterruptionMode, headphones: bool) -> bool {
-    headphones || mode == InterruptionMode::Local
+pub(crate) fn should_handle_local_barge_in(_mode: InterruptionMode, _headphones: bool) -> bool {
+    true
 }
 
 /// Sleeps for `total` while waking every 50 ms to observe `stop()` generation bumps.
@@ -941,7 +941,7 @@ pub(crate) fn spawn_session_loop(
         barge_in_interval.tick().await;
         let mut turn_generation_done = false;
         let mut playback_tail_until: Option<std::time::Instant> = None;
-        let mut barge_in_suppress_until: Option<std::time::Instant> = None;
+        let mut suppress_stale_audio = false;
         let mut silent_turn_suppressed = false;
         let mut last_rx_at = std::time::Instant::now();
 
@@ -1015,6 +1015,7 @@ pub(crate) fn spawn_session_loop(
                             if let Some(sess) = inner.lock().await.as_ref() {
                                 sess.playback.flush_for("voice_switch");
                             }
+                            suppress_stale_audio = false;
 
                             let pinned_rules = manager.session_rules.lock().unwrap().clone();
                             let mut next_cfg = session_cfg.clone();
@@ -1243,14 +1244,10 @@ pub(crate) fn spawn_session_loop(
                         if !handled {
                             continue 'read;
                         }
-                        // Instant local speaker flush when the user speaks over the agent:
-                        // silences queued rodio audio immediately while full-gain mic audio
-                        // flows to Gemini so the model yields cleanly without double-talk.
+                        let server_turn_active = !turn_generation_done;
                         turn_generation_done = false;
                         playback_tail_until = None;
-                        // Drop any in-flight AudioChunk frames from the old turn while Gemini's
-                        // server VAD processes our unattenuated speech and sends `Interrupted`.
-                        barge_in_suppress_until = Some(std::time::Instant::now() + Duration::from_millis(750));
+                        suppress_stale_audio = server_turn_active;
                         {
                             let mut n = narration.lock().unwrap();
                             if n.active {
@@ -1328,6 +1325,7 @@ pub(crate) fn spawn_session_loop(
                                 user_turn_text.clear();
                                 seal_at = None;
                                 turn_generation_done = false;
+                                suppress_stale_audio = false;
                                 continue;
                             }
                             if manager.desktop_stopped.load(Ordering::SeqCst)
@@ -1336,15 +1334,9 @@ pub(crate) fn spawn_session_loop(
                             }
                             match event {
                                 ServerEvent::AudioChunk(pcm24k) => {
-                                    if silent_turn_suppressed {
+                                    if silent_turn_suppressed || suppress_stale_audio {
                                         continue;
                                     }
-                                    if barge_in_suppress_until
-                                        .is_some_and(|until| std::time::Instant::now() < until)
-                                    {
-                                        continue;
-                                    }
-                                    barge_in_suppress_until = None;
                                     turn_generation_done = false;
                                     playback_tail_until = None;
                                     if let Some(sess) = inner.lock().await.as_ref() {
@@ -1384,7 +1376,7 @@ pub(crate) fn spawn_session_loop(
                                     }
                                     turn_generation_done = false;
                                     playback_tail_until = None;
-                                    barge_in_suppress_until = None;
+                                    suppress_stale_audio = false;
                                     silent_turn_suppressed = false;
                                     barge_in_signal.store(false, Ordering::SeqCst);
                                     {
@@ -1419,7 +1411,7 @@ pub(crate) fn spawn_session_loop(
                                     if let Some(sess) = inner.lock().await.as_ref() {
                                         sess.playback.end_turn();
                                     }
-                                    barge_in_suppress_until = None;
+                                    suppress_stale_audio = false;
                                     let was_silent = silent_turn_suppressed;
                                     silent_turn_suppressed = false;
                                     if was_silent {
@@ -1632,6 +1624,9 @@ pub(crate) fn spawn_session_loop(
                                     }
                                 }
                                 ServerEvent::OutputTranscription { text, is_final } => {
+                                    if suppress_stale_audio {
+                                        continue;
+                                    }
                                     if silent_turn_suppressed
                                         || super::ambient_filter::is_silent_marker(&text)
                                     {
@@ -1850,6 +1845,7 @@ pub(crate) fn spawn_session_loop(
                     if let Some(sess) = inner.lock().await.as_ref() {
                         sess.playback.flush_for("reconnect");
                     }
+                    suppress_stale_audio = false;
 
                     let reconnect_state = if paused.load(Ordering::SeqCst) { LiveState::Paused } else { LiveState::Reconnecting };
                     *state.write().unwrap() = reconnect_state;
@@ -2065,12 +2061,12 @@ mod tests {
     }
 
     #[test]
-    fn test_local_barge_in_respects_interruption_mode() {
+    fn test_local_barge_in_handles_sustained_voice_in_every_mode() {
         assert!(should_handle_local_barge_in(
             InterruptionMode::Local,
             false
         ));
-        assert!(!should_handle_local_barge_in(
+        assert!(should_handle_local_barge_in(
             InterruptionMode::Server,
             false
         ));

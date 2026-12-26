@@ -158,7 +158,7 @@ pub(crate) struct EchoGateDecision {
 /// Floor threshold during quiet gaps / headphones mode (normal human voice is ~0.028–0.07 RMS).
 const ECHO_GATE_MIN_BARGE_IN_RMS: f32 = 0.026;
 /// Ceiling threshold even when speakers are very loud so deliberate speech always breaks through.
-const ECHO_GATE_MAX_BARGE_IN_RMS: f32 = 0.068;
+const ECHO_GATE_MAX_BARGE_IN_RMS: f32 = 0.040;
 /// Attenuation applied to low-level speaker bleed while agent speaks (-24 dB).
 const ECHO_GATE_ATTENUATION: f32 = 0.06;
 /// Keep mic wide open for 1.2s after barge-in onset so the full interrupting phrase reaches Gemini.
@@ -816,6 +816,19 @@ mod tests {
         assert!(d3.barge_in);
         let hangover = compute_echo_gate_decision(&bleed, true, 0.22, false, &mut gate);
         assert!((hangover.gain - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn echo_gate_lets_normal_voice_interrupt_loud_playback() {
+        let mut gate = EchoGateState::default();
+        let bleed = vec![0.02f32; 320];
+        let voice = vec![0.045f32; ECHO_GATE_BARGE_IN_SAMPLES];
+        let quiet = compute_echo_gate_decision(&bleed, true, 0.35, false, &mut gate);
+        assert!((quiet.gain - ECHO_GATE_ATTENUATION).abs() < 1e-6);
+        assert!(!quiet.barge_in);
+        let spoken = compute_echo_gate_decision(&voice, true, 0.35, false, &mut gate);
+        assert!(spoken.barge_in, "normal voice must interrupt loud playback");
+        assert!((spoken.gain - 1.0).abs() < 1e-6);
     }
 
     #[test]
