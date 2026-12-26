@@ -873,6 +873,10 @@ pub async fn execute_desktop_act(
                         )
                     }
                 };
+                if resolved.already_activated {
+                    super::annotate::emit_cursor_presence(&mgr.app, Some(&resolved.monitor),
+                        resolved.grid_x, resolved.grid_y, "click", Some("UI Automation"));
+                }
                 last_click = Some((resolved, semantic_label, *button, *count));
                 let act = if resolved.already_activated {
                     None
@@ -1291,22 +1295,9 @@ pub async fn execute_desktop_act(
         after_fg.as_ref(),
     );
     let has_open = cmds.iter().any(|cmd| matches!(cmd, ActCmd::Open { .. }));
-    let shell_open_checks: Vec<&Value> = open_verifications
-        .iter()
-        .filter(|entry| entry["verification"].as_str() == Some("explorer_shell_state"))
-        .collect();
-    let open_verified = if !shell_open_checks.is_empty() {
-        shell_open_checks
-            .iter()
-            .all(|entry| entry["verified"].as_bool() == Some(true))
-    } else if has_open {
-        open_verifications
-            .iter()
-            .all(|entry| entry["verified"].as_bool() == Some(true))
-    } else {
-        !has_click
-    };
-    let mut verified = foreground_changed || screen_changed || patch_changed || open_verified;
+    let open_verified = !has_open || (!open_verifications.is_empty()
+        && open_verifications.iter().all(|entry| entry["verified"] == true));
+    let mut verified = open_verified && (!has_click || foreground_changed || screen_changed || patch_changed);
     let mut retried = false;
     let mut retry_via: Option<&'static str> = None;
 
@@ -1433,7 +1424,7 @@ pub async fn execute_desktop_act(
                     after_raw = Some(retry_raw);
                 }
             }
-            verified = foreground_changed || screen_changed || patch_changed || open_verified;
+            verified = open_verified && (foreground_changed || screen_changed || patch_changed);
         }
     }
 
@@ -1451,7 +1442,7 @@ pub async fn execute_desktop_act(
     }
 
     // Honest contract: never claim `ok: true` when a click produced zero visible or focus effect.
-    let overall_ok = verified || !has_click;
+    let overall_ok = verified;
     let mut payload = json!({
         "ok": overall_ok,
         "verified": verified,
@@ -1470,7 +1461,7 @@ pub async fn execute_desktop_act(
         payload["openVerification"] = json!(open_verifications);
     }
     if !overall_ok {
-        payload["error"] = json!("click_had_no_visible_effect");
+        payload["error"] = json!(if !open_verified { "window_not_verified" } else { "click_had_no_visible_effect" });
         let mon_override = *mgr.last_monitor.read().unwrap();
         if let Some((win_title, table)) = uia::inspect_target_uia_summary(mon_override, 25).await {
             payload["activeWindow"] = json!(win_title);

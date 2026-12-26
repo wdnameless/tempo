@@ -5,6 +5,7 @@ import { LiveVoice, type LiveStatus } from '../../services/liveVoice';
 import { I18nService } from '../../services/i18n';
 import { resetSettingsCacheForTesting } from '../../services/settings';
 import { clearAllLiveSessions } from '../../services/liveSessions';
+import { loadLiveSettings } from '../../services/liveSettings';
 
 vi.mock('../../services/liveTools', () => ({
   setCurrentScreen: vi.fn(),
@@ -158,7 +159,8 @@ describe('LiveHubView', () => {
     const control = screen.getByTestId('live-hub-pc-control-btn');
     expect(control.getAttribute('aria-pressed')).toBe('true');
     fireEvent.click(control);
-    await waitFor(() => expect(LiveVoice.armOs).toHaveBeenCalledWith(false));
+    await waitFor(() => expect(control.getAttribute('aria-pressed')).toBe('false'));
+    expect(loadLiveSettings().autoApprove).toBe(false);
     expect(LiveVoice.setVision).not.toHaveBeenCalledWith('continuous');
   });
 
@@ -184,7 +186,7 @@ describe('LiveHubView', () => {
     await waitFor(() => expect(screen.queryByTestId('live-start-error')).toBeNull());
   });
 
-  it('toggles full PC control (persisted + arms OS & vision when active)', async () => {
+  it('grants full control without sharing the screen', async () => {
     render(<LiveHubView onOpenSettings={vi.fn()}>Chat</LiveHubView>);
     fireEvent.click(screen.getByTestId('assistant-tab-live'));
     const pcBtn = screen.getByTestId('live-hub-pc-control-btn');
@@ -194,20 +196,10 @@ describe('LiveHubView', () => {
     fireEvent.click(screen.getByTestId('live-hub-toggle-btn'));
     await waitFor(() => expect(LiveVoice.start).toHaveBeenCalled());
 
-    vi.mocked(LiveVoice.setVision).mockResolvedValueOnce({
-      state: 'listening',
-      model: 'gemini-3.1-flash-live-preview',
-      vision: 'continuous',
-      osArmed: true,
-      awaitingArm: false,
-      sinceMs: null,
-      error: null,
-    } as never);
-
     fireEvent.click(pcBtn);
-    await waitFor(() => expect(LiveVoice.armOs).toHaveBeenCalledWith(true));
-    await waitFor(() => expect(LiveVoice.setVision).toHaveBeenCalledWith('continuous'));
     await waitFor(() => expect(pcBtn.getAttribute('aria-pressed')).toBe('true'));
+    expect(loadLiveSettings()).toMatchObject({ accessLevel: 'full', autoApprove: true });
+    expect(LiveVoice.setVision).not.toHaveBeenCalled();
   });
 
   it('keeps sessions rail collapsed by default and opens, creates, and deletes sessions on demand', async () => {

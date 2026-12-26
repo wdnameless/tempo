@@ -56,6 +56,7 @@ export const AnnotateOverlay: React.FC = () => {
         timerRef.current = null;
       }
       setMarkers([]);
+      setPulses([]);
       void getCurrentWindow().hide().catch(() => {});
     };
 
@@ -155,6 +156,16 @@ export const AnnotateOverlay: React.FC = () => {
                 : '');
         return (
           <React.Fragment key={`pulse-${p.id}`}>
+            {p.action === 'target' && (
+              <div aria-hidden style={{
+                position: 'fixed', left: cx - 22, top: cy - 18, width: 44, height: 36,
+                border: `2px solid ${ringColor}`, borderRadius: 9, boxShadow: '0 0 0 1px #10131880',
+              }}>
+                <svg width="20" height="24" viewBox="0 0 20 24" style={{ position: 'absolute', top: 16, left: 20 }}>
+                  <path d="M1 1L18 14L10 15L6 22Z" fill={ringColor} stroke="#11252a" strokeWidth="1.5" />
+                </svg>
+              </div>
+            )}
             <div
               style={{
                 position: 'fixed',

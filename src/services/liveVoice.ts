@@ -85,7 +85,7 @@ export interface LiveToolDoneEvent {
 }
 
 /** Backend `live://job` payload: Hermes/MCP/Paseo background work progress. */
-export type LiveJobKind = 'hermes' | 'mcp' | 'paseo';
+export type LiveJobKind = 'hermes' | 'mcp' | 'paseo' | 'shell';
 export type LiveJobStatus = 'running' | 'completed' | 'failed' | 'cancelled';
 
 export interface LiveJob {

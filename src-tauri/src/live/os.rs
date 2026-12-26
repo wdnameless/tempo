@@ -2085,6 +2085,55 @@ pub(super) fn is_dedup_exempt_action(action: &OsAction) -> bool {
     }
 }
 
+fn interactive_terminal(stem: &str) -> bool {
+    matches!(stem, "powershell" | "cmd" | "pwsh")
+}
+
+fn launch_process(path: &str, args: &[String], stem: &str) -> std::io::Result<std::process::Child> {
+    use std::os::windows::process::CommandExt;
+    use windows_sys::Win32::System::Threading::{CREATE_NEW_CONSOLE, CREATE_NO_WINDOW};
+    let mut cmd = std::process::Command::new(path);
+    cmd.args(args);
+    if interactive_terminal(stem) {
+        cmd.creation_flags(CREATE_NEW_CONSOLE);
+        if args.is_empty() && matches!(stem, "powershell" | "pwsh") {
+            cmd.args(["-NoExit", "-Command", "$Host.UI.RawUI.WindowTitle = 'PowerShell - ' + $PID"]);
+        }
+    } else if stem != "wt" {
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd.spawn()
+}
+
+fn launched_window(w: &WindowCandidate, pid: u32, stem: &str, fresh: bool) -> bool {
+    if !w.is_taskbar || !w.visible || w.cloaked {
+        return false;
+    }
+    let mut owner = 0;
+    unsafe {
+        windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(w.hwnd as Hwnd, &mut owner);
+    }
+    if owner == pid {
+        return true;
+    }
+    let process = w.process.to_ascii_lowercase();
+    let title = w.title.to_ascii_lowercase();
+    let host = matches!(process.as_str(), "windowsterminal" | "conhost" | "openconsole");
+    if matches!(stem, "powershell" | "pwsh") && host {
+        if fresh || w.title.ends_with(&format!("PowerShell - {pid}")) {
+            return true;
+        }
+        return process == "windowsterminal" && (title.contains("powershell") || title.contains("pwsh"));
+    }
+    if stem == "wt" && host {
+        return process == "windowsterminal";
+    }
+    if stem == "cmd" && host {
+        return fresh || title.contains("cmd") || title.contains("command prompt");
+    }
+    fresh && (w.process.eq_ignore_ascii_case(stem) || host)
+}
+
 fn execute_inner(
     action: OsAction,
     app: &tauri::AppHandle,
@@ -2182,16 +2231,7 @@ fn execute_inner(
             } else if let Some(cmd) = explorer_command.as_mut() {
                 cmd.spawn()
             } else {
-                let mut cmd = std::process::Command::new(&target_path);
-                if !args.is_empty() {
-                    cmd.args(&args);
-                }
-                let lower = target_path.to_ascii_lowercase();
-                // Visible interactive shells (powershell/cmd/wt) should open normally if explicitly launched as apps.
-                if !(lower.ends_with("powershell.exe") || lower.ends_with("cmd.exe") || lower.ends_with("wt.exe")) {
-                    cmd.creation_flags(CREATE_NO_WINDOW);
-                }
-                cmd.spawn()
+                launch_process(&target_path, &args, &target_stem)
             }
             .map_err(|e| LiveError {
                 code: LiveErrorCode::Unknown,
@@ -2212,7 +2252,11 @@ fn execute_inner(
                 return Ok(outcome);
             }
             let mut matched_window: Option<String> = None;
-            for _ in 0..10 {
+            let terminal = interactive_terminal(&target_stem);
+            for _ in 0..if terminal { 40 } else { 10 } {
+                if epoch_stale(&opts.epoch, opts.expected_epoch) {
+                    return Ok(user_took_control_value(TakeoverReason::Cancelled));
+                }
                 std::thread::sleep(std::time::Duration::from_millis(100));
                 if !open_via_explorer && !is_explorer_target {
                     if let Ok(Some(status)) = child.try_wait() {
@@ -2232,13 +2276,12 @@ fn execute_inner(
                 if let Some(new_win) = after_windows
                     .iter()
                     .find(|w| {
-                        w.is_taskbar
-                            && w.visible
-                            && !before_hwnds.contains(&w.hwnd)
-                            && (!is_explorer_target
-                                || w.process.eq_ignore_ascii_case("explorer"))
+                        launched_window(w, pid, &target_stem, !before_hwnds.contains(&w.hwnd))
                     })
                 {
+                    if terminal {
+                        focus_window_native(new_win.hwnd as Hwnd);
+                    }
                     matched_window = Some(if new_win.title.is_empty() {
                         new_win.process.clone()
                     } else {
@@ -2250,7 +2293,7 @@ fn execute_inner(
                     let fg_changed = before_fg_hwnd != Some(fg.hwnd);
                     let stem_matches = !target_stem.is_empty()
                         && fg.process.to_lowercase().contains(&target_stem);
-                    if fg_changed && stem_matches {
+                    if !terminal && fg_changed && stem_matches {
                         matched_window = Some(fg.title);
                         break;
                     }
@@ -2258,6 +2301,13 @@ fn execute_inner(
             }
 
             let window_appeared = matched_window.is_some();
+            if terminal && !window_appeared {
+                return Ok(serde_json::json!({
+                    "ok": false, "verified": false, "error": "terminal_window_not_verified",
+                    "pid": pid, "launched": target_path,
+                    "hint": "Проверь открытые окна. Не запускай второй экземпляр автоматически."
+                }));
+            }
             let fg_after = get_foreground_window_info();
             let mut res = serde_json::json!({
                 "ok": true,
@@ -2397,6 +2447,7 @@ fn execute_inner(
             if let Err(err) = prepare_click_target_window(px, py) {
                 return Ok(serde_json::json!({ "ok": false, "error": err }));
             }
+            super::annotate::emit_cursor_presence(app, Some(rect), x, y, "target", Some("Tempo"));
             if let Err(err_val) = move_mouse_grid(x, y, rect, opts, &mut guard) {
                 return Ok(emit_abort(app, err_val, None));
             }
@@ -2549,6 +2600,7 @@ fn execute_inner(
             if let Err(err) = prepare_click_target_window(px, py) {
                 return Ok(serde_json::json!({ "ok": false, "error": err }));
             }
+            super::annotate::emit_cursor_presence(app, last_monitor, grid_x, grid_y, "target", Some("Tempo"));
             if let Err(err_val) = move_mouse_physical(px, py, opts, &mut guard) {
                 return Ok(emit_abort(app, err_val, None));
             }
@@ -3180,55 +3232,9 @@ fn execute_inner(
             }
         }
 
-        OsAction::Shell { command, shell, cwd } => {
-            const CREATE_NO_WINDOW: u32 = 0x08000000;
-            use std::os::windows::process::CommandExt;
-            let use_cmd = shell
-                .as_deref()
-                .is_some_and(|s| s.eq_ignore_ascii_case("cmd"));
-            let mut proc_cmd = if use_cmd {
-                let mut c = std::process::Command::new("cmd.exe");
-                c.args(["/C", &command]);
-                c
-            } else {
-                let utf8_cmd = wrap_powershell_strict(&command);
-                let mut c = std::process::Command::new("powershell.exe");
-                c.args(["-NoProfile", "-NonInteractive", "-Command", &utf8_cmd]);
-                c
-            };
-            if let Some(dir) = cwd.as_deref().map(str::trim).filter(|d| !d.is_empty()) {
-                proc_cmd.current_dir(dir);
-            }
-            proc_cmd.creation_flags(CREATE_NO_WINDOW);
-            let output = proc_cmd.output().map_err(|e| LiveError {
-                code: LiveErrorCode::Unknown,
-                message: format!("Failed to run shell command: {e}"),
-            })?;
-
-            let stdout = crate::live::types::bound_text(
-                &String::from_utf8_lossy(&output.stdout),
-                8000,
-            );
-            let stderr = crate::live::types::bound_text(
-                &String::from_utf8_lossy(&output.stderr),
-                4000,
-            );
-            let code = output.status.code().unwrap_or(-1);
-            let ok = output.status.success();
-
-            let mut payload = serde_json::json!({
-                "ok": ok,
-                "verified": ok,
-                "shell": if use_cmd { "cmd" } else { "powershell" },
-                "exitCode": code,
-                "stdout": stdout,
-                "stderr": stderr
-            });
-            if !ok {
-                payload["error"] = serde_json::json!(format!("shell_exit_{code}"));
-            }
-            Ok(payload)
-        }
+        OsAction::Shell { .. } => Ok(serde_json::json!({
+            "ok": false, "verified": false, "error": "shell_requires_process_runner"
+        })),
 
         // Frame capture/send lives in dispatch (needs the outbound channel
         // and the user vision grant); this arm has neither, so it must
@@ -4738,6 +4744,47 @@ mod tests {
     }
 
     #[cfg(windows)]
+    #[test]
+    #[ignore = "requires an interactive Windows desktop"]
+    fn visible_powershell_window_belongs_to_launched_process() {
+        let (path, _) = resolve_full_access_launch("powershell").unwrap();
+        let mut child = launch_process(&path, &[], "powershell").unwrap();
+        let found = (0..40).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            enumerate_app_windows(true).iter().any(|w| launched_window(w, child.id(), "powershell", false))
+        });
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(found, "PowerShell did not create an identifiable visible console");
+    }
+
+    fn window_candidate(process: &str, title: &str) -> WindowCandidate {
+        WindowCandidate {
+            hwnd: 1,
+            title: title.into(),
+            process: process.into(),
+            visible: true,
+            minimized: false,
+            cloaked: false,
+            is_taskbar: true,
+        }
+    }
+
+    #[test]
+    fn terminal_window_verification_handles_args_and_reused_terminal_windows() {
+        let conhost = window_candidate("conhost", "Windows PowerShell");
+        assert!(launched_window(&conhost, 4242, "powershell", true));
+        assert!(!launched_window(&conhost, 4242, "powershell", false));
+
+        let reused_terminal = window_candidate("windowsterminal", "Windows PowerShell");
+        assert!(launched_window(&reused_terminal, 4242, "powershell", false));
+        assert!(launched_window(&reused_terminal, 4242, "wt", false));
+
+        let unrelated = window_candidate("explorer", "Downloads");
+        assert!(!launched_window(&unrelated, 4242, "powershell", true));
+        assert!(!launched_window(&unrelated, 4242, "wt", true));
+    }
+
     #[test]
     fn test_wrap_powershell_strict_fails_on_cmdlet_and_native_errors() {
         use std::os::windows::process::CommandExt;

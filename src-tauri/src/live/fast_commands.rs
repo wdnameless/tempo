@@ -78,6 +78,10 @@ pub(super) fn shortcut(raw: &str, current_rate: f32) -> Option<Shortcut> {
                 "блокнот" | "notepad" => "notepad",
                 "калькулятор" | "calculator" => "calc",
                 "проводник" | "explorer" => "explorer",
+                "powershell" | "power shell" | "windows powershell" | "пауршелл" | "пауэршелл" | "пауэр шелл" | "пауэршел" => "powershell",
+                "cmd" | "командную строку" | "command prompt" => "cmd",
+                "терминал" | "windows terminal" | "terminal" => "wt",
+                "vs code" | "vscode" => "code",
                 _ => return None,
             };
             return Some(Shortcut::Desktop(if prefix == "переключись на " || prefix == "switch to " {
@@ -395,6 +399,12 @@ mod tests {
         for text in ["открой папку .. на диске D", "открой папку a и напиши b на диске D", "open folder \\\\server\\share", "не открой Chrome", "открой Chrome?", "громкость 103%", "сверни окно и запусти игру"] {
             assert_eq!(shortcut(text, 1.0), None, "{text}");
         }
+        for text in ["Открой PowerShell", "запусти Power Shell!", "Open Windows PowerShell"] {
+            assert_eq!(shortcut(text, 1.0), Some(Shortcut::Desktop(OsAction::LaunchApp {
+                name: "powershell".into(), args: vec![]
+            })));
+        }
+        assert_eq!(shortcut("открой PowerShell и запусти сервер", 1.0), None);
         assert_eq!(shortcut("говори быстрее", 1.5), Some(Shortcut::Rate(1.5)));
         assert_eq!(shortcut("Сделай громкость 50%", 1.0), Some(Shortcut::Volume(0.5)));
         assert_eq!(shortcut("переключись на Обсидиан", 1.0), Some(Shortcut::Desktop(OsAction::FocusWindow { title:"obsidian".into() })));

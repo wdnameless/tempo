@@ -11,7 +11,7 @@ use super::types::{
     LiveJobStatus, OutboundMsg,
 };
 use super::{
-    desktop_act, dispatch, fs_tools, git_tools, hermes, mcp, obsidian, os, paseo, planner,
+    desktop_act, dispatch, fs_tools, git_tools, hermes, mcp, obsidian, paseo, planner,
     self_config, LiveManager,
 };
 use serde_json::{json, Value};
@@ -20,9 +20,13 @@ use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::mpsc;
 
+pub(super) fn cancellable(name: Option<&str>) -> bool {
+    matches!(name, Some("os_shell" | "os_server" | "smart_agent_run"))
+}
+
 pub(super) fn kind(name: &str) -> Option<Kind> {
     Some(match name {
-        "os_shell" | "desktop_act" => Kind::Shell,
+        "os_shell" | "os_server" | "desktop_act" => Kind::Shell,
         "obsidian_vault" => Kind::Fs,
         "smart_agent_run" => Kind::Hermes,
         _ if name.starts_with("fs_") => Kind::Fs,
@@ -92,9 +96,25 @@ fn needs_approval_for_call(manager: Option<&LiveManager>, call: &FunctionCall) -
     needs_approval(&call.name)
 }
 
-fn allowed(manager: &LiveManager, call: &FunctionCall) -> bool {
-    !needs_approval_for_call(Some(manager), call)
-        || manager.settings.read().unwrap().access_level != AccessLevel::Apps
+fn check_access(manager: &LiveManager, call: &FunctionCall) -> Result<(), &'static str> {
+    let needs_permission = needs_approval_for_call(Some(manager), call);
+    let settings = manager.settings.read().unwrap();
+    if needs_permission && settings.access_level == AccessLevel::Apps {
+        return Err("access_denied_apps_only");
+    }
+    let pc_action = matches!(call.name.as_str(), "desktop_act" | "os_shell" | "os_server" | "smart_agent_run")
+        || (needs_permission && !self_config::is_self_config_tool(&call.name));
+    if pc_action {
+        if !manager.os_armed.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err("os_not_armed");
+        }
+        if settings.risk_policy == super::safety::RiskPolicy::Guide
+            || manager.modes.read().unwrap().control_mode == super::modes::ControlMode::Guide
+            || manager.scope.lock().unwrap().read_only {
+            return Err("scope_read_only");
+        }
+    }
+    Ok(())
 }
 
 /// Full access OR Turbo Mode (`auto_approve`) means the user trusts the agent
@@ -259,9 +279,7 @@ pub(super) async fn schedule(
         (s.access_level, s.auto_approve)
     };
     apply_full_access(&mut input, access_level, auto_approve);
-    if !allowed(manager, call) {
-        return Err("access_denied_apps_only".into());
-    }
+    check_access(manager, call)?;
     let task = {
         let _read = manager.task_ledger.rollback.try_read().map_err(|_| "rollback_in_progress")?;
         manager.task_ledger.register(input)?
@@ -343,6 +361,12 @@ pub(super) async fn schedule(
                 });
                 active.finished = true;
                 mutation.await.unwrap_or_else(|_| Err("mutation_panicked".into()))
+            } else if cancellable(Some(&request.name)) {
+                tokio::select! {
+                    biased;
+                    _ = ledger.wait_until_stopped(id) => Err("cancelled".into()),
+                    result = run(&mgr, &request, reply.as_ref(), epoch) => result,
+                }
             } else {
                 run(&mgr, &request, reply.as_ref(), epoch).await
             };
@@ -354,6 +378,16 @@ pub(super) async fn schedule(
             .get("ok")
             .and_then(Value::as_bool)
             .unwrap_or_else(|| result.get("error").is_none());
+        if matches!(request.name.as_str(), "os_shell" | "os_server")
+            || (request.name == "smart_agent_run" && result["error"] == "cancelled") {
+            let status = if result["error"] == "cancelled" { "cancelled" } else if ok { "completed" } else { "failed" };
+            let message = result["error"].as_str().or_else(|| result["url"].as_str()).or_else(|| result["summary"].as_str())
+                .unwrap_or(if ok { "Выполнено" } else { "Ошибка выполнения" });
+            let _ = mgr.app.emit("live://job", json!({
+                "id": id, "kind": if request.name == "smart_agent_run" { "hermes" } else { "shell" },
+                "label": request.name, "status": status, "message": bound_text(message, 320)
+            }));
+        }
         super::flight_log::timed(
             "tool",
             if ok { "done" } else { "error" },
@@ -440,9 +474,7 @@ async fn run(
     let app = &mgr.app;
     let mutating = checkpointed(name);
     mgr.check_desktop(epoch)?;
-    if !allowed(mgr, call) {
-        return Err("access_denied_apps_only".into());
-    }
+    check_access(mgr, call)?;
     if name == "obsidian_vault" {
         let c_args = (*args).clone();
         let res = tokio::task::spawn_blocking(move || obsidian::execute_obsidian_tool(&c_args))
@@ -713,24 +745,18 @@ async fn run(
         }
         return finish(mgr, call, res, checkpoint);
     }
-    if name == "os_shell" {
-        let action = dispatch::parse_os_action(name, args, &mgr.vision_mode)?;
-        let full = {
-            let s = mgr.settings.read().unwrap();
-            s.access_level == AccessLevel::Full || s.auto_approve
-        };
-        let app = app.clone();
-        let options = os::ExecuteOptions {
-            full_access: full,
-            epoch: Some(Arc::clone(&mgr.gui_epoch)),
-            expected_epoch: epoch,
-            ..Default::default()
-        };
-        let shell = tokio::task::spawn_blocking(move || {
-            os::execute_with_options(action, &app, None, &options).map_err(|e| e.message)
-        });
-        return tokio::time::timeout(Duration::from_secs(30), shell).await
-            .map_err(|_| "shell_timeout_30s")?.map_err(|_| "shell_task_panicked")?;
+    if matches!(name, "os_shell" | "os_server") {
+        match (name, args.get("action").and_then(Value::as_str)) {
+            ("os_shell", None | Some("shell" | "os_shell")) => {
+                let cmd = args["command"].as_str().ok_or("missing_command")?;
+                if super::safety::is_catastrophic_command(cmd) {
+                    return Err("safety_blocked".into());
+                }
+            }
+            ("os_server", Some("start_server" | "stop_server" | "status")) => {}
+            _ => return Err("invalid_process_action".into()),
+        }
+        return Ok(super::processes::execute(mgr, id, args, epoch, true).await);
     }
     if matches!(name, "hermes_cli" | "paseo_cli") {
         let cli_args: Vec<String> =
@@ -1397,6 +1423,22 @@ fn finish(
 mod tests {
     use super::*;
     use crate::live::task_ledger::TaskLedger;
+
+    #[tokio::test]
+    async fn cancelled_server_stops_waiter_and_cancels_dependents() {
+        let ledger = TaskLedger::new();
+        let mut call = FunctionCall { id: "server".into(), name: "os_server".into(), args: json!({"port":3000}) };
+        let mut input = task_input(&call).unwrap();
+        apply_full_access(&mut input, AccessLevel::Full, true);
+        assert!(ledger.register(input).unwrap().cancellable);
+        call.id = "dependent".into();
+        call.args = json!({"dependsOn":["server"]});
+        assert_eq!(ledger.register(task_input(&call).unwrap()).unwrap().status, Status::Blocked);
+        let stopped = ledger.wait_until_stopped("server");
+        ledger.set_status("server", Status::Cancelled, "warn", None);
+        tokio::time::timeout(Duration::from_secs(1), stopped).await.unwrap();
+        assert_eq!(ledger.get("dependent").unwrap().status, Status::Cancelled);
+    }
 
     #[tokio::test]
     async fn dispatch_waits_for_dependency_then_approval_and_never_leaks_env() {

@@ -269,7 +269,10 @@ pub fn is_catastrophic_command(command: &str) -> bool {
     let disk = c.contains("mkfs") || c.contains("fdisk") || c.contains("diskpart");
     let win_del = (c.contains("del /f") || c.contains("del /s") || c.contains("del /q"))
         && c.contains('\\');
-    drive_format || root_rm || fork_bomb || shutdown || sql || disk || win_del
+    let mass_kill = (c.contains("taskkill") && (c.contains("/im ") || c.contains("/im:")))
+        || (c.contains("stop-process") && (c.contains("-name ") || c.contains("stop-process node") || c.contains("get-process ")))
+        || (c.contains("stop-process") && c.contains("get-nettcpconnection"));
+    drive_format || root_rm || fork_bomb || shutdown || sql || disk || win_del || mass_kill
 }
 
 pub fn is_typed_risky(command: &str) -> bool {
@@ -524,7 +527,10 @@ pub fn assess_os_action(action: &OsAction, policy: RiskPolicy, ctx: &RiskContext
             context_category_verdict(policy, ctx, "scroll").unwrap_or_else(RiskVerdict::allow)
         }
         OsAction::MoveMouse { .. } => RiskVerdict::allow(),
-        OsAction::LaunchApp { .. } => {
+        OsAction::LaunchApp { args, .. } => {
+            if !args.is_empty() && is_catastrophic_command(&args.join(" ")) {
+                return RiskVerdict::block("catastrophic", "Blocked destructive application arguments.");
+            }
             if policy == RiskPolicy::Strict {
                 RiskVerdict::confirm("strict", "Strict policy requires confirmation before launching an app.")
             } else {
@@ -702,6 +708,11 @@ mod tests {
 
     #[test]
     fn catastrophic_commands_block_even_in_permissive() {
+        for command in ["taskkill /F /IM node.exe", "Stop-Process -Name node -Force",
+            "Stop-Process -Id (Get-NetTCPConnection -LocalPort 3000).OwningProcess -Force"] {
+            assert!(is_catastrophic_command(command));
+        }
+        assert!(!is_catastrophic_command("Get-Process node"));
         let action = OsAction::TypeText { text: "rm -rf / --no-preserve-root".into() };
         let verdict = assess_os_action(&action, RiskPolicy::Permissive, &RiskContext::default());
         assert_eq!(verdict.decision, Decision::Block);

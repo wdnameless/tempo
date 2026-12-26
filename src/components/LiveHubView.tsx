@@ -54,6 +54,7 @@ export const LiveHubView: React.FC<LiveHubViewProps> = ({ onOpenSettings, childr
   const [showLive, setShowLive] = useState(isActive);
   const [stopping, setStopping] = useState(false);
   const starting = useRef<Promise<boolean> | null>(null);
+  const changingControl = useRef(false);
   const [startError, setStartError] = useState<string | null>(null);
   const [liveSettings, setLiveSettings] = useState(() => loadLiveSettings());
   const [sessions, setSessions] = useState<LiveSessionRecord[]>(() => loadLiveSessions());
@@ -153,30 +154,22 @@ export const LiveHubView: React.FC<LiveHubViewProps> = ({ onOpenSettings, childr
   // show as armed so the next click actually revokes control.
   const pcControlEnabled = isActive
     ? status.osArmed
-    : liveSettings.accessLevel === 'full' || liveSettings.autoApprove;
+    : liveSettings.accessLevel === 'full';
 
   const handleTogglePcControl = useCallback(async () => {
-    const enable = !pcControlEnabled;
+    if (changingControl.current) return;
+    changingControl.current = true;
     try {
       setStartError(null);
-      if (isActive && !enable) {
-        const next = await LiveVoice.armOs(false);
-        setStatus((prev) => ({ ...prev, ...next }));
-      }
-      const updated = await saveLiveSettings(
-        enable ? { accessLevel: 'full' } : { accessLevel: 'ask', autoApprove: false },
-      );
+      const updated = await saveLiveSettings({ accessLevel: pcControlEnabled ? 'ask' : 'full' });
       setLiveSettings(updated);
       if (isActive) {
-        if (enable) {
-          const next = await LiveVoice.armOs(true);
-          setStatus((prev) => ({ ...prev, ...next }));
-        }
-        const visionStatus = await LiveVoice.setVision(enable ? 'continuous' : 'off');
-        setStatus((prev) => ({ ...prev, ...visionStatus }));
+        setStatus((prev) => ({ ...prev, osArmed: updated.accessLevel === 'full' }));
       }
     } catch (e) {
       setStartError(e instanceof Error ? e.message : String(e));
+    } finally {
+      changingControl.current = false;
     }
   }, [isActive, pcControlEnabled]);
 

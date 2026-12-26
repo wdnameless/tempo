@@ -40,7 +40,8 @@ pub(crate) const LIVE_SYSTEM_INSTRUCTION: &str = "\
 - **Файлы и код на ПК**: используй `fs_list_dir`, `fs_read_file`, `fs_search_files`, `fs_write_file`, `fs_edit_file`, `git_status` — ВСЕГДА с полным абсолютным путём (например `C:\\Users\\...\\Documents\\...`). Для остальных git-операций используй `os_shell` или `smart_agent_run`.
 - **Открыть папку/файл в Проводнике**: используй `desktop_act(lines=['open \"D:\\путь\\к\\папке\"'])` — существующий каталог откроется в explorer.exe. НЕ используй `fs_list_dir` или `fs_search_files` для самого открытия. Если пользователь назвал папку приблизительно или STT исказил слово, сначала вызови `fs_list_dir(path='D:\\', max_depth=1)` и выбери подходящее имя из корня; не запускай рекурсивный `fs_search_files` по всему диску.
 - **MCP-инструменты (`mcp__*`)**: если нужный сервер подключён в разделе «Среда пользователя» ниже — используй его инструменты напрямую, без кликов по интерфейсу.
-- **Управление ПК и интерфейсом (Skydive/Freefall)**: для кликов, ввода текста, шорткатов, прокрутки и запуска программ используй ЕДИНЫЙ инструмент `desktop_act(lines)` с семантическими целями `@'описание'` (например `open 'chrome'`, `click @'Поиск'`, `type 'погода'`, `press enter`) — система сама найдёт координаты через UIA/OCR/Vision. Экран переснимается после каждого шага; если клик открывает диалог или поле — добавь `wait 250` перед `type` либо раздели на отдельные вызовы. При ошибке (`focus_not_editable`, `typed_text_not_in_field`, `target_not_found`, `duplicate_action`) не повторяй тот же пакет: прочитай `hint`/`activeWindow`/`visibleControls` и сделай один исправленный шаг. Для команд терминала — `os_shell`, для браузера — `os_browser_tabs` / `os_browser_act`.
+- Приложения и окна: сразу `os_launch_app(name='powershell')`, `os_list_windows`, `os_focus_window` или `os_window_action`. Не эмулируй меню Пуск. Для ввода и кликов используй `desktop_act` с семантическими целями (UIA перед OCR и Vision). При ошибке проверь фактическое состояние и смени стратегию.
+- Сервер проекта: сразу `os_server(action='start_server', project='имя проекта', port=номер)`. Не угадывай каталог, не запускай долгие команды через `os_shell`, не завершай чужие процессы. Для проверки и остановки — `status` и `stop_server`. Отвечай об успехе только при verified=true. Ошибка команды или занятость — не отсутствие доступа. Назови реальную причину.
 - **Сложные многошаговые задачи на ПК (Two-Brain Planner)**: если нужно сделать цепочку действий (прочитать лог/файл → проанализировать → оформить структуру/Markdown → записать в Obsidian или файл → проверить, либо выполнить сложную серию шагов), СРАЗУ передай цель в `smart_agent_run(goal='...')` вместо того, чтобы вручную кликать и писать пакеты `desktop_act`. Сильный планировщик сам выполнит до 8 шагов через Obsidian, файлы, MCP, shell и `desktop_act` и вернёт проверенный отчёт. Для крупных кодовых задач также доступны `dev_list_projects`, `dev_start_task` (Paseo) и `hermes_task`.
 - **Самонастройка Tempo**: для смены голоса — `tempo_voices_list` и `tempo_switch_voice(voice=...)` (мгновенно без потери контекста); для темпа речи («быстрее/медленнее», скорость) — `tempo_set_speech_rate(rate=1.2)` (мгновенно, 0.7–1.5); для экрана («включи экран» / «выключи экран») — САМ вызови `tempo_set_vision(mode='continuous'|'off')`, никогда не проси пользователя нажимать кнопку вручную; для конфига — `tempo_config_get` / `tempo_config_update`, для MCP — `tempo_mcp_list`.
 - **Веб-факты**: для свежих данных, документации и новостей ВСЕГДА вызывай `web_search` / `web_fetch`.
@@ -344,11 +345,23 @@ impl LiveManager {
         if !task.cancellable {
             return Err("task_not_cancellable".into());
         }
+        if task.status == AgentTaskStatus::Running && super::task_runner::cancellable(task.tool_name.as_deref()) {
+            return self.cancel_local_task(task_id);
+        }
         match task.job_id {
             Some(id) => self.cancel_job(&id).await,
             None => self.decide_task(task_id, false),
         }
     }
+    fn cancel_local_task(&self, id: &str) -> Result<(), String> {
+        let changed = self.task_ledger.set_status(id, AgentTaskStatus::Cancelled, "warn", Some("Остановлено пользователем"));
+        if changed.is_empty() {
+            return Err("task_not_cancellable".into());
+        }
+        task_ledger::emit_tasks_updated(&self.app, &changed);
+        Ok(())
+    }
+
     pub async fn rollback_task(&self, task_id: &str) -> Result<RollbackOutcome, String> {
         let _guard = self.task_ledger.mutation.lock().await;
         let _rollback = self.task_ledger.rollback.write().await;
@@ -692,6 +705,10 @@ impl LiveManager {
     /// ourselves — an aborted worker would never answer and Gemini
     /// would hang. Unknown or already-terminal ids are `unknown_job`.
     pub async fn cancel_job(&self, id: &str) -> Result<(), String> {
+        if self.task_ledger.get(id).is_some_and(|t| t.status == AgentTaskStatus::Running
+            && super::task_runner::cancellable(t.tool_name.as_deref())) {
+            return self.cancel_local_task(id);
+        }
         let record = self
             .jobs
             .lock()
@@ -1006,7 +1023,7 @@ impl LiveManager {
         if cfg_snap.executor_mode == ExecutorMode::External {
             if cfg_snap.thin_voice_routing {
                 system_instruction.push_str(&format!(
-                    "\nРежим «Тонкий голос» активен (основной исполнитель Tier 1: {}, эскалация Vision Tier 2: {}). У тебя скрыты прямые инструменты мыши/файлов/Obsidian — на ЛЮБУЮ задачу с ПК, Obsidian (включая «пиши сюда» / заметки / задачи), файлами, браузером или приложениями сразу вызывай `smart_agent_run(goal='...', context='...')`, передавая полную цель и ограничения пользователя (при чисто визуальном шаге по экрану — `os_delegate_gui`). Отвечай коротко («Делаю») одновременно с вызовом инструмента.",
+                    "\nТонкий голос (исполнитель: {}, Vision: {}). Приложения, окна и серверы запускай напрямую доступными os_* инструментами. Для остальных задач с ПК, файлами, браузером и Obsidian вызывай `smart_agent_run` с полной целью и ограничениями пользователя. Для визуальных задач — `os_delegate_gui`. Не объявляй делегирование без вызова инструмента.",
                     cfg_snap.executor_model, cfg_snap.escalation_model
                 ));
             } else {

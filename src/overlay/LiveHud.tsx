@@ -8,11 +8,13 @@ import {
   Blocks,
   Bot,
   Brain,
+  CheckCircle2,
   CheckSquare,
   Eye,
   FileText,
   GitBranch,
   Globe,
+  Loader2,
   Mic,
   MicOff,
   MousePointerClick,
@@ -29,6 +31,7 @@ import {
   VolumeX,
   Wrench,
   X,
+  XCircle,
 } from 'lucide-react';
 import { pushLiveSettingsToBackend } from '../services/liveSettings';
 import { useLiveModes } from '../services/liveModes';
@@ -67,7 +70,9 @@ interface HudTaskRecord {
   toolName?: string;
   detail?: string;
   status: string;
+  createdAtMs?: number;
   updatedAtMs?: number;
+  logs?: Array<{ atMs?: number; level?: string; message?: string }>;
 }
 
 type ToolIconKind =
@@ -186,6 +191,11 @@ function classifyTool(name: string, args?: Record<string, unknown>): { icon: Too
         .toLowerCase()
     : '';
   const combined = `${lowerName} ${argStrings}`;
+  if (lowerName === 'os_server') {
+    const verb = args?.action === 'status' ? 'Проверка сервера' : args?.action === 'stop_server' ? 'Остановка сервера' : 'Запуск сервера';
+    return { icon: 'shell', verb };
+  }
+  if (lowerName === 'smart_agent_run') return { icon: 'agent', verb: 'Исполнитель' };
 
   if (/(будильн|alarm|разбуд)/i.test(combined)) {
     return { icon: 'alarm', verb: 'Будильник' };
@@ -245,7 +255,10 @@ function classifyTool(name: string, args?: Record<string, unknown>): { icon: Too
 
 function summarizeToolArgs(args?: Record<string, unknown>): string {
   if (!args || typeof args !== 'object') return '';
-  for (const key of ['command', 'cmd', 'target', 'path', 'file', 'query', 'text', 'title', 'url', 'app', 'prompt']) {
+  if (args.action === 'start_server' || args.action === 'stop_server' || args.action === 'status' && args.port) {
+    return [args.project || args.cwd, args.port && `localhost:${args.port}`].filter(Boolean).join(' · ');
+  }
+  for (const key of ['command', 'cmd', 'target', 'path', 'file', 'query', 'text', 'title', 'url', 'app', 'prompt', 'goal', 'name']) {
     const val = args[key];
     if (typeof val === 'string' && val.trim()) return val.trim();
   }
@@ -632,6 +645,267 @@ interface HudJobEvent {
   detail?: string;
   summary?: string;
   toolName?: string;
+  message?: string;
+}
+
+type HudActivityStatus = 'running' | 'done' | 'error' | 'cancelled';
+
+interface HudActivity {
+  id: string;
+  icon: ToolIconKind;
+  verb: string;
+  detail: string;
+  status: HudActivityStatus;
+  startedAt: number;
+  endedAt?: number;
+  durationMs?: number;
+  progress?: string;
+  steps: string[];
+  output?: string;
+  jobKind?: string;
+}
+
+const HUD_ACTIVITY_LIMIT = 24;
+
+function formatElapsedClock(ms: number): string {
+  const total = Math.max(0, Math.floor(ms / 1000));
+  const minutes = Math.floor(total / 60);
+  const seconds = total % 60;
+  return `${minutes}:${String(seconds).padStart(2, '0')}`;
+}
+
+function formatActivityDuration(ms?: number): string {
+  if (typeof ms !== 'number' || !Number.isFinite(ms)) return '';
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  return `${(ms / 1000).toFixed(1)}s`;
+}
+
+function appendActivityStep(steps: string[] | undefined, raw?: string): string[] {
+  const text = (raw ?? '').trim();
+  const base = steps ?? [];
+  if (!text || base[base.length - 1] === text) return base;
+  const next = [...base, text];
+  return next.length > 12 ? next.slice(-12) : next;
+}
+
+function tailSnippet(raw?: string, maxLines = 4, maxChars = 320): string | undefined {
+  const text = (raw ?? '').replace(/\r\n/g, '\n').trim();
+  if (!text) return undefined;
+  const lines = text.split('\n');
+  let tail = lines.slice(-maxLines).join('\n').trim();
+  if (tail.length > maxChars) tail = `…${tail.slice(-maxChars)}`;
+  return tail;
+}
+
+function mergeActivityStatus(prev: HudActivityStatus, next: HudActivityStatus): HudActivityStatus {
+  if (next === 'running') return prev;
+  if (next === 'error') return prev === 'cancelled' ? prev : 'error';
+  if (next === 'cancelled') return prev === 'error' ? prev : 'cancelled';
+  return prev === 'error' || prev === 'cancelled' ? prev : next;
+}
+
+function mapActivityStatus(status?: string): HudActivityStatus {
+  switch ((status || '').toLowerCase()) {
+    case 'completed':
+      return 'done';
+    case 'failed':
+      return 'error';
+    case 'cancelled':
+    case 'rolled_back':
+      return 'cancelled';
+    default:
+      return 'running';
+  }
+}
+
+function clampLedger(next: HudActivity[]): HudActivity[] {
+  return next.length > HUD_ACTIVITY_LIMIT ? next.slice(-HUD_ACTIVITY_LIMIT) : next;
+}
+
+function applyJobToLedger(prev: HudActivity[], job: HudJobEvent, now: number): HudActivity[] {
+  const jobId = job.id;
+  if (!jobId) return prev;
+  const kind = String(job.kind || 'mcp');
+  const status = mapActivityStatus(job.status);
+  const terminal = status !== 'running';
+  const message = typeof job.message === 'string' ? job.message.trim() : '';
+  const idx = prev.findIndex((item) => item.id === jobId);
+  if (idx >= 0) {
+    const existing = prev[idx];
+    const endedAt = terminal ? (existing.endedAt ?? now) : existing.endedAt;
+    const copy = prev.slice();
+    copy[idx] = {
+      ...existing,
+      status: terminal ? mergeActivityStatus(existing.status, status) : existing.status,
+      jobKind: existing.jobKind ?? kind,
+      progress: message || existing.progress,
+      steps: terminal ? existing.steps : appendActivityStep(existing.steps, message),
+      output: terminal ? (tailSnippet(message) ?? existing.output ?? existing.progress) : existing.output,
+      endedAt,
+      durationMs: terminal
+        ? (existing.durationMs ?? Math.max(0, (endedAt ?? now) - existing.startedAt))
+        : existing.durationMs,
+    };
+    return copy;
+  }
+  const label = job.label || job.summary || job.detail || 'Процесс';
+  const classified = classifyTaskKind(kind, job.toolName, label);
+  const entry: HudActivity = {
+    id: jobId,
+    icon: classified.icon,
+    verb: classified.verb,
+    detail: label,
+    status,
+    startedAt: now,
+    endedAt: terminal ? now : undefined,
+    progress: message || undefined,
+    steps: terminal ? [] : appendActivityStep([], message),
+    output: terminal ? tailSnippet(message) : undefined,
+    jobKind: kind,
+  };
+  return clampLedger([...prev, entry]);
+}
+
+function applyTaskToLedger(prev: HudActivity[], task: HudTaskRecord, now: number): HudActivity[] {
+  if (!task?.id) return prev;
+  const status = mapActivityStatus(task.status);
+  const terminal = status !== 'running';
+  const latestLog = Array.isArray(task.logs)
+    ? [...task.logs].reverse().find((entry) => typeof entry?.message === 'string' && entry.message.trim())?.message
+    : undefined;
+  const message = latestLog?.trim();
+  const idx = prev.findIndex((item) => item.id === task.id);
+  if (idx >= 0) {
+    const existing = prev[idx];
+    const endedAt = terminal ? (existing.endedAt ?? now) : existing.endedAt;
+    const copy = prev.slice();
+    copy[idx] = {
+      ...existing,
+      status: terminal ? mergeActivityStatus(existing.status, status) : existing.status === 'running' ? 'running' : existing.status,
+      progress: message || existing.progress,
+      steps: terminal ? existing.steps : appendActivityStep(existing.steps, message),
+      output: terminal ? (tailSnippet(message) ?? existing.output ?? existing.progress) : existing.output,
+      endedAt,
+      durationMs: terminal
+        ? (existing.durationMs ?? Math.max(0, (endedAt ?? now) - existing.startedAt))
+        : existing.durationMs,
+    };
+    return copy;
+  }
+  if (terminal) return prev;
+  const { icon, verb } = classifyTaskKind(task.kind || 'subagent', task.toolName, task.title);
+  const entry: HudActivity = {
+    id: task.id,
+    icon,
+    verb,
+    detail: task.title || task.detail || verb,
+    status: 'running',
+    startedAt:
+      typeof task.createdAtMs === 'number' && task.createdAtMs > 0
+        ? Math.min(task.createdAtMs, now)
+        : typeof task.updatedAtMs === 'number' && task.updatedAtMs > 0
+          ? Math.min(task.updatedAtMs, now)
+          : now,
+    progress: message || undefined,
+    steps: appendActivityStep([], message),
+  };
+  return clampLedger([...prev, entry]);
+}
+
+function applyToolToLedger(
+  prev: HudActivity[],
+  tool: { id: string; icon: ToolIconKind; verb: string; detail: string },
+  now: number,
+): HudActivity[] {
+  const idx = prev.findIndex((item) => item.id === tool.id);
+  if (idx >= 0) {
+    const existing = prev[idx];
+    const copy = prev.slice();
+    copy[idx] = {
+      ...existing,
+      icon: tool.icon,
+      verb: tool.verb,
+      detail: tool.detail,
+      status: existing.status === 'running' ? 'running' : existing.status,
+    };
+    return copy;
+  }
+  const entry: HudActivity = {
+    id: tool.id,
+    icon: tool.icon,
+    verb: tool.verb,
+    detail: tool.detail,
+    status: 'running',
+    startedAt: now,
+    steps: [],
+  };
+  return clampLedger([...prev, entry]);
+}
+
+function finishLedgerEntry(prev: HudActivity[], id: string, nextStatus: HudActivityStatus): HudActivity[] {
+  const idx = prev.findIndex((item) => item.id === id);
+  if (idx < 0) return prev;
+  const existing = prev[idx];
+  const status = mergeActivityStatus(existing.status, nextStatus);
+  if (status === existing.status && existing.endedAt !== undefined) return prev;
+  const now = Date.now();
+  const endedAt = existing.endedAt ?? now;
+  const copy = prev.slice();
+  copy[idx] = {
+    ...existing,
+    status,
+    endedAt,
+    durationMs: existing.durationMs ?? Math.max(0, endedAt - existing.startedAt),
+  };
+  return copy;
+}
+
+function applyActionLogToLedger(
+  prev: HudActivity[],
+  ev: HudActionLog,
+  now: number,
+): HudActivity[] {
+  const at = typeof ev.atMs === 'number' && ev.atMs > 0 ? ev.atMs : now;
+  const actionId = ev.id || `action-${at}`;
+  const { icon, verb } = classifyActionSource(ev.source || 'tool', ev.label);
+  const detail = ev.detail || ev.label || verb;
+  const status: HudActivityStatus = ev.ok ? 'done' : 'error';
+  const duration = typeof ev.durationMs === 'number' ? ev.durationMs : typeof ev.ms === 'number' ? ev.ms : undefined;
+  const stepText = ev.label && detail && ev.label !== detail ? `${ev.label}: ${detail}` : ev.label || detail;
+
+  const idIdx = prev.findIndex((item) => item.id === actionId);
+  if (idIdx >= 0) {
+    const existing = prev[idIdx];
+    const copy = prev.slice();
+    copy[idIdx] = {
+      ...existing,
+      icon,
+      verb: ev.label || existing.verb,
+      detail,
+      status: mergeActivityStatus(existing.status, status),
+      progress: detail || ev.label || existing.progress,
+      steps: appendActivityStep(existing.steps, stepText),
+      output: tailSnippet(detail) ?? existing.output,
+      durationMs: duration ?? existing.durationMs,
+      endedAt: existing.endedAt ?? at,
+    };
+    return copy;
+  }
+
+  const entry: HudActivity = {
+    id: actionId,
+    icon,
+    verb: ev.label || verb,
+    detail,
+    status,
+    startedAt: Math.max(0, at - (duration ?? 0)),
+    endedAt: at,
+    durationMs: duration ?? 0,
+    progress: ev.label || undefined,
+    steps: [],
+    output: tailSnippet(detail),
+  };
+  return clampLedger([...prev, entry]);
 }
 
 interface HudConfirmRequest {
@@ -662,6 +936,8 @@ export const LiveHud: React.FC = () => {
   const [transcripts, setTranscripts] = useState<TranscriptEntry[]>([]);
   const [activeTool, setActiveTool] = useState<ActiveToolState | null>(null);
   const [runningTaskCount, setRunningTaskCount] = useState(0);
+  const [ledger, setLedger] = useState<HudActivity[]>([]);
+  const [clockNow, setClockNow] = useState(() => Date.now());
   const [pinned, setPinned] = useState(true);
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number } | null>(null);
   const [micLevel, setMicLevel] = useState(0);
@@ -725,7 +1001,7 @@ export const LiveHud: React.FC = () => {
       if (!mounted) return;
       const inFlight = Array.from(inFlightToolsRef.current.values());
       const tasks = Array.from(runningTasksRef.current.values());
-      setRunningTaskCount(tasks.length);
+      setRunningTaskCount(new Set(tasks.map((task) => task.id.slice(task.id.indexOf(':') + 1))).size);
       if (inFlight.length > 0) {
         setActiveTool(inFlight[inFlight.length - 1].tool);
       } else if (tasks.length > 0) {
@@ -778,6 +1054,25 @@ export const LiveHud: React.FC = () => {
       recomputeActiveDisplay();
     };
 
+    const markLedgerTasksCancelled = () => {
+      setLedger((prev) => {
+        let changed = false;
+        const now = Date.now();
+        const next = prev.map((item) => {
+          if (item.status !== 'running') return item;
+          changed = true;
+          const endedAt = item.endedAt ?? now;
+          return {
+            ...item,
+            status: 'cancelled' as const,
+            endedAt,
+            durationMs: item.durationMs ?? Math.max(0, endedAt - item.startedAt),
+          };
+        });
+        return changed ? next : prev;
+      });
+    };
+
     const hydrateTranscripts = () => {
       void invoke<Array<{ id?: string; role: string; text: string; final?: boolean; at?: number }>>(
         'live_hud_transcripts',
@@ -807,6 +1102,10 @@ export const LiveHud: React.FC = () => {
           }
           runningTasksRef.current = nextMap;
           recomputeActiveDisplay();
+          const now = Date.now();
+          setLedger((prev) =>
+            tasks.reduce((acc, task) => (isTaskActiveStatus(task.status) ? applyTaskToLedger(acc, task, now) : acc), prev),
+          );
         })
         .catch(() => {});
     };
@@ -824,6 +1123,7 @@ export const LiveHud: React.FC = () => {
       setStatus((prev) => ({ ...prev, ...ev.payload }));
       if (ev.payload.state === 'connecting') {
         setTranscripts([]);
+        setLedger([]);
       }
       if (ev.payload.state === 'listening' || ev.payload.state === 'speaking') {
         const now = Date.now();
@@ -843,6 +1143,7 @@ export const LiveHud: React.FC = () => {
         heldToolRef.current = null;
         setNarration(null);
         recomputeActiveDisplay();
+        markLedgerTasksCancelled();
       }
     }).then((u) => (mounted ? unsubs.push(u) : u()));
 
@@ -850,8 +1151,31 @@ export const LiveHud: React.FC = () => {
       if (!mounted) return;
       clearToolTimer();
       heldToolRef.current = null;
-      inFlightToolsRef.current.clear();
+      const switchedIds: string[] = [];
+      for (const [id, entry] of inFlightToolsRef.current.entries()) {
+        if (entry.tool.verb.toLowerCase().includes('voice')) {
+          inFlightToolsRef.current.delete(id);
+          switchedIds.push(id);
+        }
+      }
       recomputeActiveDisplay();
+      if (switchedIds.length === 0) return;
+      const now = Date.now();
+      setLedger((prev) => {
+        let changed = false;
+        const next = prev.map((item) => {
+          if (!switchedIds.includes(item.id) || item.status !== 'running') return item;
+          changed = true;
+          const endedAt = item.endedAt ?? now;
+          return {
+            ...item,
+            status: 'done' as const,
+            endedAt,
+            durationMs: item.durationMs ?? Math.max(0, endedAt - item.startedAt),
+          };
+        });
+        return changed ? next : prev;
+      });
     }).then((u) => (mounted ? unsubs.push(u) : u()));
 
     void listen<{ active?: boolean; topic?: string; segment?: number }>('live://narration', (ev) => {
@@ -878,23 +1202,31 @@ export const LiveHud: React.FC = () => {
       const argSummary = summarizeToolArgs(ev.payload.args);
       const detail = argSummary || verb;
       startInFlightTool({ id: ev.payload.id, icon, verb, detail });
+      const now = Date.now();
+      setLedger((prev) => applyToolToLedger(prev, { id: ev.payload!.id, icon, verb, detail }, now));
     }).then((u) => (mounted ? unsubs.push(u) : u()));
 
     void listen<{ id?: string; ok?: boolean }>('live://tool-done', (ev) => {
       if (!mounted || !ev.payload?.id) return;
-      finishInFlightTool(ev.payload.id);
+      const id = ev.payload.id;
+      const ok = ev.payload.ok !== false;
+      finishInFlightTool(id);
+      setLedger((prev) => finishLedgerEntry(prev, id, ok ? 'done' : 'error'));
     }).then((u) => (mounted ? unsubs.push(u) : u()));
 
     void listen<HudActionLog>('live://action-log', (ev) => {
       if (!mounted || !ev.payload) return;
+      const payload = ev.payload;
+      const now = Date.now();
+      setLedger((prev) => applyActionLogToLedger(prev, payload, now));
       if (inFlightToolsRef.current.size > 0 || runningTasksRef.current.size > 0) return;
-      const { icon, verb } = classifyActionSource(ev.payload.source || 'tool', ev.payload.label);
-      const id = `action:${ev.payload.id || Date.now()}`;
+      const { icon, verb } = classifyActionSource(payload.source || 'tool', payload.label);
+      const id = `action:${payload.id || now}`;
       startInFlightTool({
         id,
         icon,
         verb,
-        detail: ev.payload.detail || ev.payload.label || verb,
+        detail: payload.detail || payload.label || verb,
       });
       finishInFlightTool(id);
     }).then((u) => (mounted ? unsubs.push(u) : u()));
@@ -904,6 +1236,7 @@ export const LiveHud: React.FC = () => {
       if (ev.payload.__cleared) {
         runningTasksRef.current.clear();
         recomputeActiveDisplay();
+        markLedgerTasksCancelled();
         return;
       }
       if (!ev.payload.id) return;
@@ -920,12 +1253,15 @@ export const LiveHud: React.FC = () => {
       } else {
         upsertRunningTask(id, null);
       }
+      const now = Date.now();
+      setLedger((prev) => applyTaskToLedger(prev, task, now));
     }).then((u) => (mounted ? unsubs.push(u) : u()));
 
     void listen('live://tasks-cleared', () => {
       if (!mounted) return;
       runningTasksRef.current.clear();
       recomputeActiveDisplay();
+      markLedgerTasksCancelled();
     }).then((u) => (mounted ? unsubs.push(u) : u()));
 
     void listen<HudConfirmRequest>('live://confirm', (ev) => {
@@ -949,6 +1285,8 @@ export const LiveHud: React.FC = () => {
       } else {
         upsertRunningTask(id, null);
       }
+      const now = Date.now();
+      setLedger((prev) => applyJobToLedger(prev, job, now));
     }).then((u) => (mounted ? unsubs.push(u) : u()));
 
     void listen<{ visible?: boolean }>('live://hud-visibility', (ev) => {
@@ -967,6 +1305,14 @@ export const LiveHud: React.FC = () => {
       for (const u of unsubs) u();
     };
   }, []);
+
+  const hasRunningActivity = ledger.some((item) => item.status === 'running');
+
+  useEffect(() => {
+    if (!hasRunningActivity) return;
+    const id = window.setInterval(() => setClockNow(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [hasRunningActivity]);
 
   // Poll mic & agent audio levels while active and HUD is visible
   useEffect(() => {
@@ -1126,6 +1472,24 @@ export const LiveHud: React.FC = () => {
     ? `${activeTool.verb}: ${activeTool.detail}${runningTaskCount > 1 ? ` (+${runningTaskCount - 1})` : ''}`
     : statusLabel;
 
+  const runningActivities = ledger.filter((item) => item.status === 'running');
+  const currentActivity =
+    runningActivities.length > 0 ? runningActivities[runningActivities.length - 1] : ledger[ledger.length - 1] ?? null;
+  const currentIsRunning = currentActivity?.status === 'running';
+  const currentOutput = currentActivity
+    ? currentIsRunning
+      ? currentActivity.progress || currentActivity.steps[currentActivity.steps.length - 1] || currentActivity.output
+      : currentActivity.output || currentActivity.progress
+    : undefined;
+  const activityHistory = ledger
+    .filter((item) => item.status !== 'running' && item.id !== (currentActivity && !currentIsRunning ? currentActivity.id : null))
+    .slice(-2);
+  const currentElapsed = currentActivity
+    ? currentIsRunning
+      ? formatElapsedClock(Math.max(0, clockNow - currentActivity.startedAt))
+      : formatActivityDuration(currentActivity.durationMs)
+    : '';
+
   const captionEntries: Array<{ id: string; role: 'user' | 'model'; text: string }> =
     transcripts.length > 0
       ? transcripts.slice(-2).map((item) => ({ id: item.id, role: item.role, text: item.text }))
@@ -1137,11 +1501,12 @@ export const LiveHud: React.FC = () => {
     (sum, entry) => sum + Math.max(1, Math.ceil(entry.text.length / 44)),
     0,
   );
+  const ledgerCardHeight = ledger.length > 0 ? 64 : 0;
   const fallbackHeight = ctxMenu
     ? 248
     : captionEntries.length > 0
-      ? Math.min(360, Math.max(188, 128 + approxCaptionLines * 22))
-      : 112;
+      ? Math.min(420, Math.max(188, 128 + approxCaptionLines * 22) + ledgerCardHeight)
+      : 112 + ledgerCardHeight;
 
   // Auto-scroll caption box to newest line while streaming.
   useEffect(() => {
@@ -1174,7 +1539,7 @@ export const LiveHud: React.FC = () => {
     });
     observer.observe(compactRef.current);
     return () => observer.disconnect();
-  }, [ctxMenu, fallbackHeight, captionSignature, hudVisible]);
+  }, [ctxMenu, fallbackHeight, captionSignature, hudVisible, ledger.length]);
 
   const orbLevel = isActive
     ? status.state === 'speaking'
@@ -1599,6 +1964,17 @@ export const LiveHud: React.FC = () => {
             {replyMode === 'voice' ? <Volume2 size={12} /> : <VolumeX size={12} />}
           </button>
 
+          {isActive && status.state !== 'paused' && (
+            <button type="button" data-no-drag data-testid="live-hud-pause-btn"
+              aria-label={isRu ? 'Пауза Live' : 'Pause Live'}
+              title={isRu ? 'Пауза Live · прервать текущее действие' : 'Pause Live and interrupt current action'}
+              onClick={() => void invoke('live_pause').catch(() => {})}
+              style={{ width: 26, height: 26, borderRadius: '50%', color: '#fafafa', cursor: 'pointer', flexShrink: 0 }}>
+              <svg width="14" height="14" viewBox="0 0 14 14" fill="currentColor" style={{ margin: 'auto' }}>
+                <path d="M3 2h3v10H3zM8 2h3v10H8z" />
+              </svg>
+            </button>
+          )}
           {status.state === 'paused' && (
             <button
               type="button"
@@ -1673,6 +2049,154 @@ export const LiveHud: React.FC = () => {
             <X size={12} />
           </button>
         </div>
+
+        {ledger.length > 0 && currentActivity && (
+          <div
+            data-no-drag
+            data-testid="live-hud-activity"
+            data-status={currentActivity.status}
+            onMouseDown={(e) => e.stopPropagation()}
+            style={{
+              marginTop: 7,
+              width: 'auto',
+              maxWidth: 348,
+              padding: '8px 12px',
+              borderRadius: 16,
+              background: '#000000',
+              boxShadow: '0 4px 14px rgba(0, 0, 0, 0.42)',
+              boxSizing: 'border-box',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 4,
+              cursor: 'grab',
+              animation: 'tempo-caption-enter 160ms cubic-bezier(0.22, 1, 0.36, 1)',
+            }}
+          >
+            <div
+              data-testid="live-hud-activity-current"
+              style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}
+            >
+              {currentIsRunning ? (
+                <Loader2
+                  size={13}
+                  className="animate-spin"
+                  style={{ color: '#fafafa', flexShrink: 0 }}
+                  aria-hidden="true"
+                />
+              ) : currentActivity.status === 'done' ? (
+                <CheckCircle2 size={13} style={{ color: '#4ade80', flexShrink: 0 }} aria-hidden="true" />
+              ) : currentActivity.status === 'cancelled' ? (
+                <Square size={9} fill="currentColor" style={{ color: '#a1a1aa', flexShrink: 0 }} aria-hidden="true" />
+              ) : (
+                <XCircle size={13} style={{ color: '#f87171', flexShrink: 0 }} aria-hidden="true" />
+              )}
+              <span
+                data-testid="live-hud-activity-label"
+                style={{
+                  flex: 1,
+                  minWidth: 0,
+                  fontSize: 12.5,
+                  fontWeight: 600,
+                  letterSpacing: '-0.01em',
+                  color: '#fafafa',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                {currentActivity.verb}: {currentActivity.detail}
+                {currentIsRunning && runningActivities.length > 1 ? ` (+${runningActivities.length - 1})` : ''}
+              </span>
+              {currentIsRunning && currentActivity.steps.length > 1 && (
+                <span
+                  data-testid="live-hud-activity-steps"
+                  style={{ fontSize: 10.5, color: '#a1a1aa', flexShrink: 0, whiteSpace: 'nowrap' }}
+                >
+                  {isRu ? 'Событий' : 'Events'}: {currentActivity.steps.length}
+                </span>
+              )}
+              {currentElapsed && (
+                <span
+                  data-testid="live-hud-activity-elapsed"
+                  style={{
+                    fontSize: 11,
+                    color: '#a1a1aa',
+                    fontVariantNumeric: 'tabular-nums',
+                    flexShrink: 0,
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  {currentElapsed}
+                </span>
+              )}
+            </div>
+            {currentOutput && (
+              <div
+                data-testid="live-hud-activity-output"
+                style={{
+                  fontSize: 11,
+                  lineHeight: 1.35,
+                  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+                  color: '#d4d4d8',
+                  whiteSpace: 'pre-wrap',
+                  wordBreak: 'break-word',
+                  maxHeight: 46,
+                  overflow: 'hidden',
+                  userSelect: 'text',
+                }}
+              >
+                {currentOutput}
+              </div>
+            )}
+            {activityHistory.length > 0 && (
+              <div
+                data-testid="live-hud-activity-history"
+                style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 2,
+                  paddingTop: 3,
+                  borderTop: '1px solid rgba(255, 255, 255, 0.1)',
+                }}
+              >
+                {activityHistory.map((item) => (
+                  <div
+                    key={item.id}
+                    data-testid="live-hud-activity-row"
+                    data-status={item.status}
+                    style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0 }}
+                  >
+                    {item.status === 'done' ? (
+                      <CheckCircle2 size={11} style={{ color: '#4ade80', flexShrink: 0 }} aria-hidden="true" />
+                    ) : item.status === 'cancelled' ? (
+                      <Square size={8} fill="currentColor" style={{ color: '#a1a1aa', flexShrink: 0 }} aria-hidden="true" />
+                    ) : (
+                      <XCircle size={11} style={{ color: '#f87171', flexShrink: 0 }} aria-hidden="true" />
+                    )}
+                    <span
+                      style={{
+                        flex: 1,
+                        minWidth: 0,
+                        fontSize: 11,
+                        color: '#a1a1aa',
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {item.verb}: {item.output ? item.output.split('\n')[0] : item.detail}
+                    </span>
+                    {formatActivityDuration(item.durationMs) && (
+                      <span style={{ fontSize: 10, color: '#71717a', flexShrink: 0, fontVariantNumeric: 'tabular-nums' }}>
+                        {formatActivityDuration(item.durationMs)}
+                      </span>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Compact Skydive-style pure black borderless rounded live caption bubble */}
         {captionEntries.length > 0 && (
