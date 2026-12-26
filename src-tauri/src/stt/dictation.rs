@@ -894,21 +894,45 @@ pub fn is_target_window_elevated() -> bool {
     }
 }
 
-#[cfg(windows)]
-fn is_extended_key(vk: u16) -> bool {
-    vk == VK_INSERT
+/// Windows virtual-key codes that require `KEYEVENTF_EXTENDEDKEY` so NumLock
+/// never corrupts Shift+Arrows/Home/End/Delete chords (Opensky `native.js` parity).
+pub fn is_extended_key(vk: u16) -> bool {
+    matches!(
+        vk,
+        33..=40     // PgUp, PgDn, End, Home, Left, Up, Right, Down
+        | 45        // Insert
+        | 46        // Delete
+        | 91 | 92   // LWin, RWin
+        | 93        // Apps / Menu
+        | 111       // Numpad Divide
+        | 163 | 165 // RControl, RMenu (RAlt)
+    )
 }
 
 #[cfg(windows)]
 pub fn send_key_actions(actions: &[KeyAction]) -> Result<(), String> {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-        SendInput, INPUT, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP,
-        KEYEVENTF_UNICODE,
+        GetKeyboardLayout, MapVirtualKeyExW, SendInput, INPUT, INPUT_KEYBOARD, KEYBDINPUT,
+        KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetForegroundWindow, GetWindowThreadProcessId,
     };
 
     if actions.is_empty() {
         return Ok(());
     }
+
+    let hkl = unsafe {
+        let fg = GetForegroundWindow();
+        let tid = if fg.is_null() {
+            0
+        } else {
+            GetWindowThreadProcessId(fg, std::ptr::null_mut())
+        };
+        GetKeyboardLayout(tid)
+    };
+    let tag = crate::live::os::TEMPO_SYNTHETIC_INPUT_TAG;
 
     let mut inputs: Vec<INPUT> = actions
         .iter()
@@ -922,12 +946,13 @@ pub fn send_key_actions(actions: &[KeyAction]) -> Result<(), String> {
                     } else {
                         0
                     };
+                    let scan = unsafe { MapVirtualKeyExW(u32::from(vk), 0, hkl) } as u16;
                     KEYBDINPUT {
                         wVk: vk,
-                        wScan: 0,
+                        wScan: scan,
                         dwFlags: flags,
                         time: 0,
-                        dwExtraInfo: 0,
+                        dwExtraInfo: tag,
                     }
                 }
                 KeyAction::KeyUp(vk) => {
@@ -935,12 +960,13 @@ pub fn send_key_actions(actions: &[KeyAction]) -> Result<(), String> {
                     if is_extended_key(vk) {
                         flags |= KEYEVENTF_EXTENDEDKEY;
                     }
+                    let scan = unsafe { MapVirtualKeyExW(u32::from(vk), 0, hkl) } as u16;
                     KEYBDINPUT {
                         wVk: vk,
-                        wScan: 0,
+                        wScan: scan,
                         dwFlags: flags,
                         time: 0,
-                        dwExtraInfo: 0,
+                        dwExtraInfo: tag,
                     }
                 }
                 KeyAction::UnicodeDown(code) => KEYBDINPUT {
@@ -948,14 +974,14 @@ pub fn send_key_actions(actions: &[KeyAction]) -> Result<(), String> {
                     wScan: code,
                     dwFlags: KEYEVENTF_UNICODE,
                     time: 0,
-                    dwExtraInfo: 0,
+                    dwExtraInfo: tag,
                 },
                 KeyAction::UnicodeUp(code) => KEYBDINPUT {
                     wVk: 0,
                     wScan: code,
                     dwFlags: KEYEVENTF_UNICODE | KEYEVENTF_KEYUP,
                     time: 0,
-                    dwExtraInfo: 0,
+                    dwExtraInfo: tag,
                 },
             };
             input.Anonymous.ki = ki;

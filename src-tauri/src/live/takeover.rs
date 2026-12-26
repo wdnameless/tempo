@@ -43,7 +43,11 @@ unsafe extern "system" fn ll_mouse_hook_proc(
         // 1px optical-mouse jitter never aborts in-flight desktop actions.
         if matches!(msg, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MOUSEWHEEL) {
             let info = &*(lparam as *const MSLLHOOKSTRUCT);
-            if info.dwExtraInfo != super::os::TEMPO_SYNTHETIC_INPUT_TAG {
+            const LLMHF_INJECTED: u32 = 0x0000_0001;
+            const LLMHF_LOWER_IL_INJECTED: u32 = 0x0000_0002;
+            let is_injected = (info.flags & (LLMHF_INJECTED | LLMHF_LOWER_IL_INJECTED)) != 0
+                || info.dwExtraInfo == super::os::TEMPO_SYNTHETIC_INPUT_TAG;
+            if !is_injected {
                 LAST_USER_MOUSE_MS.store(now_unix_ms(), Ordering::Relaxed);
             }
         }
@@ -147,19 +151,30 @@ pub fn is_escape_held() -> bool {
     false
 }
 
+/// True if `vk` is a non-typing toggle/IME/gamepad/media/macro key that must be
+/// ignored by takeover polling (Opensky `input-guard.js` parity).
+pub fn is_ignored_takeover_vk(vk: i32) -> bool {
+    matches!(
+        vk,
+        0x10..=0x12   // SHIFT, CONTROL, MENU
+        | 0x14        // CAPS LOCK
+        | 0x15..=0x1A // IME Kana/Junja/Final/Hanja/Off/On
+        | 0x5B..=0x5C // LWIN, RWIN
+        | 0x7C..=0x87 // F13..F24 (virtual/macro keys)
+        | 0x90..=0x91 // NUM LOCK, SCROLL LOCK
+        | 0xA0..=0xB7 // L/R modifiers + Browser/Media/Volume keys
+        | 0xC3..=0xDA // Gamepad buttons/triggers
+    )
+}
+
 /// True if any deliberate physical keyboard key (excluding mouse buttons, lock
-/// toggles like Caps/Num/Scroll Lock, and standalone modifiers) is currently held.
+/// toggles like Caps/Num/Scroll Lock, IME/media/gamepad VKs, and standalone
+/// modifiers) is currently held.
 #[cfg(windows)]
 pub fn is_any_user_key_held() -> bool {
-    const IGNORED_VKS: &[i32] = &[
-        0x10, 0x11, 0x12, // SHIFT, CONTROL, MENU (often still releasing from invoke hotkey)
-        0x14, 0x90, 0x91, // CAPS LOCK, NUM LOCK, SCROLL LOCK
-        0x5B, 0x5C, // LWIN, RWIN
-        0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, // L/R SHIFT, CTRL, ALT
-    ];
     unsafe {
         for vk in 8..223 {
-            if IGNORED_VKS.contains(&vk) {
+            if is_ignored_takeover_vk(vk) {
                 continue;
             }
             if (windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(vk) as u16)

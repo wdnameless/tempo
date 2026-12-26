@@ -16,7 +16,7 @@ use crate::live::vision::{
 };
 use crate::live::{LiveError, LiveErrorCode};
 use crate::stt::dictation::{
-    self, build_direct_sequence, build_paste_chord, send_key_actions, KeyAction, PasteMethod,
+    self, build_paste_chord, send_key_actions, KeyAction, PasteMethod,
 };
 use tauri::{Emitter, Manager};
 
@@ -1982,12 +1982,161 @@ fn check_foreground_sensitive(hwnd: Hwnd) -> Result<(), serde_json::Value> {
     Ok(())
 }
 
-/// Prefer atomic clipboard paste for non-ASCII (e.g. Cyrillic), multiline, or
-/// longer text where Windows `SendInput(KEYEVENTF_UNICODE)` frequently drops
-/// characters in Electron/Chromium editors (Paseo, VS Code, Chrome, Obsidian).
+/// RAII 1×1 physical cursor lock (`ClipCursor`) matching Opensky `Pointer.borrow()`
+/// so hand jitter never shifts a click or wheel event onto an adjacent control.
+/// Always releases `ClipCursor(null)` on drop, even on early return or panic.
+#[cfg(windows)]
+struct PointerPinGuard {
+    pinned: bool,
+}
+
+#[cfg(windows)]
+impl PointerPinGuard {
+    fn pin(px: i32, py: i32) -> Self {
+        use windows_sys::Win32::Foundation::RECT;
+        use windows_sys::Win32::UI::WindowsAndMessaging::ClipCursor;
+        let rect = RECT {
+            left: px,
+            top: py,
+            right: px.saturating_add(1),
+            bottom: py.saturating_add(1),
+        };
+        let pinned = unsafe { ClipCursor(&rect) != 0 };
+        Self { pinned }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for PointerPinGuard {
+    fn drop(&mut self) {
+        if self.pinned {
+            unsafe {
+                windows_sys::Win32::UI::WindowsAndMessaging::ClipCursor(std::ptr::null());
+            }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+struct PointerPinGuard;
+
+#[cfg(not(windows))]
+impl PointerPinGuard {
+    fn pin(_px: i32, _py: i32) -> Self {
+        Self
+    }
+}
+
+/// Checks whether `hwnd` belongs to an elevated (Administrator) process that
+/// would silently drop synthetic `SendInput` events via Windows UIPI.
+fn check_foreground_uipi(hwnd: Hwnd) -> Result<(), serde_json::Value> {
+    #[cfg(windows)]
+    {
+        let mut pid: u32 = 0;
+        unsafe {
+            windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(hwnd, &mut pid);
+        }
+        if is_pid_uipi_elevated(pid) {
+            super::flight_log::error(
+                "os",
+                "uipi_elevated_blocked",
+                serde_json::json!({ "pid": pid, "context": "keyboard_or_scroll" }),
+            );
+            return Err(serde_json::json!({
+                "ok": false,
+                "error": "target_window_elevated_uipi",
+                "message": "Target window runs as Administrator; Windows UIPI blocks synthetic input from non-elevated Tempo."
+            }));
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = hwnd;
+    }
+    Ok(())
+}
+
+/// True when the active window is a browser/Electron/chat surface where a raw
+/// Enter (`\n`) submits a form or sends a message, so newlines inside typed text
+/// must be translated to `Shift+Enter` (Opensky `native.js:240-245` parity).
+#[cfg(windows)]
+fn is_browser_newline_target(hwnd: Hwnd) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetClassNameW, GetGUIThreadInfo, GetWindowThreadProcessId, GUITHREADINFO,
+    };
+    unsafe {
+        let mut pid: u32 = 0;
+        let tid = GetWindowThreadProcessId(hwnd, &mut pid);
+        let mut info: GUITHREADINFO = std::mem::zeroed();
+        info.cbSize = std::mem::size_of::<GUITHREADINFO>() as u32;
+        let focus_hwnd = if tid != 0 && GetGUIThreadInfo(tid, &mut info) != 0 && !info.hwndFocus.is_null() {
+            info.hwndFocus
+        } else {
+            hwnd
+        };
+        let mut cls = [0u16; 96];
+        let len = GetClassNameW(focus_hwnd, cls.as_mut_ptr(), cls.len() as i32);
+        let class_name = String::from_utf16_lossy(&cls[..len.max(0) as usize]);
+        if class_name.starts_with("Chrome_") || class_name.starts_with("Mozilla") {
+            return true;
+        }
+        let proc = process_stem_for_pid(pid).to_ascii_lowercase();
+        matches!(
+            proc.as_str(),
+            "chrome" | "msedge" | "firefox" | "brave" | "opera" | "vivaldi" | "arc"
+                | "slack" | "discord" | "telegram" | "teams" | "ms-teams" | "whatsapp"
+        )
+    }
+}
+
+#[cfg(not(windows))]
+fn is_browser_newline_target(_hwnd: Hwnd) -> bool {
+    false
+}
+
+/// True when the active window is Windows Notepad (Win11 Notepad drops/repeats
+/// `VK_PACKET` unless paced at >=15ms per code point — Opensky `native.js` parity).
+#[cfg(windows)]
+fn is_notepad_hwnd(hwnd: Hwnd) -> bool {
+    let mut pid: u32 = 0;
+    unsafe {
+        windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(hwnd, &mut pid);
+    }
+    process_stem_for_pid(pid).eq_ignore_ascii_case("notepad")
+}
+
+#[cfg(not(windows))]
+fn is_notepad_hwnd(_hwnd: Hwnd) -> bool {
+    false
+}
+
+/// Returns `false` if the user's clipboard currently holds non-text rich data
+/// (images, bitmaps, or copied files) that a text-only backup/restore would destroy.
+#[cfg(windows)]
+fn is_clipboard_safe_to_borrow() -> bool {
+    use windows_sys::Win32::System::DataExchange::IsClipboardFormatAvailable;
+    const CF_BITMAP: u32 = 2;
+    const CF_DIB: u32 = 8;
+    const CF_HDROP: u32 = 15;
+    const CF_DIBV5: u32 = 17;
+    unsafe {
+        IsClipboardFormatAvailable(CF_BITMAP) == 0
+            && IsClipboardFormatAvailable(CF_DIB) == 0
+            && IsClipboardFormatAvailable(CF_DIBV5) == 0
+            && IsClipboardFormatAvailable(CF_HDROP) == 0
+    }
+}
+
+#[cfg(not(windows))]
+fn is_clipboard_safe_to_borrow() -> bool {
+    true
+}
+
+/// Use clipboard paste ONLY for very long single-line text blocks (>160 chars)
+/// so normal typing (including Russian/Unicode and multiline text) uses safe
+/// per-codepoint `KEYEVENTF_UNICODE` without ever touching the user's clipboard.
 pub(crate) fn should_use_clipboard_paste(text: &str) -> bool {
-    !text.is_empty()
-        && (text.chars().count() > 16 || text.contains(['\n', '\r']) || !text.is_ascii())
+    text.chars().count() > 160 && !text.contains(['\n', '\r'])
 }
 
 pub(crate) fn paste_method_for_window(kind: WindowKind) -> PasteMethod {
@@ -2007,6 +2156,14 @@ fn try_clipboard_paste(
     guard: &mut TakeoverGuard,
     check_target: &impl Fn() -> bool,
 ) -> Result<bool, serde_json::Value> {
+    if !is_clipboard_safe_to_borrow() {
+        return Ok(false);
+    }
+    let fg_kind = get_foreground_window_info().map(|fg| fg.kind).unwrap_or(WindowKind::Other);
+    if fg_kind == WindowKind::Console {
+        // Default cmd.exe/conhost ignores Shift+Insert; fall back to KEYEVENTF_UNICODE.
+        return Ok(false);
+    }
     if let Err(reason) = guard.check(true) {
         return Err(user_took_control_value(reason));
     }
@@ -2016,9 +2173,7 @@ fn try_clipboard_paste(
         return Err(serde_json::json!({ "ok": false, "error": "focus_changed" }));
     }
 
-    let method = get_foreground_window_info()
-        .map(|fg| paste_method_for_window(fg.kind))
-        .unwrap_or(PasteMethod::CtrlV);
+    let method = paste_method_for_window(fg_kind);
     let saved_clipboard = dictation::get_clipboard_text();
     if dictation::set_clipboard_text(text).is_err() {
         return Ok(false);
@@ -2086,16 +2241,22 @@ pub(super) fn type_text_chunked(
         return Err(serde_json::json!({ "ok": false, "error": "no_foreground_window" }));
     }
     check_foreground_sensitive(initial_fg)?;
+    check_foreground_uipi(initial_fg)?;
 
     if should_use_clipboard_paste(text) && try_clipboard_paste(text, initial_fg, guard, &check_target)? {
         return Ok(());
     }
 
-    let chars: Vec<char> = text.chars().collect();
-    const CHUNK_LEN: usize = 48;
-    let total_chunks = chars.len().div_ceil(CHUNK_LEN);
-    for (idx, chunk) in chars.chunks(CHUNK_LEN).enumerate() {
-        // Check cursor drift / Esc / epoch cancellation (skip key state check after our own typing)
+    // Opensky `typeWindowsText` parity: normalize CRLF -> LF, send one Unicode
+    // code point at a time (keeping surrogate pairs intact), translate `\n` to
+    // `Shift+Enter` inside browsers/chats so forms aren't submitted early, and
+    // verify foreground + takeover before every character.
+    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+    let browser_newlines = is_browser_newline_target(initial_fg);
+    let pace_ms: u64 = if is_notepad_hwnd(initial_fg) { 15 } else { 4 };
+    let chars: Vec<char> = normalized.chars().collect();
+    let total = chars.len();
+    for (idx, ch) in chars.into_iter().enumerate() {
         if let Err(reason) = guard.check(idx == 0) {
             return Err(user_took_control_value(reason));
         }
@@ -2104,13 +2265,32 @@ pub(super) fn type_text_chunked(
         if current_fg != initial_fg || !check_target() {
             return Err(serde_json::json!({ "ok": false, "error": "focus_changed" }));
         }
-        let s: String = chunk.iter().collect();
-        let seq = build_direct_sequence(&s);
+        let seq = if ch == '\n' {
+            if browser_newlines {
+                vec![
+                    KeyAction::KeyDown(dictation::VK_SHIFT),
+                    KeyAction::KeyDown(VK_RETURN),
+                    KeyAction::KeyUp(VK_RETURN),
+                    KeyAction::KeyUp(dictation::VK_SHIFT),
+                ]
+            } else {
+                vec![KeyAction::KeyDown(VK_RETURN), KeyAction::KeyUp(VK_RETURN)]
+            }
+        } else {
+            let mut buf = [0u16; 2];
+            let units = ch.encode_utf16(&mut buf);
+            let mut v = Vec::with_capacity(units.len() * 2);
+            for &cu in units.iter() {
+                v.push(KeyAction::UnicodeDown(cu));
+                v.push(KeyAction::UnicodeUp(cu));
+            }
+            v
+        };
         send_key_actions_cleanup(&seq).map_err(|e| {
             serde_json::json!({ "ok": false, "error": format!("SendInput failed: {e}") })
         })?;
-        if idx + 1 < total_chunks {
-            if let Err(reason) = guard.wait(Duration::from_millis(12), false) {
+        if idx + 1 < total {
+            if let Err(reason) = guard.wait(Duration::from_millis(pace_ms), false) {
                 return Err(user_took_control_value(reason));
             }
         }
@@ -2134,6 +2314,7 @@ pub(super) fn press_keys_native(
         return Err(serde_json::json!({ "ok": false, "error": "no_foreground_window" }));
     }
     check_foreground_sensitive(initial_fg)?;
+    check_foreground_uipi(initial_fg)?;
 
     let mut vk_codes = Vec::with_capacity(keys.len());
     for k in keys {
@@ -2792,9 +2973,13 @@ fn execute_inner(
             if let Err(err_val) = move_mouse_physical(px, py, opts, &mut guard) {
                 return Ok(emit_abort(app, err_val, None));
             }
-            std::thread::sleep(std::time::Duration::from_millis(25));
+            // Pin cursor to 1x1 physical pixel during click dispatch (Opensky `ClipCursor` parity)
+            let _pin = PointerPinGuard::pin(px, py);
+            std::thread::sleep(std::time::Duration::from_millis(15));
             let clicks = count.clamp(1, 3);
             send_mouse_click_here(button, clicks)?;
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            drop(_pin);
             super::annotate::emit_cursor_presence(
                 app,
                 last_monitor,
@@ -2877,6 +3062,19 @@ fn execute_inner(
                 ));
             }
             let (cx, cy) = current_cursor_pos();
+            #[cfg(windows)]
+            {
+                let hit = unsafe {
+                    windows_sys::Win32::UI::WindowsAndMessaging::WindowFromPoint(
+                        windows_sys::Win32::Foundation::POINT { x: cx, y: cy },
+                    )
+                };
+                if !hit.is_null() {
+                    if let Err(uipi_err) = check_foreground_uipi(hit) {
+                        return Ok(uipi_err);
+                    }
+                }
+            }
             let _park = match WindowParkGuard::maybe_park(
                 app,
                 opts.park_window_on_click,
@@ -2900,7 +3098,12 @@ fn execute_inner(
                     None,
                 ));
             }
+            // Pin cursor and settle 100ms before wheel (Opensky `wheelRest` parity
+            // to prevent Chromium double-scroll glitches).
+            let _pin = PointerPinGuard::pin(cx, cy);
+            std::thread::sleep(Duration::from_millis(100));
             send_mouse_scroll(dx, dy)?;
+            drop(_pin);
             Ok(serde_json::json!({ "ok": true }))
         }
 
@@ -5192,13 +5395,18 @@ mod tests {
     }
 
     #[test]
-    fn clipboard_paste_heuristic_picks_paste_for_cyrillic_multiline_and_long_text() {
+    fn clipboard_paste_heuristic_preserves_clipboard_for_normal_and_cyrillic_text() {
         assert!(!should_use_clipboard_paste(""));
         assert!(!should_use_clipboard_paste("hello"));
         assert!(!should_use_clipboard_paste("git status"));
-        assert!(should_use_clipboard_paste("Привет"));
-        assert!(should_use_clipboard_paste("line1\nline2"));
-        assert!(should_use_clipboard_paste("this sentence is longer than 16 chars"));
+        // Normal Cyrillic & multiline text now use per-codepoint KEYEVENTF_UNICODE
+        // (with Shift+Enter in browsers) so user clipboard images/files are never destroyed.
+        assert!(!should_use_clipboard_paste("Привет, как дела?"));
+        assert!(!should_use_clipboard_paste("line1\nline2"));
+        assert!(!should_use_clipboard_paste("this sentence is longer than 16 chars"));
+        let long_single_line = "a".repeat(200);
+        assert!(should_use_clipboard_paste(&long_single_line));
+        assert!(!should_use_clipboard_paste(&format!("{long_single_line}\nsecond")));
         assert_eq!(paste_method_for_window(WindowKind::Other), PasteMethod::CtrlV);
         assert_eq!(paste_method_for_window(WindowKind::WindowsTerminal), PasteMethod::CtrlV);
         assert_eq!(paste_method_for_window(WindowKind::Console), PasteMethod::ShiftInsert);
