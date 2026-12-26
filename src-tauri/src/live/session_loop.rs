@@ -963,7 +963,7 @@ pub(crate) fn spawn_session_loop(
                     }
                 }
             } else {
-                message.to_json().into_iter().collect()
+                message.to_frames()
             };
             for frame in frames {
                 let wire = tokio_tungstenite::tungstenite::Message::Text(frame.to_string().into());

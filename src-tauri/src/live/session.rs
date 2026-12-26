@@ -208,6 +208,12 @@ pub fn build_setup_payload_with_thinking(
             "thinkingLevel": thinking_level
         });
     }
+    // Opensky `gemini-wire.js` parity: request high-resolution visual tokens so
+    // small buttons, tabs, and UI text remain legible in Live streams.
+    if include_thinking {
+        setup_obj["generationConfig"]["mediaResolution"] =
+            serde_json::json!("MEDIA_RESOLUTION_HIGH");
+    }
 
     if let Some(mut t) = tools {
         if !t.is_empty() {
@@ -494,7 +500,8 @@ async fn connect_internal(
         Err(err)
             if err.code == LiveErrorCode::Protocol
                 && (err.message.to_ascii_lowercase().contains("thinking")
-                    || err.message.to_ascii_lowercase().contains("behavior")) =>
+                    || err.message.to_ascii_lowercase().contains("behavior")
+                    || err.message.to_ascii_lowercase().contains("media")) =>
         {
             connect_once(api_key, cfg, tools, resumption_handle, false).await
         }

@@ -59,6 +59,14 @@ pub enum ActCmd {
     Wait {
         ms: u64,
     },
+    /// High-resolution native close-up crop (`x y w h` in 0..1000, 10<=w,h<=500).
+    /// Opensky `zoom.js` parity: read-only, runs alone, returns JPEG q=92 crop.
+    Zoom {
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+    },
 }
 
 fn unescape_quoted(s: &str) -> String {
@@ -509,6 +517,27 @@ pub fn parse_act_line(raw: &str) -> Result<ActCmd, String> {
                 .clamp(50, 5000);
             Ok(ActCmd::Wait { ms })
         }
+        "zoom" | "closeup" => {
+            let nums: Vec<i32> = rest
+                .split(|c: char| c.is_whitespace() || c == ',' || c == ';')
+                .filter(|s| !s.is_empty())
+                .filter_map(|s| s.parse::<i32>().ok())
+                .collect();
+            if nums.len() != 4 {
+                return Err("invalid_zoom_args: expected `zoom x y w h` (0..1000)".into());
+            }
+            let (x, y, w, h) = (nums[0], nums[1], nums[2], nums[3]);
+            if !(0..=1000).contains(&x)
+                || !(0..=1000).contains(&y)
+                || !(10..=500).contains(&w)
+                || !(10..=500).contains(&h)
+                || x + w > 1000
+                || y + h > 1000
+            {
+                return Err("zoom_region_out_of_bounds: require 10<=w,h<=500 and x+w,y+h<=1000".into());
+            }
+            Ok(ActCmd::Zoom { x, y, w, h })
+        }
         other => Err(format!("unknown_act_verb: {other}")),
     }
 }
@@ -812,16 +841,97 @@ fn compute_act_verification(
     (true, None)
 }
 
+/// Opensky `upToNextLook` parity: executes a batch up to the next coordinate
+/// click/drag planned against a stale screenshot, or isolates a `Zoom` step.
+/// Chains like `[click, press ctrl+a, type, press enter]` run in one fast batch,
+/// while `[click 100 200, click 500 600]` splits before the second click so the
+/// model sees a fresh screenshot first.
+pub fn split_up_to_next_look(cmds: &[ActCmd]) -> (&[ActCmd], &[ActCmd]) {
+    if cmds.is_empty() {
+        return (cmds, &[]);
+    }
+    if matches!(cmds[0], ActCmd::Zoom { .. }) {
+        return (&cmds[..1], &cmds[1..]);
+    }
+    let mut saw_mutation = false;
+    for (idx, cmd) in cmds.iter().enumerate() {
+        if matches!(cmd, ActCmd::Zoom { .. }) {
+            return (&cmds[..idx], &cmds[idx..]);
+        }
+        let is_grid_pointer = matches!(
+            cmd,
+            ActCmd::Click {
+                target: ActTarget::Grid(_, _),
+                ..
+            } | ActCmd::Drag {
+                from: ActTarget::Grid(_, _),
+                ..
+            } | ActCmd::Drag {
+                to: ActTarget::Grid(_, _),
+                ..
+            }
+        );
+        if saw_mutation && is_grid_pointer {
+            return (&cmds[..idx], &cmds[idx..]);
+        }
+        if matches!(
+            cmd,
+            ActCmd::Click { .. }
+                | ActCmd::Drag { .. }
+                | ActCmd::Type { .. }
+                | ActCmd::Press { .. }
+                | ActCmd::Scroll { .. }
+                | ActCmd::ScrollUntil { .. }
+                | ActCmd::Open { .. }
+        ) {
+            saw_mutation = true;
+        }
+    }
+    (cmds, &[])
+}
+
 pub async fn execute_desktop_act(
     mgr: &LiveManager,
     lines: &[String],
     epoch: u64,
 ) -> Result<(Value, Option<String>), String> {
     let act_started = std::time::Instant::now();
-    let cmds = parse_act_lines(lines)?;
+    let parsed_cmds = parse_act_lines(lines)?;
+    let (cmds, remaining_cmds) = split_up_to_next_look(&parsed_cmds);
+    let truncated_before_next_click = !remaining_cmds.is_empty();
     let settings = mgr.settings.read().unwrap().clone();
     let vision_on = *mgr.vision_mode.read().unwrap() == VisionMode::Continuous;
     let target_mon = *mgr.vision_target.read().unwrap();
+
+    // Read-only native close-up zoom (Opensky `zoom.js` parity)
+    if let Some(&ActCmd::Zoom { x, y, w, h }) = cmds.first() {
+        mgr.check_desktop(epoch).map_err(|e| e.to_string())?;
+        let hwnd = uia::resolve_target_desktop_hwnd().map(|(h, _)| h);
+        let raw = tokio::task::spawn_blocking(move || {
+            vision::capture_raw_monitor_fresh(target_mon, hwnd)
+        })
+        .await
+        .map_err(|_| "zoom_capture_panicked".to_string())?
+        .map_err(|e| e.message)?;
+        *mgr.last_monitor.write().unwrap() = Some(raw.monitor);
+        let frame = tokio::task::spawn_blocking(move || vision::crop_raw_zoom_jpeg(&raw, x, y, w, h))
+            .await
+            .map_err(|_| "zoom_encode_panicked".to_string())?
+            .map_err(|e| e.message)?;
+        let crop_b64 = base64::engine::general_purpose::STANDARD.encode(&frame.jpeg);
+        return Ok((
+            json!({
+                "ok": true,
+                "verified": true,
+                "readOnly": true,
+                "zoom": { "x": x, "y": y, "w": w, "h": h, "width": frame.width, "height": frame.height },
+                "hint": format!(
+                    "High-resolution close-up of [{x},{y},{w},{h}] attached. Coordinates inside this crop are 0..1000; map back to full screen via full_x = {x} + crop_x * {w} / 1000, full_y = {y} + crop_y * {h} / 1000."
+                ),
+            }),
+            Some(crop_b64),
+        ));
+    }
 
     let has_click = cmds
         .iter()
@@ -1238,6 +1348,7 @@ pub async fn execute_desktop_act(
                 (Some(OsAction::LaunchApp { name: prog, args }), "alias", None, None)
             }
             ActCmd::Wait { ms } => (Some(OsAction::Wait { ms: *ms }), "direct", None, None),
+            ActCmd::Zoom { .. } => (None, "zoom", None, None),
         };
 
         let mut step_verified: Option<bool> = None;
@@ -1640,7 +1751,9 @@ pub async fn execute_desktop_act(
     let mut inline_b64: Option<String> = None;
     if let Some(ref ar) = after_raw {
         *mgr.last_monitor.write().unwrap() = Some(ar.monitor);
-        if vision_on && (settings.post_action_screenshot || !verified) {
+        if truncated_before_next_click
+            || (vision_on && (settings.post_action_screenshot || !verified))
+        {
             let ar_clone = ar.clone();
             if let Ok(Ok(frame)) =
                 tokio::task::spawn_blocking(move || vision::raw_to_jpeg_frame(&ar_clone)).await
@@ -1658,7 +1771,7 @@ pub async fn execute_desktop_act(
         "retried": retried,
         "retryVia": retry_via,
         "completedSteps": cmds.len(),
-        "totalSteps": cmds.len(),
+        "totalSteps": parsed_cmds.len(),
         "foregroundTitle": after_fg.as_ref().map(|f| f.title.clone()),
         "foregroundProcess": after_fg.as_ref().map(|f| f.process.clone()),
         "foregroundChanged": foreground_changed,
@@ -1666,6 +1779,13 @@ pub async fn execute_desktop_act(
         "patchChanged": patch_changed,
         "stepResults": step_results,
     });
+    if truncated_before_next_click {
+        payload["truncatedBeforeNextClick"] = json!(true);
+        payload["remainingSteps"] = json!(remaining_cmds.len());
+        payload["hint"] = json!(
+            "Screen changed after earlier steps; batch paused before the next coordinate click. Inspect the fresh screenshot and issue the next step."
+        );
+    }
     if !open_verifications.is_empty() {
         payload["openVerification"] = json!(open_verifications);
     }
@@ -2018,5 +2138,35 @@ mod tests {
         assert!(!os::is_safe_app_uri("file:///C:/Windows/System32/cmd.exe"));
         assert!(!os::is_safe_app_uri("javascript:alert(1)"));
         assert!(!os::is_safe_app_uri("ms-settings: && calc"));
+    }
+
+    #[test]
+    fn up_to_next_look_splits_before_stale_grid_click_and_keeps_type_chains() {
+        let chain = parse_act_lines(&[
+            "click 400 200".into(),
+            "press ctrl+a".into(),
+            r#"type "hello""#.into(),
+            "press enter".into(),
+        ])
+        .unwrap();
+        let (now, rest) = split_up_to_next_look(&chain);
+        assert_eq!(now.len(), 4);
+        assert!(rest.is_empty());
+
+        let two_clicks = parse_act_lines(&[
+            "click 400 200".into(),
+            r#"type "query""#.into(),
+            "click 600 500".into(),
+        ])
+        .unwrap();
+        let (now2, rest2) = split_up_to_next_look(&two_clicks);
+        assert_eq!(now2.len(), 2);
+        assert_eq!(rest2.len(), 1);
+
+        let zoomed = parse_act_lines(&["zoom 400 200 200 150".into(), "click 500 300".into()]).unwrap();
+        let (now3, rest3) = split_up_to_next_look(&zoomed);
+        assert_eq!(now3.len(), 1);
+        assert_eq!(now3[0], ActCmd::Zoom { x: 400, y: 200, w: 200, h: 150 });
+        assert_eq!(rest3.len(), 1);
     }
 }

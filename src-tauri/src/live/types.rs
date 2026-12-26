@@ -1069,6 +1069,73 @@ impl OutboundMsg {
         }
     }
 
+    /// Ordered wire frames for Gemini Live `BidiGenerateContent`.
+    ///
+    /// Opensky `gemini-wire.js` parity: Google downscales images embedded inside
+    /// `toolResponse.functionResponses[].parts` into low-res thumbnails. When a
+    /// `ToolResponse` carries a fresh screenshot or close-up zoom crop, send the
+    /// `toolResponse` with `scheduling: "SILENT"` (no embedded thumbnail) and
+    /// immediately follow it with an ordered `clientContent` user turn carrying
+    /// the full-resolution inline JPEG.
+    pub fn to_frames(&self) -> Vec<serde_json::Value> {
+        if let OutboundMsg::ToolResponse {
+            id,
+            name,
+            result,
+            image_b64: Some((data, _)),
+            silent,
+        } = self
+        {
+            if !data.is_empty() {
+                let fr = serde_json::json!({
+                    "id": id,
+                    "name": name,
+                    "response": {
+                        "output": result
+                    },
+                    "scheduling": "SILENT"
+                });
+                let tool_frame = serde_json::json!({
+                    "toolResponse": {
+                        "functionResponses": [fr]
+                    }
+                });
+                if *silent {
+                    return vec![tool_frame];
+                }
+                let caption = if let Some(z) = result.get("zoom") {
+                    format!(
+                        "High-resolution close-up crop of screen region x={} y={} w={} h={} (0..1000 inside this image; map back to full screen as full_x = x + crop_x*w/1000, full_y = y + crop_y*h/1000). Inspect it and act now.",
+                        z["x"], z["y"], z["w"], z["h"]
+                    )
+                } else {
+                    "Fresh full-resolution screen after the tool call. Inspect it carefully before the next action or reply.".to_string()
+                };
+                let image_turn = serde_json::json!({
+                    "clientContent": {
+                        "turns": [
+                            {
+                                "role": "user",
+                                "parts": [
+                                    {
+                                        "inlineData": {
+                                            "mimeType": "image/jpeg",
+                                            "data": data
+                                        }
+                                    },
+                                    { "text": caption }
+                                ]
+                            }
+                        ],
+                        "turnComplete": true
+                    }
+                });
+                return vec![tool_frame, image_turn];
+            }
+        }
+        self.to_json().into_iter().collect()
+    }
+
     /// Wire frame for this message. Returns `None` for variants that produce
     /// nothing to send. Extracted from the writer task so the reader loop can
     /// write inline (and therefore swap both socket halves on reconnect).
@@ -1584,5 +1651,25 @@ mod tests {
         .unwrap();
         assert!(block.contains("ОБЯЗАТЕЛЬНЫЕ ПРАВИЛА"));
         assert!(block.contains("[rule-1] Не отправляй письма без подтверждения"));
+    }
+
+    #[test]
+    fn tool_response_with_image_splits_into_silent_response_and_fullres_client_turn() {
+        let msg = OutboundMsg::ToolResponse {
+            id: "call-1".into(),
+            name: "desktop_act".into(),
+            result: serde_json::json!({ "ok": true }),
+            image_b64: Some(("AAAA".into(), 1)),
+            silent: false,
+        };
+        let frames = msg.to_frames();
+        assert_eq!(frames.len(), 2);
+        assert_eq!(frames[0]["toolResponse"]["functionResponses"][0]["scheduling"], "SILENT");
+        assert!(frames[0]["toolResponse"]["functionResponses"][0].get("parts").is_none());
+        assert_eq!(frames[1]["clientContent"]["turnComplete"], true);
+        assert_eq!(
+            frames[1]["clientContent"]["turns"][0]["parts"][0]["inlineData"]["data"],
+            "AAAA"
+        );
     }
 }

@@ -36,14 +36,15 @@ Allowed actions:
 10. {\"action\": \"status\", \"port\": 3000} (check whether the server/port is listening and its tracked pid)
 11. {\"action\": \"mcp_call\", \"server\": \"obsidian\", \"tool\": \"...\", \"arguments\": {...}}
 12. {\"action\": \"desktop_act\", \"lines\": [\"open \\\"obsidian\\\"\", \"click @\\\"New note\\\"\", \"hover @\\\"Menu\\\"\", \"drag @\\\"Card\\\" @\\\"Done\\\"\", \"scroll until @\\\"Settings\\\" down\", \"type \\\"...\\\"\"]} (to show an interactive PowerShell window use `open \\\"powershell.exe\\\"`)
-13. {\"action\": \"list_windows\"} (list all open desktop windows with titles and process names)
-14. {\"action\": \"focus_window\", \"title\": \"<window title substring>\"} (bring an existing open window to foreground)
-15. {\"action\": \"window_action\", \"title\": \"<window title>\", \"window_action\": \"minimize|maximize|restore|close\"}
-16. {\"action\": \"browser_tabs\"} (list open browser tabs via local CDP)
-17. {\"action\": \"browser_act\", \"op\": \"read_dom|click|fill|navigate\", \"tab_id\": \"...\", \"selector\": \"...\", \"text\": \"...\", \"url\": \"...\"}
-18. {\"action\": \"batch\", \"steps\": [ { ... }, { ... } ]} (run 1..4 deterministic sequential actions in one fast round-trip; stops immediately on first error)
-19. {\"action\": \"escalate\", \"reason\": \"need_visual_inspection\"} (hand off to the Tier 2 Vision model with a fresh screenshot when an unlabeled icon/canvas/complex UI cannot be solved from text/UIA alone)
-20. {\"action\": \"done\", \"ok\": true|false, \"summary\": \"Краткий точный отчёт на русском с реальными путями и фактами\"} (`ok` is REQUIRED; omitting it counts as failure)
+13. {\"action\": \"zoom\", \"x\": 300, \"y\": 200, \"w\": 200, \"h\": 150} (read-only high-res native close-up of a small button/area, 10<=w,h<=500, x+w<=1000, y+h<=1000; next step receives the crisp cropped image)
+14. {\"action\": \"list_windows\"} (list all open desktop windows with titles and process names)
+15. {\"action\": \"focus_window\", \"title\": \"<window title substring>\"} (bring an existing open window to foreground)
+16. {\"action\": \"window_action\", \"title\": \"<window title>\", \"window_action\": \"minimize|maximize|restore|close\"}
+17. {\"action\": \"browser_tabs\"} (list open browser tabs via local CDP)
+18. {\"action\": \"browser_act\", \"op\": \"read_dom|click|fill|navigate\", \"tab_id\": \"...\", \"selector\": \"...\", \"text\": \"...\", \"url\": \"...\"}
+19. {\"action\": \"batch\", \"steps\": [ { ... }, { ... } ]} (run 1..4 deterministic sequential actions in one fast round-trip; stops immediately on first error)
+20. {\"action\": \"escalate\", \"reason\": \"need_visual_inspection\"} (hand off to the Tier 2 Vision model with a fresh screenshot when an unlabeled icon/canvas/complex UI cannot be solved from text/UIA alone)
+21. {\"action\": \"done\", \"ok\": true|false, \"summary\": \"Краткий точный отчёт на русском с реальными путями и фактами\"} (`ok` is REQUIRED; omitting it counts as failure)
 
 STRICT RULES:
 - For Obsidian (Обсидиан / vault / задачи / заметки / Markdown): ALWAYS prefer connected `mcp_call` or direct `obsidian_vault` (`active_note`/`list`/`search`/`read`/`append_after_divider`/`append`/`patch`/`write`/`create_task`) on disk (<5ms; Obsidian auto-reloads open notes immediately). When the user says «пиши сюда / в открытую заметку», call `active_note` FIRST to get the exact file path. For existing notes with templates or `---` dividers, ALWAYS use `append_after_divider`, `append`, or `patch` — NEVER wipe a template with `write`! NEVER click into Obsidian's editor or use `desktop_act` with Ctrl+A/BackSpace/type to edit Markdown text!
@@ -814,6 +815,7 @@ pub async fn run_smart_agent(
         .iter()
         .any(|kw| low_goal.contains(kw));
     let mut need_screen_context = explicit_gui_goal || (vision_on && !pure_file_or_obsidian_goal);
+    let mut pending_zoom_image: Option<(Vec<u8>, (i32, i32, i32, i32))> = None;
 
     for step_idx in 1..=MAX_PLANNER_STEPS {
         if let Err(e) = mgr.check_desktop(epoch) {
@@ -836,11 +838,20 @@ pub async fn run_smart_agent(
             && executor::is_likely_text_only_model(&active_settings.executor_model);
 
         // Give the Smart Planner real eyes on GUI tasks & after every desktop_act step:
-        // attach top-25 UIA controls of the target desktop window, plus a fresh JPEG
-        // screenshot when the active tier supports vision.
+        // attach UIA controls of the target desktop window, plus a fresh 1440px JPEG
+        // screenshot (or the requested high-res native zoom close-up).
         let mut step_jpeg: Option<Vec<u8>> = None;
         let mut ui_context_block = String::new();
-        if need_screen_context || escalated_to_tier2 {
+        if let Some((zoom_bytes, (zx, zy, zw, zh))) = pending_zoom_image.take() {
+            if !active_is_text_only {
+                step_jpeg = Some(zoom_bytes);
+            }
+            ui_context_block = format!(
+                "\n[High-Resolution Close-Up Crop: x={zx}, y={zy}, w={zw}, h={zh}]\n\
+                 Use 0..1000 across this cropped image and map to full-screen coordinates via:\n\
+                 full_x = {zx} + round(crop_x * {zw} / 1000), full_y = {zy} + round(crop_y * {zh} / 1000).\n"
+            );
+        } else if need_screen_context || escalated_to_tier2 {
             let target_hwnd = uia::resolve_target_desktop_hwnd().map(|(h, _)| h);
             let mon_for_uia = if active_is_text_only {
                 *mgr.last_monitor.read().unwrap()
@@ -860,11 +871,11 @@ pub async fn run_smart_agent(
             } else {
                 *mgr.last_monitor.read().unwrap()
             };
-            if let Some((win_title, table)) = uia::inspect_target_uia_summary(mon_for_uia, 25).await
+            if let Some((win_title, table)) = uia::inspect_target_uia_summary(mon_for_uia, 48).await
             {
                 ui_context_block = format!(
                     "\n[Active Window: \"{win_title}\"]\n[Visible UI Controls]\n{}\n",
-                    bound_text(&table, 1600)
+                    bound_text(&table, 2800)
                 );
             }
         }
@@ -987,6 +998,37 @@ pub async fn run_smart_agent(
             transcript.push_str(&format!(
                 "\nStep {step_idx} escalate requested ({reason}), no separate Tier 2 model configured; continue with refreshed UI controls."
             ));
+            continue;
+        }
+
+        if step.action == "zoom" {
+            let zx = step.payload.get("x").and_then(Value::as_i64).unwrap_or(-1) as i32;
+            let zy = step.payload.get("y").and_then(Value::as_i64).unwrap_or(-1) as i32;
+            let zw = step.payload.get("w").and_then(Value::as_i64).unwrap_or(0) as i32;
+            let zh = step.payload.get("h").and_then(Value::as_i64).unwrap_or(0) as i32;
+            let hwnd = uia::resolve_target_desktop_hwnd().map(|(h, _)| h);
+            let cropped = tokio::task::spawn_blocking(move || {
+                let raw = vision::capture_raw_monitor_fresh(target_mon, hwnd)?;
+                vision::crop_raw_zoom_jpeg(&raw, zx, zy, zw, zh)
+            })
+            .await;
+            match cropped {
+                Ok(Ok(frame)) => {
+                    *mgr.last_monitor.write().unwrap() = Some(frame.monitor);
+                    pending_zoom_image = Some((frame.jpeg, (zx, zy, zw, zh)));
+                    need_screen_context = true;
+                    transcript.push_str(&format!(
+                        "\nStep {step_idx} zoom ok: region [{zx},{zy},{zw},{zh}] captured ({}x{}). Inspect the close-up on the next step.",
+                        frame.width, frame.height
+                    ));
+                }
+                Ok(Err(e)) => {
+                    transcript.push_str(&format!("\nStep {step_idx} zoom error: {}", e.message));
+                }
+                Err(_) => {
+                    transcript.push_str(&format!("\nStep {step_idx} zoom error: zoom_panicked"));
+                }
+            }
             continue;
         }
 

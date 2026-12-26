@@ -933,15 +933,29 @@ pub fn capture_raw_monitor_fresh(
     })
 }
 
-/// Encodes an already-captured `RawCapture` into the 1280px JPEG `Frame` wire format.
-pub fn raw_to_jpeg_frame(raw: &RawCapture) -> Result<Frame, LiveError> {
-    let (orig_w, orig_h) = (raw.rgba.width(), raw.rgba.height());
-    let (target_w, target_h) = if orig_w > 1280 {
-        let factor = 1280.0 / orig_w as f32;
-        (1280, (orig_h as f32 * factor).round() as u32)
+/// Wire screenshot geometry & quality (Opensky `screen-sample.js` parity:
+/// 1440px long edge @ JPEG q=78 for full screen; native crop @ JPEG q=92 for zoom).
+pub const WIRE_MAX_LONG_EDGE: u32 = 1440;
+pub const WIRE_JPEG_QUALITY: u8 = 78;
+pub const ZOOM_JPEG_QUALITY: u8 = 92;
+
+fn scale_long_edge(orig_w: u32, orig_h: u32, max_long_edge: u32) -> (u32, u32) {
+    let long_edge = orig_w.max(orig_h);
+    if long_edge > max_long_edge {
+        let factor = max_long_edge as f32 / long_edge as f32;
+        (
+            ((orig_w as f32 * factor).round() as u32).max(1),
+            ((orig_h as f32 * factor).round() as u32).max(1),
+        )
     } else {
         (orig_w, orig_h)
-    };
+    }
+}
+
+/// Encodes an already-captured `RawCapture` into the 1440px JPEG q=78 `Frame` wire format.
+pub fn raw_to_jpeg_frame(raw: &RawCapture) -> Result<Frame, LiveError> {
+    let (orig_w, orig_h) = (raw.rgba.width(), raw.rgba.height());
+    let (target_w, target_h) = scale_long_edge(orig_w, orig_h, WIRE_MAX_LONG_EDGE);
 
     let resized_rgba = if target_w != orig_w || target_h != orig_h {
         image::imageops::resize(
@@ -957,7 +971,7 @@ pub fn raw_to_jpeg_frame(raw: &RawCapture) -> Result<Frame, LiveError> {
     let rgb_img = image::DynamicImage::ImageRgba8(resized_rgba).into_rgb8();
     let fingerprint = FrameFingerprint::from_rgb(rgb_img.as_raw(), target_w, target_h);
     let mut jpeg = Vec::new();
-    let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 70);
+    let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, WIRE_JPEG_QUALITY);
     encoder
         .encode(
             rgb_img.as_raw(),
@@ -970,6 +984,83 @@ pub fn raw_to_jpeg_frame(raw: &RawCapture) -> Result<Frame, LiveError> {
             message: format!("Failed to encode JPEG: {e}"),
         })?;
 
+    Ok(Frame {
+        jpeg,
+        monitor: raw.monitor,
+        width: target_w,
+        height: target_h,
+        fingerprint,
+    })
+}
+
+/// Crops a `[0..1000]` normalized close-up rectangle directly from native
+/// full-resolution pixels (`raw.rgba`) and encodes it at high JPEG quality (q=92).
+/// Rounds crop edges inward (`ceil` for left/top, `floor` for right/bottom)
+/// matching Opensky `detailRect` so translated coordinates stay strictly inside.
+pub fn crop_raw_zoom_jpeg(
+    raw: &RawCapture,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+) -> Result<Frame, LiveError> {
+    if !(0..=1000).contains(&x)
+        || !(0..=1000).contains(&y)
+        || !(10..=500).contains(&w)
+        || !(10..=500).contains(&h)
+        || x + w > 1000
+        || y + h > 1000
+    {
+        return Err(LiveError {
+            code: LiveErrorCode::Unknown,
+            message: "invalid_zoom_region: require 0<=x,y<=1000, 10<=w,h<=500, x+w<=1000, y+h<=1000".into(),
+        });
+    }
+    let (img_w, img_h) = (raw.rgba.width(), raw.rgba.height());
+    if img_w == 0 || img_h == 0 {
+        return Err(LiveError {
+            code: LiveErrorCode::Unknown,
+            message: "empty_image".into(),
+        });
+    }
+    let left = (((x as f64) * (img_w as f64) / 1000.0).ceil() as u32).min(img_w - 1);
+    let top = (((y as f64) * (img_h as f64) / 1000.0).ceil() as u32).min(img_h - 1);
+    let right = ((((x + w) as f64) * (img_w as f64) / 1000.0).floor() as u32)
+        .max(left + 1)
+        .min(img_w);
+    let bottom = ((((y + h) as f64) * (img_h as f64) / 1000.0).floor() as u32)
+        .max(top + 1)
+        .min(img_h);
+    let crop_w = right - left;
+    let crop_h = bottom - top;
+
+    let cropped = image::imageops::crop_imm(&raw.rgba, left, top, crop_w, crop_h).to_image();
+    let (target_w, target_h) = scale_long_edge(crop_w, crop_h, WIRE_MAX_LONG_EDGE);
+    let final_rgba = if target_w != crop_w || target_h != crop_h {
+        image::imageops::resize(
+            &cropped,
+            target_w,
+            target_h,
+            image::imageops::FilterType::Triangle,
+        )
+    } else {
+        cropped
+    };
+    let rgb_img = image::DynamicImage::ImageRgba8(final_rgba).into_rgb8();
+    let fingerprint = FrameFingerprint::from_rgb(rgb_img.as_raw(), target_w, target_h);
+    let mut jpeg = Vec::new();
+    let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, ZOOM_JPEG_QUALITY);
+    encoder
+        .encode(
+            rgb_img.as_raw(),
+            target_w,
+            target_h,
+            image::ExtendedColorType::Rgb8,
+        )
+        .map_err(|e| LiveError {
+            code: LiveErrorCode::Unknown,
+            message: format!("Failed to encode zoom JPEG: {e}"),
+        })?;
     Ok(Frame {
         jpeg,
         monitor: raw.monitor,
@@ -1101,12 +1192,7 @@ pub fn capture_frame(monitor_id: Option<u32>) -> Result<Frame, LiveError> {
         });
     }
 
-    let (target_w, target_h) = if orig_w > 1280 {
-        let factor = 1280.0 / orig_w as f32;
-        (1280, (orig_h as f32 * factor).round() as u32)
-    } else {
-        (orig_w, orig_h)
-    };
+    let (target_w, target_h) = scale_long_edge(orig_w, orig_h, WIRE_MAX_LONG_EDGE);
 
     let resized_rgba = if target_w != orig_w || target_h != orig_h {
         image::imageops::resize(
@@ -1122,7 +1208,7 @@ pub fn capture_frame(monitor_id: Option<u32>) -> Result<Frame, LiveError> {
     let rgb_img = image::DynamicImage::ImageRgba8(resized_rgba).into_rgb8();
     let fingerprint = FrameFingerprint::from_rgb(rgb_img.as_raw(), target_w, target_h);
     let mut jpeg = Vec::new();
-    let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 70);
+    let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, WIRE_JPEG_QUALITY);
     encoder
         .encode(
             rgb_img.as_raw(),
@@ -1736,6 +1822,23 @@ mod tests {
         assert!(changed_btn);
         assert!(ratio > 0.02);
         assert!(max_delta >= 200);
+    }
+
+    #[test]
+    fn crop_raw_zoom_jpeg_crops_native_pixels_and_validates_bounds() {
+        let mon = MonitorRect { x: 0, y: 0, w: 2000, h: 1000, scale: 1.0 };
+        let rgba = image::RgbaImage::from_pixel(2000, 1000, image::Rgba([20, 40, 60, 255]));
+        let raw = RawCapture { rgba, monitor: mon };
+
+        let frame = crop_raw_zoom_jpeg(&raw, 100, 200, 250, 200).unwrap();
+        assert_eq!(frame.width, 500);
+        assert_eq!(frame.height, 200);
+        assert!(!frame.jpeg.is_empty());
+
+        // Rejects oversized (>500) or out-of-bounds regions
+        assert!(crop_raw_zoom_jpeg(&raw, 0, 0, 600, 200).is_err());
+        assert!(crop_raw_zoom_jpeg(&raw, 900, 0, 200, 200).is_err());
+        assert!(crop_raw_zoom_jpeg(&raw, 100, 100, 5, 100).is_err());
     }
 }
 #[cfg(test)]
