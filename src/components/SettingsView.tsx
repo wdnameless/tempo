@@ -1,6 +1,8 @@
-import React, { useState, useEffect, useTransition, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useTransition, useRef, useCallback, useMemo } from 'react';
 import {
   Sparkles,
+  Search,
+  ChevronRight,
   Check,
   RefreshCw,
   Loader2,
@@ -159,6 +161,226 @@ const SECTION_SUB_ITEMS: Partial<Record<SettingsSection, SubItemDef[]>> = {
   ],
 };
 
+const SECTION_GROUPS: Array<{ id: string; labelRu: string; labelEn: string; sections: SettingsSection[] }> = [
+  {
+    id: 'preferences',
+    labelRu: 'Рабочая среда',
+    labelEn: 'Workspace',
+    sections: ['general', 'ai', 'voice', 'memory', 'notes'],
+  },
+  {
+    id: 'system',
+    labelRu: 'Система',
+    labelEn: 'System',
+    sections: ['integrations', 'shortcuts', 'notifications', 'about'],
+  },
+];
+
+interface SettingsSearchEntry {
+  id: string;
+  section: SettingsSection;
+  subItemId?: string;
+  label: string;
+  haystack: string;
+  targetId?: string;
+  targetTestId?: string;
+}
+
+const normalizeSearchText = (value: string): string =>
+  value.toLowerCase().replace(/ё/g, 'е').replace(/\s+/g, ' ').trim();
+
+function buildSettingsSearchIndex(t: Translations, ru: boolean): SettingsSearchEntry[] {
+  const L = (ruText: string, enText: string) => (ru ? ruText : enText);
+  const sectionLabels: Record<SettingsSection, string> = {
+    general: t.settingsGeneral,
+    ai: t.settingsAiTab,
+    voice: t.settingsVoiceTab,
+    memory: t.settingsMemoryTab,
+    notes: t.settingsNotesTab,
+    integrations: t.settingsIntegrationsTab,
+    shortcuts: t.settingsShortcutsTab,
+    notifications: t.settingsNotificationsTab,
+    about: t.settingsAboutTab,
+  };
+  const entries: SettingsSearchEntry[] = [];
+  const add = (
+    id: string,
+    section: SettingsSection,
+    label: string,
+    keywords: string,
+    target: { targetId?: string; targetTestId?: string },
+    subItemId?: string,
+  ) => {
+    entries.push({
+      id,
+      section,
+      subItemId,
+      label,
+      targetId: target.targetId,
+      targetTestId: target.targetTestId,
+      haystack: normalizeSearchText(`${label} ${keywords} ${sectionLabels[section]}`),
+    });
+  };
+
+  add('general-timer-focus', 'general', t.settingsTimerFocus, 'timer focus timer mode pomodoro block stopwatch таймер фокус режим помодоро перерыв', { targetId: 'general-timer-focus' }, 'timer-focus');
+  add('general-timer-mode', 'general', t.settingsDefaultMode, 'timer mode default режим таймера по умолчанию помодоро block stopwatch', { targetId: 'setting-timer-mode' }, 'timer-focus');
+  add('general-end-sound', 'general', t.settingsEndSound, 'end sound chime bell alarm digital звук сигнал окончания таймера', { targetId: 'setting-end-sound' }, 'timer-focus');
+  add('general-focus-minutes', 'general', t.settingsFocusMinutes, 'focus duration minutes длительность фокуса минут', { targetId: 'setting-focus-minutes' }, 'timer-focus');
+  add('general-short-break', 'general', t.settingsShortBreak, 'short break minutes короткий перерыв минут', { targetId: 'setting-short-break' }, 'timer-focus');
+  add('general-long-break', 'general', t.settingsLongBreak, 'long break minutes длинный перерыв минут', { targetId: 'setting-long-break' }, 'timer-focus');
+  add('general-long-break-every', 'general', t.settingsLongBreakEvery, 'long break every interval интервал длинного перерыва', { targetId: 'setting-long-break-every' }, 'timer-focus');
+  add('general-rollover', 'general', t.settingsRollover, 'rollover day tasks перенос задач день', { targetId: 'general-rollover' }, 'rollover');
+  add('general-rollover-enabled', 'general', t.settingsRollover, 'rollover enabled toggle включить перенос задач', { targetTestId: 'toggle-rollover-enabled' }, 'rollover');
+  add('general-rollover-hour', 'general', t.settingsRolloverHour, 'rollover hour day start час переноса начало дня', { targetId: 'setting-rollover-hour' }, 'rollover');
+  add('general-media', 'general', t.settingsMedia, 'media storage prune usage disk медиа хранилище очистка память диск', { targetId: 'general-media' }, 'media');
+  add('general-prune-media', 'general', t.settingsPruneMedia, 'prune media cleanup delete очистить медиа удалить', { targetId: 'setting-prune-media' }, 'media');
+
+  add('ai-section', 'ai', t.settingsAiTab, 'ai assistant rules instructions api ключ модель правила инструкции ассистент', { targetId: 'section-ai' });
+  add('ai-api-key', 'ai', t.settingsApiKey, 'api key token secret ключ api токен', { targetId: 'setting-ai-api-key' });
+  add('ai-rules', 'ai', L('Правила агента', 'Agent instructions'), 'user rules инструкции поведение', { targetTestId: 'user-rules-textarea' });
+  add('ai-base-url', 'ai', t.settingsBaseUrl, 'base url endpoint provider адрес провайдера', { targetId: 'setting-ai-base-url' });
+  add('ai-fetch-models', 'ai', t.settingsFetchModels, 'fetch models list список моделей загрузить', { targetTestId: 'fetch-models-button' });
+  add('ai-model', 'ai', t.settingsModel, 'model llm ai модель', { targetId: 'setting-ai-model' });
+  add('ai-provider-presets', 'ai', L('Провайдеры', 'Provider presets'), 'provider preset openai anthropic gemini openrouter groq провайдер пресет быстрый выбор', { targetId: 'ai-provider-presets' });
+  add('ai-live-sync', 'ai', L('Использовать и в Live', 'Use as Live executor'), 'live executor thin voice синхронизация исполнитель тонкий голос', { targetTestId: 'ai-sync-to-live-executor-btn' });
+
+  add('voice-live-model', 'voice', L('Live-модель · голосовой диалог', 'Live model · voice dialogue'), 'live voice модель голос диалог gemini', { targetTestId: 'voice-live-model-card' });
+  add('voice-google-key', 'voice', t.settingsVoiceGoogleKey, 'google api key gemini ключ', { targetTestId: 'voice-google-key-input' });
+  add('voice-model', 'voice', t.settingsVoiceModel, 'live model голосовая модель', { targetTestId: 'voice-model-select' });
+  add('voice-transport', 'voice', t.settingsVoiceTransport, 'transport gemini live local stt транспорт озвучка', { targetTestId: 'voice-transport-select' });
+  add('voice-voice', 'voice', t.settingsVoiceVoice, 'voice голос озвучка zephyr puck kore', { targetTestId: 'voice-voice-select' });
+  add('voice-custom-voice', 'voice', t.settingsVoiceCustomVoice, 'custom voice свой голос', { targetTestId: 'voice-voice-custom' });
+  add('voice-executor', 'voice', L('Режим работы AI и управление ПК', 'AI executor and computer control'), 'executor исполнитель режим ai управление пк', { targetTestId: 'voice-executor-section' });
+  add('voice-executor-same', 'voice', L('Голосовая модель сама', 'Voice model handles it'), 'executor mode same голосовая модель сама', { targetTestId: 'voice-mode-card-same' });
+  add('voice-executor-external', 'voice', L('Внешний исполнитель', 'External executor'), 'executor external внешний исполнитель', { targetTestId: 'voice-mode-card-external' });
+  add('voice-executor-provider', 'voice', L('Провайдер исполнителя', 'Executor provider'), 'executor provider провайдер исполнителя openai gemini claude compatible', { targetTestId: 'voice-executor-provider-select' });
+  add('voice-executor-baseurl', 'voice', L('Base URL исполнителя', 'Executor base URL'), 'executor base url endpoint адрес исполнителя', { targetTestId: 'voice-executor-baseurl-input' });
+  add('voice-executor-model', 'voice', L('Модель исполнителя', 'Executor model'), 'executor model модель исполнителя', { targetTestId: 'voice-executor-model-input' });
+  add('voice-executor-key', 'voice', L('API-ключ исполнителя', 'Executor API key'), 'executor api key token ключ исполнителя', { targetTestId: 'voice-executor-key-input' });
+  add('voice-thin-routing', 'voice', L('Тонкий голосовой маршрут', 'Thin voice routing'), 'thin voice routing тонкий голос маршрут', { targetTestId: 'voice-thin-routing-toggle' });
+  add('voice-escalation-provider', 'voice', L('Провайдер эскалации', 'Escalation provider'), 'escalation provider vision эскалация провайдер зрение', { targetTestId: 'voice-escalation-provider-select' });
+  add('voice-escalation-model', 'voice', L('Модель эскалации', 'Escalation model'), 'escalation model эскалация модель', { targetTestId: 'voice-escalation-model-input' });
+  add('voice-endpointing', 'voice', t.settingsVoiceEndpointing, 'endpointing delay silence задержка endpoinтинг тишина', { targetTestId: 'voice-endpointing-select' });
+  add('voice-vad-silence', 'voice', t.settingsVoiceVadSilence, 'vad silence pause тишина пауза', { targetTestId: 'voice-vad-silence-select' });
+  add('voice-interruption', 'voice', L('Режим перебивания', 'Interruption mode'), 'interruption barge in перебивание перебить', { targetTestId: 'voice-interruption-select' });
+  add('voice-language', 'voice', L('Язык Live-агента', 'Live Agent language'), 'language язык', { targetTestId: 'voice-language-select' });
+  add('voice-session-memory', 'voice', L('Память сессий Live', 'Live session memory'), 'session memory sessions history память сессии история', { targetTestId: 'voice-session-memory-section' });
+  add('voice-save-sessions', 'voice', L('Сохранять сессии', 'Save sessions'), 'save sessions history сохранять сессии', { targetTestId: 'voice-save-sessions-toggle' });
+  add('voice-inject-context', 'voice', L('Передавать прошлый контекст', 'Inject previous context'), 'inject previous context контекст прошлые сессии', { targetTestId: 'voice-inject-context-toggle' });
+  add('voice-cleanup-days', 'voice', L('Автоочистка сессий', 'Session auto-cleanup'), 'auto cleanup days retention автоочистка дней хранение', { targetTestId: 'voice-cleanup-days-select' });
+  add('voice-prune-sessions', 'voice', L('Очистить старые сессии', 'Prune old sessions'), 'prune sessions cleanup очистить сессии', { targetTestId: 'voice-prune-sessions-btn' });
+  add('voice-clear-sessions', 'voice', L('Удалить все сессии', 'Clear all sessions'), 'clear all sessions delete удалить все сессии', { targetTestId: 'voice-clear-sessions-btn' });
+  add('voice-coder-provider', 'voice', L('Провайдер кодового агента', 'Coding agent provider'), 'coder coding agent provider кодовый агент провайдер claude codex opencode', { targetTestId: 'voice-coder-provider-select' });
+  add('voice-coder-model', 'voice', L('Модель кодового агента', 'Coding agent model'), 'coder coding model модель кодового агента', { targetTestId: 'voice-coder-model-input' });
+  add('voice-custom-instructions', 'voice', L('Инструкции оператора', 'Custom operator instructions'), 'custom instructions prompt инструкции оператора промпт', { targetTestId: 'voice-custom-instructions-input' });
+  add('voice-hindsight', 'voice', L('Hindsight · долговременная память', 'Hindsight long-term memory'), 'hindsight memory долговременная память', { targetTestId: 'voice-hindsight-section' });
+  add('voice-hindsight-enabled', 'voice', L('Включить Hindsight', 'Enable Hindsight'), 'hindsight enabled включить память', { targetTestId: 'voice-hindsight-enabled-toggle' });
+  add('voice-hindsight-url', 'voice', L('Hindsight URL', 'Hindsight URL'), 'hindsight url server адрес сервер памяти', { targetTestId: 'voice-hindsight-url-input' });
+  add('voice-hindsight-bank', 'voice', L('Hindsight bank', 'Hindsight bank'), 'hindsight bank id банк памяти', { targetTestId: 'voice-hindsight-bank-input' });
+  add('voice-hindsight-key', 'voice', L('Hindsight API-ключ', 'Hindsight API key'), 'hindsight api key token ключ', { targetTestId: 'voice-hindsight-key-input' });
+  add('voice-hindsight-test', 'voice', L('Проверить Hindsight', 'Test Hindsight'), 'hindsight test connection проверить подключение', { targetTestId: 'voice-hindsight-test-btn' });
+  add('voice-micro-judge-model', 'voice', L('Модель микро-судьи', 'Micro judge model'), 'micro judge model микро судья модель', { targetTestId: 'voice-micro-judge-model-input' });
+  add('voice-cdp-port', 'voice', L('CDP-порт', 'CDP port'), 'cdp port debug порт отладка', { targetTestId: 'voice-cdp-port-input' });
+  add('voice-mcp-port', 'voice', L('Порт локального MCP-сервера', 'Local MCP server port'), 'mcp port server порт сервер', { targetTestId: 'voice-mcp-server-port-input' });
+  add('voice-ambient-filter', 'voice', L('Фильтр фонового шума', 'Ambient intent filter'), 'ambient filter noise wake word фон шум фильтр', { targetTestId: 'voice-ambient-filter-selector' });
+  add('voice-wake-words', 'voice', L('Слова активации', 'Wake words'), 'wake words activation слова активации', { targetTestId: 'voice-wake-words-input' });
+  add('voice-mcp-servers', 'voice', L('MCP-серверы Live', 'Live MCP servers'), 'mcp servers tools серверы инструменты', { targetTestId: 'voice-mcp-servers' });
+  add('voice-mcp-add', 'voice', L('Добавить MCP-сервер', 'Add MCP server'), 'mcp add новые серверы добавить', { targetTestId: 'voice-mcp-add' });
+  add('voice-doctor', 'voice', L('Диагностика Live', 'Live diagnostics'), 'doctor diagnostics check диагностика проверка', { targetTestId: 'voice-doctor-btn' });
+  add('voice-diag-logs', 'voice', L('Журнал диагностики', 'Diagnostics log'), 'diagnostics logs journal журнал логи', { targetTestId: 'voice-diag-logs-card' });
+
+  const voiceToggles: Array<[string, string, string, string]> = [
+    ['voice-frame-dedup-toggle', 'Пропуск одинаковых кадров', 'Frame dedup', 'дубликаты кадров скриншоты оптимизация frame'],
+    ['voice-post-action-toggle', 'Кадр после действия', 'Post-action frame', 'скриншот после действия action'],
+    ['voice-takeover-guard-toggle', 'Защита от перехвата управления', 'Takeover guard', 'перехват управление пользователь guard'],
+    ['voice-smooth-mouse-toggle', 'Плавное движение мыши', 'Smooth mouse', 'мышь курсор плавность mouse'],
+    ['voice-park-window-toggle', 'Сворачивать окно при клике', 'Park window on click', 'окно свернуть park window'],
+    ['voice-ocr-grounding-toggle', 'OCR-привязка к экрану', 'OCR grounding', 'ocr распознавание текста экран grounding'],
+    ['voice-fast-local-toggle', 'Быстрые локальные команды', 'Fast local commands', 'локальные команды fast local'],
+    ['voice-speech-gated-toggle', 'Зрение по речи', 'Speech-gated vision', 'зрение речь vision speech'],
+    ['voice-global-esc-toggle', 'Глобальный Escape', 'Global Escape stop', 'стоп escape глобальная клавиша'],
+    ['voice-auto-open-hud-toggle', 'Автооткрытие HUD', 'Auto-open HUD', 'панель hud оверлей auto open'],
+    ['voice-overlay-invisible-toggle', 'Скрыть оверлей от захвата', 'Overlay invisible to capture', 'оверлей запись экрана захват overlay'],
+    ['voice-headphones-mode-toggle', 'Режим наушников', 'Headphones mode', 'наушники звук headphones'],
+    ['voice-private-mode-toggle', 'Приватный режим', 'Private mode', 'приватность секретно private'],
+    ['voice-narration-mode-toggle', 'Режим озвучивания', 'Narration mode', 'озвучка narration'],
+    ['voice-micro-judge-toggle', 'Микро-судья', 'Micro judge', 'микро судья проверка ответов micro judge'],
+    ['voice-mcp-server-toggle', 'Локальный MCP-сервер', 'Local MCP server', 'mcp сервер локальный server'],
+  ];
+  for (const [testId, ruLabel, enLabel, keywords] of voiceToggles) {
+    add(testId, 'voice', L(ruLabel, enLabel), `${keywords} ${ruLabel} ${enLabel}`, { targetTestId: testId });
+  }
+
+  add('memory-section', 'memory', t.settingsMemoryTab, 'memory context память контекст провайдер', { targetTestId: 'settings-memory-section' });
+  add('memory-provider', 'memory', L('Провайдер памяти', 'Memory provider'), 'memory provider hindsight local file custom none провайдер памяти', { targetTestId: 'memory-provider-select' });
+  add('memory-import', 'memory', L('Импорт конфигурации памяти', 'Import memory config'), 'import config file toml json импорт конфиг файл память', { targetTestId: 'memory-import-path-input' });
+  add('memory-hindsight-bank', 'memory', L('Hindsight bank ID', 'Hindsight bank ID'), 'hindsight bank id банк памяти', { targetTestId: 'memory-hindsight-bank-input' });
+  add('memory-local-file', 'memory', L('Файл локальной памяти', 'Local memory file'), 'local file path память файл путь', { targetTestId: 'memory-local-file-path-input' });
+  add('memory-custom', 'memory', L('Своя память (HTTP)', 'Custom memory (HTTP)'), 'custom http memory своя память сервер', { targetTestId: 'memory-custom-settings' });
+
+  add('notes-section', 'notes', t.settingsNotesTab, 'notes vault obsidian path заметки хранилище папка', { targetId: 'section-notes' });
+  add('notes-path', 'notes', t.settingsNotesPathLabel, 'notes vault path folder папка заметки путь', { targetId: 'settings-notes-path-input' });
+  add('notes-save', 'notes', t.settingsNotesSave, 'save notes vault path сохранить заметки', { targetTestId: 'settings-notes-save-btn' });
+  add('notes-open', 'notes', t.settingsNotesOpenFolder, 'open notes folder открыть папку заметок', { targetTestId: 'settings-notes-open-btn' });
+
+  add('integrations', 'integrations', t.settingsIntegrationsTab, 'integrations extensions plugins skills webhooks mcp расширения плагины скиллы вебхуки', { targetTestId: 'extensions-section' });
+  add('integrations-mcp', 'integrations', L('MCP-серверы', 'MCP servers'), 'mcp servers tools серверы инструменты', { targetTestId: 'extensions-section' });
+
+  add('live-hotkey', 'shortcuts', L('Глобальный вызов Live-агента', 'Global Live Agent hotkey'), 'global hotkey live invoke shortcut глобальная клавиша вызов', { targetTestId: 'live-invoke-hotkey-record-btn' });
+  add('shortcuts-list', 'shortcuts', t.settingsShortcuts, 'shortcuts hotkeys keyboard горячие клавиши комбинации', { targetTestId: 'shortcuts-list' });
+
+  add('notif-missed', 'notifications', t.notifMissedTitle, 'missed digest notifications пропущенные уведомления дайджест', { targetId: 'notifications-missed' });
+  add('notif-missed-max', 'notifications', t.notifMissedMax, 'missed digest max count количество пропущенных', { targetId: 'setting-notif-missed-max' });
+  add('notif-sound', 'notifications', t.notifSoundTitle, 'notification sound alarm volume звук громкость уведомления', { targetId: 'notifications-sound' });
+  add('notif-updates', 'notifications', t.notifUpdatesTitle, 'updates auto check notifications обновления автопроверка', { targetId: 'notifications-updates' });
+
+  add('about-section', 'about', t.settingsAbout, 'about version account о программе версия', { targetId: 'section-about' });
+  add('about-portable', 'about', t.settingsPortable, 'portable data dir path портативный данные папка', { targetId: 'setting-portable' });
+  add('about-directories', 'about', t.settingsDirectories, 'directories folders paths папки каталоги модели логи', { targetId: 'setting-directories' });
+  add('about-autostart', 'about', t.settingsAutostart, 'autostart startup launch автозапуск', { targetId: 'setting-autostart-toggle' });
+  add('about-updates', 'about', t.settingsUpdatesTitle, 'update check version обновление проверка версия', { targetId: 'setting-check-update' });
+  add('about-sync', 'about', t.syncTitle, 'sync synchronization devices синхронизация устройства', { targetId: 'sync-method-label' });
+  add('about-sync-folder', 'about', t.syncSharedFolderPath, 'sync folder path папка синхронизации', { targetId: 'setting-sync-folder' });
+  add('about-sync-now', 'about', t.syncNow, 'sync now запустить синхронизацию', { targetId: 'setting-sync-now' });
+  add('about-sync-media', 'about', t.syncMediaFiles, 'sync media files медиа файлы', { targetId: 'setting-sync-media' });
+
+  return entries;
+}
+
+function SettingsDisclosure({
+  id,
+  testId,
+  title,
+  hint,
+  children,
+}: {
+  id?: string;
+  testId?: string;
+  title: React.ReactNode;
+  hint?: React.ReactNode;
+  children: React.ReactNode;
+}) {
+  return (
+    <details
+      id={id}
+      data-testid={testId}
+      className="group rounded-[var(--radius-control)] border border-[var(--border)] bg-[var(--bg)]"
+    >
+      <summary className="flex cursor-pointer list-none items-center justify-between gap-3 rounded-[var(--radius-control)] px-3.5 py-3 text-left transition-colors hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] [&::-webkit-details-marker]:hidden">
+        <span className="min-w-0">
+          <span className="block text-body font-medium text-[var(--text)]">{title}</span>
+          {hint && <span className="mt-0.5 block text-meta text-[var(--text-muted)]">{hint}</span>}
+        </span>
+        <ChevronRight
+          className="h-4 w-4 shrink-0 text-[var(--text-muted)] transition-transform duration-[var(--duration-fast)] group-open:rotate-90"
+          aria-hidden="true"
+        />
+      </summary>
+      <div className="space-y-3 border-t border-[var(--border)] px-3.5 pb-3.5 pt-3.5">{children}</div>
+    </details>
+  );
+}
+
 export const SettingsView: React.FC<SettingsViewProps> = (props) => {
   const {
     aiSettings,
@@ -166,10 +388,25 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
     initialSection = 'general',
   } = props;
   const t = I18nService.t();
+  const ru = I18nService.getLang() === 'ru';
+  const L = (ruText: string, enText: string) => (ru ? ruText : enText);
   const [activeSection, setActiveSection] = useState<SettingsSection>(initialSection);
   const [activeSubItem, setActiveSubItem] = useState<string | null>(
     SECTION_SUB_ITEMS[initialSection]?.[0]?.id ?? null,
   );
+  const [searchQuery, setSearchQuery] = useState('');
+  const [activeResultIndex, setActiveResultIndex] = useState(0);
+  const [jumpTick, setJumpTick] = useState(0);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const pendingJumpRef = useRef<SettingsSearchEntry | null>(null);
+  const searchIndex = useMemo(() => buildSettingsSearchIndex(t, ru), [t, ru]);
+  const searchActive = searchQuery.trim().length > 0;
+  const searchResults = useMemo(() => {
+    const tokens = normalizeSearchText(searchQuery).split(' ').filter(Boolean);
+    if (tokens.length === 0) return [];
+    return searchIndex.filter((entry) => tokens.every((token) => entry.haystack.includes(token)));
+  }, [searchQuery, searchIndex]);
+  const safeResultIndex = searchResults.length > 0 ? Math.min(activeResultIndex, searchResults.length - 1) : 0;
   const prevInitialSectionRef = useRef(initialSection);
   useEffect(() => {
     if (initialSection !== prevInitialSectionRef.current) {
@@ -202,10 +439,151 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
   };
 
   useEffect(() => {
-    if (contentRef.current) {
-      contentRef.current.scrollTop = 0;
-    }
+    setActiveResultIndex(0);
+  }, [searchQuery]);
+
+  useEffect(() => {
+    if (contentRef.current && !pendingJumpRef.current) contentRef.current.scrollTop = 0;
   }, [activeSection]);
+
+  useEffect(() => {
+    const entry = pendingJumpRef.current;
+    if (!entry) return;
+    pendingJumpRef.current = null;
+    const target = entry.targetId
+      ? document.getElementById(entry.targetId)
+      : entry.targetTestId
+        ? document.querySelector<HTMLElement>(`[data-testid="${entry.targetTestId}"]`)
+        : null;
+    const prerequisite = entry.id.startsWith('voice-hindsight-')
+      ? 'voice-hindsight-enabled-toggle'
+      : entry.id.startsWith('voice-executor-') || entry.id.startsWith('voice-escalation-') || entry.id === 'voice-thin-routing'
+        ? 'voice-mode-card-external'
+        : entry.section === 'memory' ? 'memory-provider-select' : null;
+    const el = target ?? (prerequisite && document.querySelector<HTMLElement>(`[data-testid="${prerequisite}"]`))
+      ?? document.getElementById(`section-${entry.section}`);
+    if (!el) return;
+    let parent: HTMLElement | null = el;
+    while (parent) {
+      if (parent.tagName === 'DETAILS') {
+        (parent as HTMLDetailsElement).open = true;
+      }
+      parent = parent.parentElement;
+    }
+    const focusTarget = el.matches('input, select, textarea, button, a[href], [tabindex]')
+      ? el
+      : el.querySelector<HTMLElement>(
+          'input:not([disabled]), select:not([disabled]), textarea:not([disabled]), button:not([disabled]), a[href], [tabindex]',
+        );
+    (focusTarget ?? el).scrollIntoView?.({ block: 'center' });
+    focusTarget?.focus({ preventScroll: true });
+    const highlighted = focusTarget ?? el;
+    const { outline, outlineOffset } = highlighted.style;
+    highlighted.style.outline = '2px solid var(--focus-ring)';
+    highlighted.style.outlineOffset = '2px';
+    const clearHighlight = () => {
+      highlighted.style.outline = outline;
+      highlighted.style.outlineOffset = outlineOffset;
+    };
+    const timer = window.setTimeout(clearHighlight, 1600);
+    return () => {
+      window.clearTimeout(timer);
+      clearHighlight();
+    };
+  }, [jumpTick]);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || event.target instanceof Element && event.target.closest('[role="dialog"]')) return;
+      const modifier = event.ctrlKey || event.metaKey;
+      if (modifier && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'f') {
+        event.preventDefault();
+        searchInputRef.current?.focus();
+        searchInputRef.current?.select();
+        return;
+      }
+      if (event.key === '/' && !modifier && !event.altKey) {
+        const target = event.target as HTMLElement | null;
+        const tag = target?.tagName;
+        if (tag !== 'INPUT' && tag !== 'TEXTAREA' && tag !== 'SELECT' && !target?.isContentEditable) {
+          event.preventDefault();
+          searchInputRef.current?.focus();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  const jumpToEntry = (entry: SettingsSearchEntry) => {
+    pendingJumpRef.current = entry;
+    const subs = SECTION_SUB_ITEMS[entry.section];
+    startTransition(() => {
+      setActiveSection(entry.section);
+      setActiveSubItem(entry.subItemId ?? subs?.[0]?.id ?? null);
+      setSearchQuery('');
+      setActiveResultIndex(0);
+      setJumpTick((tick) => tick + 1);
+    });
+  };
+
+  const handleSearchKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      if (searchResults.length > 0) {
+        setActiveResultIndex((index) => (index + 1) % searchResults.length);
+      }
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      if (searchResults.length > 0) {
+        setActiveResultIndex((index) => (index - 1 + searchResults.length) % searchResults.length);
+      }
+    } else if (event.key === 'Enter') {
+      event.preventDefault();
+      const entry = searchResults[safeResultIndex];
+      if (entry) jumpToEntry(entry);
+    } else if (event.key === 'Escape') {
+      event.preventDefault();
+      if (searchQuery) {
+        setSearchQuery('');
+      } else {
+        searchInputRef.current?.blur();
+      }
+    }
+  };
+
+  const handleTabListKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    const currentIndex = SECTION_DEFS.findIndex((section) => section.id === activeSection);
+    let nextIndex: number;
+    if (event.key === 'ArrowDown') nextIndex = (currentIndex + 1) % SECTION_DEFS.length;
+    else if (event.key === 'ArrowUp') nextIndex = (currentIndex - 1 + SECTION_DEFS.length) % SECTION_DEFS.length;
+    else if (event.key === 'Home') nextIndex = 0;
+    else if (event.key === 'End') nextIndex = SECTION_DEFS.length - 1;
+    else return;
+    event.preventDefault();
+    const nextId = SECTION_DEFS[nextIndex].id;
+    handleSelectSection(nextId);
+    window.setTimeout(() => document.getElementById(`tab-${nextId}`)?.focus(), 0);
+  };
+
+  const renderHighlighted = (text: string) => {
+    const tokens = normalizeSearchText(searchQuery).split(' ').filter(Boolean);
+    if (tokens.length === 0) return text;
+    const pattern = new RegExp(
+      `(${tokens.map((token) => token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})`,
+      'ig',
+    );
+    return text.split(pattern).map((part, index) =>
+      index % 2 === 1 ? (
+        <mark key={index} className="rounded-sm bg-[var(--accent-soft)] px-0.5 text-[var(--text)]">
+          {part}
+        </mark>
+      ) : (
+        part
+      ),
+    );
+  };
+
 
   useEffect(() => {
     const container = contentRef.current;
@@ -535,6 +913,7 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
           };
         }),
       });
+      mcpSyncedSigRef.current = JSON.stringify(updated.mcpServers);
       setLiveSettings(updated);
       setMcpSaved(true);
     } catch (err: unknown) {
@@ -1093,7 +1472,12 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
     if (!updateInfo) return;
     setIsInstallingUpdate(true);
     try {
-      await installUpdate(updateInfo);
+      const result = await installUpdate(updateInfo);
+      if (!result.ok) {
+        setSaveStatus('error');
+        setSaveErrorMessage(result.message);
+        setIsInstallingUpdate(false);
+      }
     } catch (err) {
       setSaveStatus('error');
       setSaveErrorMessage(err instanceof Error ? err.message : 'Failed to install update');
@@ -1140,72 +1524,196 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
       </header>
 
       <div className="flex min-h-0 flex-1 overflow-hidden">
-        <aside
-          className="flex w-48 min-[1180px]:w-56 shrink-0 flex-col gap-0.5 overflow-y-auto border-r border-[var(--border)] bg-[var(--surface)] p-2.5 select-none"
-          role="tablist"
-          aria-orientation="vertical"
-          aria-label={t.settingsTitle}
-        >
-          {SECTION_DEFS.map((sec) => {
-            const isActive = activeSection === sec.id;
-            const subItems = SECTION_SUB_ITEMS[sec.id];
-            return (
-              <div key={sec.id} className="flex flex-col">
+        <aside className="flex w-48 min-[1180px]:w-56 shrink-0 flex-col border-r border-[var(--border)] bg-[var(--surface)] select-none">
+          <div className="shrink-0 p-2.5 pb-2">
+            <div className="relative">
+              <Search
+                className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]"
+                aria-hidden="true"
+              />
+              <input
+                ref={searchInputRef}
+                data-testid="settings-search-input"
+                type="search"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                onKeyDown={handleSearchKeyDown}
+                placeholder={L('Поиск настроек…', 'Search settings…')}
+                aria-label={L('Поиск настроек', 'Search settings')}
+                aria-keyshortcuts="Control+F Meta+F"
+                title={L('Поиск настроек (Ctrl+F)', 'Search settings (Ctrl+F)')}
+                role="combobox"
+                aria-autocomplete="list"
+                aria-expanded={searchActive}
+                aria-controls={searchActive ? 'settings-search-results' : undefined}
+                aria-activedescendant={
+                  searchActive && searchResults.length > 0
+                    ? `settings-result-${searchResults[safeResultIndex].id}`
+                    : undefined
+                }
+                className="h-9 w-full rounded-[var(--radius-control)] border border-[var(--border)] bg-[var(--elevated)] pl-8 pr-8 text-body text-[var(--text)] placeholder:text-[var(--text-muted)] transition-colors focus:border-[var(--accent)] focus:outline-none focus:ring-2 focus:ring-[var(--focus-ring)] [&::-webkit-search-cancel-button]:hidden"
+              />
+              {searchQuery && (
                 <button
-                  role="tab"
-                  id={`tab-${sec.id}`}
-                  aria-selected={isActive}
-                  aria-controls={`section-${sec.id}`}
-                  onClick={() => handleSelectSection(sec.id)}
-                  title={t[sec.labelKey]}
-                  className={`group relative flex w-full cursor-pointer items-center gap-2 rounded-[var(--radius-control)] px-2.5 py-2 text-left text-body font-medium leading-tight transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] ${
-                    isActive
-                      ? 'bg-[var(--surface-active)] text-[var(--text)]'
-                      : 'text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]'
-                  }`}
+                  type="button"
+                  onClick={() => {
+                    setSearchQuery('');
+                    searchInputRef.current?.focus();
+                  }}
+                  aria-label={L('Очистить поиск', 'Clear search')}
+                  title={L('Очистить поиск', 'Clear search')}
+                  className="absolute right-1.5 top-1/2 inline-flex h-6 w-6 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-[var(--text-muted)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
                 >
-                  {isActive && (
-                    <span
-                      aria-hidden="true"
-                      className="absolute left-0 top-1/2 h-4 w-0.5 -translate-y-1/2 rounded-full bg-[var(--accent)]"
-                    />
-                  )}
-                  <span
-                    className={`shrink-0 ${
-                      isActive ? 'text-[var(--accent)]' : 'text-[var(--text-muted)] group-hover:text-[var(--text)]'
-                    }`}
-                  >
-                    {sec.icon}
-                  </span>
-                  <span className="min-w-0 py-px">{t[sec.labelKey]}</span>
+                  <X className="h-3.5 w-3.5" />
                 </button>
+              )}
+            </div>
+          </div>
 
-                {isActive && subItems && subItems.length > 0 && (
-                  <div className="my-1 ml-4 space-y-0.5 border-l border-[var(--border)] pl-2.5">
-                    {subItems.map((sub) => {
-                      const isSubActive = activeSubItem === sub.id;
-                      return (
-                        <button
-                          key={sub.id}
-                          type="button"
-                          data-testid={`settings-subitem-${sub.id}`}
-                          onClick={() => handleSubItemClick(sub)}
-                          className={`block w-full cursor-pointer rounded-md px-2.5 py-1.5 text-left text-meta leading-tight transition-colors ${
-                            isSubActive
-                              ? 'bg-[var(--surface-hover)] font-semibold text-[var(--accent)]'
-                              : 'font-normal text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]'
-                          }`}
-                          aria-current={isSubActive ? 'true' : undefined}
-                        >
-                          {t[sub.labelKey]}
-                        </button>
-                      );
-                    })}
+          {searchActive ? (
+            <div className="flex min-h-0 grow flex-col overflow-y-auto px-2.5 pb-2.5">
+              <div
+                id="settings-search-results"
+                role="listbox"
+                aria-label={L('Результаты поиска', 'Search results')}
+                className="flex flex-col gap-0.5"
+              >
+                {searchResults.length === 0 ? (
+                  <div
+                    role="status"
+                    className="flex flex-col items-start gap-2 rounded-[var(--radius-control)] border border-dashed border-[var(--border)] p-3 text-meta text-[var(--text-muted)]"
+                  >
+                    <span>{L('Ничего не найдено', 'Nothing found')}</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSearchQuery('');
+                        searchInputRef.current?.focus();
+                      }}
+                      className="cursor-pointer rounded-md border border-[var(--border)] bg-[var(--elevated)] px-2.5 py-1.5 text-meta font-medium text-[var(--text)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+                    >
+                      {L('Сбросить поиск', 'Reset search')}
+                    </button>
                   </div>
+                ) : (
+                  searchResults.map((entry, index) => {
+                    const sectionDef = SECTION_DEFS.find((section) => section.id === entry.section);
+                    const isActiveResult = index === safeResultIndex;
+                    return (
+                      <button
+                        key={entry.id}
+                        id={`settings-result-${entry.id}`}
+                        type="button"
+                        role="option"
+                        aria-selected={isActiveResult}
+                        onMouseEnter={() => setActiveResultIndex(index)}
+                        onClick={() => jumpToEntry(entry)}
+                        className={`flex w-full cursor-pointer flex-col gap-0.5 rounded-[var(--radius-control)] px-2.5 py-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] ${
+                          isActiveResult
+                            ? 'bg-[var(--surface-active)] text-[var(--text)]'
+                            : 'text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]'
+                        }`}
+                      >
+                        <span className="text-body font-medium leading-snug">
+                          {renderHighlighted(entry.label)}
+                        </span>
+                        <span className="text-meta leading-tight text-[var(--text-muted)]">
+                          {sectionDef ? t[sectionDef.labelKey] : ''}
+                        </span>
+                      </button>
+                    );
+                  })
                 )}
               </div>
-            );
-          })}
+              {searchResults.length > 0 && (
+                <div role="status" className="px-2.5 pt-2 text-[11px] text-[var(--text-muted)]">
+                  {L(`Найдено: ${searchResults.length}`, `${searchResults.length} found`)}
+                </div>
+              )}
+            </div>
+          ) : (
+            <div
+              role="tablist"
+              aria-orientation="vertical"
+              aria-label={t.settingsTitle}
+              onKeyDown={handleTabListKeyDown}
+              className="flex min-h-0 grow flex-col gap-0.5 overflow-y-auto px-2.5 pb-2.5"
+            >
+              {SECTION_GROUPS.map((group) => (
+                <div key={group.id} role="presentation" className="flex flex-col gap-0.5">
+                  <div
+                    aria-hidden="true"
+                    className="px-2.5 pb-0.5 pt-2 text-[11px] font-semibold uppercase tracking-[0.08em] text-[var(--text-muted)]"
+                  >
+                    {L(group.labelRu, group.labelEn)}
+                  </div>
+                  {group.sections.map((secId) => {
+                    const sec = SECTION_DEFS.find((section) => section.id === secId);
+                    if (!sec) return null;
+                    const isActive = activeSection === sec.id;
+                    const subItems = SECTION_SUB_ITEMS[sec.id];
+                    return (
+                      <div key={sec.id} className="flex flex-col">
+                        <button
+                          role="tab"
+                          id={`tab-${sec.id}`}
+                          aria-selected={isActive}
+                          aria-controls={`section-${sec.id}`}
+                          tabIndex={isActive ? 0 : -1}
+                          onClick={() => handleSelectSection(sec.id)}
+                          title={t[sec.labelKey]}
+                          className={`group relative flex w-full cursor-pointer items-center gap-2 rounded-[var(--radius-control)] px-2.5 py-2 text-left text-body font-medium leading-tight transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] ${
+                            isActive
+                              ? 'bg-[var(--surface-active)] text-[var(--text)]'
+                              : 'text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]'
+                          }`}
+                        >
+                          {isActive && (
+                            <span
+                              aria-hidden="true"
+                              className="absolute left-0 top-1/2 h-4 w-0.5 -translate-y-1/2 rounded-full bg-[var(--accent)]"
+                            />
+                          )}
+                          <span
+                            className={`shrink-0 ${
+                              isActive ? 'text-[var(--accent)]' : 'text-[var(--text-muted)] group-hover:text-[var(--text)]'
+                            }`}
+                          >
+                            {sec.icon}
+                          </span>
+                          <span className="min-w-0 py-px">{t[sec.labelKey]}</span>
+                        </button>
+
+                        {isActive && subItems && subItems.length > 0 && (
+                          <div className="my-1 ml-4 space-y-0.5 border-l border-[var(--border)] pl-2.5">
+                            {subItems.map((sub) => {
+                              const isSubActive = activeSubItem === sub.id;
+                              return (
+                                <button
+                                  key={sub.id}
+                                  type="button"
+                                  data-testid={`settings-subitem-${sub.id}`}
+                                  onClick={() => handleSubItemClick(sub)}
+                                  className={`block w-full cursor-pointer rounded-md px-2.5 py-1.5 text-left text-meta leading-tight transition-colors ${
+                                    isSubActive
+                                      ? 'bg-[var(--surface-hover)] font-semibold text-[var(--accent)]'
+                                      : 'font-normal text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]'
+                                  }`}
+                                  aria-current={isSubActive ? 'true' : undefined}
+                                >
+                                  {t[sub.labelKey]}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              ))}
+            </div>
+          )}
         </aside>
 
         <div ref={contentRef} className="min-w-0 flex-1 overflow-y-auto overflow-x-hidden p-7">
@@ -1226,6 +1734,7 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
                   <div className="grid grid-cols-1 gap-4 min-[1120px]:grid-cols-2">
                     <Field label={t.settingsDefaultMode}>
                       <Select
+                        id="setting-timer-mode"
                         aria-label={t.settingsDefaultMode}
                         value={general.timerMode}
                         onChange={(e) =>
@@ -1242,6 +1751,7 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
 
                     <Field label={t.settingsEndSound}>
                       <Select
+                        id="setting-end-sound"
                         aria-label={t.settingsEndSound}
                         value={general.endSound}
                         onChange={(e) => handleSaveGeneral({ endSound: e.target.value })}
@@ -1257,6 +1767,7 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
                   <div className="grid grid-cols-2 items-end gap-3 pt-1 min-[1120px]:grid-cols-4">
                     <Field label={t.settingsFocusMinutes}>
                       <Input
+                        id="setting-focus-minutes"
                         aria-label={t.settingsFocusDurationAria}
                         type="number"
                         min="1"
@@ -1270,6 +1781,7 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
 
                     <Field label={t.settingsShortBreak}>
                       <Input
+                        id="setting-short-break"
                         aria-label={t.settingsShortBreakAria}
                         type="number"
                         min="1"
@@ -1283,6 +1795,7 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
 
                     <Field label={t.settingsLongBreak}>
                       <Input
+                        id="setting-long-break"
                         aria-label={t.settingsLongBreakAria}
                         type="number"
                         min="1"
@@ -1296,6 +1809,7 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
 
                     <Field label={t.settingsLongBreakEvery}>
                       <Input
+                        id="setting-long-break-every"
                         aria-label={t.settingsLongBreakEveryAria}
                         type="number"
                         min="1"
@@ -1335,6 +1849,7 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
               <div className="max-w-xs">
                 <Field label={t.settingsRolloverHour}>
                   <Select
+                    id="setting-rollover-hour"
                     aria-label={t.settingsRolloverHour}
                     value={general.rolloverHour}
                     onChange={(e) =>
@@ -1360,7 +1875,7 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
                   <h2 className="text-heading font-semibold tracking-[-0.015em]">{t.settingsMedia}</h2>
                   <p className="text-body text-[var(--text-muted)]">{t.settingsMediaHint}</p>
                 </div>
-                <Button variant="secondary" size="sm" onClick={handlePruneMedia} disabled={isPruning}>
+                <Button id="setting-prune-media" variant="secondary" size="sm" onClick={handlePruneMedia} disabled={isPruning}>
                   {isPruning ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
                   ) : (
@@ -1403,7 +1918,6 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
         {/* ========================================================================= */}
         {activeSection === 'ai' && (
           <section id="section-ai" role="tabpanel" aria-label={t.settingsAiTab} className="space-y-7">
-            <UserRulesPanel />
 
             <div
               className="space-y-5 rounded-[var(--radius-card)] border border-[var(--border)] bg-[var(--surface)] p-5 sm:p-6"
@@ -1424,6 +1938,7 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
                 <div className="flex items-center gap-2">
                   <div className="relative flex-1">
                     <input
+                      id="setting-ai-api-key"
                       aria-label={t.settingsApiKeyAria}
                       type="password"
                       placeholder={keyStored ? t.syncApiKeyPlaceholderStored : t.syncApiKeyPlaceholderEmpty}
@@ -1485,11 +2000,12 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
               </div>
 
               {/* Base URL and Fetch Models */}
-              <div className="space-y-3 pt-2 border-t border-[var(--border)]">
-                <div className="space-y-1.5">
-                  <span className="block text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
-                    Быстрый выбор провайдера (включая OpenCode Go)
-                  </span>
+                <div className="space-y-3 pt-2 border-t border-[var(--border)]">
+                <SettingsDisclosure
+                  id="ai-provider-presets"
+                  title={L('Быстрый выбор провайдера', 'Provider presets')}
+                  hint={L('OpenAI, Anthropic, Gemini, OpenRouter, OpenCode Go', 'OpenAI, Anthropic, Gemini, OpenRouter, OpenCode Go')}
+                >
                   <div className="flex flex-wrap gap-1.5">
                     {AI_PROVIDER_PRESETS.map((preset) => (
                       <button
@@ -1509,7 +2025,7 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
                       </button>
                     ))}
                   </div>
-                </div>
+                </SettingsDisclosure>
 
                 <div>
                   <label className="block text-xs font-medium mb-1" style={{ color: 'var(--text-muted)' }}>
@@ -1517,6 +2033,7 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
                   </label>
                   <div className="flex items-center gap-2">
                     <input
+                      id="setting-ai-base-url"
                       aria-label={t.settingsBaseUrlAria}
                       type="text"
                       value={ai.baseUrl}
@@ -1608,6 +2125,7 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
 
                 <div>
                   <input
+                    id="setting-ai-model"
                     aria-label={t.settingsModelAria}
                     data-testid="ai-model-input"
                     type="text"
@@ -1654,14 +2172,15 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
                           thinVoiceRouting: true,
                         })
                       }
-                      className="px-3 py-1.5 rounded-md text-xs font-semibold border border-violet-500/40 bg-violet-500/15 text-violet-200 hover:border-violet-400 transition-colors cursor-pointer shrink-0"
+                      className="h-9 px-3 rounded-control text-meta font-semibold border border-[var(--border)] bg-[var(--elevated)] text-[var(--text)] hover:border-[var(--border-strong)] cursor-pointer"
                     >
-                      Использовать и в Live (Тонкий голос)
+                      {L('Использовать модель и в Live', 'Also use this model in Live')}
                     </button>
                   </div>
                 )}
               </div>
             </div>
+            <UserRulesPanel />
           </section>
         )}
         {/* ========================================================================= */}
@@ -1670,45 +2189,40 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
         {activeSection === 'voice' && (
           <section id="section-voice" role="tabpanel" aria-label={t.settingsVoiceTab} className="space-y-6">
             {/* Architecture overview banner */}
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              <div className="p-3.5 rounded-xl border border-sky-500/30 bg-sky-500/[0.06] space-y-1">
-                <div className="flex items-center gap-2">
-                  <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold uppercase tracking-wide bg-sky-500/20 text-sky-300">
-                    1 · Live-модель
-                  </span>
-                  <span className="text-xs font-semibold text-[var(--text)]">Голосовой диалог</span>
-                </div>
-                <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
-                  Слушает микрофон, понимает речь и отвечает голосом с минимальной задержкой.
-                </p>
+            <div className="rounded-[var(--radius-card)] border border-[var(--border)] bg-[var(--surface)] px-4 py-3">
+              <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-meta text-[var(--text-muted)]">
+                <span>
+                  <span className="font-semibold text-[var(--text)]">1 · {L('Live-модель', 'Live model')}</span>
+                  {' — '}
+                  {L('голосовой диалог', 'voice dialogue')}
+                </span>
+                <span>
+                  <span className="font-semibold text-[var(--text)]">2 · {L('Исполнитель', 'Executor')}</span>
+                  {' — '}
+                  {L('действия и инструменты', 'actions and tools')}
+                </span>
               </div>
-              <div className="p-3.5 rounded-xl border border-violet-500/30 bg-violet-500/[0.06] space-y-1">
-                <div className="flex items-center gap-2">
-                  <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold uppercase tracking-wide bg-violet-500/20 text-violet-300">
-                    2 · Executor-модель
-                  </span>
-                  <span className="text-xs font-semibold text-[var(--text)]">Действия и инструменты</span>
-                </div>
-                <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
-                  Управляет ПК (UIA/OCR/клики), анализирует файлы/код, запускает команды и MCP.
-                </p>
-              </div>
+              <p className="mt-1 text-meta leading-relaxed text-[var(--text-muted)]">
+                {L(
+                  'Слушает микрофон и отвечает голосом; исполнитель управляет ПК, файлами и MCP.',
+                  'Listens and replies by voice; the executor operates the PC, files and MCP.',
+                )}
+              </p>
             </div>
 
             {/* CARD 1: Live Conversation Model */}
             <div
               data-testid="voice-live-model-card"
               className="space-y-5 rounded-[var(--radius-card)] border border-[var(--border)] bg-[var(--surface)] p-5 sm:p-6"
-              style={{ backgroundColor: 'var(--surface)', borderColor: 'rgba(56, 189, 248, 0.28)' }}
             >
               <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[var(--border)]">
                 <div className="flex items-center gap-2">
-                  <Mic className="w-4 h-4 text-sky-400" />
+                  <Mic className="w-4 h-4 text-[var(--text-muted)]" />
                   <h2 className="text-sm font-semibold text-[var(--text)]">
-                    1. Live-модель · Голосовой диалог
+                    {L('1. Live-модель · голосовой диалог', '1. Live model · voice dialogue')}
                   </h2>
                 </div>
-                <span className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-sky-500/15 text-sky-300 border border-sky-500/25">
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-[var(--elevated)] text-[var(--text-muted)] border border-[var(--border)]">
                   {liveSettings.voiceTransport === 'local_stt' ? 'Local STT ($0 idle)' : liveSettings.model}
                 </span>
               </div>
@@ -1929,16 +2443,15 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
             <div
               data-testid="voice-executor-section"
               className="space-y-4 rounded-[var(--radius-card)] border border-[var(--border)] bg-[var(--surface)] p-5 sm:p-6"
-              style={{ backgroundColor: 'var(--surface)', borderColor: 'rgba(139, 92, 246, 0.30)' }}
             >
               <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[var(--border)]">
                 <div className="flex items-center gap-2">
-                  <Sparkles className="w-4 h-4 text-violet-400" />
+                  <Sparkles className="w-4 h-4 text-[var(--accent)]" />
                   <h2 className="text-sm font-semibold text-[var(--text)]">
-                    2. Режим работы AI и управление ПК
+                    {L('2. Режим работы AI и управление ПК', '2. AI executor and computer control')}
                   </h2>
                 </div>
-                <span className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-violet-500/15 text-violet-300 border border-violet-500/25">
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-[var(--elevated)] text-[var(--text-muted)] border border-[var(--border)]">
                   {liveSettings.executorMode === 'external'
                     ? `Исполнитель: ${liveSettings.executorModel}`
                     : 'Голосовая модель сама'}
@@ -2383,13 +2896,12 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
               </div>
 
               {/* Computer control & optimization toggles */}
-              <div
-                data-testid="voice-control-optimization-section"
-                className="space-y-2.5 pt-3 border-t border-[var(--border)]"
+              <SettingsDisclosure
+                id="voice-control-disclosure"
+                testId="voice-control-optimization-section"
+                title={t.settingsVoiceControlTitle}
+                hint={L('Кадры, мышь, OCR, HUD и приватность', 'Frames, mouse, OCR, HUD and privacy')}
               >
-                <div className="text-xs font-semibold" style={{ color: 'var(--text)' }}>
-                  {t.settingsVoiceControlTitle}
-                </div>
                 {(
                   [
                     ['frameDedup', t.settingsVoiceFrameDedup, t.settingsVoiceFrameDedupHint, 'voice-frame-dedup-toggle'],
@@ -2526,12 +3038,14 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
                     </label>
                   )}
                 </div>
-              </div>
+              </SettingsDisclosure>
 
               {/* Coding Subagent Role & Custom Operator Instructions */}
-              <div
-                data-testid="voice-coder-role-section"
-                className="space-y-3 pt-3 border-t border-[var(--border)]"
+              <SettingsDisclosure
+                id="voice-coder-disclosure"
+                testId="voice-coder-role-section"
+                title={L('Роль кодового агента и инструкции', 'Coding agent role and instructions')}
+                hint={L('Claude Code, Codex, OpenCode, Hermes', 'Claude Code, Codex, OpenCode, Hermes')}
               >
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div className="space-y-1">
@@ -2600,12 +3114,14 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
                     {t.settingsVoiceCustomInstructionsHint}
                   </p>
                 </div>
-              </div>
+              </SettingsDisclosure>
 
               {/* Hindsight Persistent Memory Integration */}
-              <div
-                data-testid="voice-hindsight-section"
-                className="space-y-3 pt-3 border-t border-[var(--border)]"
+              <SettingsDisclosure
+                id="voice-hindsight-disclosure"
+                testId="voice-hindsight-section"
+                title={L('Hindsight · долговременная память', 'Hindsight long-term memory')}
+                hint={L('Общая память между сессиями и устройствами', 'Shared memory across sessions and devices')}
               >
                 <div className="flex items-start justify-between gap-3">
                   <div>
@@ -2743,7 +3259,7 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
                     )}
                   </div>
                 )}
-              </div>
+              </SettingsDisclosure>
 
               {/* Interruption mode */}
               <div className="space-y-2 pt-2 border-t border-[var(--border)]">
@@ -2920,13 +3436,12 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
 
               {/* MCP servers: explicit user fleet, no defaults. Args are one
                   per line so values containing spaces are preserved. */}
-              <div className="space-y-2 pt-2 border-t border-[var(--border)]" data-testid="voice-mcp-servers">
-                <label className="block text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
-                  {t.settingsVoiceMcpServers}
-                </label>
-                <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                  {t.settingsVoiceMcpHint}
-                </p>
+              <SettingsDisclosure
+                id="voice-mcp-disclosure"
+                title={t.settingsVoiceMcpServers}
+                hint={t.settingsVoiceMcpHint}
+              >
+                <div className="space-y-2" data-testid="voice-mcp-servers">
                 {mcpDraft.map((row, i) => (
                   <div key={i} className="flex flex-wrap items-center gap-2">
                     <input
@@ -3064,12 +3579,18 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
                     {mcpError}
                   </p>
                 )}
-              </div>
+                </div>
+              </SettingsDisclosure>
 
               {/* Live Agent Self-Diagnostics (Freefall Doctor parity) */}
+              <SettingsDisclosure
+                id="voice-diagnostics-disclosure"
+                title={L('Диагностика Live', 'Live diagnostics')}
+                hint={L('Проверка агента и журнал действий', 'Agent health check and action log')}
+              >
               <div
                 data-testid="voice-doctor-card"
-                className="space-y-2.5 pt-3 border-t border-[var(--border)]"
+                className="space-y-2.5"
               >
                 <div className="flex items-center justify-between gap-3">
                   <div>
@@ -3187,6 +3708,7 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
                   )}
                 </div>
               </div>
+              </SettingsDisclosure>
             </div>
           </section>
         )}
@@ -3579,6 +4101,7 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
                   <div className="flex items-center justify-between gap-4">
                     <div className="text-body font-medium">{t.notifMissedHint}</div>
                     <Toggle
+                      id="setting-notif-missed-toggle"
                       checked={notif.missedDigestEnabled}
                       onChange={(v) => void handleSaveNotif({ missedDigestEnabled: v })}
                       ariaLabel={t.notifMissedHint}
@@ -3587,6 +4110,7 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
                   <div className="max-w-xs">
                     <Field label={t.notifMissedMax}>
                       <Select
+                        id="setting-notif-missed-max"
                         aria-label={t.notifMissedMax}
                         value={notif.missedDigestMax}
                         disabled={!notif.missedDigestEnabled}
@@ -3611,6 +4135,7 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
                   <div className="flex items-center justify-between gap-4">
                     <div className="text-body font-medium">{t.notifSoundHint}</div>
                     <Toggle
+                      id="setting-notif-sound-toggle"
                       checked={props.alarmEnabled ?? true}
                       onChange={(v) =>
                         props.onAlarmAudioChange?.(props.alarmVolume ?? 0.8, v)
@@ -3650,6 +4175,7 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
                       </div>
                     </div>
                     <Toggle
+                      id="setting-notif-auto-check"
                       checked={notif.updateAutoCheck}
                       onChange={(v) => void handleSaveNotif({ updateAutoCheck: v })}
                       ariaLabel={t.notifAutoCheck}
@@ -3677,7 +4203,7 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
                 </p>
               </div>
 
-              <div className="flex flex-wrap items-start justify-between gap-4 rounded-[var(--radius-card)] border border-[var(--border)] bg-[var(--elevated)] p-4 sm:p-5">
+              <div id="setting-portable" className="flex flex-wrap items-start justify-between gap-4 rounded-[var(--radius-card)] border border-[var(--border)] bg-[var(--elevated)] p-4 sm:p-5">
                 <div className="min-w-0 flex-1 basis-64 space-y-1.5">
                   <div className="flex items-center gap-2">
                     <Package className="h-4 w-4 shrink-0 text-[var(--text-muted)]" />
@@ -3699,7 +4225,7 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
                 </Badge>
               </div>
 
-              <div className="space-y-3 rounded-[var(--radius-card)] border border-[var(--border)] bg-[var(--elevated)] p-4 sm:p-5">
+              <div id="setting-directories" className="space-y-3 rounded-[var(--radius-card)] border border-[var(--border)] bg-[var(--elevated)] p-4 sm:p-5">
                 <div className="flex items-center gap-2">
                   <Folder className="h-4 w-4 text-[var(--text-muted)]" />
                   <span className="text-copy font-semibold">{t.settingsDirectories}</span>
@@ -3777,6 +4303,7 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
                   <p className="text-body text-[var(--text-muted)]">{t.settingsAutostartHint}</p>
                 </div>
                 <Toggle
+                  id="setting-autostart-toggle"
                   checked={autostartActive}
                   onChange={() => void handleToggleAutostart()}
                   ariaLabel={t.settingsAutostart}
@@ -3844,6 +4371,7 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
                     </Button>
                   ) : (
                     <Button
+                      id="setting-check-update"
                       variant="secondary"
                       size="sm"
                       onClick={handleCheckUpdate}
@@ -3916,6 +4444,7 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
                       <div className="relative min-w-[180px] flex-1">
                         <Folder className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--text-muted)]" />
                         <Input
+                          id="setting-sync-folder"
                           type="text"
                           aria-label={t.syncSharedFolderPath}
                           placeholder={t.syncFolderPlaceholder}
@@ -3925,6 +4454,7 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
                         />
                       </div>
                       <Button
+                        id="setting-sync-save-path"
                         variant="primary"
                         size="sm"
                         onClick={() =>
@@ -3956,6 +4486,7 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
                         </div>
                       </div>
                       <Button
+                        id="setting-sync-now"
                         variant="secondary"
                         size="sm"
                         onClick={handleSyncNow}
@@ -4041,7 +4572,7 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
                   </div>
                 )}
 
-                <div className="space-y-3 border-t border-[var(--border)] pt-4">
+                <div id="setting-sync-media" className="space-y-3 border-t border-[var(--border)] pt-4">
                   <div className="flex items-center justify-between gap-4">
                     <div className="min-w-0 space-y-0.5">
                       <div className="text-body font-medium">{t.syncMediaFiles}</div>

@@ -864,4 +864,82 @@ describe('SettingsView Component', () => {
     });
   });
 
+  it('search jumps across sections to a nested option, opens its disclosure, and focuses the control', async () => {
+    render(<SettingsView />);
+    const search = screen.getByTestId('settings-search-input') as HTMLInputElement;
+
+    fireEvent.change(search, { target: { value: 'CDP' } });
+
+    const option = await screen.findByRole('option', { name: /CDP-порт/i });
+    expect(option).toBeDefined();
+
+    fireEvent.keyDown(search, { key: 'Enter' });
+
+    await waitFor(() => {
+      expect(screen.getByRole('tab', { name: t.settingsVoiceTab }).getAttribute('aria-selected')).toBe('true');
+      expect(search.value).toBe('');
+      expect(document.getElementById('section-voice')).not.toBeNull();
+      expect(document.activeElement).toBe(document.querySelector('[data-testid="voice-cdp-port-input"]'));
+    });
+    expect((document.getElementById('voice-control-disclosure') as HTMLDetailsElement).open).toBe(true);
+  });
+
+  it('jumps to the prerequisite for a hidden URL without enabling memory', async () => {
+    await saveLiveSettings({ hindsightEnabled: false });
+    render(<SettingsView />);
+    const search = screen.getByTestId('settings-search-input');
+    fireEvent.change(search, { target: { value: 'hindsight url' } });
+    fireEvent.keyDown(search, { key: 'Enter' });
+    const toggle = await screen.findByTestId('voice-hindsight-enabled-toggle') as HTMLInputElement;
+    await waitFor(() => expect(document.activeElement).toBe(toggle));
+    expect(toggle.checked).toBe(false);
+    expect(toggle.closest('details')?.open).toBe(true);
+  });
+
+  it('search supports keyboard result navigation, Escape reset, and a no-results reset action', async () => {
+    render(<SettingsView />);
+    const search = screen.getByTestId('settings-search-input') as HTMLInputElement;
+
+    fireEvent.change(search, { target: { value: 'rollover' } });
+    const options = await screen.findAllByRole('option');
+    expect(options.length).toBeGreaterThan(1);
+    expect(options[0].getAttribute('aria-selected')).toBe('true');
+
+    fireEvent.keyDown(search, { key: 'ArrowDown' });
+    expect(options[1].getAttribute('aria-selected')).toBe('true');
+    expect(options[0].getAttribute('aria-selected')).toBe('false');
+
+    fireEvent.keyDown(search, { key: 'ArrowUp' });
+    expect(options[0].getAttribute('aria-selected')).toBe('true');
+
+    fireEvent.keyDown(search, { key: 'Escape' });
+    expect(search.value).toBe('');
+    expect(screen.getByRole('tablist')).toBeDefined();
+
+    fireEvent.change(search, { target: { value: 'zzzz-no-such-setting' } });
+    expect(await screen.findByText(/Ничего не найдено|Nothing found/i)).toBeDefined();
+    fireEvent.click(screen.getByRole('button', { name: /Сбросить поиск|Reset search/i }));
+    expect(search.value).toBe('');
+    expect(screen.getByRole('tablist')).toBeDefined();
+  });
+
+  it('reserves Ctrl+K for global commands, Ctrl+F for settings and arrows for tabs', async () => {
+    render(<SettingsView />);
+
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+    expect(document.activeElement).not.toBe(screen.getByTestId('settings-search-input'));
+    fireEvent.keyDown(window, { key: 'f', ctrlKey: true });
+    const search = screen.getByTestId('settings-search-input');
+    expect(document.activeElement).toBe(search);
+
+    const generalTab = screen.getByRole('tab', { name: t.settingsGeneral });
+    generalTab.focus();
+    fireEvent.keyDown(screen.getByRole('tablist'), { key: 'ArrowDown' });
+
+    await waitFor(() => {
+      expect(screen.getByRole('tab', { name: t.settingsAiTab }).getAttribute('aria-selected')).toBe('true');
+      expect(document.activeElement).toBe(document.getElementById('tab-ai'));
+    });
+  });
+
 });

@@ -286,7 +286,7 @@ mod tests {
             // Left sidebar (x=0..80) that stays static (or blinks an unrelated notification)
             for y in 32..228 {
                 for x in 0..80 {
-                    let c = if sidebar_blink && (y >= 60 && y <= 85 && x >= 10 && x <= 70) {
+                    let c = if sidebar_blink && (60..=85).contains(&y) && (10..=70).contains(&x) {
                         [230, 80, 60, 255]
                     } else {
                         [60, 64, 74, 255]

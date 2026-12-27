@@ -12,6 +12,7 @@ import {
   setTranslatePresetKey,
 } from '../../services/translatePresets';
 import { I18nService } from '../../services/i18n';
+import { Button, Input } from '../ui';
 
 interface ProviderBarProps {
   activeProvider: TranslateProviderId;
@@ -86,23 +87,36 @@ export const ProviderBar: React.FC<ProviderBarProps> = ({
   return (
     <div
       data-testid="translate-provider-bar"
-      className="flex flex-col gap-2 px-5 py-2 border-b border-[var(--border)] bg-[var(--surface)]/45 shrink-0"
+      className="flex shrink-0 flex-col gap-2 border-b border-[var(--border)] bg-[var(--surface)]/45 px-4 py-2.5 lg:px-5"
     >
-      <div className="flex items-center justify-between gap-2 flex-wrap">
-        <div className="flex items-center gap-1.5 flex-wrap">
-          <span className="text-[11px] font-medium text-[var(--text-muted)] mr-1 flex items-center gap-1">
-            <Globe size={12} className="text-[var(--accent)]" />
-            <span>{isRu ? 'Провайдер:' : 'Engine:'}</span>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+          <span className="mr-1 flex items-center gap-1.5 text-meta font-medium text-[var(--text-muted)]">
+            <Globe size={13} className="text-[var(--accent)]" />
+            <span>{isRu ? 'Провайдер' : 'Engine'}</span>
           </span>
           {TRANSLATE_PROVIDERS.map((p) => {
             const isSelected = p.id === activeProvider;
             const hasKey = Boolean(keyStatus[p.id]);
             const missingRequiredKey = p.badge === 'key' && !hasKey;
+            const keyLabel = hasKey
+              ? isRu
+                ? 'API ключ сохранён'
+                : 'API key configured'
+              : missingRequiredKey
+                ? isRu
+                  ? 'Требуется API ключ'
+                  : 'API key required'
+                : isRu
+                  ? 'Опциональный API ключ'
+                  : 'Optional API key';
             return (
-              <button
+              <Button
                 key={p.id}
                 type="button"
                 data-testid={`provider-pill-${p.id}`}
+                variant={isSelected ? 'primary' : 'secondary'}
+                size="sm"
                 onClick={() => {
                   onSelectProvider(p.id);
                   if (p.badge === 'key' && !hasKey) {
@@ -110,89 +124,70 @@ export const ProviderBar: React.FC<ProviderBarProps> = ({
                   }
                 }}
                 title={p.description}
-                className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium transition-all cursor-pointer border ${
-                  isSelected
-                    ? 'bg-[var(--accent)] text-[var(--accent-fg)] border-transparent shadow-sm'
-                    : 'bg-[var(--surface)] text-[var(--text-muted)] border-[var(--border)] hover:text-[var(--text)] hover:bg-[var(--elevated)]'
-                }`}
+                className="gap-1.5"
               >
                 {p.id === 'ai' && <Sparkles size={11} />}
                 <span>{p.shortLabel}</span>
                 {p.keyId && (
                   <span
-                    className={`w-1.5 h-1.5 rounded-full ${
+                    aria-hidden="true"
+                    title={keyLabel}
+                    className={`h-1.5 w-1.5 rounded-full ${
                       hasKey
-                        ? isSelected
-                          ? 'bg-emerald-200'
-                          : 'bg-emerald-400'
+                        ? 'bg-[var(--success)]'
                         : missingRequiredKey
-                          ? isSelected
-                            ? 'bg-amber-200'
-                            : 'bg-amber-400'
-                          : 'bg-white/20'
+                          ? 'bg-[var(--warning)]'
+                          : 'bg-[var(--text-faint)]'
                     }`}
-                    title={
-                      hasKey
-                        ? isRu
-                          ? 'API ключ сохранён'
-                          : 'API key configured'
-                        : missingRequiredKey
-                          ? isRu
-                            ? 'Требуется API ключ'
-                            : 'API key required'
-                          : isRu
-                            ? 'Опциональный API ключ'
-                            : 'Optional API key'
-                    }
                   />
                 )}
-              </button>
+              </Button>
             );
           })}
         </div>
 
         {needsConfig && (
-          <button
+          <Button
             type="button"
             data-testid="provider-config-btn"
+            variant="ghost"
+            size="sm"
             onClick={() => setConfigOpen((v) => !v)}
-            className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-medium border transition-colors cursor-pointer ${
-              configOpen
-                ? 'bg-[var(--accent-soft)] text-[var(--accent)] border-[var(--accent)]/40'
-                : 'bg-[var(--surface)] text-[var(--text-muted)] border-[var(--border)] hover:text-[var(--text)]'
-            }`}
+            className={configOpen ? 'text-[var(--accent)]' : undefined}
           >
-            <Settings2 size={12} />
+            <Settings2 size={13} />
             <span>
               {activeMeta.shortLabel} {isRu ? 'настройки' : 'config'}
             </span>
-          </button>
+          </Button>
         )}
       </div>
 
       {configOpen && needsConfig && (
         <div
           data-testid="provider-config-drawer"
-          className="flex flex-wrap items-center gap-2.5 p-2.5 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-xs"
+          className="flex flex-wrap items-center gap-2.5 rounded-[var(--radius-control)] border border-[var(--border)] bg-[var(--bg)] p-3 text-body"
         >
-          <div className="flex items-center gap-1.5 text-[var(--text)] font-medium min-w-[110px]">
+          <div className="flex min-w-[110px] items-center gap-1.5 font-medium text-[var(--text)]">
             <Key size={13} className="text-[var(--accent)]" />
             <span>{activeMeta.label}</span>
           </div>
 
           {activeMeta.supportsUrl && (
-            <input
+            <Input
               type="text"
+              aria-label="LibreTranslate URL"
               value={libreUrl}
               onChange={(e) => setLibreUrl(e.target.value)}
               placeholder="https://libretranslate.com"
-              className="flex-1 min-w-[180px] px-2.5 py-1.5 rounded-lg bg-[var(--surface)] border border-[var(--border)] text-xs text-[var(--text)] font-mono focus:outline-none focus:border-[var(--accent)]"
+              className="min-w-[180px] flex-1 font-mono text-body"
             />
           )}
 
           {activeMeta.keyId && (
-            <input
+            <Input
               type="password"
+              aria-label={activeMeta.label}
               value={keyInput}
               onChange={(e) => setKeyInput(e.target.value)}
               placeholder={
@@ -202,38 +197,42 @@ export const ProviderBar: React.FC<ProviderBarProps> = ({
                     : '•••••••• (key saved, enter new to replace)'
                   : activeMeta.keyPlaceholder || 'API key'
               }
-              className="flex-1 min-w-[200px] px-2.5 py-1.5 rounded-lg bg-[var(--surface)] border border-[var(--border)] text-xs text-[var(--text)] font-mono focus:outline-none focus:border-[var(--accent)]"
+              className="min-w-[200px] flex-1 font-mono text-body"
             />
           )}
 
           <div className="flex items-center gap-1.5">
-            <button
+            <Button
               type="button"
+              variant="primary"
+              size="sm"
               onClick={() => void handleSaveConfig()}
               disabled={saving}
-              className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[var(--accent)] text-[var(--accent-fg)] font-medium hover:opacity-90 disabled:opacity-50 cursor-pointer"
             >
               {savedToast ? <Check size={12} /> : null}
               <span>{savedToast ? (isRu ? 'Сохранено' : 'Saved') : isRu ? 'Сохранить' : 'Save'}</span>
-            </button>
+            </Button>
             {activeMeta.keyId && keyStatus[activeMeta.id] && (
-              <button
+              <Button
                 type="button"
+                variant="danger"
+                size="sm"
                 onClick={() => void handleClearKey()}
                 disabled={saving}
-                className="px-2.5 py-1.5 rounded-lg bg-red-500/10 text-red-400 hover:bg-red-500/20 font-medium cursor-pointer"
               >
                 {isRu ? 'Удалить ключ' : 'Clear key'}
-              </button>
+              </Button>
             )}
-            <button
+            <Button
               type="button"
+              variant="ghost"
+              size="icon"
               onClick={() => setConfigOpen(false)}
               aria-label="Close"
-              className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--elevated)] cursor-pointer"
+              title="Close"
             >
-              <X size={13} />
-            </button>
+              <X size={14} />
+            </Button>
           </div>
         </div>
       )}

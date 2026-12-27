@@ -374,6 +374,11 @@ pub(crate) fn apply_refusal_loop_breaker(result: &mut serde_json::Value, streak:
     false
 }
 
+pub(crate) fn tool_done_verified(ok: bool, result: &serde_json::Value) -> bool {
+    ok && (result.get("verified").and_then(serde_json::Value::as_bool) == Some(true)
+        || result.get("fieldVerified").and_then(serde_json::Value::as_bool) == Some(true))
+}
+
 /// Annotates a failed tool response so Gemini Live cannot gloss over errors
 /// and hallucinate success.
 pub(crate) fn enrich_tool_failure_payload(result: &mut serde_json::Value, ok: bool) {
@@ -560,6 +565,7 @@ pub(super) async fn respond_tool_rich(
         .unwrap()
         .record(name, error.as_deref());
     let loop_broken = apply_refusal_loop_breaker(&mut result, streak);
+    let verified = tool_done_verified(ok, &result);
     if super::task_runner::kind(name).is_none() {
         super::flight_log::record(
             "tool",
@@ -594,6 +600,7 @@ pub(super) async fn respond_tool_rich(
         serde_json::json!({
             "id": call_id,
             "ok": ok,
+            "verified": verified,
             "refusedTurnsLimitReached": loop_broken,
         }),
     );
@@ -4456,6 +4463,19 @@ mod tests {
         assert!(prompt.contains("open settings"));
         assert!(prompt.contains("Step 1: click -> ok"));
         assert!(prompt.contains("Step 2: type -> failed (timeout)"));
+    }
+
+    #[test]
+    fn tool_done_verified_requires_ok_and_explicit_evidence() {
+        assert!(tool_done_verified(true, &serde_json::json!({"ok": true, "verified": true})));
+        assert!(tool_done_verified(true, &serde_json::json!({"ok": true, "fieldVerified": true})));
+        assert!(!tool_done_verified(false, &serde_json::json!({"ok": false, "verified": true})));
+        assert!(!tool_done_verified(true, &serde_json::json!({"ok": true})));
+        assert!(!tool_done_verified(true, &serde_json::json!({"ok": true, "verified": false})));
+        assert!(!tool_done_verified(
+            true,
+            &serde_json::json!({"ok": true, "verification": "verified"})
+        ));
     }
 
     #[test]

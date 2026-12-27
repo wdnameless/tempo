@@ -475,7 +475,7 @@ export const AudioSettings: React.FC<AudioSettingsProps> = ({
                     className="px-3 py-1.5 rounded-md font-medium text-xs flex items-center justify-center gap-1.5 transition-colors shrink-0 disabled:opacity-50 cursor-pointer"
                     style={{
                       backgroundColor: 'var(--accent)',
-                      color: 'var(--bg)',
+                      color: 'var(--accent-fg)',
                     }}
                   >
                     {isSileroDownloading ? (

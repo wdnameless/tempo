@@ -28,6 +28,7 @@ export const SpeechDebug: React.FC<SpeechDebugProps> = ({
   disabled = false,
 }) => {
   const t = I18nService.t();
+  const isRu = I18nService.getLang() === 'ru';
   const [dirPath, setDirPath] = useState<string>('');
   const [errors, setErrors] = useState<CapturedError[]>([]);
 
@@ -143,7 +144,7 @@ export const SpeechDebug: React.FC<SpeechDebugProps> = ({
             }}
           >
             <ExternalLink className="w-3.5 h-3.5" />
-            <span>{t.settingsSpeechModelsOpenDir || 'Open in Explorer'}</span>
+            <span>{t.settingsSpeechModelsOpenDir || (isRu ? 'Открыть в Проводнике' : 'Open in Explorer')}</span>
           </button>
         </div>
 
@@ -160,7 +161,7 @@ export const SpeechDebug: React.FC<SpeechDebugProps> = ({
               color: 'var(--text)',
             }}
           >
-            {dirPath || 'Detecting path...'}
+            {dirPath || (isRu ? 'Определение пути…' : 'Detecting path…')}
           </div>
         </div>
       </div>

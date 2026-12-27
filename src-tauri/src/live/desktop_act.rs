@@ -464,9 +464,7 @@ pub fn parse_act_line(raw: &str) -> Result<ActCmd, String> {
                 [dx, dy, ..] => ((*dx).clamp(-20, 20), (*dy).clamp(-20, 20)),
                 [n] => {
                     let v = (*n).clamp(-20, 20);
-                    if dir_down && v > 0 {
-                        (0, -v)
-                    } else if dir_up && v < 0 {
+                    if (dir_down && v > 0) || (dir_up && v < 0) {
                         (0, -v)
                     } else {
                         (0, v)
@@ -577,16 +575,23 @@ async fn resolve_semantic_target(
     target: &str,
     raw_cache: &mut Option<vision::RawCapture>,
     target_mon: Option<u32>,
-    preferred_hwnd: Option<isize>,
-    preferred_rect: Option<(i32, i32, i32, i32)>,
+    preferred_window: Option<(isize, (i32, i32, i32, i32))>,
     try_invoke_uia: bool,
+    epoch: u64,
 ) -> Result<ResolvedTarget, String> {
+    let preferred_hwnd = preferred_window.map(|(hwnd, _)| hwnd);
+    let preferred_rect = preferred_window.map(|(_, rect)| rect);
     let mon_override = *mgr.last_monitor.read().unwrap();
     let t_uia = std::time::Instant::now();
 
     // 1. Multi-window UIA ($0, exact physical GetClickablePoint)
-    if let Some((node, mon, hwnd)) =
-        uia::click_target_via_uia_smart(mon_override, target.to_string(), try_invoke_uia).await
+    if let Some((node, mon, hwnd)) = uia::click_target_via_uia_smart_guarded(
+        mon_override,
+        target.to_string(),
+        try_invoke_uia,
+        Some((std::sync::Arc::clone(&mgr.gui_epoch), epoch)),
+    )
+    .await
     {
         let uia_ms = t_uia.elapsed().as_millis() as u64;
         *mgr.last_monitor.write().unwrap() = Some(mon);
@@ -1099,9 +1104,9 @@ pub async fn execute_desktop_act(
                             label,
                             &mut raw_cache,
                             target_mon,
-                            preferred_hwnd,
-                            preferred_rect,
+                            preferred_hwnd.zip(preferred_rect),
                             allow_native_invoke,
+                            epoch,
                         )
                         .await
                         {
@@ -1150,6 +1155,7 @@ pub async fn execute_desktop_act(
                         )
                     }
                 };
+                mgr.check_desktop(epoch).map_err(|e| e.to_string())?;
                 if resolved.already_activated {
                     any_uia_activated = true;
                     super::annotate::emit_cursor_presence(&mgr.app, Some(&resolved.monitor),
@@ -1183,9 +1189,9 @@ pub async fn execute_desktop_act(
                             label,
                             &mut raw_cache,
                             target_mon,
-                            preferred_hwnd,
-                            preferred_rect,
+                            preferred_hwnd.zip(preferred_rect),
                             false,
+                            epoch,
                         )
                         .await?;
                         (r.grid_x, r.grid_y, r.via)
@@ -1202,9 +1208,9 @@ pub async fn execute_desktop_act(
                             label,
                             &mut raw_cache,
                             target_mon,
-                            preferred_hwnd,
-                            preferred_rect,
+                            preferred_hwnd.zip(preferred_rect),
                             false,
+                            epoch,
                         )
                         .await?
                     }
@@ -1253,9 +1259,9 @@ pub async fn execute_desktop_act(
                             label,
                             &mut raw_cache,
                             target_mon,
-                            preferred_hwnd,
-                            preferred_rect,
+                            preferred_hwnd.zip(preferred_rect),
                             false,
+                            epoch,
                         )
                         .await?;
                         (r.phys_x, r.phys_y, r.via)
@@ -1277,9 +1283,9 @@ pub async fn execute_desktop_act(
                             label,
                             &mut raw_cache,
                             target_mon,
-                            preferred_hwnd,
-                            preferred_rect,
+                            preferred_hwnd.zip(preferred_rect),
                             false,
+                            epoch,
                         )
                         .await?;
                         (r.phys_x, r.phys_y)
@@ -1315,9 +1321,9 @@ pub async fn execute_desktop_act(
                         target,
                         &mut raw_cache,
                         target_mon,
-                        preferred_hwnd,
-                        preferred_rect,
+                        preferred_hwnd.zip(preferred_rect),
                         false,
+                        epoch,
                     )
                     .await
                     {
@@ -1383,9 +1389,9 @@ pub async fn execute_desktop_act(
                                 label,
                                 &mut raw_cache,
                                 target_mon,
-                                preferred_hwnd,
-                                preferred_rect,
+                                preferred_hwnd.zip(preferred_rect),
                                 false,
+                                epoch,
                             )
                             .await?;
                             (r.grid_x, r.grid_y, r.phys_x, r.phys_y)
@@ -1559,7 +1565,7 @@ pub async fn execute_desktop_act(
                 "totalSteps": cmds.len(),
                 "stepResults": step_results,
             });
-            attach_ui_insight(mgr, &mut payload, &err_text, idx, &cmds).await;
+            attach_ui_insight(mgr, &mut payload, &err_text, idx, cmds).await;
             return Ok((payload, None));
         }
         if matches!(cmd, ActCmd::Open { .. }) {
@@ -1728,16 +1734,24 @@ pub async fn execute_desktop_act(
 
     // Smart 1-shot auto-retry ONLY when a click itself produced zero observable effect
     // (never blindly re-click when the failure was unverified typing).
-    if has_click && !click_observed && !has_type {
+    if has_click && !click_observed && !has_type
+        && !focused_control().await.is_some_and(|info| info.is_editable || info.is_password)
+    {
+        mgr.check_desktop(epoch).map_err(|e| e.to_string())?;
         if let Some((orig, semantic_label, button, count)) = last_click {
             retried = true;
             let mut invoked_natively = false;
 
             // 1. Try native UIA InvokePattern / SelectionItemPattern first if semantic
-            if let Some(ref label) = semantic_label {
+            if let Some(label) = &semantic_label {
                 let mon_override = *mgr.last_monitor.read().unwrap();
-                if let Some((node, mon, _)) =
-                    uia::click_target_via_uia_smart(mon_override, label.clone(), true).await
+                if let Some((node, mon, _)) = uia::click_target_via_uia_smart_guarded(
+                    mon_override,
+                    label.clone(),
+                    true,
+                    Some((std::sync::Arc::clone(&mgr.gui_epoch), epoch)),
+                )
+                .await
                 {
                     if node.activated_via_uia {
                         *mgr.last_monitor.write().unwrap() = Some(mon);
@@ -1746,6 +1760,7 @@ pub async fn execute_desktop_act(
                     }
                 }
             }
+            mgr.check_desktop(epoch).map_err(|e| e.to_string())?;
 
             // 2. If not natively invoked, escalate to Vision Grounder (when first pass used UIA/OCR)
             //    or re-click once after focus activation settled.
@@ -1862,6 +1877,7 @@ pub async fn execute_desktop_act(
                     after_raw = Some(retry_raw);
                 }
             }
+            mgr.check_desktop(epoch).map_err(|e| e.to_string())?;
             let (v, err) = compute_act_verification(
                 open_verified,
                 has_click,
@@ -1875,6 +1891,7 @@ pub async fn execute_desktop_act(
             verify_error = err;
         }
     }
+    mgr.check_desktop(epoch).map_err(|e| e.to_string())?;
 
     let mut inline_b64: Option<String> = None;
     if let Some(ref ar) = after_raw {

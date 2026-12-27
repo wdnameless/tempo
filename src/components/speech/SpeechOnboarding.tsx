@@ -50,6 +50,7 @@ export const SpeechOnboarding: React.FC<SpeechOnboardingProps> = ({
   onComplete,
 }) => {
   const t = I18nService.t();
+  const isRu = I18nService.getLang() === 'ru';
   const [currentStep, setCurrentStep] = useState<1 | 2 | 3 | 4>(1);
   const [models, setModels] = useState<ModelInfo[]>([]);
   const [isLoadingModels, setIsLoadingModels] = useState(true);
@@ -145,9 +146,11 @@ export const SpeechOnboarding: React.FC<SpeechOnboardingProps> = ({
       setIsStoppingDictation(true);
       try {
         const res = await stopDictation();
-        setTestResult(res?.text || 'No speech detected.');
+        setTestResult(res?.text || (isRu ? 'Речь не распознана.' : 'No speech detected.'));
       } catch (err) {
-        setTestResult(err instanceof Error ? err.message : 'Transcription failed.');
+        setTestResult(
+          err instanceof Error ? err.message : isRu ? 'Не удалось распознать речь.' : 'Transcription failed.',
+        );
       } finally {
         setIsDictating(false);
         setIsStoppingDictation(false);
@@ -158,7 +161,13 @@ export const SpeechOnboarding: React.FC<SpeechOnboardingProps> = ({
         await startDictation('insert');
         setIsDictating(true);
       } catch (err) {
-        setTestResult(err instanceof Error ? err.message : 'Could not start dictation.');
+        setTestResult(
+          err instanceof Error
+            ? err.message
+            : isRu
+            ? 'Не удалось запустить диктовку.'
+            : 'Could not start dictation.',
+        );
       }
     }
   };
@@ -244,7 +253,7 @@ export const SpeechOnboarding: React.FC<SpeechOnboardingProps> = ({
                 <div className="p-8 text-center flex flex-col items-center gap-2">
                   <Loader2 className="w-5 h-5 animate-spin text-[var(--accent)]" />
                   <span className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                    Loading model catalog...
+                    {isRu ? 'Загрузка каталога моделей…' : 'Loading model catalog…'}
                   </span>
                 </div>
               ) : (
@@ -369,7 +378,7 @@ export const SpeechOnboarding: React.FC<SpeechOnboardingProps> = ({
                         {selectedModel.name}
                       </div>
                       <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                        {formatBytes(selectedModel.bytes)} · {selectedModel.description || 'Whisper GGUF'}
+                        {formatBytes(selectedModel.bytes)} · {selectedModel.description || (isRu ? 'Модель распознавания речи' : 'Speech recognition model')}
                       </div>
                     </div>
                     {selectedModel.installed && (
@@ -398,7 +407,7 @@ export const SpeechOnboarding: React.FC<SpeechOnboardingProps> = ({
                       className="w-full flex items-center justify-center gap-2 py-2.5 px-4 rounded-[8px] text-xs font-semibold cursor-pointer transition-colors"
                       style={{
                         backgroundColor: 'var(--accent)',
-                        color: 'var(--bg)',
+                        color: 'var(--accent-fg)',
                       }}
                     >
                       <Download className="w-4 h-4" />
@@ -455,7 +464,7 @@ export const SpeechOnboarding: React.FC<SpeechOnboardingProps> = ({
                   }`}
                   style={{
                     backgroundColor: isDictating ? '#ef4444' : 'var(--accent)',
-                    color: 'var(--bg)',
+                    color: 'var(--accent-fg)',
                   }}
                   title={isDictating ? t.speechStopTestRecording : t.settingsSpeechOnboardingStartTest}
                 >
@@ -470,7 +479,9 @@ export const SpeechOnboarding: React.FC<SpeechOnboardingProps> = ({
 
                 <div className="text-xs font-medium" style={{ color: 'var(--text)' }}>
                   {isDictating
-                    ? 'Listening... Click to stop.'
+                    ? isRu
+                      ? 'Слушаю… Нажмите, чтобы остановить.'
+                      : 'Listening… Click to stop.'
                     : t.settingsSpeechOnboardingStartTest}
                 </div>
 
@@ -484,7 +495,7 @@ export const SpeechOnboarding: React.FC<SpeechOnboardingProps> = ({
                     }}
                   >
                     <span className="font-semibold block mb-1 text-[var(--accent)]">
-                      Recognized Text:
+                      {isRu ? 'Распознанный текст:' : 'Recognized text:'}
                     </span>
                     {testResult}
                   </div>
@@ -529,7 +540,7 @@ export const SpeechOnboarding: React.FC<SpeechOnboardingProps> = ({
               className="flex items-center gap-1.5 px-4 py-2 rounded-[8px] text-xs font-medium transition-colors cursor-pointer"
               style={{
                 backgroundColor: 'var(--accent)',
-                color: 'var(--bg)',
+                color: 'var(--accent-fg)',
               }}
             >
               <span>{t.settingsSpeechOnboardingNext}</span>
@@ -543,7 +554,7 @@ export const SpeechOnboarding: React.FC<SpeechOnboardingProps> = ({
               className="flex items-center gap-1.5 px-4 py-2 rounded-[8px] text-xs font-medium transition-colors cursor-pointer"
               style={{
                 backgroundColor: 'var(--accent)',
-                color: 'var(--bg)',
+                color: 'var(--accent-fg)',
               }}
             >
               <CheckCircle className="w-3.5 h-3.5" />

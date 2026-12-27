@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { I18nService } from '../../services/i18n';
+import { Badge, Button, EmptyState, Field, Input } from '../ui';
 import {
   defineTerm,
   getGlossaryConfig,
@@ -140,87 +141,95 @@ export const ReferencePanel: React.FC<ReferencePanelProps> = ({
   return (
     <div
       data-testid="reference-panel"
-      className={`flex flex-col h-full bg-[var(--bg,#070709)] text-[var(--text)] overflow-hidden ${className}`}
+      className={`flex h-full flex-col overflow-hidden bg-[var(--bg)] text-[var(--text)] ${className}`}
     >
       {/* Panel Header */}
-      <div className="flex items-center justify-between p-3 border-b border-white/10 shrink-0">
-        <div className="flex items-center gap-2">
-          <BookOpen size={15} className="text-[var(--accent)]" />
-          <h2 className="text-xs font-semibold uppercase tracking-wider text-[var(--text)]">
+      <div className="flex shrink-0 items-center justify-between border-b border-[var(--border)] bg-[var(--surface)] p-3">
+        <div className="flex min-w-0 items-center gap-2">
+          <BookOpen size={15} className="shrink-0 text-[var(--accent)]" />
+          <h2 className="truncate text-xs font-semibold uppercase tracking-wider text-[var(--text)]">
             {t.tempo_translate_ref_title}
           </h2>
         </div>
         {onClose && (
-          <button
+          <Button
             type="button"
             data-testid="reference-close-btn"
+            variant="ghost"
+            size="icon"
             onClick={onClose}
             title={t.tempo_translate_close}
-            className="p-1 rounded-lg text-[var(--text-muted)] hover:text-white hover:bg-white/10 transition-colors"
+            aria-label={t.tempo_translate_close}
           >
             <X size={14} />
-          </button>
+          </Button>
         )}
       </div>
 
       {/* Search Input Bar */}
-      <div className="p-3 border-b border-white/10 shrink-0">
+      <div className="shrink-0 border-b border-[var(--border)] bg-[var(--surface)] p-3">
         <form onSubmit={handleSubmit} className="flex items-center gap-2">
-          <div className="relative flex-1">
-            <input
+          <div className="relative min-w-0 flex-1">
+            <Search
+              size={14}
+              aria-hidden="true"
+              className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-muted)]"
+            />
+            <Input
               type="text"
               data-testid="reference-term-input"
+              aria-label={t.tempo_translate_ref_term_placeholder}
               value={term}
               onChange={(e) => setTerm(e.target.value)}
               placeholder={t.tempo_translate_ref_term_placeholder}
-              className="w-full pl-8 pr-7 py-1.5 text-xs rounded-xl bg-[var(--surface,#121216)] border border-white/10 text-[var(--text)] focus:outline-none focus:border-[var(--accent)] placeholder:text-[var(--text-muted)]/50"
+              className="pl-8 pr-8"
             />
-            <Search size={13} className="absolute left-2.5 top-2.5 text-[var(--text-muted)]" />
             {term && (
               <button
                 type="button"
                 onClick={() => setTerm('')}
-                className="absolute right-2 top-2 text-[var(--text-muted)] hover:text-white"
+                aria-label={t.tempo_translate_close}
+                className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
               >
                 <X size={13} />
               </button>
             )}
           </div>
-          <button
+          <Button
             type="submit"
             data-testid="reference-lookup-btn"
+            variant="primary"
+            size="md"
             disabled={!term.trim() || loading}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium bg-[var(--accent)] text-[var(--accent-fg,#ffffff)] hover:opacity-90 disabled:opacity-40 disabled:cursor-not-allowed transition-all"
           >
             {loading ? <RefreshCw size={13} className="animate-spin" /> : <Search size={13} />}
             <span>{t.tempo_translate_ref_lookup}</span>
-          </button>
+          </Button>
         </form>
       </div>
 
       {/* Tabs */}
-      <div className="flex items-center border-b border-white/10 px-2 shrink-0 bg-white/[0.02]">
+      <div className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-[var(--border)] bg-[var(--surface)]/60 px-2">
         {tabs.map((tab) => (
           <button
             key={tab.id}
             type="button"
             data-testid={`reference-tab-${tab.id}`}
+            aria-selected={activeTab === tab.id}
             onClick={() => {
               setActiveTab(tab.id);
               setPreviewImage(null);
             }}
-            className={`flex items-center gap-1.5 py-2 px-3 text-xs font-medium border-b-2 transition-colors ${
+            className={`flex shrink-0 items-center gap-1.5 border-b-2 px-3 py-2 text-xs font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] ${
               activeTab === tab.id
-                ? 'border-[var(--accent)] text-[var(--accent)]'
-                : 'border-transparent text-[var(--text-muted)] hover:text-white'
+                ? 'border-[var(--accent)] text-[var(--text)]'
+                : 'border-transparent text-[var(--text-muted)] hover:text-[var(--text)]'
             }`}
           >
             {tab.icon}
             <span>{tab.label}</span>
             {tab.badge !== undefined && (
-              <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-white/10 text-[var(--text-muted)]">
-                {tab.badge}
-              </span>
+              <Badge className="px-1.5 py-0 text-micro">{tab.badge}</Badge>
             )}
           </button>
         ))}
@@ -229,33 +238,32 @@ export const ReferencePanel: React.FC<ReferencePanelProps> = ({
       {/* Tab Content Area */}
       <div className="flex-1 overflow-y-auto p-4 select-text">
         {loading ? (
-          <div className="flex flex-col items-center justify-center h-48 gap-2 text-[var(--text-muted)]">
+          <div className="flex h-48 flex-col items-center justify-center gap-2 text-[var(--text-muted)]">
             <RefreshCw size={20} className="animate-spin text-[var(--accent)]" />
             <span className="text-xs">{t.tempo_translate_ref_loading}</span>
           </div>
         ) : error ? (
-          <div className="p-3 rounded-xl bg-red-500/10 border border-red-500/20 text-red-400 text-xs">
+          <div className="rounded-[var(--radius-control)] border border-[var(--danger-border)] bg-[var(--danger-soft)] p-3 text-body text-[var(--danger-text)]">
             <span className="font-semibold">{t.tempo_translate_ref_error}: </span>
             {error}
           </div>
         ) : !term.trim() ? (
-          <div className="flex flex-col items-center justify-center h-48 text-[var(--text-muted)] text-center p-4">
-            <BookOpen size={28} className="opacity-30 mb-2" />
-            <p className="text-xs">{t.tempo_translate_ref_empty_prompt}</p>
-          </div>
+          <EmptyState
+            className="w-full border-0"
+            icon={<BookOpen size={28} />}
+            title={t.tempo_translate_ref_empty_prompt}
+          />
         ) : (
           <>
             {/* Tab: Wiktionary */}
             {activeTab === 'dict' && (
               <div data-testid="reference-content-dict" className="space-y-3">
                 {wiktionary ? (
-                  <div className="p-3.5 rounded-xl bg-[var(--surface,#121216)] border border-white/10 text-xs leading-relaxed whitespace-pre-wrap">
+                  <div className="whitespace-pre-wrap rounded-[var(--radius-control)] border border-[var(--border)] bg-[var(--surface)] p-3.5 text-body leading-relaxed">
                     {wiktionary}
                   </div>
                 ) : (
-                  <div className="text-center py-10 text-[var(--text-muted)] text-xs">
-                    {t.tempo_translate_ref_empty}
-                  </div>
+                  <EmptyState className="w-full border-0" icon={<BookOpen size={24} />} title={t.tempo_translate_ref_empty} />
                 )}
               </div>
             )}
@@ -264,13 +272,11 @@ export const ReferencePanel: React.FC<ReferencePanelProps> = ({
             {activeTab === 'wiki' && (
               <div data-testid="reference-content-wiki" className="space-y-3">
                 {wikipedia ? (
-                  <div className="p-3.5 rounded-xl bg-[var(--surface,#121216)] border border-white/10 text-xs leading-relaxed">
+                  <div className="rounded-[var(--radius-control)] border border-[var(--border)] bg-[var(--surface)] p-3.5 text-body leading-relaxed">
                     <p className="whitespace-pre-wrap">{wikipedia}</p>
                   </div>
                 ) : (
-                  <div className="text-center py-10 text-[var(--text-muted)] text-xs">
-                    {t.tempo_translate_ref_empty}
-                  </div>
+                  <EmptyState className="w-full border-0" icon={<Globe size={24} />} title={t.tempo_translate_ref_empty} />
                 )}
               </div>
             )}
@@ -282,38 +288,37 @@ export const ReferencePanel: React.FC<ReferencePanelProps> = ({
                 {previewImage ? (
                   <div
                     data-testid="reference-image-preview"
-                    className="p-3 rounded-xl bg-[var(--surface,#121216)] border border-white/15 space-y-3"
+                    className="space-y-3 rounded-[var(--radius-control)] border border-[var(--border-strong)] bg-[var(--surface)] p-3"
                   >
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-semibold text-[var(--text)] truncate max-w-[200px]" title={previewImage.title}>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="max-w-[220px] truncate text-body font-semibold text-[var(--text)]" title={previewImage.title}>
                         {previewImage.title}
                       </span>
-                      <button
+                      <Button
                         type="button"
+                        variant="ghost"
+                        size="sm"
                         onClick={() => setPreviewImage(null)}
-                        className="text-xs text-[var(--text-muted)] hover:text-white flex items-center gap-1"
                       >
                         <X size={13} />
                         <span>{t.tempo_translate_ref_close_preview}</span>
-                      </button>
+                      </Button>
                     </div>
 
-                    <div className="flex justify-center bg-black/40 rounded-lg overflow-hidden max-h-60">
+                    <div className="flex max-h-60 justify-center overflow-hidden rounded-[var(--radius-control)] bg-[var(--bg)]">
                       <img
                         src={previewImage.thumb_url}
                         alt={previewImage.title}
-                        className="object-contain max-h-60 max-w-full"
+                        className="max-h-60 max-w-full object-contain"
                       />
                     </div>
 
-                    <div className="space-y-1.5 text-[11px] text-[var(--text-muted)]">
-                      <div className="flex items-center justify-between">
+                    <div className="space-y-1.5 text-meta text-[var(--text-muted)]">
+                      <div className="flex items-center justify-between gap-2">
                         <span className="font-medium text-[var(--text)]">{t.tempo_translate_ref_license}:</span>
-                        <span className="px-1.5 py-0.5 rounded bg-white/10 text-white font-mono text-[10px]">
-                          {previewImage.license}
-                        </span>
+                        <Badge className="font-mono">{previewImage.license}</Badge>
                       </div>
-                      <div className="flex items-center justify-between pt-1 border-t border-white/10">
+                      <div className="flex items-center justify-between gap-2 border-t border-[var(--border)] pt-1.5">
                         <span>{t.tempo_translate_ref_source}:</span>
                         <a
                           href={previewImage.page_url}
@@ -335,9 +340,9 @@ export const ReferencePanel: React.FC<ReferencePanelProps> = ({
                         type="button"
                         data-testid={`reference-image-card-${idx}`}
                         onClick={() => setPreviewImage(img)}
-                        className="group flex flex-col rounded-lg bg-[var(--surface,#121216)] border border-white/5 hover:border-[var(--accent)] overflow-hidden transition-all text-left"
+                        className="group flex flex-col overflow-hidden rounded-[var(--radius-control)] border border-[var(--border)] bg-[var(--surface)] text-left transition-colors hover:border-[var(--border-strong)] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
                       >
-                        <div className="aspect-square w-full bg-black/30 overflow-hidden relative">
+                        <div className="relative aspect-square w-full overflow-hidden bg-[var(--bg)]">
                           <img
                             src={img.thumb_url}
                             alt={img.title}
@@ -357,9 +362,7 @@ export const ReferencePanel: React.FC<ReferencePanelProps> = ({
                     ))}
                   </div>
                 ) : (
-                  <div className="text-center py-10 text-[var(--text-muted)] text-xs">
-                    {t.tempo_translate_ref_empty}
-                  </div>
+                  <EmptyState className="w-full border-0" icon={<ImageIcon size={24} />} title={t.tempo_translate_ref_empty} />
                 )}
               </div>
             )}
@@ -369,35 +372,34 @@ export const ReferencePanel: React.FC<ReferencePanelProps> = ({
               <div data-testid="reference-content-glossary" className="space-y-4">
                 {/* Result Section */}
                 {glossaryMeaning ? (
-                  <div className="p-3.5 rounded-xl bg-[var(--surface,#121216)] border border-emerald-500/30 text-xs space-y-1.5">
-                    <div className="text-[11px] font-semibold uppercase tracking-wider text-emerald-400">
+                  <div className="space-y-1.5 rounded-[var(--radius-control)] border border-[var(--success-border)] bg-[var(--success-soft)] p-3.5 text-body">
+                    <div className="text-meta font-semibold uppercase tracking-wider text-[var(--success)]">
                       {term}
                     </div>
-                    <p className="text-[var(--text)] text-sm font-medium leading-relaxed whitespace-pre-wrap">
+                    <p className="whitespace-pre-wrap text-copy font-medium leading-relaxed text-[var(--text)]">
                       {glossaryMeaning}
                     </p>
                   </div>
                 ) : glossaryConfig.path ? (
-                  <div className="p-3.5 rounded-xl bg-[var(--surface,#121216)] border border-white/10 text-center text-xs text-[var(--text-muted)]">
-                    {t.tempo_translate_ref_empty}
-                  </div>
+                  <EmptyState className="w-full border-0" icon={<BookOpen size={24} />} title={t.tempo_translate_ref_empty} />
                 ) : (
-                  <div className="p-3.5 rounded-xl bg-[var(--surface,#121216)] border border-amber-500/20 text-xs text-amber-300">
+                  <div className="rounded-[var(--radius-control)] border border-[var(--warning-border)] bg-[var(--warning-soft)] p-3.5 text-body text-[var(--warning)]">
                     {t.tempo_translate_ref_glossary_not_configured}
                   </div>
                 )}
 
                 {/* Settings Toggle Button */}
-                <div className="pt-2 border-t border-white/10">
-                  <button
+                <div className="border-t border-[var(--border)] pt-2">
+                  <Button
                     type="button"
                     data-testid="glossary-toggle-settings"
+                    variant="ghost"
+                    size="sm"
                     onClick={() => setShowGlossarySettings((prev) => !prev)}
-                    className="flex items-center gap-1.5 text-xs text-[var(--text-muted)] hover:text-white transition-colors"
                   >
                     <Settings size={13} />
                     <span>{t.settingsTitle || 'Настройки'}</span>
-                  </button>
+                  </Button>
                 </div>
 
                 {/* Glossary Settings Form */}
@@ -405,28 +407,22 @@ export const ReferencePanel: React.FC<ReferencePanelProps> = ({
                   <form
                     onSubmit={handleSaveGlossary}
                     data-testid="glossary-settings-form"
-                    className="p-3.5 rounded-xl bg-[var(--surface,#121216)] border border-white/10 space-y-3 text-xs"
+                    className="space-y-3 rounded-[var(--radius-control)] border border-[var(--border)] bg-[var(--surface)] p-3.5 text-body"
                   >
-                    <div>
-                      <label className="block text-[11px] font-medium text-[var(--text-muted)] mb-1">
-                        {t.tempo_translate_ref_glossary_file}
-                      </label>
-                      <input
+                    <Field label={t.tempo_translate_ref_glossary_file}>
+                      <Input
                         type="text"
                         data-testid="glossary-path-input"
                         value={glossaryConfig.path}
                         onChange={(e) => setConfig((prev) => ({ ...prev, path: e.target.value }))}
                         placeholder="C:\path\to\glossary.csv"
-                        className="w-full px-2.5 py-1.5 rounded-lg bg-black/30 border border-white/10 text-[var(--text)] focus:outline-none focus:border-[var(--accent)]"
+                        className="font-mono"
                       />
-                    </div>
+                    </Field>
 
                     <div className="grid grid-cols-2 gap-2">
-                      <div>
-                        <label className="block text-[11px] font-medium text-[var(--text-muted)] mb-1">
-                          {t.tempo_translate_ref_glossary_term_col}
-                        </label>
-                        <input
+                      <Field label={t.tempo_translate_ref_glossary_term_col}>
+                        <Input
                           type="number"
                           data-testid="glossary-term-col-input"
                           min={0}
@@ -434,14 +430,10 @@ export const ReferencePanel: React.FC<ReferencePanelProps> = ({
                           onChange={(e) =>
                             setConfig((prev) => ({ ...prev, term_col: Math.max(0, parseInt(e.target.value, 10) || 0) }))
                           }
-                          className="w-full px-2.5 py-1.5 rounded-lg bg-black/30 border border-white/10 text-[var(--text)] focus:outline-none focus:border-[var(--accent)]"
                         />
-                      </div>
-                      <div>
-                        <label className="block text-[11px] font-medium text-[var(--text-muted)] mb-1">
-                          {t.tempo_translate_ref_glossary_def_col}
-                        </label>
-                        <input
+                      </Field>
+                      <Field label={t.tempo_translate_ref_glossary_def_col}>
+                        <Input
                           type="number"
                           data-testid="glossary-def-col-input"
                           min={0}
@@ -449,22 +441,22 @@ export const ReferencePanel: React.FC<ReferencePanelProps> = ({
                           onChange={(e) =>
                             setConfig((prev) => ({ ...prev, def_col: Math.max(0, parseInt(e.target.value, 10) || 0) }))
                           }
-                          className="w-full px-2.5 py-1.5 rounded-lg bg-black/30 border border-white/10 text-[var(--text)] focus:outline-none focus:border-[var(--accent)]"
                         />
-                      </div>
+                      </Field>
                     </div>
 
-                    <div className="flex items-center justify-between pt-1">
-                      <button
+                    <div className="flex items-center justify-between gap-2 pt-1">
+                      <Button
                         type="submit"
                         data-testid="glossary-save-btn"
-                        className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-[var(--accent)] text-[var(--accent-fg,#ffffff)] hover:opacity-90 transition-opacity"
+                        variant="primary"
+                        size="sm"
                       >
                         <Check size={13} />
                         <span>{t.tempo_translate_ref_glossary_save}</span>
-                      </button>
+                      </Button>
                       {savedSuccess && (
-                        <span className="text-[11px] text-emerald-400 font-medium">
+                        <span className="text-meta font-medium text-[var(--success)]">
                           {t.tempo_translate_ref_glossary_saved}
                         </span>
                       )}

@@ -285,7 +285,7 @@ export const ModelLibrary: React.FC<ModelLibraryProps> = ({
 
   const handleDownload = async (modelId: string, quant?: string) => {
     const targetModel = models.find((m) => m.id === modelId);
-    const totalBytes = targetModel?.bytes && targetModel.bytes > 0 ? targetModel.bytes : 100;
+    const totalBytes = targetModel?.bytes && targetModel.bytes > 0 ? targetModel.bytes : 0;
     const partialBytes = targetModel?.partialBytes ?? targetModel?.partial_bytes ?? 0;
     const initialPct = totalBytes > 0 ? Math.min(100, Math.round((partialBytes / totalBytes) * 100)) : 0;
 
@@ -298,7 +298,7 @@ export const ModelLibrary: React.FC<ModelLibraryProps> = ({
         modelId,
         received: partialBytes,
         total: totalBytes,
-        percentage: initialPct,
+        percentage: totalBytes > 0 ? initialPct : undefined,
         phase: 'downloading',
       },
     }));
@@ -465,9 +465,9 @@ export const ModelLibrary: React.FC<ModelLibraryProps> = ({
         </div>
       )}
 
-      {/* Search, Capability Toggles & Handy-style Multi-Language Picker */}
-      <div className="flex flex-col gap-2.5">
-        <div className="flex flex-wrap items-center gap-2">
+      {/* Search, filters & language picker */}
+      <div className="flex flex-col gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
           {/* Search */}
           <div className="relative flex-1 min-w-[200px]">
             <Search
@@ -479,7 +479,7 @@ export const ModelLibrary: React.FC<ModelLibraryProps> = ({
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder={t.settingsSpeechModelsSearch}
-              className="w-full pl-9 pr-3 py-1.5 text-xs rounded-[8px] border focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
+              className="w-full h-9 pl-9 pr-3 text-xs rounded-[var(--radius-control)] border focus:outline-none focus:border-[var(--accent)] focus:ring-1 focus:ring-[var(--accent)]"
               style={{
                 backgroundColor: 'var(--surface)',
                 borderColor: 'var(--border)',
@@ -494,10 +494,10 @@ export const ModelLibrary: React.FC<ModelLibraryProps> = ({
               type="button"
               data-testid="speech-language-picker-btn"
               onClick={() => setLangPopoverOpen((v) => !v)}
-              className="inline-flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-[8px] border font-medium cursor-pointer transition-colors"
+              className="inline-flex items-center gap-1.5 h-9 text-xs px-3 rounded-[var(--radius-control)] border font-medium cursor-pointer transition-colors hover:border-[var(--border-strong)]"
               style={{
                 backgroundColor: selectedLanguages.length > 0 ? 'var(--accent-soft)' : 'var(--surface)',
-                borderColor: selectedLanguages.length > 0 ? 'var(--accent)' : 'var(--border)',
+                borderColor: selectedLanguages.length > 0 ? 'var(--border-strong)' : 'var(--border)',
                 color: selectedLanguages.length > 0 ? 'var(--accent)' : 'var(--text)',
               }}
             >
@@ -619,20 +619,17 @@ export const ModelLibrary: React.FC<ModelLibraryProps> = ({
               data-testid={chip.tid}
               aria-pressed={chip.on}
               onClick={chip.toggle}
-              className="text-xs px-2.5 py-1.5 rounded-[8px] border font-medium cursor-pointer transition-colors"
+              className="h-9 text-xs px-3 rounded-[var(--radius-control)] border font-medium cursor-pointer transition-colors hover:text-[var(--text)]"
               style={{
-                backgroundColor: chip.on ? 'var(--accent)' : 'var(--surface)',
-                borderColor: chip.on ? 'var(--accent)' : 'var(--border)',
-                color: chip.on ? 'var(--bg)' : 'var(--text-muted)',
+                backgroundColor: chip.on ? 'var(--accent-soft)' : 'var(--surface)',
+                borderColor: chip.on ? 'var(--border-strong)' : 'var(--border)',
+                color: chip.on ? 'var(--accent)' : 'var(--text-muted)',
               }}
             >
               {chip.label}
             </button>
           ))}
-        </div>
-
-        {/* Speed / Quality / Recommended Smart Filter Pills */}
-        <div className="flex flex-wrap items-center gap-1.5">
+          {/* Speed / Quality / Recommended filters */}
           {(
             [
               { id: 'all', label: t.settingsSpeechModelsFilterAll, icon: null },
@@ -662,11 +659,11 @@ export const ModelLibrary: React.FC<ModelLibraryProps> = ({
                 data-testid={`models-filter-${pill.id}`}
                 aria-pressed={active}
                 onClick={() => setPresetFilter(pill.id)}
-                className="inline-flex items-center gap-1.5 px-3 py-1 text-xs font-medium rounded-full border transition-colors cursor-pointer"
+                className="inline-flex items-center gap-1.5 h-8 px-3 text-xs font-medium rounded-full border transition-colors cursor-pointer hover:text-[var(--text)]"
                 style={{
-                  backgroundColor: active ? 'var(--accent)' : 'var(--surface)',
-                  borderColor: active ? 'var(--accent)' : 'var(--border)',
-                  color: active ? 'var(--bg)' : 'var(--text-muted)',
+                  backgroundColor: active ? 'var(--accent-soft)' : 'var(--surface)',
+                  borderColor: active ? 'var(--border-strong)' : 'var(--border)',
+                  color: active ? 'var(--accent)' : 'var(--text-muted)',
                 }}
               >
                 {pill.icon}
@@ -697,14 +694,14 @@ export const ModelLibrary: React.FC<ModelLibraryProps> = ({
       {/* Model Cards Grid */}
       {loading ? (
         <div className="p-8 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
-          Loading models...
+          {isRu ? 'Загрузка моделей…' : 'Loading models…'}
         </div>
       ) : filteredModels.length === 0 ? (
         <div
-          className="p-8 text-center text-xs border rounded-[10px]"
+          className="p-8 text-center text-xs border border-dashed rounded-[10px]"
           style={{ borderColor: 'var(--border)', color: 'var(--text-muted)' }}
         >
-          No models match current search or filters.
+          {t.settingsSpeechModelsNoMatches}
         </div>
       ) : (
         <div className="space-y-6">
@@ -714,14 +711,22 @@ export const ModelLibrary: React.FC<ModelLibraryProps> = ({
                 testId: 'models-section-downloaded',
                 title: t.settingsSpeechModelsGroupDownloaded,
                 list: downloadedModels,
-                emptyText: searchQuery ? t.settingsSpeechModelsNoMatches : 'No downloaded models yet',
+                emptyText: searchQuery
+                  ? t.settingsSpeechModelsNoMatches
+                  : isRu
+                  ? 'Пока нет загруженных моделей'
+                  : 'No downloaded models yet',
                 showRescan: true,
               },
               {
                 testId: 'models-section-available',
                 title: t.settingsSpeechModelsGroupAvailable,
                 list: availableModels,
-                emptyText: searchQuery ? t.settingsSpeechModelsNoMatches : 'All available models are installed',
+                emptyText: searchQuery
+                  ? t.settingsSpeechModelsNoMatches
+                  : isRu
+                  ? 'Все доступные модели установлены'
+                  : 'All available models are installed',
                 showRescan: false,
               },
             ] as const
@@ -774,8 +779,8 @@ export const ModelLibrary: React.FC<ModelLibraryProps> = ({
                               data-testid="models-quick-install-btn"
                               disabled={disabled}
                               onClick={() => void handleDownload(suggested.id, suggested.quant)}
-                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer transition-opacity hover:opacity-90 disabled:opacity-50"
-                              style={{ backgroundColor: 'var(--accent)', color: 'var(--bg)' }}
+                              className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-[var(--radius-control)] text-xs font-medium cursor-pointer transition-opacity hover:opacity-90 disabled:opacity-50"
+                              style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-fg)' }}
                             >
                               <Sparkles className="w-3.5 h-3.5" />
                               <span>
@@ -795,7 +800,7 @@ export const ModelLibrary: React.FC<ModelLibraryProps> = ({
                     <ModelCard
                       key={model.id}
                       model={model}
-                      isActive={model.id === activeModelId}
+                      isActive={model.id === activeModelId && Boolean(model.installed)}
                       progress={downloads[model.id]}
                       selectedLanguages={selectedLanguages}
                       onSelect={handleSelect}

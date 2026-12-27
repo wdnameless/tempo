@@ -23,7 +23,16 @@ import {
 } from '../services/tasks';
 import { I18nService } from '../services/i18n';
 import { onDataChanged, emitDataChanged } from '../services/appEvents';
-import { Row, IconButton } from './ui';
+import {
+  Badge,
+  Button,
+  Card,
+  EmptyState,
+  IconButton,
+  Input,
+  Row,
+  ScreenHeader,
+} from './ui';
 
 export function ListsView() {
   const t = I18nService.t();
@@ -161,194 +170,189 @@ export function ListsView() {
   );
 
   return (
-    <div data-testid="lists-view-root" className="flex h-full w-full overflow-hidden">
-      {/* Sidebar: Lists directory */}
-      <div
-        className="w-64 flex-shrink-0 flex flex-col border-r overflow-y-auto"
-        style={{
-          borderColor: 'var(--border, rgba(255,255,255,0.08))',
-          backgroundColor: 'var(--surface-subtle, rgba(0,0,0,0.02))',
-        }}
+    <div
+      data-testid="lists-view-root"
+      className="flex h-full w-full flex-col gap-4 overflow-hidden text-[var(--text)]"
+    >
+      <ScreenHeader
+        title={
+          <div className="flex items-center gap-2">
+            <ListIcon size={18} className="text-[var(--accent)]" />
+            <span>{t.titleLists || t.navLists}</span>
+            <Badge className="font-mono">{lists.length}</Badge>
+          </div>
+        }
+      />
+
+      <Card
+        variant="surface"
+        padding="none"
+        className="flex min-h-0 flex-1 overflow-hidden"
       >
-        <div className="p-4 border-b flex flex-col gap-3" style={{ borderColor: 'var(--border)' }}>
-          <h2 className="text-sm font-semibold tracking-wide uppercase" style={{ color: 'var(--text-muted)' }}>
-            {t.titleLists || t.navLists}
-          </h2>
+        {/* Sidebar: Lists directory */}
+        <aside className="flex w-56 shrink-0 flex-col overflow-hidden border-r border-[var(--border)] bg-[var(--surface)] lg:w-64">
+          <div className="border-b border-[var(--border)] p-3">
+            <form onSubmit={handleCreateList} className="flex items-center gap-2">
+              <Input
+                type="text"
+                aria-label={t.listsNew}
+                placeholder={t.listsNew}
+                value={newListDraft}
+                onChange={(e) => setNewListDraft(e.target.value)}
+                className="min-w-0"
+              />
+              <Button
+                type="submit"
+                variant="primary"
+                size="icon"
+                aria-label={t.listsNew}
+                title={t.listsNew}
+              >
+                <Plus size={15} />
+              </Button>
+            </form>
+          </div>
 
-          <form onSubmit={handleCreateList} className="flex gap-1.5">
-            <input
-              type="text"
-              placeholder={t.listsNew}
-              value={newListDraft}
-              onChange={(e) => setNewListDraft(e.target.value)}
-              className="flex-1 px-2.5 py-1.5 text-xs rounded bg-transparent focus:outline-none"
-              style={{
-                border: '1px solid var(--border, rgba(255,255,255,0.1))',
-                color: 'var(--text-normal)',
-              }}
-            />
-            <IconButton
-              icon={<Plus size={14} />}
-              label={t.listsNew}
-              onClick={(e) => void handleCreateList(e)}
-            />
-          </form>
-        </div>
+          <div className="flex flex-1 flex-col gap-1 overflow-y-auto p-2">
+            {loading ? (
+              <div className="px-2 py-3 text-xs text-[var(--text-muted)]">
+                {t.commonLoading}
+              </div>
+            ) : lists.length === 0 ? (
+              <div className="px-2 py-3 text-center text-xs text-[var(--text-muted)]">
+                {t.listsEmpty}
+              </div>
+            ) : (
+              lists.map((list) => {
+                const isSelected = list.id === selectedListId;
+                const isEditing = editingListId === list.id;
+                const itemCount = tasks.filter((item) => item.listId === list.id).length;
 
-        {/* List of lists */}
-        <div className="flex flex-col py-2 flex-1">
-          {loading ? (
-            <div className="p-4 text-xs" style={{ color: 'var(--text-muted)' }}>
-              {t.commonLoading}
-            </div>
-          ) : lists.length === 0 ? (
-            <div className="p-4 text-xs text-center" style={{ color: 'var(--text-muted)' }}>
-              {t.listsEmpty}
-            </div>
-          ) : (
-            lists.map((list) => {
-              const isSelected = list.id === selectedListId;
-              const isEditing = editingListId === list.id;
-              const itemCount = tasks.filter((t) => t.listId === list.id).length;
-
-              return (
-                <div
-                  key={list.id}
-                  className="group flex items-center justify-between px-3 py-2 mx-1.5 rounded text-xs transition-colors cursor-pointer"
-                  style={{
-                    backgroundColor: isSelected
-                      ? 'var(--surface-hover, rgba(255,255,255,0.08))'
-                      : 'transparent',
-                    color: isSelected ? 'var(--text-normal)' : 'var(--text-muted)',
-                  }}
-                  onClick={() => setSelectedListId(list.id)}
-                >
-                  <div className="flex items-center gap-2 flex-1 min-w-0 mr-2">
-                    <ListIcon size={14} className="flex-shrink-0" />
+                return (
+                  <div
+                    key={list.id}
+                    className={`group relative flex items-center gap-1 rounded-[var(--radius-control)] px-1.5 py-1 transition-colors ${
+                      isSelected
+                        ? 'bg-[var(--accent-soft)] text-[var(--text)]'
+                        : 'text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]'
+                    }`}
+                  >
                     {isEditing ? (
-                      <input
-                        type="text"
-                        autoFocus
-                        value={editListNameDraft}
-                        onChange={(e) => setEditListNameDraft(e.target.value)}
-                        onBlur={() => void handleRenameList(list.id)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') void handleRenameList(list.id);
-                          if (e.key === 'Escape') setEditingListId(null);
-                        }}
-                        onClick={(e) => e.stopPropagation()}
-                        className="w-full px-1 py-0.5 rounded bg-transparent focus:outline-none"
-                        style={{
-                          border: '1px solid var(--border)',
-                          color: 'var(--text-normal)',
-                        }}
-                      />
+                      <div className="flex min-w-0 flex-1 items-center gap-2">
+                        <ListIcon size={14} className="shrink-0" />
+                        <Input
+                          type="text"
+                          autoFocus
+                          aria-label={t.listsRenameList}
+                          value={editListNameDraft}
+                          onChange={(e) => setEditListNameDraft(e.target.value)}
+                          onBlur={() => void handleRenameList(list.id)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') void handleRenameList(list.id);
+                            if (e.key === 'Escape') setEditingListId(null);
+                          }}
+                          onClick={(e) => e.stopPropagation()}
+                          className="h-8 min-w-0 px-2 text-xs"
+                        />
+                      </div>
                     ) : (
-                      <span className="truncate font-medium">{list.name}</span>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedListId(list.id)}
+                        aria-current={isSelected ? 'true' : undefined}
+                        className="flex min-w-0 flex-1 items-center gap-2 rounded-[6px] px-1.5 py-1.5 text-left text-body cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+                      >
+                        <ListIcon size={14} className="shrink-0" />
+                        <span className="truncate font-medium">{list.name}</span>
+                      </button>
                     )}
-                  </div>
 
-                  <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
-                    {!isEditing && (
+                    <span className="shrink-0 px-1.5 py-0.5 text-meta text-[var(--text-muted)] transition-opacity group-hover:opacity-0 group-focus-within:opacity-0">
+                      {itemCount}
+                    </span>
+
+                    <div className="absolute right-1 flex items-center gap-0.5 rounded-[6px] bg-[var(--surface)] opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
+                      {!isEditing && (
+                        <IconButton
+                          icon={<Edit2 size={13} />}
+                          label={t.listsRenameList}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setEditingListId(list.id);
+                            setEditListNameDraft(list.name);
+                          }}
+                        />
+                      )}
                       <IconButton
-                        icon={<Edit2 size={12} />}
-                        label={t.listsRenameList}
+                        icon={<Trash2 size={13} />}
+                        label={t.listsDelete}
                         onClick={(e) => {
                           e.stopPropagation();
-                          setEditingListId(list.id);
-                          setEditListNameDraft(list.name);
+                          void handleDeleteList(list.id);
                         }}
                       />
-                    )}
-                    <IconButton
-                      icon={<Trash2 size={12} />}
-                      label={t.listsDelete}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        void handleDeleteList(list.id);
-                      }}
-                    />
+                    </div>
                   </div>
+                );
+              })
+            )}
+          </div>
+        </aside>
 
-                  <span
-                    className="text-xs px-1.5 py-0.5 rounded ml-1 group-hover:hidden"
-                    style={{
-                      backgroundColor: 'var(--surface, rgba(255,255,255,0.03))',
-                      color: 'var(--text-muted)',
-                    }}
-                  >
-                    {itemCount}
-                  </span>
+        {/* Main panel: Selected List Checklist */}
+        <main className="flex min-w-0 flex-1 flex-col overflow-y-auto">
+          {currentList ? (
+            <div className="mx-auto flex w-full max-w-2xl flex-col gap-5 p-4 lg:p-6">
+              <div className="flex items-center justify-between gap-3 border-b border-[var(--border)] pb-3">
+                <div className="flex min-w-0 items-center gap-2.5">
+                  <h1 className="truncate text-section font-semibold tracking-tight text-[var(--text)]">
+                    {currentList.name}
+                  </h1>
+                  <Badge className="font-mono">{currentItems.length}</Badge>
                 </div>
-              );
-            })
-          )}
-        </div>
-      </div>
 
-      {/* Main panel: Selected List Checklist */}
-      <div className="flex-1 flex flex-col h-full overflow-y-auto p-6 max-w-3xl mx-auto w-full">
-        {currentList ? (
-          <div className="flex flex-col gap-6">
-            <div className="flex items-center justify-between pb-3 border-b" style={{ borderColor: 'var(--border)' }}>
-              <div>
-                <h1 className="text-xl font-bold tracking-tight" style={{ color: 'var(--text-normal)' }}>
-                  {currentList.name}
-                </h1>
-                <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                  {currentItems.length} {t.titleLists?.toLowerCase() || 'items'}
-                </p>
+                <IconButton
+                  icon={<Trash2 size={16} />}
+                  label={t.listsDelete}
+                  onClick={() => void handleDeleteList(currentList.id)}
+                />
               </div>
 
-              <IconButton
-                icon={<Trash2 size={16} />}
-                label={t.listsDelete}
-                onClick={() => handleDeleteList(currentList.id)}
-              />
-            </div>
+              <form onSubmit={handleCreateItem} className="flex items-center gap-2">
+                <Input
+                  type="text"
+                  aria-label={t.tasksNew}
+                  placeholder={t.tasksNew}
+                  value={newItemDraft}
+                  onChange={(e) => setNewItemDraft(e.target.value)}
+                  className="min-w-0 flex-1"
+                />
+                <Button
+                  type="submit"
+                  variant="primary"
+                  size="md"
+                  disabled={!newItemDraft.trim()}
+                >
+                  <Plus size={15} />
+                  <span>{t.commonAdd}</span>
+                </Button>
+              </form>
 
-            {/* Add item form */}
-            <form onSubmit={handleCreateItem} className="relative flex items-center">
-              <input
-                type="text"
-                placeholder={t.tasksNew}
-                value={newItemDraft}
-                onChange={(e) => setNewItemDraft(e.target.value)}
-                className="w-full px-4 py-2.5 rounded-lg text-sm bg-transparent focus:outline-none"
-                style={{
-                  backgroundColor: 'var(--surface, rgba(255,255,255,0.03))',
-                  border: '1px solid var(--border, rgba(255,255,255,0.1))',
-                  color: 'var(--text-normal)',
-                }}
-              />
-              <button
-                type="submit"
-                disabled={!newItemDraft.trim()}
-                className="absolute right-2 px-3 py-1 text-xs font-medium rounded transition-opacity disabled:opacity-30"
-                style={{
-                  backgroundColor: 'var(--primary, #3B82F6)',
-                  color: '#FFFFFF',
-                }}
-              >
-                {t.commonAdd}
-              </button>
-            </form>
-
-            {/* Items list */}
-            <div className="flex flex-col rounded-lg overflow-hidden border" style={{ borderColor: 'var(--border)' }}>
               {currentItems.length === 0 ? (
-                <div className="p-8 text-center text-sm" style={{ color: 'var(--text-muted)' }}>
-                  {t.listsEmpty}
-                </div>
+                <EmptyState
+                  icon={<ListIcon size={28} />}
+                  title={t.listsEmpty}
+                  description={t.tasksEmpty}
+                />
               ) : (
-                <div className="flex flex-col divide-y divide-[var(--border)]">
+                <div className="flex flex-col divide-y divide-[var(--border)] overflow-hidden rounded-[var(--radius-card)] border border-[var(--border)]">
                   {currentItems.map((item) => {
                     const isEditingItem = editingItemId === item.id;
                     return (
                       <Row
                         key={item.id}
                         control={
-                          <div className="flex items-center gap-1 opacity-80 group-hover:opacity-100">
+                          <div className="flex items-center gap-1">
                             <IconButton
                               icon={item.done ? <CheckCircle2 size={16} /> : <Circle size={16} />}
                               label={item.done ? t.tasksCompleted : t.tasksNew}
@@ -356,7 +360,7 @@ export function ListsView() {
                             />
                             {!isEditingItem && (
                               <IconButton
-                                icon={<Edit2 size={12} />}
+                                icon={<Edit2 size={13} />}
                                 label={t.listsRenameItem}
                                 onClick={() => {
                                   setEditingItemId(item.id);
@@ -364,19 +368,17 @@ export function ListsView() {
                                 }}
                               />
                             )}
-                            <button
+                            <Button
                               type="button"
-                              onClick={() => handleMoveToTask(item.id)}
-                              className="inline-flex items-center gap-1 text-xs px-2 py-1 rounded transition-colors"
-                              style={{
-                                backgroundColor: 'var(--surface-hover, rgba(255,255,255,0.05))',
-                                color: 'var(--text-normal)',
-                              }}
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => void handleMoveToTask(item.id)}
                               title={t.listsToTask}
+                              className="px-2"
                             >
                               <span>{t.listsToTask}</span>
-                              <ArrowRight size={12} />
-                            </button>
+                              <ArrowRight size={13} />
+                            </Button>
                             <IconButton
                               icon={<Trash2 size={14} />}
                               label={t.tasksDelete}
@@ -386,9 +388,10 @@ export function ListsView() {
                         }
                         label={
                           isEditingItem ? (
-                            <input
+                            <Input
                               type="text"
                               autoFocus
+                              aria-label={t.listsRenameItem}
                               value={editItemTitleDraft}
                               onChange={(e) => setEditItemTitleDraft(e.target.value)}
                               onBlur={() => void handleRenameItem(item.id)}
@@ -396,11 +399,7 @@ export function ListsView() {
                                 if (e.key === 'Enter') void handleRenameItem(item.id);
                                 if (e.key === 'Escape') setEditingItemId(null);
                               }}
-                              className="w-full px-2 py-1 text-sm font-medium rounded bg-transparent focus:outline-none"
-                              style={{
-                                border: '1px solid var(--border)',
-                                color: 'var(--text-normal)',
-                              }}
+                              className="h-8 px-2 text-body"
                             />
                           ) : (
                             <span
@@ -408,10 +407,9 @@ export function ListsView() {
                                 setEditingItemId(item.id);
                                 setEditItemTitleDraft(item.title);
                               }}
-                              className={`text-sm font-medium cursor-pointer ${
-                                item.done ? 'line-through text-muted opacity-60' : ''
+                              className={`cursor-pointer text-copy font-medium ${
+                                item.done ? 'text-[var(--text-faint)] line-through' : 'text-[var(--text)]'
                               }`}
-                              style={{ color: 'var(--text-normal)' }}
                             >
                               {item.title}
                             </span>
@@ -423,13 +421,17 @@ export function ListsView() {
                 </div>
               )}
             </div>
-          </div>
-        ) : (
-          <div className="flex items-center justify-center h-full text-sm" style={{ color: 'var(--text-muted)' }}>
-            {t.listsEmpty}
-          </div>
-        )}
-      </div>
+          ) : (
+            <div className="flex h-full items-center justify-center p-6">
+              <EmptyState
+                className="w-full max-w-md"
+                icon={<ListIcon size={28} />}
+                title={t.listsEmpty}
+              />
+            </div>
+          )}
+        </main>
+      </Card>
     </div>
   );
 }

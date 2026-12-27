@@ -1,5 +1,11 @@
 import {
   LayoutDashboard,
+  AudioLines,
+  AudioWaveform,
+  Briefcase,
+  Languages,
+  Mic,
+  PenLine,
   Bell,
   FileText,
   BarChart2,
@@ -17,10 +23,7 @@ import { StoreService } from './store';
 import { TimerService } from './timer';
 import { registerCommand, type Command } from './search';
 
-/**
- * Screen identifiers supported by the shell's navigation handler.
- */
-type ScreenId = 'dashboard' | 'alarms' | 'notes' | 'stats' | 'settings';
+import type { ScreenId } from '../App';
 
 function dispatchNavigate(screen: ScreenId): void {
   if (typeof window !== 'undefined') {
@@ -55,6 +58,12 @@ async function cycleAccent(): Promise<void> {
 function createDefaultCommands(): Command[] {
   return [
     // Navigation commands
+    { id: 'nav:live', titleKey: 'navLive', icon: AudioWaveform, run: () => dispatchNavigate('live') },
+    { id: 'nav:stt', titleKey: 'navStt', icon: AudioLines, run: () => dispatchNavigate('stt') },
+    { id: 'nav:interview', titleKey: 'navInterview', icon: Briefcase, run: () => dispatchNavigate('interview') },
+    { id: 'nav:recordings', titleKey: 'navRecordings', icon: Mic, run: () => dispatchNavigate('recordings') },
+    { id: 'nav:drawings', titleKey: 'navDrawings', icon: PenLine, run: () => dispatchNavigate('drawings') },
+    { id: 'nav:translate', titleKey: 'tempo_translate_panel_title', icon: Languages, run: () => dispatchNavigate('translate') },
     {
       id: 'nav:dashboard',
       titleKey: 'navDashboard',

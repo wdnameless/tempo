@@ -211,7 +211,7 @@ export function RatingButtons({
               data-testid="feedback-submit-btn"
               disabled={isSaving || (selectedReasons.length === 0 && !note.trim())}
               onClick={handleSaveFeedback}
-              className="flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-semibold bg-[var(--accent)] text-white hover:opacity-90 disabled:opacity-40 disabled:cursor-not-allowed transition-all cursor-pointer shadow-sm"
+              className="flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-semibold bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 disabled:opacity-40 disabled:cursor-not-allowed transition-all cursor-pointer shadow-sm"
             >
               <Send size={11} />
               <span>{t.feedback_submit || 'Сохранить правило'}</span>

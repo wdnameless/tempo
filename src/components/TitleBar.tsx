@@ -1,10 +1,11 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Minus, X, Maximize2, Minimize2, Pin, PinOff, RefreshCw, Download, RotateCw, AlertCircle, Camera } from 'lucide-react';
+import { Minus, X, Maximize2, Minimize2, Pin, PinOff, RefreshCw, Download, RotateCw, AlertCircle, Camera, Search } from 'lucide-react';
 import { openCapture } from '../services/screenshots';
 import type { ThemeColors } from '../types';
 import { WindowService } from '../services/window';
 import { currentVersion, checkForUpdate, installUpdate, type UpdateInfo } from '../services/update';
 import { I18nService } from '../services/i18n';
+import { listShortcuts, subscribeShortcuts, formatKeyToken } from '../services/shortcuts';
 
 export type UpdateButtonState =
   | { stage: 'idle' }
@@ -36,6 +37,9 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   const resetTimerRef = useRef<number | undefined>(undefined);
 
   const t = I18nService.t();
+  const searchKeys = React.useSyncExternalStore(subscribeShortcuts, () =>
+    listShortcuts().find((shortcut) => shortcut.id === 'spotlight')?.keys.map(formatKeyToken).join(' '),
+  );
 
   useEffect(() => {
     let active = true;
@@ -124,13 +128,6 @@ export const TitleBar: React.FC<TitleBarProps> = ({
       return;
     }
 
-    if (effectiveUpdateState.stage === 'ready') {
-      try {
-        await installUpdate(effectiveUpdateState.info);
-      } catch (err) {
-        triggerFailed(err instanceof Error ? err.message : String(err));
-      }
-    }
   };
 
   const displayVersion = version
@@ -220,7 +217,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
           <button
             type="button"
             data-testid="update-button"
-            onClick={handleUpdateClick}
+            disabled
             title={t.updateReady}
             aria-label={t.updateReady}
             className="h-6 px-2.5 rounded-lg flex items-center space-x-1.5 bg-emerald-500 text-black font-semibold hover:bg-emerald-400 active:scale-95 transition-all text-[10px]"
@@ -260,7 +257,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
         }
         void WindowService.startDragging();
       }}
-      className="relative z-50 w-full flex items-center justify-between px-4 py-2.5 select-none cursor-default transition-colors bg-black/60 backdrop-blur-md border-b border-white/5 shrink-0"
+      className="relative z-40 w-full flex items-center justify-between gap-4 px-4 py-2.5 select-none cursor-default bg-[var(--surface)] border-b border-[var(--border-subtle)] shrink-0"
     >
       <div className="flex items-center space-x-1.5">
         {!isCompact && (
@@ -288,10 +285,25 @@ export const TitleBar: React.FC<TitleBarProps> = ({
         )}
       </div>
 
+      {!isCompact && (
+        <button
+          type="button"
+          title={t.searchPlaceholder}
+          aria-label={t.paletteDialogLabel}
+          onClick={() => window.dispatchEvent(new CustomEvent('tempo:spotlight'))}
+          className="ml-auto hidden sm:flex h-8 w-[min(34vw,380px)] min-w-0 items-center gap-2 rounded-control border border-[var(--border)] bg-[var(--bg)] px-3 text-meta text-[var(--text-muted)] hover:text-[var(--text)] hover:border-[var(--border-strong)] xl:absolute xl:left-1/2 xl:-translate-x-1/2"
+        >
+          <Search size={14} className="shrink-0" />
+          <span className="truncate max-lg:hidden">{t.searchPlaceholder}</span>
+          <span className="lg:hidden">{t.searchGroupCommands}</span>
+          {searchKeys && <kbd className="ml-auto shrink-0 font-mono text-micro">{searchKeys}</kbd>}
+        </button>
+      )}
+
       <div className="flex items-center space-x-2" data-no-drag>
         {displayVersion && (
           <div className="h-7 flex items-center select-none leading-none opacity-60 hover:opacity-90 transition-opacity">
-            <span className="text-[9px] font-mono text-white/50 tracking-wider">
+            <span className="text-micro font-mono text-[var(--text-secondary)]">
               {displayVersion}
             </span>
           </div>

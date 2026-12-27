@@ -18,6 +18,7 @@ vi.mock('../../services/shortcuts', () => ({
   installShortcutLayer: vi.fn(() => () => {}),
   registerShortcut: vi.fn(),
   listShortcuts: vi.fn(() => []),
+  subscribeShortcuts: vi.fn(() => () => {}),
   formatKeyToken: vi.fn((k: string) => k),
 }));
 

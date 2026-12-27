@@ -292,13 +292,14 @@ fn decide_click(
     let Some(after) = after else {
         return Verdict::unknown("uia_focus_unavailable");
     };
-    if after.is_editable {
+    let changed = before.is_none_or(|prev| {
+        prev.name != after.name || prev.control_type != after.control_type
+    });
+    if after.is_editable && changed {
         return Verdict::verified("uia_editable_focused");
     }
-    if let Some(prev) = before {
-        if prev.name != after.name || prev.control_type != after.control_type {
-            return Verdict::verified("uia_focus_changed");
-        }
+    if before.is_some() && changed {
+        return Verdict::verified("uia_focus_changed");
     }
     Verdict::unknown("click_no_uia_focus_delta")
 }
@@ -883,6 +884,10 @@ mod tests {
         );
         assert_eq!(
             decide_click(Some(&before), Some(&before)),
+            Verdict::unknown("click_no_uia_focus_delta")
+        );
+        assert_eq!(
+            decide_click(Some(&after_edit), Some(&after_edit)),
             Verdict::unknown("click_no_uia_focus_delta")
         );
     }

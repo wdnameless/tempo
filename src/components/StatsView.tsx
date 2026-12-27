@@ -215,7 +215,8 @@ export const StatsView: React.FC<StatsViewProps> = ({ tasks: tasksProp, alarmSta
           action={
             <div
               role="radiogroup"
-              className="inline-flex p-1 rounded-[10px] items-center gap-1 bg-[var(--surface)] border border-[var(--border)]"
+              aria-label={period === 'day' ? t.statsPeriodDay : t.statsPeriodWeek}
+              className="inline-flex p-1 rounded-[var(--radius-control)] items-center gap-1 bg-[var(--surface)] border border-[var(--border)]"
             >
               <button
                 type="button"
@@ -223,10 +224,10 @@ export const StatsView: React.FC<StatsViewProps> = ({ tasks: tasksProp, alarmSta
                 aria-checked={period === 'day'}
                 data-testid="toggle-period-day"
                 onClick={() => setPeriod('day')}
-                className={`px-3 py-1 text-xs font-medium rounded-[6px] transition-all duration-150 cursor-pointer select-none ${
+                className={`h-8 px-3 text-xs font-medium rounded-[6px] transition-colors duration-150 cursor-pointer select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] ${
                   period === 'day'
-                    ? 'bg-[var(--accent)] text-[var(--accent-fg)] font-semibold shadow-xs'
-                    : 'text-[var(--text-muted)] hover:text-[var(--text)]'
+                    ? 'bg-[var(--accent)] text-[var(--accent-fg)] font-semibold'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface-hover)]'
                 }`}
               >
                 {t.statsPeriodDay}
@@ -237,10 +238,10 @@ export const StatsView: React.FC<StatsViewProps> = ({ tasks: tasksProp, alarmSta
                 aria-checked={period === 'week'}
                 data-testid="toggle-period-week"
                 onClick={() => setPeriod('week')}
-                className={`px-3 py-1 text-xs font-medium rounded-[6px] transition-all duration-150 cursor-pointer select-none ${
+                className={`h-8 px-3 text-xs font-medium rounded-[6px] transition-colors duration-150 cursor-pointer select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] ${
                   period === 'week'
-                    ? 'bg-[var(--accent)] text-[var(--accent-fg)] font-semibold shadow-xs'
-                    : 'text-[var(--text-muted)] hover:text-[var(--text)]'
+                    ? 'bg-[var(--accent)] text-[var(--accent-fg)] font-semibold'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface-hover)]'
                 }`}
               >
                 {t.statsPeriodWeek}
@@ -334,6 +335,8 @@ export const StatsView: React.FC<StatsViewProps> = ({ tasks: tasksProp, alarmSta
 
             <div
               data-testid="heatmap-grid"
+              role="img"
+              aria-label={t.statsFocusActivity}
               className="grid grid-rows-7 grid-flow-col gap-2 w-full py-2"
             >
               {heatmapBuckets.map((b) => (
@@ -342,6 +345,8 @@ export const StatsView: React.FC<StatsViewProps> = ({ tasks: tasksProp, alarmSta
                   data-testid="heatmap-cell"
                   data-active={b.seconds > 0 ? 'true' : 'false'}
                   data-seconds={String(b.seconds)}
+                  role="img"
+                  aria-label={`${b.date}: ${formatFocus(b.seconds)}`}
                   title={`${b.date}: ${formatFocus(b.seconds)}`}
                   className="w-full aspect-square max-h-6 rounded-[3px] transition-transform hover:scale-110"
                   style={{
@@ -362,12 +367,19 @@ export const StatsView: React.FC<StatsViewProps> = ({ tasks: tasksProp, alarmSta
               </span>
             </div>
 
-            <div className="h-44 flex items-end justify-between gap-2 px-1 pt-2" data-testid="chart-bars">
+            <div
+              role="group"
+              aria-label={t.statsFocusedTime}
+              className="h-44 flex items-end justify-between gap-2 px-1 pt-2"
+              data-testid="chart-bars"
+            >
               {chartItems.map((d) => {
                 const heightPct = d.seconds > 0 ? Math.max(8, (d.seconds / maxBucketSec) * 100) : 4;
                 return (
                   <div key={d.key} className="flex-1 flex flex-col items-center h-full justify-end group">
                     <div
+                      role="img"
+                      aria-label={`${d.key}: ${formatFocus(d.seconds)}`}
                       className={`w-full max-w-[36px] rounded-t-md transition-all duration-300 ${
                         d.isCurrent
                           ? 'bg-[var(--accent)]'
@@ -414,8 +426,11 @@ export const StatsView: React.FC<StatsViewProps> = ({ tasks: tasksProp, alarmSta
             <BillingSection />
           </div>
 
-          <div data-testid="alarms-stats-card" className="xl:col-span-4">
-            <Card variant="surface" padding="md" className="space-y-3">
+        <div
+          data-testid="alarms-stats-card"
+          className="xl:col-span-4"
+        >
+          <Card variant="surface" padding="md" className="space-y-3 h-full">
               <div className="flex items-center justify-between text-xs font-semibold text-[var(--text)]">
                 <div className="flex items-center gap-1.5">
                   <Bell size={13} style={{ color: 'var(--accent)' }} />
@@ -424,7 +439,7 @@ export const StatsView: React.FC<StatsViewProps> = ({ tasks: tasksProp, alarmSta
                 {!alarmSummary.isEmpty && (
                   <span
                     data-testid="alarm-stat-completion"
-                    className="text-[10px] font-mono font-semibold px-2 py-0.5 rounded-[6px] bg-[var(--accent)]/15 text-[var(--accent)]"
+                    className="text-[10px] font-mono font-semibold px-2 py-0.5 rounded-[6px] bg-[var(--accent-soft)] text-[var(--text)]"
                   >
                     {alarmSummary.completionPercentage}%
                   </span>
@@ -493,7 +508,7 @@ export const StatsView: React.FC<StatsViewProps> = ({ tasks: tasksProp, alarmSta
                           <div
                             key={item.alarmId}
                             data-testid="top-alarm-item"
-                            className="flex items-center justify-between text-xs py-1 px-2 rounded-[6px] hover:bg-[var(--elevated)] transition-colors"
+                            className="flex items-center justify-between text-xs min-h-8 py-1 px-2 rounded-[6px] hover:bg-[var(--surface-hover)] transition-colors"
                           >
                             <span className="truncate max-w-[200px] text-[var(--text)] font-medium">
                               {item.label}

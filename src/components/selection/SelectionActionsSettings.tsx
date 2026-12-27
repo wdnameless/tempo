@@ -207,7 +207,7 @@ export const SelectionActionsSettings: React.FC<SelectionActionsSettingsProps> =
               disabled={!dirty || !!error || saving || disabled}
               onClick={() => void save()}
               data-testid="selection-save"
-              className="text-xs px-3 py-2 rounded-lg bg-[var(--accent)] text-white disabled:opacity-40"
+              className="text-xs px-3 py-2 rounded-lg bg-[var(--accent)] text-[var(--accent-fg)] disabled:opacity-40"
             >
               {lang === 'ru' ? 'Применить' : 'Apply'}
             </button>

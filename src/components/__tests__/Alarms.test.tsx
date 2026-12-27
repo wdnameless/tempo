@@ -390,11 +390,11 @@ describe('Alarms Component Behavior', () => {
       expect(heroList.className).toContain('overflow-y-auto');
     });
 
-    it('primary create button uses readable contrast pair (text-[var(--bg)]) without white-on-white', () => {
+    it('primary create button uses its accent foreground without white-on-white', () => {
       render(<Harness initial={[]} />);
       const createBtn = screen.getByTestId('new-alarm-btn');
       expect(createBtn).toBeDefined();
-      expect(createBtn.className).toContain('text-[var(--bg)]');
+      expect(createBtn.className).toContain('text-[var(--accent-fg)]');
       expect(createBtn.className).not.toContain('text-white');
     });
 

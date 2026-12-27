@@ -125,7 +125,7 @@ export const PostProcessSettings: React.FC<PostProcessSettingsProps> = ({
             className="flex items-center gap-1.5 px-3 py-1.5 rounded-[6px] text-xs font-medium transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
             style={{
               backgroundColor: 'var(--accent)',
-              color: 'var(--bg)',
+              color: 'var(--accent-fg)',
             }}
           >
             {isRunningTest ? (

@@ -121,7 +121,7 @@ export const SharedVocabSettings: React.FC<SharedVocabSettingsProps> = ({ disabl
           onClick={() => void commit()}
           disabled={disabled || !wrong.trim() || !right.trim()}
           className="flex items-center gap-1.5 px-3 py-2 rounded-[8px] text-xs font-medium transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
-          style={{ backgroundColor: 'var(--accent)', color: 'var(--bg)' }}
+          style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-fg)' }}
         >
           <Plus className="w-3.5 h-3.5" />
           <span>{t.speechAdd}</span>

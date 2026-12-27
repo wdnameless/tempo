@@ -10,9 +10,13 @@ import {
   Sparkles,
   Trash2,
 } from 'lucide-react';
+import { Button } from '../ui/Button';
 import { Card } from '../ui/Card';
+import { Checkbox } from '../ui/Checkbox';
+import { EmptyState } from '../ui/EmptyState';
 import { Field } from '../ui/Field';
 import { IconButton } from '../ui/IconButton';
+import { Input } from '../ui/Input';
 import { I18nService } from '../../services/i18n';
 import {
   extractTranslateErrorCode,
@@ -296,14 +300,14 @@ export const CompareView: React.FC<CompareViewProps> = ({
   return (
     <div className={`space-y-4 ${className}`} data-testid="compare-view">
       {/* Top Bar: Title, Preset Switcher & Add Button */}
-      <div className="flex flex-wrap items-center justify-between gap-3 p-3 rounded-[12px] bg-[var(--surface)] border border-[var(--border)]">
-        <div className="flex items-center gap-2">
-          <Layers className="w-5 h-5 text-[var(--accent)]" />
-          <div>
-            <h3 className="text-sm font-semibold text-[var(--text)]">
+      <Card variant="surface" padding="md" className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <Layers className="h-5 w-5 shrink-0 text-[var(--accent)]" />
+          <div className="min-w-0">
+            <h3 className="text-heading font-semibold text-[var(--text)]">
               {t.tempo_translate_cmp_title}
             </h3>
-            <p className="text-xs text-[var(--text-muted)]">
+            <p className="text-body text-[var(--text-muted)]">
               {t.tempo_translate_cmp_subtitle}
             </p>
           </div>
@@ -321,15 +325,15 @@ export const CompareView: React.FC<CompareViewProps> = ({
                 key={preset.id}
                 type="button"
                 onClick={() => handleSelectPreset(preset.id)}
-                className={`group inline-flex items-center gap-1.5 px-2.5 py-1 text-xs rounded-full border transition-all cursor-pointer ${
+                className={`group inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-meta transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] ${
                   isActive
-                    ? 'bg-[var(--accent)] text-white border-[var(--accent)] font-medium shadow-sm'
-                    : 'bg-[var(--elevated)] text-[var(--text-muted)] border-[var(--border)] hover:text-[var(--text)] hover:border-[var(--border-strong)]'
+                    ? 'border-transparent bg-[var(--accent)] font-medium text-[var(--accent-fg)]'
+                    : 'border-[var(--border)] bg-[var(--elevated)] text-[var(--text-muted)] hover:border-[var(--border-strong)] hover:text-[var(--text)]'
                 }`}
                 title={preset.name}
               >
                 {preset.is_primary && (
-                  <Sparkles className="w-3 h-3 text-amber-300" />
+                  <Sparkles className="h-3 w-3 text-[var(--warning)]" />
                 )}
                 <span>{preset.name}</span>
                 {!preset.is_primary && (
@@ -344,7 +348,7 @@ export const CompareView: React.FC<CompareViewProps> = ({
                         void deletePreset(preset.id).then(refreshPresets);
                       }
                     }}
-                    className="opacity-0 group-hover:opacity-100 hover:text-red-400 ml-0.5"
+                    className="ml-0.5 opacity-0 hover:text-[var(--danger-text)] group-hover:opacity-100"
                   >
                     <Trash2 className="w-3 h-3" />
                   </span>
@@ -353,31 +357,33 @@ export const CompareView: React.FC<CompareViewProps> = ({
             );
           })}
 
-          <button
+          <Button
             type="button"
+            variant="secondary"
+            size="sm"
             onClick={handleOpenAddPreset}
-            className="inline-flex items-center gap-1 px-2.5 py-1 text-xs rounded-full border border-dashed border-[var(--border)] text-[var(--text-muted)] hover:text-[var(--text)] hover:border-[var(--accent)] transition-colors cursor-pointer"
             title={t.tempo_translate_preset_add}
+            className="rounded-full"
           >
-            <Plus className="w-3 h-3" />
+            <Plus className="h-3 w-3" />
             <span>{t.tempo_translate_preset_add}</span>
-          </button>
+          </Button>
 
           <IconButton
-            icon={<RefreshCw className="w-4 h-4" />}
+            icon={<RefreshCw className="h-4 w-4" />}
             label="Refresh"
             onClick={() => void runComparison()}
           />
         </div>
-      </div>
+      </Card>
 
       {/* Empty State when no text */}
       {!text.trim() && (
-        <Card variant="ghost" padding="md" className="text-center py-8">
-          <p className="text-xs text-[var(--text-muted)]">
-            {t.tempo_translate_cmp_empty_input}
-          </p>
-        </Card>
+        <EmptyState
+          className="w-full"
+          icon={<Layers size={26} />}
+          title={t.tempo_translate_cmp_empty_input}
+        />
       )}
 
       {/* Comparison Grid: Side-by-side Results */}
@@ -401,27 +407,27 @@ export const CompareView: React.FC<CompareViewProps> = ({
                 key={preset.id}
                 variant="surface"
                 padding="none"
-                className={`flex flex-col rounded-[12px] overflow-hidden transition-all border ${
+                className={`flex flex-col overflow-hidden rounded-[var(--radius-card)] transition-colors ${
                   isPrimary
-                    ? 'border-[var(--accent)] ring-1 ring-[var(--accent)]/30'
+                    ? 'border-[var(--accent)]'
                     : isActive
                       ? 'border-[var(--border-strong)]'
                       : 'border-[var(--border)]'
                 }`}
               >
                 {/* Engine Card Header */}
-                <div className="flex items-center justify-between px-3.5 py-2.5 bg-[var(--elevated)] border-b border-[var(--border)]">
-                  <div className="flex items-center gap-2">
-                    <span className="text-xs font-semibold text-[var(--text)]">
+                <div className="flex items-center justify-between gap-2 border-b border-[var(--border)] bg-[var(--elevated)] px-3.5 py-2.5">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <span className="truncate text-body font-semibold text-[var(--text)]">
                       {preset.name}
                     </span>
                     {isPrimary ? (
-                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-medium rounded-full bg-[var(--accent-soft)] text-[var(--accent)] border border-[var(--accent)]/30">
-                        <Sparkles className="w-2.5 h-2.5" />
+                      <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--border-strong)] bg-[var(--accent-soft)] px-1.5 py-0.5 text-micro font-medium text-[var(--accent)]">
+                        <Sparkles className="h-2.5 w-2.5" />
                         {t.tempo_translate_preset_primary_badge}
                       </span>
                     ) : (
-                      <span className="text-[10px] text-[var(--text-muted)]">
+                      <span className="truncate text-micro text-[var(--text-muted)]">
                         {preset.model || 'OpenAI API'}
                       </span>
                     )}
@@ -437,7 +443,7 @@ export const CompareView: React.FC<CompareViewProps> = ({
                       <IconButton
                         icon={
                           state.copied ? (
-                            <Check className="w-3.5 h-3.5 text-emerald-400" />
+                            <Check className="h-3.5 w-3.5 text-[var(--success)]" />
                           ) : (
                             <Copy className="w-3.5 h-3.5" />
                           )
@@ -454,10 +460,10 @@ export const CompareView: React.FC<CompareViewProps> = ({
                 </div>
 
                 {/* Engine Card Body */}
-                <div className="p-3.5 flex-1 min-h-[90px] flex flex-col justify-center">
+                <div className="flex min-h-[90px] flex-1 flex-col justify-center p-3.5">
                   {state?.loading ? (
-                    <div className="flex items-center justify-center gap-2 text-xs text-[var(--text-muted)] py-4">
-                      <RefreshCw className="w-3.5 h-3.5 animate-spin text-[var(--accent)]" />
+                    <div className="flex items-center justify-center gap-2 py-4 text-body text-[var(--text-muted)]">
+                      <RefreshCw className="h-3.5 w-3.5 animate-spin text-[var(--accent)]" />
                       <span>{t.tempo_translate_cmp_translating}</span>
                     </div>
                   ) : state?.error ? (() => {
@@ -465,22 +471,22 @@ export const CompareView: React.FC<CompareViewProps> = ({
                     const i18nKey = TRANSLATE_ERRORS[code];
                     const localizedMsg = (i18nKey && tRecord[i18nKey]) || state.error;
                     return (
-                      <div className="flex items-start gap-2 p-2.5 rounded-[8px] bg-red-500/10 border border-red-500/20 text-red-400 text-xs">
-                        <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                      <div className="flex items-start gap-2 rounded-[var(--radius-control)] border border-[var(--danger-border)] bg-[var(--danger-soft)] p-2.5 text-body text-[var(--danger-text)]">
+                        <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
                         <div className="overflow-hidden break-words">
-                          <span className="font-semibold block">
+                          <span className="block font-semibold">
                             {t.tempo_translate_cmp_error}:
                           </span>
-                          <span className="text-[11px] opacity-90">{localizedMsg}</span>
+                          <span className="text-meta opacity-90">{localizedMsg}</span>
                         </div>
                       </div>
                     );
                   })() : state?.translatedText ? (
-                    <p className="text-xs leading-relaxed text-[var(--text)] whitespace-pre-wrap select-text">
+                    <p className="select-text whitespace-pre-wrap text-body leading-relaxed text-[var(--text)]">
                       {state.translatedText}
                     </p>
                   ) : (
-                    <p className="text-xs text-[var(--text-muted)] italic">
+                    <p className="text-body italic text-[var(--text-muted)]">
                       —
                     </p>
                   )}
@@ -496,59 +502,61 @@ export const CompareView: React.FC<CompareViewProps> = ({
         <div
           role="dialog"
           aria-modal="true"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
         >
-          <div className="w-full max-w-md rounded-[16px] bg-[var(--surface)] border border-[var(--border)] shadow-2xl p-5 space-y-4">
-            <div className="flex items-center justify-between pb-2 border-b border-[var(--border)]">
-              <h4 className="text-sm font-semibold text-[var(--text)]">
+          <div className="w-full max-w-md space-y-4 rounded-[var(--radius-card)] border border-[var(--border)] bg-[var(--surface)] p-5 shadow-[var(--shadow-popover)]">
+            <div className="flex items-center justify-between border-b border-[var(--border)] pb-2">
+              <h4 className="text-heading font-semibold text-[var(--text)]">
                 {editingId ? t.tempo_translate_preset_edit : t.tempo_translate_preset_add}
               </h4>
-              <button
+              <Button
                 type="button"
+                variant="ghost"
+                size="icon"
+                aria-label={t.tempo_translate_close}
+                title={t.tempo_translate_close}
                 onClick={() => setIsEditorOpen(false)}
-                className="text-[var(--text-muted)] hover:text-[var(--text)] text-sm cursor-pointer"
               >
-                ✕
-              </button>
+                <span aria-hidden="true">✕</span>
+              </Button>
             </div>
 
             {formError && (
-              <div className="p-2.5 rounded-[8px] bg-red-500/10 border border-red-500/20 text-red-400 text-xs">
+              <div className="rounded-[var(--radius-control)] border border-[var(--danger-border)] bg-[var(--danger-soft)] p-2.5 text-body text-[var(--danger-text)]">
                 {formError}
               </div>
             )}
 
             <div className="space-y-3">
               <Field label={t.tempo_translate_preset_name} id={formNameId}>
-                <input
+                <Input
                   id={formNameId}
                   type="text"
                   value={formName}
                   onChange={(e) => setFormName(e.target.value)}
                   placeholder="DeepSeek / Groq / OpenAI"
-                  className="w-full px-3 py-1.5 text-xs rounded-[8px] bg-[var(--elevated)] border border-[var(--border)] text-[var(--text)] focus:outline-none focus:border-[var(--accent)]"
                 />
               </Field>
 
               <Field label={t.tempo_translate_preset_base_url} id={formBaseUrlId}>
-                <input
+                <Input
                   id={formBaseUrlId}
                   type="text"
                   value={formBaseUrl}
                   onChange={(e) => setFormBaseUrl(e.target.value)}
                   placeholder="https://api.openai.com/v1"
-                  className="w-full px-3 py-1.5 text-xs rounded-[8px] bg-[var(--elevated)] border border-[var(--border)] text-[var(--text)] focus:outline-none focus:border-[var(--accent)]"
+                  className="font-mono"
                 />
               </Field>
 
               <Field label={t.tempo_translate_preset_model} id={formModelId}>
-                <input
+                <Input
                   id={formModelId}
                   type="text"
                   value={formModel}
                   onChange={(e) => setFormModel(e.target.value)}
                   placeholder="gpt-4o-mini / deepseek-chat"
-                  className="w-full px-3 py-1.5 text-xs rounded-[8px] bg-[var(--elevated)] border border-[var(--border)] text-[var(--text)] focus:outline-none focus:border-[var(--accent)]"
+                  className="font-mono"
                 />
               </Field>
 
@@ -557,43 +565,43 @@ export const CompareView: React.FC<CompareViewProps> = ({
                 description={t.tempo_translate_preset_api_key_stored}
                 id={formKeyId}
               >
-                <input
+                <Input
                   id={formKeyId}
                   type="password"
                   value={formApiKey}
                   onChange={(e) => setFormApiKey(e.target.value)}
                   placeholder={t.tempo_translate_preset_api_key_placeholder}
-                  className="w-full px-3 py-1.5 text-xs rounded-[8px] bg-[var(--elevated)] border border-[var(--border)] text-[var(--text)] focus:outline-none focus:border-[var(--accent)]"
+                  className="font-mono"
                 />
               </Field>
 
-              <label className="flex items-center gap-2 cursor-pointer pt-1 text-xs text-[var(--text)]">
-                <input
-                  type="checkbox"
+              <label className="flex cursor-pointer items-center gap-2 pt-1 text-body text-[var(--text)]">
+                <Checkbox
                   checked={formIsPrimary}
                   onChange={(e) => setFormIsPrimary(e.target.checked)}
-                  className="rounded border-[var(--border)] text-[var(--accent)] focus:ring-[var(--accent)]"
                 />
                 <span>{t.tempo_translate_preset_is_primary}</span>
               </label>
             </div>
 
-            <div className="flex items-center justify-end gap-2 pt-2 border-t border-[var(--border)]">
-              <button
+            <div className="flex items-center justify-end gap-2 border-t border-[var(--border)] pt-3">
+              <Button
                 type="button"
+                variant="secondary"
+                size="sm"
                 onClick={() => setIsEditorOpen(false)}
-                className="px-3 py-1.5 text-xs rounded-[8px] border border-[var(--border)] text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer"
               >
                 {t.tempo_translate_preset_cancel}
-              </button>
-              <button
+              </Button>
+              <Button
                 type="button"
+                variant="primary"
+                size="sm"
                 disabled={savingPreset}
                 onClick={handleSavePreset}
-                className="px-3 py-1.5 text-xs rounded-[8px] bg-[var(--accent)] text-white font-medium hover:opacity-90 disabled:opacity-50 cursor-pointer"
               >
                 {savingPreset ? '...' : t.tempo_translate_preset_save}
-              </button>
+              </Button>
             </div>
           </div>
         </div>

@@ -1253,9 +1253,9 @@ pub fn verify_typed_text_rendered(
                     return true;
                 }
             }
-            x += step_x as i32;
+            x += step_x;
         }
-        y += step_y as i32;
+        y += step_y;
     }
     col_count >= min_cols && row_count >= 2
 }
@@ -1315,17 +1315,17 @@ pub fn verify_scroll_moved(
     // Build 16-sample row signatures for each column with [1, 2, 1]/4 vertical blur.
     let sample_col = |raw: &[u8], sx: i32| -> Vec<[u8; 16]> {
         let mut sigs = vec![[0u8; 16]; rows];
-        for r in 0..rows {
+        for (r, row) in sigs.iter_mut().enumerate() {
             let py = (r as i32 * row_step).clamp(0, bh - 1);
             let py_prev = (py - 1).max(0);
             let py_next = (py + 1).min(bh - 1);
-            for p in 0..16usize {
+            for (p, sample) in row.iter_mut().enumerate() {
                 let px = (sx + ((p as i32 * (col_w - 1)) / 15)).clamp(0, bw - 1) as usize;
                 let ch = p % 3;
                 let v0 = u16::from(raw[(py_prev as usize * stride + px) * 4 + ch]);
                 let v1 = u16::from(raw[(py as usize * stride + px) * 4 + ch]);
                 let v2 = u16::from(raw[(py_next as usize * stride + px) * 4 + ch]);
-                sigs[r][p] = ((v0 + 2 * v1 + v2 + 2) / 4) as u8;
+                *sample = ((v0 + 2 * v1 + v2 + 2) / 4) as u8;
             }
         }
         sigs
@@ -1429,16 +1429,16 @@ pub fn verify_scroll_moved(
             let upper_s = max_shift.min(pane_h.saturating_sub(1));
             for s in min_shift..=upper_s {
                 let src_fwd = r as isize + forward_sign * (s as isize);
-                if src_fwd >= top as isize && src_fwd <= bottom as isize {
-                    if row_dist(&a_sig[r], &b_sig[src_fwd as usize]) <= 36 {
-                        fwd_fits.push(s);
-                    }
+                if (top as isize..=bottom as isize).contains(&src_fwd)
+                    && row_dist(&a_sig[r], &b_sig[src_fwd as usize]) <= 36
+                {
+                    fwd_fits.push(s);
                 }
                 let src_bwd = r as isize - forward_sign * (s as isize);
-                if src_bwd >= top as isize && src_bwd <= bottom as isize {
-                    if row_dist(&a_sig[r], &b_sig[src_bwd as usize]) <= 36 {
-                        bwd_fits.push(s);
-                    }
+                if (top as isize..=bottom as isize).contains(&src_bwd)
+                    && row_dist(&a_sig[r], &b_sig[src_bwd as usize]) <= 36
+                {
+                    bwd_fits.push(s);
                 }
             }
             if fwd_fits.is_empty() && bwd_fits.is_empty() {
@@ -2214,7 +2214,7 @@ mod tests {
                 let content_y = y + scroll_offset;
                 let item = content_y / 18;
                 let in_item = content_y % 18;
-                if in_item >= 4 && in_item <= 12 {
+                if (4..=12).contains(&in_item) {
                     let seed = ((item.wrapping_mul(73) + 19) & 0xff) as u32;
                     for x in 20..300 {
                         let hash = ((x as u32).wrapping_mul(31) ^ seed.wrapping_mul(17)) & 0x7;

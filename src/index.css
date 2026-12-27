@@ -8,6 +8,24 @@
 @import '@fontsource/jetbrains-mono/500.css';
 @import '@fontsource/jetbrains-mono/700.css';
 
+@media (max-height: 700px) {
+  .workspace-nav {
+    padding-block: 0.5rem;
+  }
+
+  .workspace-nav > div + div {
+    margin-top: 0.5rem;
+  }
+
+  .workspace-nav button {
+    height: 2rem;
+  }
+
+  .workspace-nav > div > div[aria-hidden] {
+    padding-bottom: 0.125rem;
+  }
+}
+
 @theme {
   --font-sans: 'Inter Variable', Inter, system-ui, sans-serif;
   --font-mono: 'JetBrains Mono', ui-monospace, monospace;
@@ -34,13 +52,13 @@
 
 :root {
   color-scheme: dark;
-  --bg: #000000;
-  --surface: #0A0B0E;
-  --elevated: #121317;
+  --bg: #07080A;
+  --surface: #0F1013;
+  --elevated: #17191E;
   --text: #F5F6F8;
   --text-secondary: rgba(255, 255, 255, 0.78);
   --text-muted: rgba(255, 255, 255, 0.64);
-  --text-faint: rgba(255, 255, 255, 0.44);
+  --text-faint: rgba(255, 255, 255, 0.53);
   --border-subtle: rgba(255, 255, 255, 0.06);
   --border: rgba(255, 255, 255, 0.10);
   --accent: #E6E6EA;
@@ -51,7 +69,7 @@
   --surface-active: rgba(255, 255, 255, 0.09);
   --surface-elevated: #1A1B20;
   --surface-glass: rgba(10, 10, 14, 0.75);
-  --surface-card: #111216;
+  --surface-card: #131519;
   --border-strong: rgba(255, 255, 255, 0.24);
   --accent-amber: #F59E0B;
   --accent-glow: rgba(230, 230, 234, 0.08);

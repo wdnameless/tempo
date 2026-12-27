@@ -15,8 +15,13 @@ export const DownloadBar: React.FC<DownloadBarProps> = ({
   onCancel,
 }) => {
   const t = I18nService.t();
+  const isRu = I18nService.getLang() === 'ru';
   const modelId = progress.modelId || progress.model_id;
-  const percentage = Math.min(100, Math.max(0, Math.round(progress.percentage ?? (progress.total > 0 ? (progress.received / progress.total) * 100 : 0))));
+  const hasKnownTotal = progress.total > 0;
+  const hasPercentage = progress.percentage != null || hasKnownTotal;
+  const percentage = hasPercentage
+    ? Math.min(100, Math.max(0, Math.round(progress.percentage ?? (progress.received / progress.total) * 100)))
+    : 0;
   const speed = formatSpeed(progress.speedBps ?? progress.speed_bps);
   const eta = formatEta(progress.etaSecs ?? progress.eta_secs);
   const phase = progress.phase || 'downloading';
@@ -49,16 +54,20 @@ export const DownloadBar: React.FC<DownloadBarProps> = ({
               ? t.settingsSpeechModelVerifying
               : phase === 'extracting'
               ? t.settingsSpeechModelExtracting
-              : `${percentage}%`}
+              : hasPercentage
+              ? `${percentage}%`
+              : isRu ? 'Загрузка…' : 'Downloading…'}
           </span>
         </div>
 
         <div className="flex items-center gap-3 shrink-0 text-[11px]" style={{ color: 'var(--text-muted)' }}>
           {speed && <span>{speed}</span>}
           {eta && <span>ETA {eta}</span>}
-          <span>
-            {formatBytes(progress.received)} / {formatBytes(progress.total)}
-          </span>
+          {hasKnownTotal && (
+            <span>
+              {formatBytes(progress.received)} / {formatBytes(progress.total)}
+            </span>
+          )}
 
           {onCancel && phase !== 'done' && (
             <button

@@ -39,10 +39,10 @@ export function InterviewInputDock(props: InterviewInputDockProps): React.ReactE
                   ? 'bg-amber-500/20 text-amber-300 border-amber-500/40 shadow-sm'
                   : 'bg-white/[0.04] text-neutral-400 border-white/[0.08] hover:text-white'
               }`
-            : `p-2 rounded-xl text-xs font-medium border transition-colors ${
+            : `inline-flex items-center justify-center h-9 w-9 rounded-[var(--radius-control)] text-xs font-medium border transition-colors cursor-pointer shrink-0 ${
                 isNoteMode
-                  ? 'bg-amber-500/20 text-amber-300 border-amber-500/40 shadow-sm'
-                  : 'bg-[var(--surface)] text-[var(--text-muted)] border-[var(--border)] hover:text-[var(--text)]'
+                  ? 'bg-[var(--accent-soft)] text-[var(--accent)] border-[var(--border-strong)]'
+                  : 'bg-[var(--surface)] text-[var(--text-muted)] border-[var(--border)] hover:text-[var(--text)] hover:border-[var(--border-strong)]'
               }`
         }
       >
@@ -66,7 +66,7 @@ export function InterviewInputDock(props: InterviewInputDockProps): React.ReactE
         className={
           isPill
             ? 'flex-1 bg-white/[0.04] text-xs text-white placeholder-neutral-500 px-3 py-2 rounded-xl border border-white/[0.08] focus:outline-none focus:ring-1 focus:ring-white/30'
-            : 'flex-1 bg-[var(--surface)] text-xs text-[var(--text)] placeholder-[var(--text-muted)] px-3.5 py-2.5 rounded-xl border border-[var(--border)] focus:outline-none focus:ring-1 focus:ring-[var(--accent)]'
+            : 'flex-1 h-9 bg-[var(--surface)] text-xs text-[var(--text)] placeholder-[var(--text-faint)] px-3.5 rounded-[var(--radius-control)] border border-[var(--border)] focus:outline-none focus:border-[var(--accent)] focus:ring-1 focus:ring-[var(--accent)]'
         }
       />
 
@@ -77,7 +77,7 @@ export function InterviewInputDock(props: InterviewInputDockProps): React.ReactE
         className={
           isPill
             ? 'flex items-center gap-1 px-3 py-2 rounded-xl text-xs font-semibold bg-white text-black hover:bg-neutral-200 transition-colors cursor-pointer shrink-0 shadow-sm'
-            : 'flex items-center gap-1.5 px-4 py-2.5 rounded-xl text-xs font-semibold bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 transition-opacity shadow-sm'
+            : 'flex items-center gap-1.5 h-9 px-3.5 rounded-[var(--radius-control)] text-xs font-medium bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 transition-opacity cursor-pointer shrink-0'
         }
       >
         <Send size={13} className={isPill ? 'w-3.5 h-3.5' : undefined} />
@@ -94,7 +94,7 @@ export function InterviewInputDock(props: InterviewInputDockProps): React.ReactE
     );
   }
   return (
-    <footer className="p-4 border-t border-[var(--border)] bg-[var(--card)]/40 backdrop-blur-sm shrink-0">
+    <footer className="px-4 py-3 border-t border-[var(--border)] bg-[var(--bg)] shrink-0">
       <div className="flex items-center gap-2">{dock}</div>
     </footer>
   );

@@ -25,6 +25,7 @@ import {
   formatLanguages,
   isStreamingModel,
 } from './utils';
+import { Badge } from '../ui/Badge';
 
 export interface ModelCardProps {
   model: ModelInfo;
@@ -96,8 +97,13 @@ export const ModelCard: React.FC<ModelCardProps> = ({
   const isRussian = isRussianModel(model);
   const isStreaming = isStreamingModel(model);
   const canDelete = isInstalled && model.deletable !== false;
-  const speedScore = model.speedScore ?? model.speed_score ?? 0.5;
-  const accuracyScore = model.accuracyScore ?? model.accuracy_score ?? 0.5;
+  const showActive = isActive && isInstalled;
+  const rawSpeed = model.speedScore ?? model.speed_score;
+  const rawAccuracy = model.accuracyScore ?? model.accuracy_score;
+  const hasSpeedScore = typeof rawSpeed === 'number';
+  const hasAccuracyScore = typeof rawAccuracy === 'number';
+  const speedScore = rawSpeed ?? 0.5;
+  const accuracyScore = rawAccuracy ?? 0.5;
   const speedBars = resolveSpeedBars(model, speedScore);
   const gradesMap = model.languageGrades ?? model.language_grades ?? {};
   const gradeLangs = (selectedLanguages.length > 0 ? selectedLanguages : ['ru', 'en'])
@@ -123,13 +129,13 @@ export const ModelCard: React.FC<ModelCardProps> = ({
     <div
       data-testid={`model-card-${model.id}`}
       className={`relative p-4 rounded-[12px] border transition-all flex flex-col justify-between gap-3.5 ${
-        isActive
-          ? 'ring-2 ring-[var(--accent)] border-[var(--accent)]'
-          : 'hover:border-[var(--text-muted)]'
+        showActive
+          ? 'ring-1 ring-[var(--accent)] border-[var(--accent)]'
+          : 'hover:border-[var(--border-strong)]'
       }`}
       style={{
         backgroundColor: 'var(--surface)',
-        borderColor: isActive ? 'var(--accent)' : 'var(--border)',
+        borderColor: showActive ? 'var(--accent)' : 'var(--border)',
       }}
     >
       {/* Top Header */}
@@ -143,53 +149,32 @@ export const ModelCard: React.FC<ModelCardProps> = ({
               {model.name}
             </h4>
 
-            {isActive && (
-              <span
-                className="inline-flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded-full"
-                style={{
-                  backgroundColor: 'var(--accent)',
-                  color: 'var(--bg)',
-                }}
-              >
+            {showActive && (
+              <Badge tone="accent">
                 <Check className="w-3 h-3" />
                 {t.settingsSpeechModelActive}
-              </span>
+              </Badge>
             )}
-
-            {model.recommended && !isActive && (
-              <span
-                className="inline-flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded-full"
-                style={{
-                  backgroundColor: 'rgba(234, 179, 8, 0.15)',
-                  color: '#eab308',
-                }}
-              >
+            {isInstalled && (
+              <Badge data-testid="model-installed-badge" tone="success">
+                <Check className="w-3 h-3" />
+                {t.sttModelInstalled}
+              </Badge>
+            )}
+            {model.recommended && !showActive && (
+              <Badge tone="neutral">
                 <Sparkles className="w-3 h-3" />
                 {t.settingsSpeechModelsFilterRecommended}
-              </span>
-            )}
-            {isRussian && (
-              <span
-                data-testid="model-russian-badge"
-                className="inline-flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded-full bg-red-500/15 text-red-400 border border-red-500/30"
-              >
-                {t.settingsSpeechModelRussianBadge}
-              </span>
+              </Badge>
             )}
             {isStreaming && (
-              <span
-                data-testid="model-streaming-badge"
-                className="inline-flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30"
-              >
+              <Badge data-testid="model-streaming-badge" tone="success">
                 <Radio className="w-3 h-3" />
                 {t.settingsSpeechModelsStreamingBadge}
-              </span>
+              </Badge>
             )}
             {model.loaded && (
-              <span
-                data-testid="model-loaded-badge"
-                className="inline-flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30"
-              >
+              <Badge data-testid="model-loaded-badge" tone="success">
                 {t.settingsSpeechModelLoaded.replace(
                   '{location}',
                   model.loadedLocation?.toLowerCase() === 'vram'
@@ -198,44 +183,26 @@ export const ModelCard: React.FC<ModelCardProps> = ({
                     ? 'Auto'
                     : 'RAM'
                 )}
-              </span>
+              </Badge>
+            )}
+            {isRussian && (
+              <Badge data-testid="model-russian-badge" tone="neutral">
+                {t.settingsSpeechModelRussianBadge}
+              </Badge>
             )}
             {model.archive && (
-              <span
-                data-testid="model-archive-badge"
-                className="text-[10px] font-medium px-1.5 py-0.5 rounded-full bg-amber-500/10 text-amber-400 border border-amber-500/20"
-              >
+              <Badge data-testid="model-archive-badge" tone="neutral">
                 {t.settingsSpeechModelArchive}
-              </span>
-            )}
-            {!isSupported && (
-              <span
-                data-testid="model-unsupported-badge"
-                className="inline-flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded-full bg-red-500/10 text-red-400 border border-red-500/20"
-              >
-                <AlertCircle className="w-3 h-3" />
-                {t.settingsSpeechModelUnavailable}
-              </span>
-            )}
-            {isInstalled && (
-              <span
-                data-testid="model-installed-badge"
-                className="inline-flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded-full bg-blue-500/10 text-blue-400 border border-blue-500/20"
-              >
-                <Check className="w-3 h-3" />
-                {t.sttModelInstalled}
-              </span>
+              </Badge>
             )}
             {(model.isCustom || model.is_custom) && (
-              <span
-                className="text-[11px] font-medium px-2 py-0.5 rounded-full"
-                style={{
-                  backgroundColor: 'var(--elevated)',
-                  color: 'var(--text-muted)',
-                }}
-              >
-                {t.settingsSpeechModelCustom}
-              </span>
+              <Badge tone="neutral">{t.settingsSpeechModelCustom}</Badge>
+            )}
+            {!isSupported && (
+              <Badge data-testid="model-unsupported-badge" tone="danger">
+                <AlertCircle className="w-3 h-3" />
+                {t.settingsSpeechModelUnavailable}
+              </Badge>
             )}
           </div>
 
@@ -272,22 +239,24 @@ export const ModelCard: React.FC<ModelCardProps> = ({
           )}
 
           {/* 4-bar speed signal indicator (Handy-style) */}
-          <div
-            className="flex items-end gap-[2px] h-3.5"
-            title={`${t.settingsSpeechModelSpeed}: ${Math.round(speedScore * 100)}%`}
-            aria-label={`${t.settingsSpeechModelSpeed} ${speedBars}/4`}
-          >
-            {[1, 2, 3, 4].map((bar) => (
-              <span
-                key={bar}
-                className="w-[3px] rounded-xs"
-                style={{
-                  height: `${bar * 25}%`,
-                  backgroundColor: bar <= speedBars ? 'var(--text)' : 'var(--border)',
-                }}
-              />
-            ))}
-          </div>
+          {hasSpeedScore && (
+            <div
+              className="flex items-end gap-[2px] h-3.5"
+              title={t.settingsSpeechModelSpeed}
+              aria-label={`${t.settingsSpeechModelSpeed} ${speedBars}/4`}
+            >
+              {[1, 2, 3, 4].map((bar) => (
+                <span
+                  key={bar}
+                  className="w-[3px] rounded-xs"
+                  style={{
+                    height: `${bar * 25}%`,
+                    backgroundColor: bar <= speedBars ? 'var(--text)' : 'var(--border)',
+                  }}
+                />
+              ))}
+            </div>
+          )}
 
           <div
             className="flex items-center gap-1 text-xs font-mono font-medium"
@@ -373,32 +342,40 @@ export const ModelCard: React.FC<ModelCardProps> = ({
         <div className="flex flex-col gap-1">
           <div className="flex items-center justify-between text-[11px]" style={{ color: 'var(--text-muted)' }}>
             <span className="flex items-center gap-1">
-              <Zap className="w-3 h-3 text-amber-500" />
+              <Zap className="w-3 h-3" />
               {t.settingsSpeechModelSpeed}
             </span>
-            <span className="font-mono">{Math.round(speedScore * 100)}%</span>
+            <span className="font-mono">
+              {hasSpeedScore ? `${Math.round(speedScore * 100)}%` : '—'}
+            </span>
           </div>
           <div className="h-1 rounded-full overflow-hidden" style={{ backgroundColor: 'var(--elevated)' }}>
-            <div
-              className="h-full rounded-full bg-amber-500"
-              style={{ width: `${Math.round(speedScore * 100)}%` }}
-            />
+            {hasSpeedScore && (
+              <div
+                className="h-full rounded-full"
+                style={{ width: `${Math.round(speedScore * 100)}%`, backgroundColor: 'var(--accent)' }}
+              />
+            )}
           </div>
         </div>
 
         <div className="flex flex-col gap-1">
           <div className="flex items-center justify-between text-[11px]" style={{ color: 'var(--text-muted)' }}>
             <span className="flex items-center gap-1">
-              <Target className="w-3 h-3 text-emerald-500" />
+              <Target className="w-3 h-3" />
               {t.settingsSpeechModelAccuracy}
             </span>
-            <span className="font-mono">{Math.round(accuracyScore * 100)}%</span>
+            <span className="font-mono">
+              {hasAccuracyScore ? `${Math.round(accuracyScore * 100)}%` : '—'}
+            </span>
           </div>
           <div className="h-1 rounded-full overflow-hidden" style={{ backgroundColor: 'var(--elevated)' }}>
-            <div
-              className="h-full rounded-full bg-emerald-500"
-              style={{ width: `${Math.round(accuracyScore * 100)}%` }}
-            />
+            {hasAccuracyScore && (
+              <div
+                className="h-full rounded-full"
+                style={{ width: `${Math.round(accuracyScore * 100)}%`, backgroundColor: 'var(--accent)' }}
+              />
+            )}
           </div>
         </div>
       </div>
@@ -408,13 +385,15 @@ export const ModelCard: React.FC<ModelCardProps> = ({
         {isDownloading || isVerifying || isExtracting ? (
           <div className="flex flex-col w-full gap-2">
             <div className="flex items-center justify-between w-full gap-2">
-              <span className="text-xs flex items-center gap-1.5" style={{ color: 'var(--accent)' }}>
+              <span className="text-xs flex items-center gap-1.5" style={{ color: 'var(--text-secondary)' }}>
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
                 {isVerifying
                   ? t.settingsSpeechModelVerifying
                   : isExtracting
                   ? t.settingsSpeechModelExtracting
-                  : `${t.settingsSpeechModelDownloading} ${dlPct}%`}
+                  : dlTotal > 0
+                  ? `${t.settingsSpeechModelDownloading} ${dlPct}%`
+                  : t.settingsSpeechModelDownloading}
               </span>
               <button
                 type="button"
@@ -458,10 +437,10 @@ export const ModelCard: React.FC<ModelCardProps> = ({
           </button>
         ) : isInstalled ? (
           <div className="flex items-center justify-between w-full gap-2">
-            {isActive ? (
+            {showActive ? (
               <div
                 className="text-xs font-medium flex items-center gap-1.5"
-                style={{ color: 'var(--accent)' }}
+                style={{ color: 'var(--text-secondary)' }}
               >
                 <Check className="w-4 h-4" />
                 {t.settingsSpeechModelActive}
@@ -471,10 +450,10 @@ export const ModelCard: React.FC<ModelCardProps> = ({
                 type="button"
                 onClick={() => onSelect(model.id)}
                 disabled={disabled}
-                className="px-3 py-1.5 text-xs font-medium rounded-[8px] transition-colors cursor-pointer shadow-sm hover:opacity-90"
+                className="h-9 px-3.5 text-xs font-medium rounded-[var(--radius-control)] transition-opacity cursor-pointer hover:opacity-90 disabled:opacity-45"
                 style={{
                   backgroundColor: 'var(--accent)',
-                  color: 'var(--bg)',
+                  color: 'var(--accent-fg)',
                 }}
               >
                 {t.settingsSpeechModelUse}

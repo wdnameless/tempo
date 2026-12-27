@@ -59,7 +59,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   notes,
 }) => {
   const t = I18nService.t();
+  const isRu = I18nService.getLang() === 'ru';
   const nextAlarm = getNextAlarmInfo(alarms);
+  const nextAlarmAria = nextAlarm
+    ? (isRu
+        ? `Следующий будильник: ${nextAlarm.time} ${nextAlarm.label}`
+        : `Next alarm: ${nextAlarm.time} ${nextAlarm.label}`)
+    : (isRu ? 'Перейти к будильникам' : 'Go to alarms');
 
   useEffect(() => {
     const unsub = onDataChanged(async (table) => {
@@ -116,12 +122,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         type="button"
         onClick={handleNavigateAlarms}
         data-testid="ambient-next-alarm"
-        aria-label={
-          nextAlarm
-            ? `Следующий будильник: ${nextAlarm.time} ${nextAlarm.label}`
-            : 'Перейти к будильникам'
-        }
-        className="absolute top-4 left-4 z-20 flex items-center gap-2 px-3 py-1.5 rounded-[12px] border border-[var(--border)] bg-[var(--surface-glass)] hover:bg-[var(--surface-elevated)] hover:border-[var(--border-strong)] backdrop-blur-xl text-xs text-[var(--text-muted)] hover:text-[var(--text)] transition-colors focus-visible:outline-none focus-visible:border-[var(--accent)] shadow-sm cursor-pointer"
+        aria-label={nextAlarmAria}
+        className="absolute top-4 left-4 z-20 flex h-9 items-center gap-2 px-3 rounded-[var(--radius-control)] border border-[var(--border)] bg-[var(--surface-glass)] hover:bg-[var(--surface-elevated)] hover:border-[var(--border-strong)] backdrop-blur-xl text-xs text-[var(--text-muted)] hover:text-[var(--text)] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] shadow-sm cursor-pointer"
       >
         <Bell className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
         {nextAlarm ? (
@@ -132,7 +134,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </>
         ) : (
           <>
-            <span className="text-[var(--text-muted)]">Нет активных будильников</span>
+            <span className="text-[var(--text-muted)]">
+              {isRu ? 'Нет активных будильников' : 'No active alarms'}
+            </span>
             <ChevronRight className="w-3.5 h-3.5 text-[var(--text-faint)] shrink-0 ml-0.5" />
           </>
         )}
@@ -148,15 +152,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           <div className="flex items-center justify-between text-xs font-medium text-[var(--text-muted)]">
             <span className="flex items-center gap-1.5 font-semibold text-[var(--text)]">
               <NotebookPen className="w-3.5 h-3.5 text-[var(--accent)]" />
-              <span>Заметки</span>
+              <span>{isRu ? 'Заметки' : 'Notes'}</span>
             </span>
             <button
               type="button"
               data-testid="ambient-notes-all"
               onClick={handleNavigateNotes}
-              className="text-[11px] text-[var(--text-muted)] hover:text-[var(--text)] transition-colors flex items-center gap-0.5"
+              className="text-[11px] text-[var(--text-muted)] hover:text-[var(--text)] transition-colors flex h-8 items-center gap-0.5 px-2 -mr-2 rounded-[var(--radius-control)] hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] cursor-pointer"
             >
-              <span>Все</span>
+              <span>{isRu ? 'Все' : 'All'}</span>
               <ChevronRight className="w-3 h-3 text-[var(--text-faint)]" />
             </button>
           </div>
@@ -168,7 +172,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   type="button"
                   data-testid={`ambient-note-${note.id}`}
                   onClick={() => handleOpenNote(note.id)}
-                  className="w-full flex items-center justify-between text-left text-xs py-1 px-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface-hover)] transition-colors cursor-pointer"
+                  className="w-full min-h-9 flex items-center justify-between text-left text-xs py-1.5 px-2 rounded-[var(--radius-control)] text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface-hover)] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
                 >
                   <span className="truncate">
                     {note.title || note.body.split('\n')[0] || t.notesNew}

@@ -40,6 +40,7 @@ export const HistoryPanel: React.FC<HistoryPanelProps> = ({
   disabled = false,
 }) => {
   const t = I18nService.t();
+  const isRu = I18nService.getLang() === 'ru';
   const [entries, setEntries] = useState<HistoryEntry[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
@@ -279,15 +280,19 @@ export const HistoryPanel: React.FC<HistoryPanelProps> = ({
           type="button"
           data-testid="history-filter-saved-btn"
           onClick={() => setFilterSaved((prev) => !prev)}
-          className={`px-2.5 py-1.5 rounded-[8px] border text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer ${
-            filterSaved ? 'border-[var(--accent)]' : ''
+          className={`h-9 px-3 rounded-[var(--radius-control)] border text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer ${
+            filterSaved ? 'border-[var(--border-strong)]' : ''
           }`}
           style={{
             backgroundColor: filterSaved ? 'var(--accent-soft)' : 'var(--surface)',
             color: filterSaved ? 'var(--accent)' : 'var(--text-muted)',
-            borderColor: filterSaved ? 'var(--accent)' : 'var(--border)',
+            borderColor: filterSaved ? 'var(--border-strong)' : 'var(--border)',
           }}
-          title={filterSaved ? 'Showing saved only' : 'Filter saved'}
+          title={
+            filterSaved
+              ? isRu ? 'Показаны только сохранённые' : 'Showing saved only'
+              : isRu ? 'Фильтр по сохранённым' : 'Filter saved'
+          }
         >
           <BookmarkCheck className="w-3.5 h-3.5" />
           <span>{t.speechSaved}</span>
@@ -317,7 +322,7 @@ export const HistoryPanel: React.FC<HistoryPanelProps> = ({
           <div className="p-8 text-center flex flex-col items-center gap-2">
             <Loader2 className="w-5 h-5 animate-spin text-[var(--accent)]" />
             <span className="text-xs" style={{ color: 'var(--text-muted)' }}>
-              Loading history...
+              {isRu ? 'Загрузка истории…' : 'Loading history…'}
             </span>
           </div>
         ) : filteredEntries.length === 0 ? (
@@ -331,7 +336,9 @@ export const HistoryPanel: React.FC<HistoryPanelProps> = ({
           >
             <Mic className="w-6 h-6 opacity-40" />
             <div className="text-xs font-medium">
-              {searchQuery || filterSaved ? 'No matching records found' : t.settingsSpeechHistoryEmpty}
+              {searchQuery || filterSaved
+                ? isRu ? 'Подходящих записей не найдено' : 'No matching records found'
+                : t.settingsSpeechHistoryEmpty}
             </div>
           </div>
         ) : (

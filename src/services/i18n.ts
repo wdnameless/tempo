@@ -1127,6 +1127,7 @@ export interface Translations {
   titleBarUnpin: string;
   titleBarCompact: string;
   sidebarCollapse: string;
+  sidebarExpand: string;
   sidebarExit: string;
   navSidebarLabel: string;
   navGroupMain: string;
@@ -2263,7 +2264,7 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     notifAutoCheckHint: 'Без проверки не будет баннера о новой версии',
     settingsAboutTab: 'О программе и аккаунт',
     navStats: 'Статистика',
-    navStt: 'STT',
+    navStt: 'Диктовка',
     navSettings: 'Настройки',
     navInterview: 'Интервью',
     interviewStart: 'Начать сессию',
@@ -2848,10 +2849,11 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     titleBarUnpin: 'Открепить',
     titleBarCompact: 'Свернуть в мини-виджет',
     sidebarCollapse: 'Свернуть меню',
+    sidebarExpand: 'Развернуть меню',
     sidebarExit: 'Выход из Tempo',
     navSidebarLabel: 'Основная навигация',
-    navGroupMain: 'Основное',
-    navGroupTime: 'Время и таймеры',
+    navGroupMain: 'Ассистент',
+    navGroupTime: 'Время и фокус',
     navGroupCreate: 'Создание',
     navGroupTools: 'Инструменты',
     navLive: 'AI',
@@ -3972,7 +3974,7 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     statsDoneOfTotal: '{done} of {total} done',
     statsPeakAt: 'Peak: {hour}:00',
     navStats: 'Stats',
-    navStt: 'STT',
+    navStt: 'Dictation',
     navSettings: 'Settings',
     navInterview: 'Interview',
     interviewStart: 'Start session',
@@ -4557,10 +4559,11 @@ export const TRANSLATIONS: Record<Language, Translations> = {
     titleBarUnpin: 'Stop keeping on top',
     titleBarCompact: 'Collapse to mini widget',
     sidebarCollapse: 'Collapse menu',
+    sidebarExpand: 'Expand menu',
     sidebarExit: 'Quit Tempo',
     navSidebarLabel: 'Main navigation',
-    navGroupMain: 'Main',
-    navGroupTime: 'Time & timers',
+    navGroupMain: 'Assistant',
+    navGroupTime: 'Time & focus',
     navGroupCreate: 'Create',
     navGroupTools: 'Tools',
     navLive: 'AI',

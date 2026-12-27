@@ -9,6 +9,7 @@ import {
   PanelLeftOpen,
   Mic,
   Power,
+  Square,
   AudioLines,
   Languages,
   Briefcase,
@@ -75,6 +76,7 @@ import {
 } from './services/update';
 import { isTauri } from './services/platform';
 import { installShortcutLayer } from './services/shortcuts';
+import { registerDefaultCommands } from './services/commands';
 import { onDataChanged } from './services/appEvents';
 import { listAlarms, toggleAlarm } from './services/alarms';
 import { listTasks } from './services/tasks';
@@ -269,14 +271,17 @@ function MainShell() {
       unlisten?.();
     };
   }, []);
-  const [liveActive, setLiveActive] = useState<boolean>(() => {
+  const [liveState, setLiveState] = useState(() => LiveVoice.status()?.state ?? 'idle');
+  const liveActive = liveState !== 'idle' && liveState !== 'error';
+  const [stopFailed, setStopFailed] = useState(false);
+  const stopSession = async () => {
+    setStopFailed(false);
     try {
-      const s = typeof LiveVoice.status === 'function' ? LiveVoice.status() : null;
-      return Boolean(s && s.state !== 'idle' && s.state !== 'error');
+      await LiveVoice.stop();
     } catch {
-      return false;
+      setStopFailed(true);
     }
-  });
+  };
   const [voicePlan, setVoicePlan] = useState<{
     plan: AIActionPlan;
     resolve: (approved: boolean) => void;
@@ -390,6 +395,7 @@ function MainShell() {
       unlisten?.();
     };
   }, []);
+  useEffect(registerDefaultCommands, []);
   // Initialize theme accent and shortcut layer
   useEffect(() => {
     applyAccent(accentKey);
@@ -491,8 +497,9 @@ function MainShell() {
   useEffect(
     () =>
       LiveVoice.subscribe((s) => {
-        setLiveActive(Boolean(s?.state && s.state !== 'idle' && s.state !== 'error'));
+        setLiveState(s.state);
         if (s.state === 'idle' || s.state === 'error') {
+          setStopFailed(false);
           confirmAtRef.current.clear();
           decidedRef.current.clear();
           setOsConfirmQueue([]);
@@ -650,14 +657,14 @@ function MainShell() {
   const navSections: NavSection[] = [
     { id: 'live', label: t.navLive, icon: <AudioWaveform size={16} />, group: t.navGroupMain },
     { id: 'stt', label: t.navStt, icon: <AudioLines size={16} />, group: t.navGroupMain },
+    { id: 'interview', label: t.navInterview, icon: <Briefcase size={16} />, group: t.navGroupMain },
+    { id: 'translate', label: t.tempo_translate_panel_title, icon: <Languages size={16} />, group: t.navGroupMain },
     { id: 'dashboard', label: t.navDashboard, icon: <Clock size={16} />, group: t.navGroupTime },
     { id: 'alarms', label: t.navAlarms, icon: <Bell size={16} />, group: t.navGroupTime },
     { id: 'notes', label: t.navNotes, icon: <FileText size={16} />, group: t.navGroupCreate },
     { id: 'drawings', label: t.navDrawings, icon: <PenLine size={16} />, group: t.navGroupCreate },
     { id: 'recordings', label: t.navRecordings, icon: <Mic size={16} />, group: t.navGroupCreate },
-    { id: 'translate', label: t.tempo_translate_panel_title || 'Переводчик', icon: <Languages size={16} />, group: t.navGroupTools },
-    { id: 'interview', label: t.navInterview, icon: <Briefcase size={16} />, group: t.navGroupTools },
-    { id: 'stats', label: t.navStats, icon: <BarChart2 size={16} />, group: t.navGroupTools },
+    { id: 'stats', label: t.navStats, icon: <BarChart2 size={16} />, group: t.navGroupTime },
     { id: 'settings', label: t.navSettings, icon: <Settings size={16} />, group: t.navGroupMain },
   ];
 
@@ -681,10 +688,10 @@ function MainShell() {
         title={sidebarCollapsed ? section.label : undefined}
         aria-label={section.label}
         aria-current={isActive ? 'page' : undefined}
-        className={`flex items-center gap-2.5 px-2.5 h-[34px] shrink-0 rounded-lg text-[13px] leading-none font-medium transition-colors relative ${
+        className={`flex items-center gap-3 px-3 h-9 shrink-0 rounded-control text-body font-medium transition-colors relative ${
           isActive
-            ? 'bg-[var(--elevated)] text-[var(--text)] font-semibold'
-            : 'text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--elevated)]/60'
+            ? 'bg-[var(--surface-active)] text-[var(--text)] font-semibold'
+            : 'text-[var(--text-secondary)] hover:text-[var(--text)] hover:bg-[var(--surface-hover)]'
         } ${sidebarCollapsed ? 'justify-center px-0' : ''}`}
       >
         {isActive && (
@@ -748,16 +755,16 @@ function MainShell() {
           <aside
             data-testid="sidebar"
             className={`border-r border-[var(--border)]/60 bg-[var(--surface)]/50 flex flex-col justify-between transition-[width] duration-200 shrink-0 select-none z-30 ${
-              sidebarCollapsed ? 'w-12' : 'w-[180px]'
+              sidebarCollapsed ? 'w-14' : 'w-[176px] xl:w-[204px]'
             }`}
           >
-            <nav aria-label={t.navSidebarLabel} className="flex flex-col px-2 py-2 flex-1 min-h-0 overflow-y-auto">
+            <nav aria-label={t.navSidebarLabel} className="workspace-nav flex flex-col px-2 py-4 flex-1 min-h-0 overflow-y-auto">
               {navGroups.map((group, gi) => (
-                <div key={group.label} className={gi > 0 ? 'mt-2.5' : undefined}>
+                <div key={group.label} className={gi > 0 ? 'mt-5' : undefined}>
                   {sidebarCollapsed ? (
                     gi > 0 && <div aria-hidden="true" className="mx-2 mb-2 border-t border-[var(--border)]/60" />
                   ) : (
-                    <div aria-hidden="true" className="px-2.5 pb-1 pt-0.5 text-[10px] leading-[14px] font-medium uppercase tracking-wider text-[var(--text-muted)]/60">
+                    <div aria-hidden="true" className="px-3 pb-1.5 text-micro font-medium tracking-wide text-[var(--text-muted)]">
                       {group.label}
                     </div>
                   )}
@@ -767,12 +774,30 @@ function MainShell() {
             </nav>
 
             <div className="px-2 py-2 border-t border-[var(--border)]/60 flex flex-col gap-0.5">
+              {liveActive && (
+                <button
+                  type="button"
+                  onClick={() => void stopSession()}
+                  aria-label={`${t.liveStop} Live`}
+                  title={`${t.liveStop} Live`}
+                  className="mb-1 flex min-h-9 items-center justify-center gap-2 rounded-control border border-[var(--danger-border)] bg-[var(--danger-soft)] px-2 text-meta font-semibold text-[var(--danger-text)] hover:border-[var(--danger)]"
+                >
+                  <Square size={12} fill="currentColor" />
+                  {!sidebarCollapsed && `${t.liveStop} Live`}
+                </button>
+              )}
+              {liveActive && stopFailed && (
+                <div role="alert" className="text-meta text-[var(--danger-text)]">
+                  {I18nService.getLang() === 'ru' ? 'Не удалось остановить Live' : 'Could not stop Live'}
+                </div>
+              )}
               {renderNavButton(settingsSection)}
               <button
                 data-testid="sidebar-collapse-button"
                 onClick={handleToggleSidebar}
-                title={sidebarCollapsed ? `${t.sidebarCollapse} (Cmd+S)` : `${t.sidebarCollapse} (Cmd+S)`}
-                aria-label={t.sidebarCollapse}
+                title={sidebarCollapsed ? t.sidebarExpand : t.sidebarCollapse}
+                aria-label={sidebarCollapsed ? t.sidebarExpand : t.sidebarCollapse}
+                aria-expanded={!sidebarCollapsed}
                 className={`flex items-center gap-2.5 px-2.5 h-[34px] shrink-0 rounded-lg text-[13px] leading-none font-medium text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--elevated)]/60 transition-colors ${
                   sidebarCollapsed ? 'justify-center px-0' : ''
                 }`}
@@ -803,7 +828,7 @@ function MainShell() {
           </aside>
 
           {/* Main content area */}
-          <main className="flex-1 flex flex-col min-h-0 overflow-hidden bg-[var(--bg)] relative">
+          <main className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden bg-[var(--bg)] relative">
             <div
               className={`flex-1 min-h-0 flex flex-col overflow-y-auto overflow-x-hidden ${
                 ['live', 'dashboard', 'drawings', 'stats', 'stt', 'translate', 'interview', 'alarms', 'settings'].includes(

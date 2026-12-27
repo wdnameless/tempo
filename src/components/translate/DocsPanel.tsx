@@ -11,6 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import { I18nService } from '../../services/i18n';
+import { Button, Checkbox } from '../ui';
 import { isTauri } from '../../services/platform';
 import {
   cancelDocumentTranslation,
@@ -283,19 +284,19 @@ export const DocsPanel: React.FC<DocsPanelProps> = ({
         e.preventDefault();
         setIsDragging(false);
       }}
-      className={`flex flex-col h-full bg-[var(--surface,#121216)] border border-[var(--border)] rounded-2xl p-6 gap-5 overflow-y-auto ${className}`}
+      className={`flex h-full flex-col gap-5 overflow-y-auto rounded-[var(--radius-card)] border border-[var(--border)] bg-[var(--surface)] p-4 lg:p-6 ${className}`}
     >
       {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[var(--border)]">
-        <div className="flex items-center gap-2.5">
-          <div className="w-8 h-8 rounded-xl bg-[var(--accent-soft)] text-[var(--accent)] flex items-center justify-center">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border)] pb-3">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[var(--radius-control)] bg-[var(--accent-soft)] text-[var(--accent)]">
             <FileText size={16} />
           </div>
-          <div>
-            <h2 className="text-sm font-semibold text-[var(--text)] leading-tight">
+          <div className="min-w-0">
+            <h2 className="truncate text-heading font-semibold leading-tight text-[var(--text)]">
               {t.tempo_translate_doc_title || (isRu ? 'Перевод документов' : 'Documents')}
             </h2>
-            <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
+            <p className="mt-0.5 text-meta text-[var(--text-muted)]">
               {isRu
                 ? 'Перетащите файл — перевод запустится автоматически'
                 : 'Drop any supported file for instant translation'}
@@ -303,23 +304,21 @@ export const DocsPanel: React.FC<DocsPanelProps> = ({
           </div>
         </div>
 
-        <div className="flex items-center gap-3 flex-wrap">
-          <label className="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)] cursor-pointer select-none">
-            <input
-              type="checkbox"
+        <div className="flex flex-wrap items-center gap-3">
+          <label className="flex cursor-pointer select-none items-center gap-2 text-body text-[var(--text-muted)]">
+            <Checkbox
               checked={autoTranslate}
               onChange={(e) => setAutoTranslate(e.target.checked)}
-              className="rounded accent-[var(--accent)] cursor-pointer"
             />
             <span>{isRu ? 'Автоперевод' : 'Auto-translate'}</span>
           </label>
 
-          <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[var(--bg)] border border-[var(--border)] text-xs font-mono">
-            <span className="uppercase text-[var(--accent)] font-semibold">{sourceLang}</span>
+          <div className="flex items-center gap-1.5 rounded-[var(--radius-control)] border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 font-mono text-meta">
+            <span className="font-semibold uppercase text-[var(--accent)]">{sourceLang}</span>
             <span className="text-[var(--text-muted)]">→</span>
-            <span className="uppercase text-[var(--accent)] font-semibold">{targetLang}</span>
-            <span className="text-[var(--border)] mx-1">|</span>
-            <span className="text-[11px] font-sans text-[var(--text-muted)]">{providerLabel}</span>
+            <span className="font-semibold uppercase text-[var(--accent)]">{targetLang}</span>
+            <span className="mx-1 text-[var(--border)]">|</span>
+            <span className="font-sans text-meta text-[var(--text-muted)]">{providerLabel}</span>
           </div>
         </div>
       </div>
@@ -340,23 +339,23 @@ export const DocsPanel: React.FC<DocsPanelProps> = ({
             void handlePickFile();
           }
         }}
-        className={`relative flex flex-col items-center justify-center text-center rounded-2xl border-2 border-dashed transition-all px-6 py-10 cursor-pointer ${
+        className={`relative flex cursor-pointer flex-col items-center justify-center rounded-[var(--radius-card)] border-2 border-dashed px-6 py-10 text-center transition-colors ${
           isDragging
-            ? 'border-[var(--accent)] bg-[var(--accent-soft)] scale-[1.005]'
-            : 'border-[var(--border)] hover:border-[var(--accent)]/60 bg-[var(--bg)]/60 hover:bg-[var(--bg)]'
+            ? 'border-[var(--accent)] bg-[var(--accent-soft)]'
+            : 'border-[var(--border)] bg-[var(--bg)]/60 hover:border-[var(--border-strong)] hover:bg-[var(--bg)]'
         } ${state.status === 'running' ? 'pointer-events-none opacity-60' : ''}`}
       >
         <div
-          className={`w-14 h-14 rounded-2xl flex items-center justify-center mb-4 transition-transform ${
+          className={`mb-4 flex h-12 w-12 items-center justify-center rounded-[var(--radius-card)] transition-colors ${
             isDragging
-              ? 'bg-[var(--accent)] text-[var(--accent-fg)] scale-110'
+              ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
               : 'bg-[var(--accent-soft)] text-[var(--accent)]'
           }`}
         >
-          <Upload size={26} />
+          <Upload size={24} />
         </div>
 
-        <p className="text-base font-semibold text-[var(--text)]">
+        <p className="text-copy font-semibold text-[var(--text)]">
           {isDragging
             ? isRu
               ? 'Отпустите файл для мгновенного перевода'
@@ -366,30 +365,31 @@ export const DocsPanel: React.FC<DocsPanelProps> = ({
               : 'Drag and drop a document here'}
         </p>
 
-        <p className="text-xs text-[var(--text-muted)] mt-1.5 mb-5">
+        <p className="mb-5 mt-1.5 text-body text-[var(--text-muted)]">
           {isRu ? 'или выберите файл на компьютере' : 'or browse files on your computer'}
         </p>
 
-        <button
+        <Button
           type="button"
           data-testid="docs-pick-btn"
+          variant="primary"
+          size="md"
           onClick={(e) => {
             e.stopPropagation();
             void handlePickFile();
           }}
           disabled={state.status === 'running'}
-          className="flex items-center gap-2 px-5 py-2.5 rounded-xl text-xs font-semibold bg-[var(--accent)] text-[var(--accent-fg)] hover:brightness-110 active:scale-[0.98] transition-all shadow-sm disabled:opacity-40 cursor-pointer"
         >
           <Upload size={14} />
           <span>{t.tempo_translate_doc_select_file || (isRu ? 'Выбрать файл на компьютере' : 'Browse your computer')}</span>
-        </button>
+        </Button>
 
         {/* Supported format badges */}
-        <div className="flex items-center justify-center gap-1.5 mt-5 flex-wrap">
+        <div className="mt-5 flex flex-wrap items-center justify-center gap-1.5">
           {SUPPORTED_DOC_EXTENSIONS.map((ext) => (
             <span
               key={ext}
-              className="px-2 py-0.5 rounded-md text-[10px] font-mono font-semibold uppercase tracking-wide bg-[var(--surface)] border border-[var(--border)] text-[var(--text-muted)]"
+              className="rounded-[6px] border border-[var(--border)] bg-[var(--surface)] px-2 py-0.5 font-mono text-micro font-semibold uppercase tracking-wide text-[var(--text-muted)]"
             >
               .{ext}
             </span>
@@ -418,13 +418,14 @@ export const DocsPanel: React.FC<DocsPanelProps> = ({
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex shrink-0 items-center gap-2">
             {state.status !== 'running' && (
-              <button
+              <Button
                 type="button"
                 data-testid="docs-start-btn"
+                variant="primary"
+                size="sm"
                 onClick={() => void handleStart()}
-                className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-semibold bg-[var(--accent)] text-[var(--accent-fg)] hover:brightness-110 transition-all cursor-pointer"
               >
                 <RefreshCw size={13} />
                 <span>
@@ -434,17 +435,19 @@ export const DocsPanel: React.FC<DocsPanelProps> = ({
                       : 'Translate again'
                     : t.tempo_translate_doc_start || (isRu ? 'Перевести' : 'Translate')}
                 </span>
-              </button>
+              </Button>
             )}
-            <button
+            <Button
               type="button"
+              variant="ghost"
+              size="icon"
               onClick={handleReset}
               disabled={state.status === 'running'}
+              aria-label={isRu ? 'Очистить' : 'Clear'}
               title={isRu ? 'Очистить' : 'Clear'}
-              className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--elevated)] disabled:opacity-40 cursor-pointer"
             >
               <X size={14} />
-            </button>
+            </Button>
           </div>
         </div>
       )}
@@ -464,7 +467,7 @@ export const DocsPanel: React.FC<DocsPanelProps> = ({
             </span>
           </div>
 
-          <div className="w-full h-2 rounded-full bg-white/10 overflow-hidden">
+          <div className="h-2 w-full overflow-hidden rounded-full border border-[var(--border)] bg-[var(--surface-hover)]">
             <div
               data-testid="docs-progress-bar"
               className="h-full bg-[var(--accent)] transition-all duration-300 rounded-full"
@@ -473,15 +476,16 @@ export const DocsPanel: React.FC<DocsPanelProps> = ({
           </div>
 
           <div className="flex justify-end">
-            <button
+            <Button
               type="button"
               data-testid="docs-cancel-btn"
+              variant="ghost"
+              size="sm"
               onClick={() => void handleCancel()}
-              className="flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium text-red-400 hover:bg-red-500/10 transition-colors cursor-pointer"
             >
               <X size={13} />
               <span>{t.tempo_translate_doc_cancel || (isRu ? 'Отменить' : 'Cancel')}</span>
-            </button>
+            </Button>
           </div>
         </div>
       )}
@@ -490,58 +494,61 @@ export const DocsPanel: React.FC<DocsPanelProps> = ({
       {state.status === 'completed' && state.resultPath && (
         <div
           data-testid="docs-success-card"
-          className="flex flex-col gap-3 p-4 rounded-2xl bg-emerald-500/10 border border-emerald-500/25 text-xs"
+          className="flex flex-col gap-3 rounded-[var(--radius-card)] border border-[var(--success-border)] bg-[var(--success-soft)] p-4 text-body"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 text-emerald-300 font-semibold">
-              <div className="w-6 h-6 rounded-full bg-emerald-500/20 flex items-center justify-center">
-                <Check size={14} className="text-emerald-400" />
+            <div className="flex items-center gap-2 font-semibold text-[var(--success)]">
+              <div className="flex h-6 w-6 items-center justify-center rounded-full border border-[var(--success-border)] bg-[var(--success-soft)]">
+                <Check size={14} />
               </div>
               <span>{t.tempo_translate_doc_completed || (isRu ? 'Перевод готов!' : 'Translation completed!')}</span>
             </div>
 
-            <div className="flex items-center gap-1.5 flex-wrap">
-              <button
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Button
                 type="button"
                 data-testid="docs-open-btn"
+                variant="primary"
+                size="sm"
                 onClick={() => void handleOpenResult()}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-500 text-black font-semibold hover:bg-emerald-400 transition-colors cursor-pointer"
               >
                 <ExternalLink size={12} />
                 <span>{t.tempo_translate_doc_open_result || (isRu ? 'Открыть файл' : 'Open file')}</span>
-              </button>
-              <button
+              </Button>
+              <Button
                 type="button"
                 data-testid="docs-reveal-btn"
+                variant="secondary"
+                size="sm"
                 onClick={() => void handleRevealResult()}
-                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-200 font-medium transition-colors cursor-pointer"
               >
                 <FolderOpen size={12} />
                 <span>{isRu ? 'В папке' : 'Show in folder'}</span>
-              </button>
+              </Button>
               {previewText && (
-                <button
+                <Button
                   type="button"
+                  variant="ghost"
+                  size="sm"
                   onClick={() => void handleCopyPreview()}
-                  className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-emerald-100 font-medium transition-colors cursor-pointer"
                 >
                   {copiedPreview ? <Check size={12} /> : <Copy size={12} />}
                   <span>{copiedPreview ? (isRu ? 'Скопировано' : 'Copied') : isRu ? 'Копировать' : 'Copy'}</span>
-                </button>
+                </Button>
               )}
             </div>
           </div>
 
-          <p className="text-[11px] text-emerald-300/80 truncate font-mono select-all">
+          <p className="truncate font-mono text-meta text-[var(--text-muted)] select-all">
             {state.resultPath}
           </p>
 
           {previewText && (
-            <div className="mt-1 rounded-xl bg-[var(--bg)]/90 border border-[var(--border)] p-3.5 max-h-56 overflow-y-auto">
-              <div className="text-[10px] uppercase tracking-wider font-semibold text-[var(--text-muted)] mb-1.5">
+            <div className="mt-1 max-h-56 overflow-y-auto rounded-[var(--radius-control)] border border-[var(--border)] bg-[var(--bg)] p-3.5">
+              <div className="mb-1.5 text-micro font-semibold uppercase tracking-wider text-[var(--text-muted)]">
                 {isRu ? 'Предпросмотр перевода' : 'Translated preview'}
               </div>
-              <pre className="text-xs text-[var(--text)] whitespace-pre-wrap font-sans leading-relaxed select-text">
+              <pre className="select-text whitespace-pre-wrap font-sans text-body leading-relaxed text-[var(--text)]">
                 {previewText}
               </pre>
             </div>
@@ -558,7 +565,7 @@ export const DocsPanel: React.FC<DocsPanelProps> = ({
         return (
           <div
             data-testid="docs-error-card"
-            className="p-3.5 rounded-xl bg-red-500/10 border border-red-500/20 text-red-400 text-xs flex flex-col gap-1"
+            className="flex flex-col gap-1 rounded-[var(--radius-control)] border border-[var(--danger-border)] bg-[var(--danger-soft)] p-3.5 text-body text-[var(--danger-text)]"
           >
             <span className="font-semibold">
               {t.tempo_translate_doc_error || (isRu ? 'Ошибка перевода документа' : 'Document translation error')}:
@@ -571,7 +578,7 @@ export const DocsPanel: React.FC<DocsPanelProps> = ({
       })()}
 
       {state.status === 'cancelled' && !state.error && (
-        <div className="p-3 rounded-xl bg-white/5 border border-white/10 text-[var(--text-muted)] text-xs">
+        <div className="rounded-[var(--radius-control)] border border-[var(--border)] bg-[var(--surface-hover)] p-3 text-body text-[var(--text-muted)]">
           {t.tempo_translate_err_cancelled || (isRu ? 'Перевод отменён' : 'Translation cancelled')}
         </div>
       )}

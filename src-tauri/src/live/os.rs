@@ -2202,6 +2202,10 @@ fn try_clipboard_paste(
         restore_now(saved_clipboard);
         return Err(serde_json::json!({ "ok": false, "error": "focus_changed" }));
     }
+    if let Err(reason) = guard.check(true) {
+        restore_now(saved_clipboard);
+        return Err(user_took_control_value(reason));
+    }
 
     let paste_seq = build_paste_chord(method);
     if let Err(e) = send_key_actions_cleanup(&paste_seq) {
@@ -2332,6 +2336,9 @@ pub(super) fn press_keys_native(
         unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
     if current_fg != initial_fg {
         return Err(serde_json::json!({ "ok": false, "error": "focus_changed" }));
+    }
+    if let Err(reason) = guard.check(true) {
+        return Err(user_took_control_value(reason));
     }
 
     let downs: Vec<KeyAction> = vk_codes.iter().copied().map(KeyAction::KeyDown).collect();
@@ -2822,9 +2829,24 @@ fn execute_inner(
             if let Err(err_val) = move_mouse_grid(x, y, rect, opts, &mut guard) {
                 return Ok(emit_abort(app, err_val, None));
             }
-            std::thread::sleep(std::time::Duration::from_millis(25));
+            if let Err(reason) = guard.wait(Duration::from_millis(25), true) {
+                return Ok(emit_abort(
+                    app,
+                    user_took_control_value(reason),
+                    None,
+                ));
+            }
             let clicks = count.clamp(1, 3);
-            send_mouse_click_here(button, clicks)?;
+            match send_click_at_cursor_guarded(button, clicks, &guard, true)? {
+                ClickOutcome::Sent => {}
+                ClickOutcome::Aborted(reason) => {
+                    return Ok(emit_abort(
+                        app,
+                        user_took_control_value(reason),
+                        None,
+                    ))
+                }
+            }
             super::annotate::emit_cursor_presence(
                 app,
                 Some(rect),
@@ -2977,9 +2999,24 @@ fn execute_inner(
             }
             // Pin cursor to 1x1 physical pixel during click dispatch (Opensky `ClipCursor` parity)
             let _pin = PointerPinGuard::pin(px, py);
-            std::thread::sleep(std::time::Duration::from_millis(15));
+            if let Err(reason) = guard.wait(std::time::Duration::from_millis(15), true) {
+                return Ok(emit_abort(
+                    app,
+                    user_took_control_value(reason),
+                    None,
+                ));
+            }
             let clicks = count.clamp(1, 3);
-            send_mouse_click_here(button, clicks)?;
+            match send_click_at_cursor_guarded(button, clicks, &guard, true)? {
+                ClickOutcome::Sent => {}
+                ClickOutcome::Aborted(reason) => {
+                    return Ok(emit_abort(
+                        app,
+                        user_took_control_value(reason),
+                        None,
+                    ))
+                }
+            }
             std::thread::sleep(std::time::Duration::from_millis(20));
             drop(_pin);
             super::annotate::emit_cursor_presence(
@@ -3103,7 +3140,13 @@ fn execute_inner(
             // Pin cursor and settle 100ms before wheel (Opensky `wheelRest` parity
             // to prevent Chromium double-scroll glitches).
             let _pin = PointerPinGuard::pin(cx, cy);
-            std::thread::sleep(Duration::from_millis(100));
+            if let Err(reason) = guard.wait(Duration::from_millis(100), false) {
+                return Ok(emit_abort(
+                    app,
+                    user_took_control_value(reason),
+                    None,
+                ));
+            }
             send_mouse_scroll(dx, dy)?;
             drop(_pin);
             Ok(serde_json::json!({ "ok": true }))
@@ -3254,7 +3297,17 @@ fn execute_inner(
                                 Some(completed),
                             ));
                         }
-                        send_mouse_click_here(button, count.clamp(1, 3))?;
+                        let clicks = count.clamp(1, 3);
+                        match send_click_at_cursor_guarded(button, clicks, &guard, completed == 0)? {
+                            ClickOutcome::Sent => {}
+                            ClickOutcome::Aborted(reason) => {
+                                return Ok(emit_abort(
+                                    app,
+                                    user_took_control_value(reason),
+                                    Some(completed),
+                                ))
+                            }
+                        }
                         guard.record_agent_cursor();
                         super::annotate::emit_cursor_presence(
                             app,
@@ -3301,11 +3354,27 @@ fn execute_inner(
                             let _ = app.emit("live://takeover", &err_val);
                             return Ok(err_val);
                         }
-                        std::thread::sleep(std::time::Duration::from_millis(25));
+                        if let Err(reason) = guard.wait(std::time::Duration::from_millis(25), completed == 0) {
+                            return Ok(emit_abort(
+                                app,
+                                user_took_control_value(reason),
+                                Some(completed),
+                            ));
+                        }
                         // Click directly at the verified cursor position (already pinned to
                         // exact physical `(px, py)` by `move_mouse_physical`) so Windows never
                         // re-quantizes or shifts the click by 1-2 px on mixed-DPI desktops.
-                        send_mouse_click_here(button, count.clamp(1, 3))?;
+                        let clicks = count.clamp(1, 3);
+                        match send_click_at_cursor_guarded(button, clicks, &guard, completed == 0)? {
+                            ClickOutcome::Sent => {}
+                            ClickOutcome::Aborted(reason) => {
+                                return Ok(emit_abort(
+                                    app,
+                                    user_took_control_value(reason),
+                                    Some(completed),
+                                ))
+                            }
+                        }
                         guard.record_agent_cursor();
                         let _ = app.emit(
                             "live://cursor",
@@ -3348,7 +3417,16 @@ fn execute_inner(
                                 Some(completed),
                             ));
                         }
-                        send_mouse_click_here(Button::Left, 2)?;
+                        match send_click_at_cursor_guarded(Button::Left, 2, &guard, completed == 0)? {
+                            ClickOutcome::Sent => {}
+                            ClickOutcome::Aborted(reason) => {
+                                return Ok(emit_abort(
+                                    app,
+                                    user_took_control_value(reason),
+                                    Some(completed),
+                                ))
+                            }
+                        }
                         guard.record_agent_cursor();
                         super::annotate::emit_cursor_presence(app, Some(rect), x, y, "double_click", None);
                     }
@@ -3384,7 +3462,16 @@ fn execute_inner(
                                 Some(completed),
                             ));
                         }
-                        send_mouse_click_here(Button::Right, 1)?;
+                        match send_click_at_cursor_guarded(Button::Right, 1, &guard, completed == 0)? {
+                            ClickOutcome::Sent => {}
+                            ClickOutcome::Aborted(reason) => {
+                                return Ok(emit_abort(
+                                    app,
+                                    user_took_control_value(reason),
+                                    Some(completed),
+                                ))
+                            }
+                        }
                         guard.record_agent_cursor();
                         super::annotate::emit_cursor_presence(app, Some(rect), x, y, "right_click", None);
                     }
@@ -4450,7 +4537,7 @@ pub(super) fn send_mouse_click_here(button: Button, count: u8) -> Result<(), Liv
     Ok(())
 }
 
-fn send_mouse_click_at_cursor_guarded(
+fn send_click_at_cursor_guarded(
     button: Button,
     count: u8,
     guard: &TakeoverGuard,
@@ -4469,6 +4556,15 @@ fn send_mouse_click_at_cursor_guarded(
         }
     }
     Ok(ClickOutcome::Sent)
+}
+
+fn send_mouse_click_at_cursor_guarded(
+    button: Button,
+    count: u8,
+    guard: &TakeoverGuard,
+    check_keys: bool,
+) -> Result<ClickOutcome, LiveError> {
+    send_click_at_cursor_guarded(button, count, guard, check_keys)
 }
 
 fn send_mouse_scroll(dx: i32, dy: i32) -> Result<(), LiveError> {
@@ -5017,6 +5113,13 @@ mod tests {
             Err(e) => panic!("stale epoch must abort without IO: {}", e.message),
         }
         match send_mouse_click_at_cursor_guarded(Button::Left, 3, &guard, true) {
+            Ok(ClickOutcome::Aborted(reason)) => {
+                assert_eq!(reason, TakeoverReason::Cancelled)
+            }
+            Ok(ClickOutcome::Sent) => panic!("stale epoch must not click"),
+            Err(e) => panic!("stale epoch must abort without IO: {}", e.message),
+        }
+        match send_click_at_cursor_guarded(Button::Left, 3, &guard, true) {
             Ok(ClickOutcome::Aborted(reason)) => {
                 assert_eq!(reason, TakeoverReason::Cancelled)
             }

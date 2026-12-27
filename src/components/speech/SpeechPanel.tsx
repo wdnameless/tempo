@@ -289,12 +289,14 @@ export const SpeechPanel: React.FC<SpeechPanelProps> = ({
 
       {/* Header bar (macOS System Settings style) */}
       <div
-        className="flex items-center justify-between px-6 py-4 border-b shrink-0"
+        className="flex items-center justify-between gap-4 px-6 py-4 border-b shrink-0"
         style={{ borderColor: 'var(--border)' }}
       >
-        <div>
-          <h1 className="text-xl font-bold tracking-tight">{t.sttScreenTitle}</h1>
-          <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+        <div className="min-w-0">
+          <h1 className="text-page font-semibold tracking-[-0.025em] truncate text-[var(--text)]">
+            {t.sttScreenTitle}
+          </h1>
+          <p className="text-body leading-relaxed text-[var(--text-muted)]">
             {t.sttScreenSubtitle}
           </p>
         </div>
@@ -346,10 +348,10 @@ export const SpeechPanel: React.FC<SpeechPanelProps> = ({
                   aria-controls={`section-stt-${sec.id}`}
                   data-testid={sec.testId}
                   onClick={() => setActiveTab(sec.id)}
-                  className="flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-colors text-left w-full cursor-pointer hover:bg-white/5"
+                  className="flex items-center gap-2.5 h-9 px-3 rounded-[var(--radius-control)] text-body font-medium transition-colors text-left w-full cursor-pointer hover:text-[var(--text)]"
                   style={{
-                    backgroundColor: isActive ? 'var(--elevated)' : 'transparent',
-                    color: isActive ? 'var(--accent)' : 'var(--text-muted)',
+                    backgroundColor: isActive ? 'var(--surface-active)' : 'transparent',
+                    color: isActive ? 'var(--text)' : 'var(--text-muted)',
                   }}
                 >
                   <span className="shrink-0">{sec.icon}</span>
@@ -434,8 +436,8 @@ export const SpeechPanel: React.FC<SpeechPanelProps> = ({
                   data-testid="speech-enable-hotkeys-btn"
                   disabled={disabled || resumingHotkeys}
                   onClick={() => void handleEnableGlobalHotkeys()}
-                  className="px-3 py-1.5 rounded-lg text-[11px] font-semibold transition-opacity hover:opacity-90 disabled:opacity-50 cursor-pointer"
-                  style={{ backgroundColor: 'var(--accent)', color: 'var(--bg)' }}
+                  className="h-9 px-3.5 rounded-[var(--radius-control)] text-xs font-medium transition-opacity hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                  style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-fg)' }}
                 >
                   {hkStatus.suspended
                     ? isRu
@@ -450,7 +452,7 @@ export const SpeechPanel: React.FC<SpeechPanelProps> = ({
                     type="button"
                     data-testid="speech-open-hotkeys-tab-btn"
                     onClick={() => setActiveTab('keys')}
-                    className="px-2.5 py-1.5 rounded-lg border border-amber-500/40 bg-[var(--surface)] text-[11px] font-medium text-[var(--text)] hover:bg-[var(--elevated)] cursor-pointer"
+                    className="h-9 px-3 rounded-[var(--radius-control)] border border-[var(--warning-border)] bg-[var(--surface)] text-xs font-medium text-[var(--text)] hover:bg-[var(--surface-hover)] cursor-pointer"
                   >
                     {isRu ? 'Настроить' : 'Hotkeys'}
                   </button>

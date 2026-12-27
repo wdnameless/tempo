@@ -30,6 +30,7 @@ import { RulesPanel } from './RulesPanel';
 import { SetupPanel } from './SetupPanel';
 import { InterviewFeed } from './InterviewFeed';
 import { InterviewInputDock } from './InterviewInputDock';
+import { EmptyState } from '../ui/EmptyState';
 import {
   useInterviewLive,
   useAnswerMode,
@@ -160,29 +161,33 @@ export function InterviewView(): React.ReactElement {
   }, []);
 
   const emptyState = (
-    <div className="flex flex-col items-center justify-center h-full min-h-[300px] text-center p-8">
-      <div className="w-12 h-12 rounded-2xl bg-[var(--surface)] border border-[var(--border)] flex items-center justify-center mb-4 text-[var(--accent)] shadow-sm">
-        <Sparkles size={24} />
-      </div>
-      <h3 className="text-base font-semibold mb-1">{t.navInterview}</h3>
-      <p className="text-xs text-[var(--text-muted)] max-w-sm mb-6 leading-relaxed">
-        {live.isLoopbackActive
-          ? (lang === 'ru'
-            ? 'Автоответ реагирует на собеседника. Ваша речь остаётся в ленте как заметки.'
-            : 'Auto-answer follows the other speaker. Your speech appears as notes.')
-          : (lang === 'ru'
-            ? 'Начните сессию для записи микрофона. Для звонка включите «Системный звук», чтобы получать ответы на вопросы собеседника.'
-            : 'Start a session for microphone input. On a call, enable system audio to answer the other speaker’s questions.')}
-      </p>
-      {!isRunning && (
-        <button
-          onClick={() => void handleStartSession()}
-          className="flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-medium bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 transition-opacity shadow-sm"
-        >
-          <Play size={13} className="fill-current" />
-          <span>{t.interviewStart}</span>
-        </button>
-      )}
+    <div className="flex items-center justify-center h-full min-h-[300px] p-6">
+      <EmptyState
+        icon={<Sparkles size={22} />}
+        title={t.navInterview}
+        description={
+          live.isLoopbackActive
+            ? (lang === 'ru'
+              ? 'Автоответ реагирует на собеседника. Ваша речь остаётся в ленте как заметки.'
+              : 'Auto-answer follows the other speaker. Your speech appears as notes.')
+            : (lang === 'ru'
+              ? 'Начните сессию для записи микрофона. Для звонка включите «Системный звук», чтобы получать ответы на вопросы собеседника.'
+              : 'Start a session for microphone input. On a call, enable system audio to answer the other speaker’s questions.')
+        }
+        action={
+          !isRunning ? (
+            <button
+              type="button"
+              onClick={() => void handleStartSession()}
+              className="flex items-center gap-2 h-9 px-3.5 rounded-[var(--radius-control)] text-xs font-medium bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 transition-opacity cursor-pointer"
+            >
+              <Play size={13} className="fill-current" />
+              <span>{t.interviewStart}</span>
+            </button>
+          ) : undefined
+        }
+        className="w-full max-w-md bg-[var(--surface)]"
+      />
     </div>
   );
 
@@ -191,12 +196,12 @@ export function InterviewView(): React.ReactElement {
       data-testid="interview-view"
       className="flex flex-col h-full w-full overflow-hidden bg-[var(--bg)] text-[var(--text)] select-text"
     >
-      {/* Header: tabs + session on top, work controls below — was one overflowing row */}
-      <header className="px-4 py-2 border-b border-[var(--border)] bg-[var(--card)]/50 backdrop-blur-sm shrink-0 space-y-2">
+      {/* Header: compact navigation on top, live session controls below */}
+      <header className="px-4 py-2.5 border-b border-[var(--border)] bg-[var(--bg)] shrink-0 space-y-2">
         <div className="flex items-center justify-between gap-3 flex-wrap">
-          <div className="flex items-center gap-2 min-w-0">
-          {/* Sub-tab switcher: Live | History | Prompts */}
-          <div className="flex items-center p-0.5 rounded-lg bg-[var(--surface)] border border-[var(--border)]">
+          <div className="flex items-center gap-2 min-w-0 flex-wrap">
+          {/* Sub-tab switcher */}
+          <div className="flex items-center p-0.5 rounded-[var(--radius-control)] bg-[var(--surface)] border border-[var(--border)]">
             {(['live', 'history', 'prompts', 'context', 'learn', 'setup'] as const).map((tab) => {
               const label =
                 tab === 'live'
@@ -209,15 +214,17 @@ export function InterviewView(): React.ReactElement {
                   ? t.interviewTabContext
                   : tab === 'learn'
                   ? t.interviewTabLearn
-                  : (t.interviewTabSetup || 'Настройки');
+                  : (t.interviewTabSetup || (lang === 'ru' ? 'Настройки' : 'Settings'));
               const active = activeTab === tab;
               return (
                 <button
                   key={tab}
+                  type="button"
                   onClick={() => setActiveTab(tab)}
-                  className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors ${
+                  aria-pressed={active}
+                  className={`h-8 px-3 rounded-[8px] text-xs font-medium transition-colors cursor-pointer ${
                     active
-                      ? 'bg-[var(--card)] text-[var(--text)] shadow-sm'
+                      ? 'bg-[var(--surface-active)] text-[var(--text)]'
                       : 'text-[var(--text-muted)] hover:text-[var(--text)]'
                   }`}
                 >
@@ -229,94 +236,103 @@ export function InterviewView(): React.ReactElement {
 
           {isRunning ? (
             <button
+              type="button"
               onClick={() => void handleStopSession()}
-              className="flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-rose-500/20 text-rose-300 border border-rose-500/30 hover:bg-rose-500/30 transition-colors shadow-sm"
+              className="flex items-center gap-2 h-9 px-3.5 rounded-[var(--radius-control)] text-xs font-semibold border border-[var(--danger-border)] bg-[var(--danger-soft)] text-[var(--danger-text)] hover:border-[var(--danger)] transition-colors cursor-pointer"
             >
               <Square size={13} className="fill-current" />
               <span>{t.interviewStop}</span>
             </button>
           ) : (
             <button
+              type="button"
               onClick={() => void handleStartSession()}
-              className="flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 transition-opacity shadow-sm"
+              className="flex items-center gap-2 h-9 px-3.5 rounded-[var(--radius-control)] text-xs font-medium bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 transition-opacity cursor-pointer"
             >
               <Play size={13} className="fill-current" />
               <span>{t.interviewStart}</span>
             </button>
           )}
 
-          {/* Scenario tabs */}
-          <div className="flex items-center p-0.5 rounded-lg bg-[var(--surface)] border border-[var(--border)]">
-            {(['interview', 'chat', 'code'] as const).map((sc) => {
-              const label =
-                sc === 'interview'
-                  ? t.interviewScenarioInterview
-                  : sc === 'chat'
-                  ? t.interviewScenarioChat
-                  : t.interviewScenarioCode;
-              const active = scenario === sc;
-              return (
-                <button
-                  key={sc}
-                  onClick={() => setScenario(sc)}
-                  className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors ${
-                    active
-                      ? 'bg-[var(--card)] text-[var(--text)] shadow-sm'
-                      : 'text-[var(--text-muted)] hover:text-[var(--text)]'
-                  }`}
-                >
-                  {label}
-                </button>
-              );
-            })}
-          </div>
+          {activeTab === 'live' && (
+            <>
+              {/* Scenario switcher */}
+              <div className="flex items-center p-0.5 rounded-[var(--radius-control)] bg-[var(--surface)] border border-[var(--border)]">
+                {(['interview', 'chat', 'code'] as const).map((sc) => {
+                  const label =
+                    sc === 'interview'
+                      ? t.interviewScenarioInterview
+                      : sc === 'chat'
+                      ? t.interviewScenarioChat
+                      : t.interviewScenarioCode;
+                  const active = scenario === sc;
+                  return (
+                    <button
+                      key={sc}
+                      type="button"
+                      onClick={() => setScenario(sc)}
+                      aria-pressed={active}
+                      className={`h-8 px-3 rounded-[8px] text-xs font-medium transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-[var(--surface-active)] text-[var(--text)]'
+                          : 'text-[var(--text-muted)] hover:text-[var(--text)]'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
 
-          <div
-            data-testid="mode-switch"
-            role="radiogroup"
-            aria-label={t.thought_toggle || 'Answer mode'}
-            className="flex items-center p-0.5 rounded-lg bg-[var(--surface)] border border-[var(--border)]"
-          >
-            {(['interview', 'thought', 'livecode'] as const).map((m) => {
-              const label =
-                m === 'interview'
-                  ? (t.mode_interview || 'Ответ')
-                  : m === 'thought'
-                  ? (t.mode_thought || 'Мысли')
-                  : (t.mode_livecode || 'Код');
-              const active = activeMode === m;
-              return (
-                <button
-                  key={m}
-                  type="button"
-                  role="radio"
-                  aria-checked={active}
-                  data-testid={`mode-switch-${m}`}
-                  onClick={() => setAnswerMode(m)}
-                  className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer ${
-                    active
-                      ? 'bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm'
-                      : 'text-[var(--text-muted)] hover:text-[var(--text)]'
-                  }`}
-                >
-                  {label}
-                </button>
-              );
-            })}
-          </div>
+              <div
+                data-testid="mode-switch"
+                role="radiogroup"
+                aria-label={t.thought_toggle || (lang === 'ru' ? 'Режим ответа' : 'Answer mode')}
+                className="flex items-center p-0.5 rounded-[var(--radius-control)] bg-[var(--surface)] border border-[var(--border)]"
+              >
+                {(['interview', 'thought', 'livecode'] as const).map((m) => {
+                  const label =
+                    m === 'interview'
+                      ? (t.mode_interview || (lang === 'ru' ? 'Ответ' : 'Answer'))
+                      : m === 'thought'
+                      ? (t.mode_thought || (lang === 'ru' ? 'Мысли' : 'Thoughts'))
+                      : (t.mode_livecode || (lang === 'ru' ? 'Код' : 'Code'));
+                  const active = activeMode === m;
+                  return (
+                    <button
+                      key={m}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      data-testid={`mode-switch-${m}`}
+                      onClick={() => setAnswerMode(m)}
+                      className={`h-8 px-3 rounded-[8px] text-xs font-medium transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+                          : 'text-[var(--text-muted)] hover:text-[var(--text)]'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
+            </>
+          )}
         </div>
         </div>
-        <div className="flex items-center gap-2 flex-wrap">
+        {activeTab === 'live' && (
+        <div className="flex items-center gap-1.5 flex-wrap">
           <button
             type="button"
             data-testid="interview-auto-ask-btn"
             aria-pressed={autoAsk}
-            aria-label={t.interviewAutoAskAria || t.autoAsk_aria || 'Auto-ask'}
+            aria-label={t.interviewAutoAskAria || t.autoAsk_aria || (lang === 'ru' ? 'Автоответ' : 'Auto-answer')}
             title={autoAsk ? (t.interviewAutoAskOn || t.autoAsk_on) : (t.interviewAutoAskOff || t.autoAsk_off)}
             onClick={live.toggleAutoAsk}
-            className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
+            className={`flex items-center gap-1.5 h-8 px-3 rounded-[var(--radius-control)] text-xs font-medium border transition-colors cursor-pointer ${
               autoAsk
-                ? 'bg-[var(--accent)]/15 text-[var(--accent)] border-[var(--accent)]/30 shadow-sm'
+                ? 'bg-[var(--accent-soft)] text-[var(--accent)] border-[var(--border-strong)]'
                 : 'bg-[var(--surface)] text-[var(--text-muted)] border-[var(--border)] hover:text-[var(--text)]'
             }`}
           >
@@ -328,16 +344,16 @@ export function InterviewView(): React.ReactElement {
             type="button"
             data-testid="interview-loopback-btn"
             aria-pressed={live.isLoopbackActive}
-            aria-label={t.interviewLoopbackAria || t.loopback_aria || 'Loopback'}
+            aria-label={t.interviewLoopbackAria || t.loopback_aria || (lang === 'ru' ? 'Системный звук' : 'System audio')}
             title={live.isLoopbackActive ? (t.interviewLoopbackOn || t.loopback_on) : (t.interviewLoopbackOff || t.loopback_off)}
             onClick={() => {
               ownsLoopback.current = getPillMode() !== 'meeting';
               void live.toggleLoopback();
             }}
             disabled={!isTauri() || !isRunning}
-            className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+            className={`flex items-center gap-1.5 h-8 px-3 rounded-[var(--radius-control)] text-xs font-medium border transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
               live.isLoopbackActive
-                ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30 shadow-sm'
+                ? 'bg-[var(--success-soft)] text-[var(--success)] border-[var(--success-border)]'
                 : 'bg-[var(--surface)] text-[var(--text-muted)] border-[var(--border)] hover:text-[var(--text)]'
             }`}
           >
@@ -345,12 +361,13 @@ export function InterviewView(): React.ReactElement {
             <span>{live.isLoopbackActive ? (t.interviewLoopbackOn || t.loopback_on) : (t.interviewLoopbackOff || t.loopback_off)}</span>
           </button>
         </div>
+        )}
 
-        {/* Status indicator and clear */}
-        <div className="flex items-center gap-3">
+        {/* Status indicator and feed actions */}
+        <div className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-2 text-xs font-medium">
             {status === 'listening' && (
-              <span className="flex items-center gap-1.5 text-emerald-400">
+              <span className="flex items-center gap-1.5 text-[var(--success)]">
                 <span className="relative flex h-2 w-2">
                   <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
                   <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500" />
@@ -366,43 +383,46 @@ export function InterviewView(): React.ReactElement {
             )}
             {status === 'idle' && (
               <span className="flex items-center gap-1.5 text-[var(--text-muted)]">
-                <span className="inline-block h-2 w-2 rounded-full bg-zinc-500" />
+                <span className="inline-block h-2 w-2 rounded-full bg-[var(--text-faint)]" />
                 <span>{t.interviewStatusIdle}</span>
               </span>
             )}
             {status === 'error' && (
-              <span className="flex items-center gap-1.5 text-rose-400">
+              <span className="flex items-center gap-1.5 text-[var(--danger-text)]">
                 <AlertCircle size={13} />
                 <span>{t.interviewError}</span>
               </span>
             )}
           </div>
 
-          <button
-            type="button"
-            data-testid="open-pill-btn"
-            title={t.interviewOpenPill}
-            aria-label={t.interviewOpenPill}
-            onClick={() => {
-              if (isTauri()) {
-                void invoke('pill_toggle').catch(() => {});
-              }
-            }}
-            className="p-1.5 text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-white/5 rounded-lg transition-colors"
-          >
-            <AppWindow size={14} />
-          </button>
-
-          {turns.length > 0 && (
+          <div className="flex items-center gap-1">
             <button
-              onClick={live.handleClearFeed}
-              title={t.interviewClear}
-              aria-label={t.interviewClear}
-              className="p-1.5 text-[var(--text-muted)] hover:text-rose-400 hover:bg-white/5 rounded-lg transition-colors"
+              type="button"
+              data-testid="open-pill-btn"
+              title={t.interviewOpenPill}
+              aria-label={t.interviewOpenPill}
+              onClick={() => {
+                if (isTauri()) {
+                  void invoke('pill_toggle').catch(() => {});
+                }
+              }}
+              className="inline-flex items-center justify-center w-9 h-9 rounded-[var(--radius-control)] text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface-hover)] transition-colors cursor-pointer"
             >
-              <Trash2 size={14} />
+              <AppWindow size={15} />
             </button>
-          )}
+
+            {turns.length > 0 && (
+              <button
+                type="button"
+                onClick={live.handleClearFeed}
+                title={t.interviewClear}
+                aria-label={t.interviewClear}
+                className="inline-flex items-center justify-center w-9 h-9 rounded-[var(--radius-control)] text-[var(--text-muted)] hover:text-[var(--danger-text)] hover:bg-[var(--surface-hover)] transition-colors cursor-pointer"
+              >
+                <Trash2 size={15} />
+              </button>
+            )}
+          </div>
         </div>
       </header>
 
@@ -415,15 +435,19 @@ export function InterviewView(): React.ReactElement {
         <>
       {/* Error notification banner */}
       {errorMessage && (
-        <div className="flex items-center justify-between px-4 py-2 bg-rose-500/10 border-b border-rose-500/20 text-rose-300 text-xs shrink-0">
-          <div className="flex items-center gap-2">
+        <div
+          role="alert"
+          className="flex items-center justify-between gap-3 px-4 py-2 bg-[var(--danger-soft)] border-b border-[var(--danger-border)] text-[var(--danger-text)] text-xs shrink-0"
+        >
+          <div className="flex items-center gap-2 min-w-0">
             <AlertCircle size={14} className="shrink-0" />
-            <span>{errorMessage}</span>
+            <span className="truncate">{errorMessage}</span>
           </div>
           <button
+            type="button"
             onClick={() => setErrorMessage(null)}
-            aria-label={t.overlayClose || 'Close'}
-            className="p-1 hover:bg-rose-500/20 rounded transition-colors"
+            aria-label={t.overlayClose || (lang === 'ru' ? 'Закрыть' : 'Close')}
+            className="p-1 rounded-[6px] hover:bg-[var(--danger-soft)] transition-colors cursor-pointer"
           >
             <X size={13} />
           </button>

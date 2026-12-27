@@ -385,10 +385,10 @@ export const Alarms: React.FC<AlarmsProps> = ({
 
   return (
     <div
-      className="relative w-full h-full overflow-hidden bg-black select-none text-white flex flex-col"
+      className="relative w-full h-full overflow-hidden bg-[var(--bg)] select-none text-[var(--text)] flex flex-col"
       data-testid="alarms-view-root"
       style={{
-        color: theme?.text || '#ffffff',
+        color: theme?.text || 'var(--text)',
       }}
     >
       {/* Ambient canvas — space only: the alarm list is the subject here, and
@@ -401,16 +401,16 @@ export const Alarms: React.FC<AlarmsProps> = ({
       {/* Floating Canvas UI Container */}
       <div className="relative z-10 flex flex-col h-full max-w-4xl w-full mx-auto p-4 sm:p-6 gap-3 sm:gap-4 overflow-hidden">
         {/* 1. Header Bar: Compact floating bar */}
-        <header className="shrink-0 flex items-center justify-between gap-3 px-4 py-3 rounded-2xl border border-white/10 bg-black/40 backdrop-blur-xl shadow-lg transition-colors hover:border-white/20">
+        <header className="shrink-0 flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-[var(--radius-card)] border border-[var(--border)] bg-[var(--surface)] transition-colors">
           <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-xl bg-white/5 border border-white/10 flex items-center justify-center text-[var(--accent)] shrink-0">
+            <div className="w-8 h-8 rounded-xl bg-[var(--surface-hover)] border border-[var(--border)] flex items-center justify-center text-[var(--accent)] shrink-0">
               <Bell size={16} />
             </div>
             <div className="flex items-center gap-2">
-              <h2 className="text-sm font-semibold tracking-tight text-white">
+              <h2 className="text-sm font-semibold tracking-tight text-[var(--text)]">
                 {t.alarmsTitle}
               </h2>
-              <span className="text-[11px] px-2 py-0.5 rounded-full font-mono font-medium bg-white/10 border border-white/10 text-white/70">
+              <span className="text-[11px] px-2 py-0.5 rounded-full font-mono font-medium bg-[var(--surface-active)] border border-[var(--border)] text-[var(--text-secondary)]">
                 {effectiveAlarms.length}
               </span>
             </div>
@@ -419,10 +419,10 @@ export const Alarms: React.FC<AlarmsProps> = ({
           <div className="flex items-center gap-2.5">
             {dynamicUi?.layout?.showCurrentTimeBadge !== false && (
               <div
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-mono font-medium border border-white/10 bg-white/5 text-white/70"
+                className="flex h-9 items-center gap-1.5 px-3 rounded-[var(--radius-control)] text-xs font-mono font-medium border border-[var(--border)] bg-[var(--surface-hover)] text-[var(--text-secondary)]"
                 title="Текущее время"
               >
-                <Clock size={13} className="text-white/50" />
+                <Clock size={13} className="text-[var(--text-muted)]" />
                 <span>{currentTime || '--:--'}</span>
               </div>
             )}
@@ -431,10 +431,11 @@ export const Alarms: React.FC<AlarmsProps> = ({
               type="button"
               onClick={() => setShowAiScheduler((v) => !v)}
               data-testid="alarms-ai-schedule-btn"
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium border transition-colors cursor-pointer ${
+              aria-expanded={showAiScheduler}
+              className={`inline-flex h-9 items-center gap-1.5 px-3 rounded-[var(--radius-control)] text-xs font-medium border transition-colors cursor-pointer ${
                 showAiScheduler
-                  ? 'border-[var(--accent)] bg-[var(--accent)]/20 text-white'
-                  : 'border-white/15 bg-white/5 text-white/80 hover:text-white hover:bg-white/10'
+                  ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--text)]'
+                  : 'border-[var(--border)] bg-[var(--surface)] text-[var(--text-secondary)] hover:text-[var(--text)] hover:bg-[var(--surface-hover)] hover:border-[var(--border-strong)]'
               }`}
             >
               <Sparkles size={13} className="text-[var(--accent)]" />
@@ -445,10 +446,10 @@ export const Alarms: React.FC<AlarmsProps> = ({
               type="button"
               onClick={handleOpenCreate}
               data-testid="new-alarm-btn"
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-semibold bg-[var(--accent)] text-[var(--bg)] shadow-sm hover:opacity-90 active:scale-95 transition-all cursor-pointer select-none"
+              className="inline-flex h-9 items-center gap-1.5 px-3.5 rounded-[var(--radius-control)] text-xs font-semibold bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 active:scale-95 transition-all cursor-pointer select-none"
               style={{
                 backgroundColor: 'var(--accent)',
-                color: 'var(--bg, #000)',
+                color: 'var(--accent-fg)',
               }}
               title={t.alarmsNew}
               aria-label={t.alarmsNew}
@@ -463,10 +464,10 @@ export const Alarms: React.FC<AlarmsProps> = ({
         {showAiScheduler && (
           <div
             data-testid="alarms-ai-schedule-panel"
-            className="shrink-0 p-4 rounded-2xl border border-white/15 bg-black/55 backdrop-blur-xl space-y-3"
+            className="shrink-0 p-4 rounded-[var(--radius-card)] border border-[var(--border)] bg-[var(--surface)] space-y-3"
           >
             <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-xs font-semibold text-white">
+              <div className="flex items-center gap-2 text-xs font-semibold text-[var(--text)]">
                 <Sparkles size={14} className="text-[var(--accent)]" />
                 <span>Создать расписание будильников по описанию задач</span>
               </div>
@@ -477,10 +478,10 @@ export const Alarms: React.FC<AlarmsProps> = ({
               value={aiPrompt}
               onChange={(e) => setAiPrompt(e.target.value)}
               placeholder="Например: 08:00 зарядка каждый день, 10:30 стендап по будням, 14:00 проверка PR, 18:00 подведение итогов..."
-              className="w-full rounded-xl border border-white/15 bg-white/5 px-3 py-2 text-xs text-white placeholder-white/40 focus:outline-none focus:border-[var(--accent)] resize-none"
+              className="w-full rounded-[var(--radius-control)] border border-[var(--border)] bg-[var(--surface-hover)] px-3 py-2 text-xs text-[var(--text)] placeholder-[var(--text-faint)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] resize-none"
             />
             <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] text-white/50">
+              <span className="text-[11px] text-[var(--text-muted)]">
                 Нейросеть разобьёт задачи на будильники с временем и пошаговыми инструкциями.
               </span>
               <button
@@ -488,25 +489,25 @@ export const Alarms: React.FC<AlarmsProps> = ({
                 data-testid="alarms-ai-generate-btn"
                 disabled={!aiPrompt.trim() || aiGenerating}
                 onClick={() => void handleGenerateAiSchedule()}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-semibold bg-[var(--accent)] text-[var(--bg)] disabled:opacity-40 cursor-pointer shrink-0"
+                className="inline-flex h-9 items-center gap-1.5 px-3.5 rounded-[var(--radius-control)] text-xs font-semibold bg-[var(--accent)] text-[var(--accent-fg)] disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer shrink-0"
               >
                 {aiGenerating ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />}
                 <span>Сгенерировать</span>
               </button>
             </div>
             {aiDrafts.length > 0 && (
-              <div className="space-y-2 pt-2 border-t border-white/10">
+              <div className="space-y-2 pt-2 border-t border-[var(--border)]">
                 <div className="space-y-1.5 max-h-40 overflow-y-auto">
                   {aiDrafts.map((d, idx) => (
                     <div
                       key={`${d.time}-${idx}`}
-                      className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-white/5 border border-white/10 text-xs"
+                      className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[var(--surface-hover)] border border-[var(--border)] text-xs"
                     >
                       <div className="flex items-center gap-2.5 min-w-0">
                         <span className="font-mono font-bold text-[var(--accent)]">{d.time}</span>
-                        <span className="font-medium text-white truncate">{d.label}</span>
+                        <span className="font-medium text-[var(--text)] truncate">{d.label}</span>
                       </div>
-                      <span className="text-[10px] text-white/50 font-mono shrink-0">{d.repeat}</span>
+                      <span className="text-[10px] text-[var(--text-muted)] font-mono shrink-0">{d.repeat}</span>
                     </div>
                   ))}
                 </div>
@@ -515,7 +516,7 @@ export const Alarms: React.FC<AlarmsProps> = ({
                     type="button"
                     data-testid="alarms-ai-apply-btn"
                     onClick={() => void handleApplyAiDrafts()}
-                    className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-xl text-xs font-semibold bg-emerald-500 text-black hover:bg-emerald-400 cursor-pointer"
+                    className="inline-flex h-9 items-center gap-1.5 px-4 rounded-[var(--radius-control)] text-xs font-semibold bg-[var(--success)] text-[var(--text)] hover:opacity-90 cursor-pointer"
                   >
                     <Plus size={13} />
                     <span>Добавить все ({aiDrafts.length})</span>
@@ -534,7 +535,7 @@ export const Alarms: React.FC<AlarmsProps> = ({
               <button
                 type="button"
                 onClick={handleQuickIn30}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium bg-black/40 hover:bg-white/10 border border-white/10 hover:border-white/20 text-white/80 hover:text-white backdrop-blur-xl transition-all cursor-pointer shadow-sm"
+                className="flex h-9 items-center gap-1.5 px-3 rounded-[var(--radius-control)] text-xs font-medium bg-[var(--surface)] hover:bg-[var(--surface-hover)] border border-[var(--border)] hover:border-[var(--border-strong)] text-[var(--text-secondary)] hover:text-[var(--text)] transition-colors cursor-pointer"
                 data-testid="quick-alarm-in-30"
               >
                 <Clock size={12} className="text-[var(--accent)]" />
@@ -543,7 +544,7 @@ export const Alarms: React.FC<AlarmsProps> = ({
               <button
                 type="button"
                 onClick={handleQuickTomorrow8}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium bg-black/40 hover:bg-white/10 border border-white/10 hover:border-white/20 text-white/80 hover:text-white backdrop-blur-xl transition-all cursor-pointer shadow-sm"
+                className="flex h-9 items-center gap-1.5 px-3 rounded-[var(--radius-control)] text-xs font-medium bg-[var(--surface)] hover:bg-[var(--surface-hover)] border border-[var(--border)] hover:border-[var(--border-strong)] text-[var(--text-secondary)] hover:text-[var(--text)] transition-colors cursor-pointer"
                 data-testid="quick-alarm-tomorrow-8"
               >
                 <Bell size={12} className="text-[var(--accent)]" />
@@ -552,7 +553,7 @@ export const Alarms: React.FC<AlarmsProps> = ({
               <button
                 type="button"
                 onClick={handleQuickDaily730}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium bg-black/40 hover:bg-white/10 border border-white/10 hover:border-white/20 text-white/80 hover:text-white backdrop-blur-xl transition-all cursor-pointer shadow-sm"
+                className="flex h-9 items-center gap-1.5 px-3 rounded-[var(--radius-control)] text-xs font-medium bg-[var(--surface)] hover:bg-[var(--surface-hover)] border border-[var(--border)] hover:border-[var(--border-strong)] text-[var(--text-secondary)] hover:text-[var(--text)] transition-colors cursor-pointer"
                 data-testid="quick-alarm-daily-730"
               >
                 <Plus size={12} className="text-[var(--accent)]" />
@@ -572,23 +573,25 @@ export const Alarms: React.FC<AlarmsProps> = ({
         >
           {effectiveAlarms.length === 0 ? (
             <div className="flex-1 flex items-center justify-center p-8">
-              <div className="max-w-md w-full rounded-2xl border border-white/10 bg-black/40 backdrop-blur-xl p-8 flex flex-col items-center text-center shadow-xl">
-                <div className="w-12 h-12 rounded-2xl bg-white/5 border border-white/10 flex items-center justify-center text-[var(--accent)] mb-4 shadow-inner">
+              <div className="max-w-md w-full rounded-[var(--radius-card)] border border-[var(--border)] bg-[var(--surface)] p-8 flex flex-col items-center text-center">
+                <div className="w-12 h-12 rounded-2xl bg-[var(--surface-hover)] border border-[var(--border)] flex items-center justify-center text-[var(--accent)] mb-4 shadow-inner">
                   <Bell size={24} />
                 </div>
-                <h3 className="text-base font-semibold text-white mb-1.5">
+                <h3 className="text-base font-semibold text-[var(--text)] mb-1.5">
                   {t.alarmsEmpty}
                 </h3>
-                <p className="text-xs text-white/50 mb-6 max-w-xs leading-relaxed">
-                  {t.assistantPrompt}
+                <p className="text-xs text-[var(--text-muted)] mb-6 max-w-xs leading-relaxed">
+                  {I18nService.getLang() === 'ru'
+                    ? 'Выберите быстрый вариант выше или задайте время и повторение.'
+                    : 'Choose a shortcut above or set a time and repeat schedule.'}
                 </p>
                 <button
                   type="button"
                   onClick={handleOpenCreate}
-                  className="inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-semibold bg-[var(--accent)] text-[var(--bg)] shadow-md hover:opacity-90 active:scale-95 transition-all cursor-pointer"
+                    className="inline-flex h-9 items-center gap-2 px-4 rounded-[var(--radius-control)] text-xs font-semibold bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 active:scale-95 transition-all cursor-pointer"
                   style={{
                     backgroundColor: 'var(--accent)',
-                    color: 'var(--bg, #000)',
+                    color: 'var(--accent-fg)',
                   }}
                 >
                   <Plus size={14} />
@@ -635,7 +638,7 @@ export const Alarms: React.FC<AlarmsProps> = ({
                 return (
                   <div
                     key={alarm.id}
-                    className={`group relative rounded-2xl border border-white/10 bg-black/40 backdrop-blur-xl p-4 sm:p-5 flex items-center justify-between gap-4 shadow-lg transition-all hover:border-white/20 hover:bg-black/50 ${
+                    className={`group relative rounded-[var(--radius-card)] border border-[var(--border)] bg-[var(--surface)] p-4 sm:p-5 flex items-center justify-between gap-4 transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--surface-elevated)] ${
                       alarm.enabled ? 'opacity-100' : 'opacity-50'
                     }`}
                     data-testid={`alarm-row-${alarm.id}`}
@@ -645,21 +648,21 @@ export const Alarms: React.FC<AlarmsProps> = ({
                       type="button"
                       disabled={derived}
                       aria-label={`Редактировать будильник ${alarm.label}, ${alarm.time}`}
-                      className={`flex flex-col sm:flex-row sm:items-baseline gap-2 sm:gap-6 min-w-0 flex-1 text-left bg-transparent border-0 p-0 ${
-                        !derived ? 'cursor-pointer' : 'cursor-default'
-                      }`}
+                        className={`flex flex-col sm:flex-row sm:items-baseline gap-2 sm:gap-6 min-w-0 flex-1 text-left bg-transparent border-0 p-0 rounded-[var(--radius-control)] ${
+                          !derived ? 'cursor-pointer focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]' : 'cursor-default'
+                        }`}
                       onClick={() => !derived && handleOpenEdit(alarm)}
                     >
                       <div className="flex items-center gap-2.5 shrink-0">
                         <span
-                          className="font-mono text-3xl sm:text-4xl font-bold tracking-tight text-white tabular-nums"
+                          className="font-mono text-3xl sm:text-4xl font-bold tracking-tight text-[var(--text)] tabular-nums"
                           aria-label={`Время будильника ${alarm.label}`}
                         >
                           {heroTime}
                         </span>
                         {derived && (
                           <span
-                            className="text-[10px] px-2 py-0.5 rounded-full border border-white/15 bg-white/5 text-white/50 shrink-0 font-medium"
+                            className="text-[10px] px-2 py-0.5 rounded-full border border-[var(--border)] bg-[var(--surface-hover)] text-[var(--text-muted)] shrink-0 font-medium"
                             title="Из программы"
                           >
                             Программа
@@ -670,18 +673,18 @@ export const Alarms: React.FC<AlarmsProps> = ({
                       <div className="flex flex-col min-w-0 justify-center">
                         <span
                           title={alarm.label}
-                          className={`text-sm sm:text-base font-semibold line-clamp-2 break-words text-white/90 ${
-                            !derived ? 'group-hover:text-white transition-colors' : ''
+                          className={`text-sm sm:text-base font-semibold line-clamp-2 break-words text-[var(--text)] ${
+                            !derived ? 'group-hover:text-[var(--text)] transition-colors' : ''
                           }`}
                         >
                           {alarm.label}
                         </span>
-                        <div className="flex items-center gap-2 text-xs text-white/50 flex-wrap mt-0.5">
+                        <div className="flex items-center gap-2 text-xs text-[var(--text-muted)] flex-wrap mt-0.5">
                           <span>{repeatSummary}</span>
                           {alarm.enabled && heroTime !== alarm.time && (
                             <>
                               <span className="opacity-30">•</span>
-                              <span className="text-white/40">старт {alarm.time}</span>
+                              <span className="text-[var(--text-faint)]">старт {alarm.time}</span>
                             </>
                           )}
                           {nextHuman && (
@@ -714,7 +717,7 @@ export const Alarms: React.FC<AlarmsProps> = ({
                         {/* Note in full (no ellipsis truncation) */}
                         {Boolean(alarm.note && alarm.note.trim()) && (
                           <div
-                            className="mt-1 text-xs text-white/70 font-normal leading-relaxed break-words whitespace-normal"
+                            className="mt-1 text-xs text-[var(--text-secondary)] font-normal leading-relaxed break-words whitespace-normal"
                             title={alarm.note || undefined}
                             data-testid={`alarm-note-${alarm.id}`}
                           >
@@ -750,7 +753,7 @@ export const Alarms: React.FC<AlarmsProps> = ({
                         onClick={() => handleOpenEdit(alarm)}
                         title={derived ? 'Редактируется в шаге программы' : 'Редактировать будильник'}
                         aria-label={`Редактировать ${alarm.label}`}
-                        className="p-2 rounded-xl bg-white/5 hover:bg-white/15 text-white/60 hover:text-white transition-colors cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed border border-white/5 hover:border-white/10"
+                        className="flex h-9 w-9 items-center justify-center rounded-[var(--radius-control)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] text-[var(--text-muted)] hover:text-[var(--text)] transition-colors cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed border border-[var(--border)] hover:border-[var(--border-strong)]"
                       >
                         <Edit2 size={14} />
                       </button>
@@ -760,7 +763,7 @@ export const Alarms: React.FC<AlarmsProps> = ({
                         onClick={() => handleDelete(alarm.id)}
                         title="Удалить"
                         aria-label={`Удалить ${alarm.label}`}
-                        className="p-2 rounded-xl bg-white/5 hover:bg-red-500/20 text-white/50 hover:text-red-400 transition-colors cursor-pointer border border-white/5 hover:border-red-500/20"
+                        className="flex h-9 w-9 items-center justify-center rounded-[var(--radius-control)] bg-[var(--surface)] hover:bg-[var(--danger-soft)] text-[var(--text-muted)] hover:text-[var(--danger-text)] transition-colors cursor-pointer border border-[var(--border)] hover:border-[var(--danger-border)]"
                       >
                         <Trash2 size={14} />
                       </button>
@@ -774,17 +777,17 @@ export const Alarms: React.FC<AlarmsProps> = ({
                   {/* 1. Ближайшие (Upcoming) Group */}
                   <div className="space-y-3" data-testid="alarms-upcoming-section">
                     <div className="flex items-center justify-between px-1">
-                      <h4 className="text-xs font-semibold uppercase tracking-wider text-white/60">
+                      <h4 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
                         {t.alarmsSectionUpcoming}
                       </h4>
-                      <span className="text-[11px] font-mono text-white/40">
+                      <span className="text-[11px] font-mono text-[var(--text-faint)]">
                         {upcomingAlarms.length}
                       </span>
                     </div>
 
                     {upcomingAlarms.length === 0 ? (
                       <div
-                        className="rounded-2xl border border-dashed border-white/10 bg-white/5 p-4 text-center text-xs text-white/40 italic"
+                        className="rounded-2xl border border-dashed border-[var(--border)] bg-[var(--surface-hover)] p-4 text-center text-xs text-[var(--text-faint)] italic"
                         data-testid="upcoming-empty-notice"
                       >
                         {t.alarmsEmpty}
@@ -802,14 +805,14 @@ export const Alarms: React.FC<AlarmsProps> = ({
                         onClick={() => setIsAllExpanded((prev) => !prev)}
                         data-testid="toggle-remaining-alarms"
                         aria-expanded={isAllExpanded}
-                        className="flex items-center justify-between w-full px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 transition-colors cursor-pointer text-left"
+                        className="flex h-9 items-center justify-between w-full px-3 rounded-[var(--radius-control)] bg-[var(--surface)] hover:bg-[var(--surface-hover)] border border-[var(--border)] hover:border-[var(--border-strong)] transition-colors cursor-pointer text-left"
                       >
-                        <span className="text-xs font-semibold uppercase tracking-wider text-white/70">
+                        <span className="text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
                           {t.alarmsSectionAll} ({remainingAlarms.length})
                         </span>
                         <ChevronDown
                           size={14}
-                          className={`text-white/50 transition-transform duration-200 ${
+                          className={`text-[var(--text-muted)] transition-transform duration-200 ${
                             isAllExpanded ? 'rotate-180' : ''
                           }`}
                         />

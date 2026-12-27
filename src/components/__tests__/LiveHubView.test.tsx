@@ -230,4 +230,35 @@ describe('LiveHubView', () => {
     fireEvent.click(screen.getByTestId('live-sessions-toggle-btn'));
     expect(screen.queryByTestId('live-sessions-sidebar')).toBeNull();
   });
+
+  it('marks the Chat tab busy while switching an active Live session back to text', async () => {
+    render(<LiveHubView onOpenSettings={vi.fn()}>Chat</LiveHubView>);
+    fireEvent.click(screen.getByTestId('assistant-tab-live'));
+    fireEvent.click(screen.getByTestId('live-hub-toggle-btn'));
+    await waitFor(() =>
+      expect(screen.getByTestId('live-state-label').textContent).toContain(
+        I18nService.t().liveStateListening,
+      ),
+    );
+
+    const tablist = screen.getByRole('tablist');
+    const chatTab = screen.getByTestId('assistant-tab-chat');
+    expect(tablist.getAttribute('aria-busy')).toBe('false');
+    expect(chatTab.getAttribute('title')).toContain('Live');
+
+    const stop = Promise.withResolvers<LiveStatus>();
+    vi.mocked(LiveVoice.stop).mockReturnValueOnce(stop.promise);
+    fireEvent.click(chatTab);
+    await waitFor(() => {
+      expect(tablist.getAttribute('aria-busy')).toBe('true');
+      expect(chatTab.hasAttribute('disabled')).toBe(true);
+    });
+    expect(chatTab.getAttribute('aria-selected')).toBe('false');
+    expect(screen.getByTestId('assistant-tab-live').getAttribute('aria-selected')).toBe('true');
+
+    stop.resolve({ ...(LiveVoice.status() as LiveStatus), state: 'idle' });
+    await waitFor(() => expect(chatTab.getAttribute('aria-selected')).toBe('true'));
+    expect(tablist.getAttribute('aria-busy')).toBe('false');
+    expect(chatTab.hasAttribute('disabled')).toBe(false);
+  });
 });

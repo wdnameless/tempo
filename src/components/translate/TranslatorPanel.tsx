@@ -23,6 +23,7 @@ import { ReferencePanel } from './ReferencePanel';
 import { DocsPanel } from './DocsPanel';
 import { CompareView } from './CompareView';
 import { ProviderBar } from './ProviderBar';
+import { Button, EmptyState, ScreenHeader, Select } from '../ui';
 import { I18nService } from '../../services/i18n';
 import { isTauri } from '../../services/platform';
 import { getPref, setPref } from '../../services/settings';
@@ -470,116 +471,107 @@ export const TranslatorPanel: React.FC = () => {
     : customError || null;
 
   return (
-    <div className="flex flex-col h-full w-full bg-[var(--bg)] text-[var(--text)] overflow-hidden">
-      {/* Simplified Theme-Safe Header & Language Bar */}
-      <div className="flex flex-wrap items-center justify-between px-5 py-3 border-b border-[var(--border)] shrink-0 gap-3 bg-[var(--bg)]">
-        <div className="flex items-center gap-2.5">
-          <div className="w-7 h-7 rounded-lg bg-[var(--accent-soft)] flex items-center justify-center text-[var(--accent)]">
-            <Languages size={16} />
-          </div>
-          <h1 className="text-sm font-semibold leading-none text-[var(--text)]">
-            {t.tempo_translate_panel_title || 'Переводчик'}
-          </h1>
-          <div className="flex items-center gap-0.5 bg-[var(--surface)] p-0.5 rounded-lg border border-[var(--border)] ml-2">
-            <button
-              type="button"
-              onClick={() => setActiveMode('text')}
-              className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer ${
-                activeMode === 'text'
-                  ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
-                  : 'text-[var(--text-muted)] hover:text-[var(--text)]'
-              }`}
-            >
-              {t.tempo_translate_panel_title || 'Текст'}
-            </button>
-            <button
-              type="button"
-              data-testid="mode-tab-docs"
-              onClick={() => setActiveMode('docs')}
-              className={`flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer ${
-                activeMode === 'docs'
-                  ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
-                  : 'text-[var(--text-muted)] hover:text-[var(--text)]'
-              }`}
-            >
-              <FileText size={12} />
-              <span>{t.tempo_translate_doc_title || 'Документы'}</span>
-            </button>
-            <button
-              type="button"
-              data-testid="mode-tab-compare"
-              onClick={() => setActiveMode('compare')}
-              className={`flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer ${
-                activeMode === 'compare'
-                  ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
-                  : 'text-[var(--text-muted)] hover:text-[var(--text)]'
-              }`}
-            >
-              <Layers size={12} />
-              <span>{tRecord.tempo_translate_cmp_title || 'Сравнение'}</span>
-            </button>
-          </div>
-        </div>
+    <div className="flex h-full w-full flex-col overflow-hidden bg-[var(--bg)] text-[var(--text)]">
+      <div className="flex shrink-0 flex-col gap-3 border-b border-[var(--border)] bg-[var(--bg)] px-4 py-3 lg:px-5">
+        <ScreenHeader
+          className="pb-0"
+          title={
+            <div className="flex items-center gap-2">
+              <Languages size={18} className="text-[var(--accent)]" />
+              <span>{t.tempo_translate_panel_title || 'Переводчик'}</span>
+            </div>
+          }
+          action={
+            <div className="flex items-center gap-1 rounded-[var(--radius-control)] border border-[var(--border)] bg-[var(--surface)] p-1">
+              <Button
+                type="button"
+                variant={activeMode === 'text' ? 'primary' : 'ghost'}
+                size="sm"
+                onClick={() => setActiveMode('text')}
+              >
+                {t.tempo_translate_panel_title || 'Текст'}
+              </Button>
+              <Button
+                type="button"
+                data-testid="mode-tab-docs"
+                variant={activeMode === 'docs' ? 'primary' : 'ghost'}
+                size="sm"
+                onClick={() => setActiveMode('docs')}
+              >
+                <FileText size={12} />
+                <span>{t.tempo_translate_doc_title || 'Документы'}</span>
+              </Button>
+              <Button
+                type="button"
+                data-testid="mode-tab-compare"
+                variant={activeMode === 'compare' ? 'primary' : 'ghost'}
+                size="sm"
+                onClick={() => setActiveMode('compare')}
+              >
+                <Layers size={12} />
+                <span>{tRecord.tempo_translate_cmp_title || 'Сравнение'}</span>
+              </Button>
+            </div>
+          }
+        />
 
-        {/* Language Selection Bar & Pinned Languages */}
-        <div className="flex items-center gap-2 flex-wrap">
-          <div className="flex items-center gap-1 bg-[var(--surface)] border border-[var(--border)] rounded-lg p-0.5">
-            <select
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+            <Select
               aria-label={t.tempo_translate_source || 'Исходный язык'}
               value={sourceLang}
               onChange={(e) => void handleSourceChange(e.target.value)}
-              style={{ backgroundColor: 'var(--surface)', color: 'var(--text)' }}
-              className="text-xs font-medium px-2 py-1 rounded-md focus:outline-none cursor-pointer"
+              wrapperClassName="w-auto"
+              className="min-w-[136px] pr-8 text-body"
             >
-              <option value="auto" style={{ backgroundColor: 'var(--surface)', color: 'var(--text)' }}>
+              <option value="auto">
                 {detectedLang ? `Авто (${detectedLang})` : t.tempo_translate_panel_source_auto || 'Авто'}
               </option>
               {COMMON_TRANSLATE_LANGUAGES.map((lang) => (
-                <option key={`src-${lang.code}`} value={lang.code} style={{ backgroundColor: 'var(--surface)', color: 'var(--text)' }}>
+                <option key={`src-${lang.code}`} value={lang.code}>
                   {lang.name}
                 </option>
               ))}
-            </select>
+            </Select>
 
-            <button
+            <Button
               type="button"
+              variant="ghost"
+              size="icon"
               onClick={() => void handleSwap()}
               title={t.tempo_translate_panel_swap || 'Поменять языки'}
               aria-label={t.tempo_translate_panel_swap || 'Поменять языки'}
-              className="p-1 rounded-md hover:bg-[var(--elevated)] text-[var(--text-muted)] hover:text-[var(--text)] transition-colors cursor-pointer"
             >
-              <ArrowLeftRight size={13} />
-            </button>
+              <ArrowLeftRight size={14} />
+            </Button>
 
-            <select
+            <Select
               aria-label={t.tempo_translate_target || 'Целевой язык'}
               value={targetLang}
               onChange={(e) => void handleTargetChange(e.target.value)}
-              style={{ backgroundColor: 'var(--surface)', color: 'var(--text)' }}
-              className="text-xs font-medium px-2 py-1 rounded-md focus:outline-none cursor-pointer"
+              wrapperClassName="w-auto"
+              className="min-w-[136px] pr-8 text-body"
             >
               {COMMON_TRANSLATE_LANGUAGES.map((lang) => (
-                <option key={`tgt-${lang.code}`} value={lang.code} style={{ backgroundColor: 'var(--surface)', color: 'var(--text)' }}>
+                <option key={`tgt-${lang.code}`} value={lang.code}>
                   {lang.name}
                 </option>
               ))}
-            </select>
+            </Select>
           </div>
 
-          <div className="flex items-center gap-0.5 bg-[var(--surface)] border border-[var(--border)] rounded-lg p-0.5">
-            <button
+          <div className="flex items-center gap-0.5 rounded-[var(--radius-control)] border border-[var(--border)] bg-[var(--surface)] p-1">
+            <Button
               type="button"
+              variant="ghost"
+              size="sm"
               onClick={() => void handleTogglePin(targetLang)}
               title={pinnedLangs.includes(targetLang) ? 'Открепить целевой язык' : 'Закрепить целевой язык'}
               aria-label="Toggle pin language"
-              className={`p-1 rounded-md transition-colors cursor-pointer ${
-                pinnedLangs.includes(targetLang)
-                  ? 'text-[var(--accent)] hover:bg-[var(--elevated)]'
-                  : 'text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--elevated)]'
-              }`}
+              className="px-2"
             >
               <Pin size={12} className={pinnedLangs.includes(targetLang) ? 'fill-[var(--accent)]' : ''} />
-            </button>
+            </Button>
             {pinnedLangs.map((pCode) => {
               const isActive = targetLang.toLowerCase() === pCode.toLowerCase();
               return (
@@ -587,10 +579,10 @@ export const TranslatorPanel: React.FC = () => {
                   key={`pin-${pCode}`}
                   type="button"
                   onClick={() => void handleTargetChange(pCode)}
-                  className={`px-2 py-0.5 rounded-md text-xs font-medium uppercase transition-colors cursor-pointer ${
+                  className={`h-8 cursor-pointer rounded-[6px] px-2.5 text-meta font-semibold uppercase transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] ${
                     isActive
-                      ? 'bg-[var(--accent)] text-[var(--accent-fg)] font-semibold'
-                      : 'text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--elevated)]'
+                      ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
+                      : 'text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]'
                   }`}
                   title={`Выбрать ${pCode} (Ctrl+L)`}
                 >
@@ -609,8 +601,8 @@ export const TranslatorPanel: React.FC = () => {
       />
 
       {/* Main Translation Split View & Clean History Sidebar */}
-      <div className="flex flex-1 min-h-0 divide-x divide-[var(--border)] overflow-hidden">
-        <div className="flex-1 flex flex-col p-5 gap-3.5 overflow-y-auto bg-[var(--bg)]">
+      <div className="flex min-h-0 flex-1 divide-x divide-[var(--border)] overflow-hidden">
+        <div className="flex min-w-0 flex-1 flex-col gap-3.5 overflow-y-auto bg-[var(--bg)] p-4 lg:p-5">
           {activeMode === 'docs' ? (
             <DocsPanel
               sourceLang={sourceLang}
@@ -630,90 +622,84 @@ export const TranslatorPanel: React.FC = () => {
               {/* Compact Action Toolbar */}
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <button
+                  <Button
                     type="button"
+                    variant="secondary"
+                    size="sm"
                     onClick={() => void handlePaste()}
                     title={t.tempo_translate_panel_paste || 'Вставить из буфера'}
-                    className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-[var(--surface)] border border-[var(--border)] text-[var(--text)] hover:bg-[var(--elevated)] transition-colors cursor-pointer"
                   >
                     <ClipboardPaste size={13} />
                     <span>{t.tempo_translate_panel_paste || 'Вставить'}</span>
-                  </button>
-                  <button
+                  </Button>
+                  <Button
                     type="button"
+                    variant="secondary"
+                    size="sm"
                     onClick={handleUnwrapLines}
                     disabled={!sourceText}
                     title={t.tempo_translate_panel_unwrap || 'Убрать переносы'}
-                    className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-[var(--surface)] border border-[var(--border)] text-[var(--text)] hover:bg-[var(--elevated)] transition-colors disabled:opacity-40 cursor-pointer"
                   >
                     <WrapText size={13} />
                     <span>{t.tempo_translate_panel_unwrap || 'Убрать переносы'}</span>
-                  </button>
-                  <button
+                  </Button>
+                  <Button
                     type="button"
+                    variant="ghost"
+                    size="sm"
                     onClick={handleClear}
                     disabled={!sourceText && !translatedText}
                     title={t.tempo_translate_panel_clear || 'Очистить'}
-                    className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-[var(--surface)] border border-[var(--border)] text-[var(--text-muted)] hover:text-[var(--danger)] hover:bg-[var(--elevated)] transition-colors disabled:opacity-40 cursor-pointer"
                   >
                     <RotateCcw size={13} />
                     <span>{t.tempo_translate_panel_clear || 'Очистить'}</span>
-                  </button>
-                  <button
+                  </Button>
+                  <Button
                     type="button"
+                    variant={showRulesDrawer ? 'primary' : 'secondary'}
+                    size="sm"
                     onClick={() => setShowRulesDrawer((curr) => !curr)}
                     title={t.tempo_translate_ai_rules_title || 'Правила автозамены'}
-                    className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
-                      showRulesDrawer
-                        ? 'bg-[var(--accent)] text-[var(--accent-fg)] border-transparent'
-                        : 'bg-[var(--surface)] border-[var(--border)] text-[var(--text)] hover:bg-[var(--elevated)]'
-                    }`}
                   >
                     <SlidersHorizontal size={13} />
                     <span>{t.tempo_translate_ai_rules_title || 'Правила'}</span>
                     {rulesAppliedCount > 0 && (
-                      <span className="px-1 bg-amber-500/20 text-amber-500 rounded text-[10px] font-bold">
+                      <span className="rounded bg-[var(--warning-soft)] px-1 text-micro font-bold text-[var(--warning)]">
                         {rulesAppliedCount}
                       </span>
                     )}
-                  </button>
-                  <button
+                  </Button>
+                  <Button
                     type="button"
                     data-testid="translate-ai-toggle-btn"
+                    variant={showAiDrawer || aiResult ? 'primary' : 'secondary'}
+                    size="sm"
                     onClick={() => setShowAiDrawer((v) => !v)}
-                    className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
-                      showAiDrawer || aiResult
-                        ? 'bg-[var(--accent-soft)] text-[var(--accent)] border-[var(--accent)]/40'
-                        : 'bg-[var(--surface)] border-[var(--border)] text-[var(--text)] hover:bg-[var(--elevated)]'
-                    }`}
                   >
                     <Sparkles size={13} />
                     <span>{t.tempo_translate_ai_title || 'AI-текст'}</span>
-                  </button>
+                  </Button>
                 </div>
 
-                <button
+                <Button
                   type="button"
+                  variant="secondary"
+                  size="sm"
                   onClick={() => void handleCopy()}
                   disabled={!translatedText && !sourceText}
                   title={copied ? t.tempo_translate_copied || 'Скопировано!' : t.tempo_translate_panel_copy || 'Копировать'}
-                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
-                    copied
-                      ? 'bg-emerald-500/15 text-emerald-500 border-emerald-500/30'
-                      : 'bg-[var(--surface)] border-[var(--border)] text-[var(--text)] hover:bg-[var(--elevated)] disabled:opacity-40'
-                  }`}
                 >
                   {copied ? <Check size={13} /> : <Copy size={13} />}
                   <span>{copied ? (t.tempo_translate_copied || 'Скопировано!') : (t.tempo_translate_panel_copy || 'Копировать')}</span>
-                </button>
+                </Button>
               </div>
 
               {/* Clean High-Contrast Two-Pane Text Area Grid */}
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 flex-1 min-h-[300px]">
-                <div className="flex flex-col bg-[var(--surface)] border border-[var(--border)] rounded-xl p-4 focus-within:border-[var(--accent)] transition-colors">
-                  <div className="flex items-center justify-between text-xs text-[var(--text-muted)] font-medium mb-2">
+              <div className="grid min-h-[300px] flex-1 grid-cols-1 gap-4 lg:grid-cols-2">
+                <div className="flex flex-col rounded-[var(--radius-card)] border border-[var(--border)] bg-[var(--surface)] p-4 transition-colors focus-within:border-[var(--accent)]">
+                  <div className="mb-2 flex items-center justify-between text-meta font-medium text-[var(--text-muted)]">
                     <span>{t.tempo_translate_panel_source_label || 'Исходный текст'}</span>
-                    <span className="font-mono text-[11px]">{sourceText.length}</span>
+                    <span className="font-mono text-micro">{sourceText.length}</span>
                   </div>
                   <textarea
                     aria-label={t.tempo_translate_panel_source_label || 'Исходный текст'}
@@ -731,34 +717,34 @@ export const TranslatorPanel: React.FC = () => {
                         setSelectedTerm(sel);
                       }
                     }}
-                    className="flex-1 bg-transparent resize-none focus:outline-none text-[14px] text-[var(--text)] leading-relaxed placeholder:text-[var(--text-muted)]"
+                    className="flex-1 resize-none bg-transparent text-copy leading-relaxed text-[var(--text)] placeholder:text-[var(--text-faint)] focus:outline-none"
                   />
                 </div>
 
-                <div className="flex flex-col bg-[var(--surface)] border border-[var(--border)] rounded-xl p-4">
-                  <div className="flex items-center justify-between text-xs text-[var(--text-muted)] font-medium mb-2">
-                    <span className="flex items-center gap-1.5">
+                <div className="flex flex-col rounded-[var(--radius-card)] border border-[var(--border)] bg-[var(--surface)] p-4">
+                  <div className="mb-2 flex items-center justify-between gap-2 text-meta font-medium text-[var(--text-muted)]">
+                    <span className="flex flex-wrap items-center gap-1.5">
                       <span>{t.tempo_translate_panel_target_label || 'Перевод'}</span>
-                      <span className="px-1.5 py-0.5 rounded bg-[var(--elevated)] text-[10px] font-medium text-[var(--text-muted)]">
+                      <span className="rounded bg-[var(--elevated)] px-1.5 py-0.5 text-micro font-medium text-[var(--text-muted)]">
                         {TRANSLATE_PROVIDERS.find((p) => p.id === activeProvider)?.shortLabel ?? activeProvider}
                       </span>
                       {loading && (
-                        <span className="text-[10px] text-[var(--accent)] animate-pulse">
+                        <span className="animate-pulse text-micro text-[var(--accent)]">
                           {t.tempo_translate_panel_translating || 'Перевод...'}
                         </span>
                       )}
                     </span>
-                    <span className="font-mono text-[11px]">{translatedText.length}</span>
+                    <span className="shrink-0 font-mono text-micro">{translatedText.length}</span>
                   </div>
 
                   {errorMessage ? (
-                    <div className="p-3 rounded-lg bg-[var(--danger-soft)] border border-[var(--danger-border)] text-[var(--danger)] text-xs">
+                    <div className="rounded-[var(--radius-control)] border border-[var(--danger-border)] bg-[var(--danger-soft)] p-3 text-body text-[var(--danger-text)]">
                       {errorMessage}
                     </div>
                   ) : (
                     <div
                       aria-label={t.tempo_translate_panel_target_label || 'Перевод'}
-                      className="flex-1 text-[14px] text-[var(--text)] leading-relaxed select-text whitespace-pre-wrap overflow-y-auto"
+                      className="flex-1 select-text overflow-y-auto whitespace-pre-wrap text-copy leading-relaxed text-[var(--text)]"
                     >
                       {translatedText || (
                         <span className="text-[var(--text-muted)] italic">
@@ -805,7 +791,7 @@ export const TranslatorPanel: React.FC = () => {
                       </span>
                     </div>
                     {rulesAppliedCount > 0 && (
-                      <span className="text-[11px] text-amber-500 font-medium">
+                      <span className="text-meta font-medium text-[var(--warning)]">
                         {t.tempo_translate_ai_rules_applied || 'Применено правил'}: {rulesAppliedCount}
                       </span>
                     )}
@@ -858,7 +844,7 @@ export const TranslatorPanel: React.FC = () => {
                             />
                             <span className="font-mono text-[var(--text)] truncate max-w-[140px]">"{r.find}"</span>
                             <span className="text-[var(--text-muted)]">→</span>
-                            <span className="font-mono text-emerald-500 truncate max-w-[140px]">"{r.replace}"</span>
+                            <span className="max-w-[140px] truncate font-mono text-[var(--success)]">"{r.replace}"</span>
                           </div>
                           <button
                             type="button"
@@ -992,7 +978,7 @@ export const TranslatorPanel: React.FC = () => {
                           title={aiCopied ? (t.tempo_translate_copied || 'Скопировано!') : (t.tempo_translate_ai_copy || 'Копировать')}
                           className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium border border-[var(--border)] text-[var(--text)] hover:bg-[var(--elevated)] transition-colors cursor-pointer"
                         >
-                          {aiCopied ? <Check size={12} className="text-emerald-500" /> : <Copy size={12} />}
+                          {aiCopied ? <Check size={12} className="text-[var(--success)]" /> : <Copy size={12} />}
                           <span>{aiCopied ? (t.tempo_translate_copied || 'Скопировано!') : (t.tempo_translate_ai_copy || 'Копировать')}</span>
                         </button>
                         <button
@@ -1014,49 +1000,50 @@ export const TranslatorPanel: React.FC = () => {
         </div>
 
         {/* Clean Theme-Safe History / Reference Sidebar */}
-        <div className="w-72 flex flex-col bg-[var(--surface)]/50 shrink-0 overflow-hidden">
-          <div className="flex items-center justify-between p-2.5 border-b border-[var(--border)]">
+        <div className="flex w-64 shrink-0 flex-col overflow-hidden bg-[var(--surface)]/50 xl:w-72">
+          <div className="flex items-center justify-between gap-2 border-b border-[var(--border)] p-2.5">
             <h2 className="sr-only">
               {t.tempo_translate_hist_title || 'История'}
             </h2>
-            <div className="flex items-center gap-1 bg-[var(--bg)] p-0.5 rounded-lg border border-[var(--border)]">
+            <div className="flex min-w-0 items-center gap-0.5 rounded-[var(--radius-control)] border border-[var(--border)] bg-[var(--bg)] p-1">
               <button
                 type="button"
                 onClick={() => setSidebarTab('history')}
-                className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                className={`flex min-w-0 cursor-pointer items-center gap-1.5 rounded-[6px] px-2 py-1.5 text-meta font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] ${
                   sidebarTab === 'history'
                     ? 'bg-[var(--elevated)] text-[var(--text)]'
                     : 'text-[var(--text-muted)] hover:text-[var(--text)]'
                 }`}
               >
-                <History size={13} />
-                <span>{t.tempo_translate_hist_title || 'История'}</span>
-                <span className="text-[10px] text-[var(--text-muted)]">({historyItems.length})</span>
+                <History size={13} className="shrink-0" />
+                <span className="truncate">{t.tempo_translate_hist_title || 'История'}</span>
+                <span className="text-micro text-[var(--text-muted)]">({historyItems.length})</span>
               </button>
               <button
                 type="button"
                 data-testid="sidebar-tab-reference"
                 onClick={() => setSidebarTab('reference')}
-                className={`flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                className={`flex min-w-0 cursor-pointer items-center gap-1.5 rounded-[6px] px-2 py-1.5 text-meta font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] ${
                   sidebarTab === 'reference'
                     ? 'bg-[var(--elevated)] text-[var(--text)]'
                     : 'text-[var(--text-muted)] hover:text-[var(--text)]'
                 }`}
               >
-                <BookOpen size={13} />
-                <span>{t.tempo_translate_ref_title || 'Справочник'}</span>
+                <BookOpen size={13} className="shrink-0" />
+                <span className="truncate">{t.tempo_translate_ref_title || 'Справочник'}</span>
               </button>
             </div>
             {sidebarTab === 'history' && historyItems.length > 0 && (
-              <button
+              <Button
                 type="button"
+                variant="ghost"
+                size="icon"
                 onClick={() => void handleClearHistory()}
                 title={t.tempo_translate_hist_clear || 'Очистить историю'}
                 aria-label={t.tempo_translate_hist_clear || 'Очистить историю'}
-                className="p-1 rounded-lg text-[var(--text-muted)] hover:text-[var(--danger)] hover:bg-[var(--elevated)] transition-colors cursor-pointer"
               >
-                <Trash2 size={13} />
-              </button>
+                <Trash2 size={14} />
+              </Button>
             )}
           </div>
 
@@ -1068,33 +1055,34 @@ export const TranslatorPanel: React.FC = () => {
               className="flex-1"
             />
           ) : (
-            <div className="flex-1 overflow-y-auto p-2 space-y-1.5">
+            <div className="flex-1 space-y-1.5 overflow-y-auto p-2">
               {historyItems.length === 0 ? (
-                <div className="flex flex-col items-center justify-center h-48 text-[var(--text-muted)] text-center p-4">
-                  <History size={24} className="opacity-30 mb-2" />
-                  <p className="text-xs">{t.tempo_translate_hist_empty || 'История пуста'}</p>
-                </div>
+                <EmptyState
+                  className="w-full border-0"
+                  icon={<History size={24} />}
+                  title={t.tempo_translate_hist_empty || 'История пуста'}
+                />
               ) : (
                 historyItems.map((item) => (
                   <button
                     key={item.id}
                     type="button"
                     onClick={() => handleRestoreHistory(item)}
-                    className="w-full text-left p-2.5 rounded-xl bg-[var(--surface)] hover:bg-[var(--elevated)] border border-[var(--border)]/60 transition-colors cursor-pointer"
+                    className="w-full cursor-pointer rounded-[var(--radius-control)] border border-[var(--border)] bg-[var(--surface)] p-2.5 text-left transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--elevated)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
                     title="Кликните для восстановления"
                   >
-                    <div className="flex items-center justify-between text-[10px] font-semibold text-[var(--text-muted)] mb-1">
+                    <div className="mb-1 flex items-center justify-between gap-2 text-micro font-semibold text-[var(--text-muted)]">
                       <span className="uppercase text-[var(--accent)]">
                         {item.source} → {item.target}
                       </span>
-                      <span className="opacity-70 text-[9px] font-mono">
+                      <span className="shrink-0 font-mono text-micro opacity-70">
                         {new Date(item.translated_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                       </span>
                     </div>
-                    <p className="text-xs text-[var(--text)] truncate font-medium">
+                    <p className="truncate text-body font-medium text-[var(--text)]">
                       {item.src_text}
                     </p>
-                    <p className="text-xs text-[var(--text-muted)] truncate mt-0.5">
+                    <p className="mt-0.5 truncate text-meta text-[var(--text-muted)]">
                       {item.trans}
                     </p>
                   </button>

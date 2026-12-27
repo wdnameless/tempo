@@ -76,7 +76,10 @@ export const BillingInvoiceView: React.FC<BillingInvoiceViewProps> = ({
   return (
     <div
       data-testid="billing-invoice-view"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 overflow-y-auto"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="billing-invoice-title"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 overflow-y-auto"
     >
       <style>{`
         @media print {
@@ -108,18 +111,17 @@ export const BillingInvoiceView: React.FC<BillingInvoiceViewProps> = ({
         {/* Controls Bar (hidden during print) */}
         <div className="no-print flex items-center justify-between px-5 py-3 border-b border-[var(--border)] bg-[var(--elevated)]">
           <div className="flex items-center gap-3">
-            <span className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-              {t.invoiceTitle}
-            </span>
-            <div className="flex items-center gap-1 bg-[var(--surface)] border border-[var(--border)] rounded px-1.5 py-0.5">
-              <Globe size={12} className="text-[var(--text-faint)]" />
+            <div className="flex items-center gap-1 bg-[var(--surface)] border border-[var(--border)] rounded-[var(--radius-control)] px-1">
+              <Globe size={12} className="text-[var(--text-faint)] mx-1" aria-hidden="true" />
               <button
                 type="button"
                 data-testid="invoice-lang-ru"
+                aria-pressed={lang === 'ru'}
+                aria-label={t.invoiceLangRu}
                 onClick={() => setLang('ru')}
-                className={`text-[11px] px-1.5 py-0.5 rounded font-medium ${
+                className={`h-8 px-2 rounded-[6px] text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] cursor-pointer ${
                   lang === 'ru'
-                    ? 'bg-[var(--accent)] text-[var(--accent-contrast,#ffffff)]'
+                    ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
                     : 'text-[var(--text-muted)] hover:text-[var(--text)]'
                 }`}
               >
@@ -128,10 +130,12 @@ export const BillingInvoiceView: React.FC<BillingInvoiceViewProps> = ({
               <button
                 type="button"
                 data-testid="invoice-lang-en"
+                aria-pressed={lang === 'en'}
+                aria-label={t.invoiceLangEn}
                 onClick={() => setLang('en')}
-                className={`text-[11px] px-1.5 py-0.5 rounded font-medium ${
+                className={`h-8 px-2 rounded-[6px] text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] cursor-pointer ${
                   lang === 'en'
-                    ? 'bg-[var(--accent)] text-[var(--accent-contrast,#ffffff)]'
+                    ? 'bg-[var(--accent)] text-[var(--accent-fg)]'
                     : 'text-[var(--text-muted)] hover:text-[var(--text)]'
                 }`}
               >
@@ -143,7 +147,7 @@ export const BillingInvoiceView: React.FC<BillingInvoiceViewProps> = ({
               aria-label={t.invoiceCurrency}
               value={currency}
               onChange={(e) => setCurrency(e.target.value)}
-              className="text-[11px] bg-[var(--surface)] border border-[var(--border)] rounded px-2 py-1 text-[var(--text)] focus:outline-none focus:border-[var(--accent)]"
+              className="h-9 text-[11px] bg-[var(--surface)] border border-[var(--border)] rounded-[var(--radius-control)] px-2 text-[var(--text)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] cursor-pointer"
             >
               <option value="EUR">EUR (€)</option>
               <option value="USD">USD ($)</option>
@@ -157,7 +161,7 @@ export const BillingInvoiceView: React.FC<BillingInvoiceViewProps> = ({
               type="button"
               data-testid="invoice-print-button"
               onClick={handlePrint}
-              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded bg-[var(--accent)] text-[var(--accent-contrast,#ffffff)] hover:opacity-90 transition-opacity"
+              className="flex h-9 items-center gap-1.5 px-3 text-xs font-medium rounded-[var(--radius-control)] bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 transition-opacity cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
             >
               <Printer size={13} />
               <span>{t.invoicePrint}</span>
@@ -166,7 +170,7 @@ export const BillingInvoiceView: React.FC<BillingInvoiceViewProps> = ({
               type="button"
               data-testid="invoice-mark-invoiced-button"
               onClick={handleMarkInvoiced}
-              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded bg-[var(--elevated)] border border-[var(--border)] text-[var(--text)] hover:bg-[var(--surface)] transition-colors"
+              className="flex h-9 items-center gap-1.5 px-3 text-xs font-medium rounded-[var(--radius-control)] bg-[var(--elevated)] border border-[var(--border)] text-[var(--text)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <Check size={13} />
               <span>{t.invoiceMarkInvoiced}</span>
@@ -175,7 +179,8 @@ export const BillingInvoiceView: React.FC<BillingInvoiceViewProps> = ({
               type="button"
               data-testid="invoice-close-button"
               onClick={onClose}
-              className="p-1.5 text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface)] rounded transition-colors"
+              aria-label={t.invoiceClose}
+              className="flex h-9 w-9 items-center justify-center text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface-hover)] rounded-[var(--radius-control)] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
             >
               <X size={16} />
             </button>
@@ -185,7 +190,7 @@ export const BillingInvoiceView: React.FC<BillingInvoiceViewProps> = ({
         {invoicedNotice && (
           <div
             data-testid="invoice-marked-notice"
-            className="no-print bg-emerald-500/10 border-b border-emerald-500/30 px-5 py-2 text-xs text-emerald-400 font-medium flex items-center gap-1.5"
+            className="no-print bg-[var(--success-soft)] border-b border-[var(--success-border)] px-5 py-2 text-xs text-[var(--success)] font-medium flex items-center gap-1.5"
           >
             <Check size={14} />
             <span>{t.invoiceMarkedSuccess}</span>
@@ -198,6 +203,7 @@ export const BillingInvoiceView: React.FC<BillingInvoiceViewProps> = ({
           <div className="flex items-start justify-between border-b border-[var(--border)] pb-6">
             <div>
               <h1
+                id="billing-invoice-title"
                 data-testid="invoice-header-title"
                 className="text-2xl font-bold tracking-tight text-[var(--text)]"
               >
@@ -246,8 +252,8 @@ export const BillingInvoiceView: React.FC<BillingInvoiceViewProps> = ({
           </div>
 
           {/* Line Items Table */}
-          <div className="border border-[var(--border)] rounded-lg overflow-hidden">
-            <table className="w-full text-left text-xs border-collapse">
+          <div className="border border-[var(--border)] rounded-lg overflow-x-auto">
+            <table className="w-full min-w-[560px] text-left text-xs border-collapse">
               <thead>
                 <tr className="bg-[var(--elevated)] border-b border-[var(--border)] text-[10px] uppercase font-semibold text-[var(--text-faint)]">
                   <th className="py-2.5 px-3">{t.billingDate}</th>
@@ -328,8 +334,8 @@ export const BillingInvoiceView: React.FC<BillingInvoiceViewProps> = ({
                 data-testid="invoice-lemon-status"
                 className={`text-[10px] font-mono px-2 py-0.5 rounded border ${
                   isLemonConfigured
-                    ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30'
-                    : 'bg-amber-500/10 text-amber-400 border-amber-500/30'
+                    ? 'bg-[var(--success-soft)] text-[var(--success)] border-[var(--success-border)]'
+                    : 'bg-[var(--warning-soft)] text-[var(--warning)] border-[var(--warning-border)]'
                 }`}
               >
                 {t.billingLemonStatus}:{' '}
@@ -346,7 +352,7 @@ export const BillingInvoiceView: React.FC<BillingInvoiceViewProps> = ({
                   value={paymentUrl}
                   placeholder={t.billingPaymentUrlPlaceholder}
                   onChange={(e) => setPaymentUrl(e.target.value)}
-                  className="flex-1 px-3 py-1.5 text-xs font-mono bg-[var(--elevated)] border border-[var(--border)] rounded text-[var(--text)] placeholder-[var(--text-faint)] focus:outline-none focus:border-[var(--accent)]"
+                  className="flex-1 h-9 px-3 text-xs font-mono bg-[var(--elevated)] border border-[var(--border)] rounded-[var(--radius-control)] text-[var(--text)] placeholder-[var(--text-faint)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
                 />
                 {paymentUrl ? (
                   <a
@@ -354,7 +360,7 @@ export const BillingInvoiceView: React.FC<BillingInvoiceViewProps> = ({
                     href={paymentUrl}
                     target="_blank"
                     rel="noreferrer"
-                    className="flex items-center gap-1 px-3 py-1.5 text-xs font-medium rounded bg-[var(--accent)] text-[var(--accent-contrast,#ffffff)] hover:opacity-90 transition-opacity"
+                    className="flex h-9 shrink-0 items-center gap-1 px-3 text-xs font-medium rounded-[var(--radius-control)] bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 transition-opacity focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
                   >
                     <ExternalLink size={12} />
                     <span>{t.invoicePaymentLink}</span>

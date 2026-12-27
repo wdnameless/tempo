@@ -1,10 +1,10 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
-import { Plus, Trash2, Pin, FileText, ChevronLeft, ChevronRight, Loader2, AlertTriangle } from 'lucide-react';
+import { Plus, Trash2, Pin, FileText, ChevronLeft, ChevronRight, Loader2, AlertTriangle, X } from 'lucide-react';
 import { listNotes, createNote, updateNote, deleteNote, migrateNotesToFiles } from '../services/notes';
 import { readNoteFile } from '../services/vault';
 import { I18nService } from '../services/i18n';
 import { onDataChanged, emitDataChanged } from '../services/appEvents';
-import { Card, ScreenHeader, EmptyState, IconButton, Divider } from './ui';
+import { Card, ScreenHeader, EmptyState, IconButton, Divider, Button, Badge } from './ui';
 import type { NoteItem } from '../types';
 
 type SaveStatus = 'saved' | 'dirty' | 'saving' | 'error';
@@ -642,16 +642,17 @@ export function NotesView(): React.ReactElement {
           : t.notesSaved;
 
   const newNoteButton = (
-    <button
+    <Button
       type="button"
       data-testid="notes-new-btn"
+      variant="primary"
+      size="md"
       disabled={creating}
       onClick={() => void handleCreateNote()}
-      className="relative z-10 flex items-center gap-1.5 px-3 py-1.5 rounded-[8px] font-medium text-xs shadow-xs transition-opacity hover:opacity-90 disabled:opacity-60 bg-[var(--accent)] text-[var(--bg)] cursor-pointer"
     >
       {creating ? <Loader2 size={14} className="animate-spin" /> : <Plus size={14} />}
       <span>{t.notesNew}</span>
-    </button>
+    </Button>
   );
 
   return (
@@ -663,20 +664,10 @@ export function NotesView(): React.ReactElement {
             <span className="text-base font-semibold tracking-tight" style={{ color: 'var(--text)' }}>
               {t.titleNotes}
             </span>
-            <span
-              className="text-xs px-2 py-0.5 rounded-full font-mono font-medium"
-              style={{
-                backgroundColor: 'var(--elevated)',
-                color: 'var(--text-muted)',
-                border: '1px solid var(--border)',
-              }}
-            >
-              {notes.length}
-            </span>
+            <Badge className="font-mono">{notes.length}</Badge>
           </div>
         }
         action={newNoteButton}
-        className="pb-0"
       />
 
       <Card variant="surface" padding="none" className="flex flex-1 overflow-hidden min-h-0 relative border border-[var(--border)]">
@@ -744,31 +735,35 @@ export function NotesView(): React.ReactElement {
           {saveError && (
             <div
               data-testid="notes-save-error-banner"
-              className="mx-4 mt-3 flex items-center justify-between p-3 rounded-[8px] bg-[var(--accent-red,#EF4444)]/15 border border-[var(--accent-red,#EF4444)]/40 text-xs text-[var(--text)]"
+              className="mx-4 mt-3 flex items-center justify-between gap-3 p-3 rounded-[var(--radius-control)] bg-[var(--danger-soft)] border border-[var(--danger-border)] text-xs text-[var(--text)]"
             >
               <div className="flex items-center gap-2 min-w-0">
-                <AlertTriangle className="h-4 w-4 text-[var(--accent-red,#EF4444)] flex-shrink-0" />
+                <AlertTriangle className="h-4 w-4 text-[var(--danger-text)] flex-shrink-0" />
                 <div className="truncate" title={saveError}>
                   {saveError}
                 </div>
               </div>
               <div className="flex items-center gap-2 flex-shrink-0">
-                <button
+                <Button
                   type="button"
                   data-testid="notes-save-retry-btn"
+                  variant="primary"
+                  size="sm"
                   onClick={handleSaveErrorRetry}
-                  className="px-2.5 py-1 rounded-[6px] bg-[var(--accent)] text-[var(--bg)] font-medium text-xs cursor-pointer hover:opacity-90"
                 >
                   {t.tempo_translate_retry}
-                </button>
-                <button
+                </Button>
+                <Button
                   type="button"
                   data-testid="notes-save-error-dismiss-btn"
+                  variant="secondary"
+                  size="icon"
+                  aria-label={t.notesCancel}
+                  title={t.notesCancel}
                   onClick={() => setSaveError(null)}
-                  className="px-2.5 py-1 rounded-[6px] bg-[var(--surface)] hover:bg-[var(--elevated)] border border-[var(--border)] font-medium text-xs cursor-pointer"
                 >
-                  ✕
-                </button>
+                  <X size={14} />
+                </Button>
               </div>
             </div>
           )}
@@ -797,13 +792,14 @@ export function NotesView(): React.ReactElement {
                   >
                     {desktopListCollapsed ? <ChevronRight className="h-4 w-4" /> : <ChevronLeft className="h-4 w-4" />}
                   </button>
-                  <span
+                  <Badge
                     data-testid="notes-save-status"
                     role="status"
-                    className="text-xs text-[var(--text-muted)] truncate"
+                    tone={status === 'error' ? 'danger' : status === 'saved' ? 'neutral' : 'warning'}
+                    className="truncate"
                   >
                     {statusText}
-                  </span>
+                  </Badge>
                 </div>
                 <div className="flex items-center space-x-1">
                   <IconButton
@@ -817,26 +813,28 @@ export function NotesView(): React.ReactElement {
               {confirmDelete && (
                 <div
                   data-testid="notes-delete-confirm"
-                  className="mx-4 mt-3 flex items-center justify-between gap-2 p-3 rounded-[8px] bg-[var(--accent-red,#EF4444)]/15 border border-[var(--accent-red,#EF4444)]/40 text-xs text-[var(--text)]"
+                  className="mx-4 mt-3 flex items-center justify-between gap-3 p-3 rounded-[var(--radius-control)] bg-[var(--danger-soft)] border border-[var(--danger-border)] text-xs text-[var(--text)]"
                 >
                   <span>{t.notesDeleteConfirm}</span>
                   <div className="flex items-center gap-2 flex-shrink-0">
-                    <button
+                    <Button
                       type="button"
                       data-testid="notes-delete-confirm-btn"
+                      variant="danger"
+                      size="sm"
                       onClick={() => void handleDeleteConfirmed()}
-                      className="px-2.5 py-1 rounded-[6px] bg-[var(--accent-red,#EF4444)] text-white font-medium text-xs cursor-pointer hover:opacity-90"
                     >
                       {t.notesDelete}
-                    </button>
-                    <button
+                    </Button>
+                    <Button
                       type="button"
                       data-testid="notes-delete-cancel-btn"
+                      variant="secondary"
+                      size="sm"
                       onClick={() => setConfirmDelete(false)}
-                      className="px-2.5 py-1 rounded-[6px] bg-[var(--surface)] hover:bg-[var(--elevated)] border border-[var(--border)] font-medium text-xs cursor-pointer"
                     >
                       {t.notesCancel}
-                    </button>
+                    </Button>
                   </div>
                 </div>
               )}
@@ -844,32 +842,34 @@ export function NotesView(): React.ReactElement {
               {externalConflict && !externalConflict.deleted && (
                 <div
                   data-testid="vault-conflict-banner"
-                  className="mx-4 mt-3 flex items-center justify-between p-3 rounded-[8px] bg-[var(--accent-amber,#F59E0B)]/15 border border-[var(--accent-amber,#F59E0B)]/40 text-xs text-[var(--text)]"
+                  className="mx-4 mt-3 flex items-center justify-between gap-3 p-3 rounded-[var(--radius-control)] bg-[var(--warning-soft)] border border-[var(--warning-border)] text-xs text-[var(--text)]"
                 >
-                  <div className="flex items-center gap-2">
-                    <AlertTriangle className="h-4 w-4 text-[var(--accent-amber,#F59E0B)] flex-shrink-0" />
-                    <div>
+                  <div className="flex items-center gap-2 min-w-0">
+                    <AlertTriangle className="h-4 w-4 text-[var(--warning)] flex-shrink-0" />
+                    <div className="min-w-0">
                       <div className="font-semibold">{t.vaultExternalChanged}</div>
                       <div className="text-[var(--text-muted)] text-[11px]">{t.notesUnsaved}</div>
                     </div>
                   </div>
-                  <div className="flex items-center gap-2">
-                    <button
+                  <div className="flex items-center gap-2 flex-shrink-0">
+                    <Button
                       type="button"
                       data-testid="vault-reload-btn"
+                      variant="secondary"
+                      size="sm"
                       onClick={() => void handleReloadFromDisk()}
-                      className="px-2.5 py-1 rounded-[6px] bg-[var(--surface)] hover:bg-[var(--elevated)] border border-[var(--border)] font-medium text-xs cursor-pointer"
                     >
                       {t.vaultReload}
-                    </button>
-                    <button
+                    </Button>
+                    <Button
                       type="button"
                       data-testid="vault-keep-mine-btn"
+                      variant="primary"
+                      size="sm"
                       onClick={() => void handleKeepMine()}
-                      className="px-2.5 py-1 rounded-[6px] bg-[var(--accent)] text-[var(--bg)] font-medium text-xs cursor-pointer hover:opacity-90"
                     >
                       {t.vaultKeepMine}
-                    </button>
+                    </Button>
                   </div>
                 </div>
               )}
@@ -877,29 +877,31 @@ export function NotesView(): React.ReactElement {
               {externalConflict?.deleted && (
                 <div
                   data-testid="notes-external-deleted-banner"
-                  className="mx-4 mt-3 flex items-center justify-between p-3 rounded-[8px] bg-[var(--accent-red,#EF4444)]/15 border border-[var(--accent-red,#EF4444)]/40 text-xs text-[var(--text)]"
+                  className="mx-4 mt-3 flex items-center justify-between gap-3 p-3 rounded-[var(--radius-control)] bg-[var(--danger-soft)] border border-[var(--danger-border)] text-xs text-[var(--text)]"
                 >
-                  <div className="flex items-center gap-2">
-                    <AlertTriangle className="h-4 w-4 text-[var(--accent-red,#EF4444)] flex-shrink-0" />
+                  <div className="flex items-center gap-2 min-w-0">
+                    <AlertTriangle className="h-4 w-4 text-[var(--danger-text)] flex-shrink-0" />
                     <span>{t.notesExternalDeleted}</span>
                   </div>
                   <div className="flex items-center gap-2 flex-shrink-0">
-                    <button
+                    <Button
                       type="button"
                       data-testid="notes-save-as-new-btn"
+                      variant="primary"
+                      size="sm"
                       onClick={() => void handleSaveAsNew()}
-                      className="px-2.5 py-1 rounded-[6px] bg-[var(--accent)] text-[var(--bg)] font-medium text-xs cursor-pointer hover:opacity-90"
                     >
                       {t.notesSaveAsNew}
-                    </button>
-                    <button
+                    </Button>
+                    <Button
                       type="button"
                       data-testid="notes-external-discard-btn"
+                      variant="secondary"
+                      size="sm"
                       onClick={() => void handleDiscardDeleted()}
-                      className="px-2.5 py-1 rounded-[6px] bg-[var(--surface)] hover:bg-[var(--elevated)] border border-[var(--border)] font-medium text-xs cursor-pointer"
                     >
                       {t.notesDiscard}
-                    </button>
+                    </Button>
                   </div>
                 </div>
               )}
@@ -1029,7 +1031,8 @@ export function NotesView(): React.ReactElement {
           ) : (
             <div className="flex h-full flex-1 flex-col items-center justify-center p-8">
               <EmptyState
-                icon={<FileText className="w-10 h-10 text-[var(--text-faint)]" />}
+                className="w-full max-w-md"
+                icon={<FileText className="w-8 h-8 text-[var(--text-faint)]" />}
                 title={loading ? t.commonLoading : t.notesEmpty}
               />
             </div>

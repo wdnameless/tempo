@@ -45,6 +45,7 @@ export interface PromptsPanelProps {
 
 export function PromptsPanel({ invoker }: PromptsPanelProps): React.ReactElement {
   const t = I18nService.t();
+  const isRu = I18nService.getLang() === 'ru';
   const hasBackend = Boolean(invoker || isTauri());
   const activeInvoker: Invoker = invoker ?? invoke;
 
@@ -254,7 +255,7 @@ export function PromptsPanel({ invoker }: PromptsPanelProps): React.ReactElement
 
           <button
             onClick={handleOpenCreate}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-[var(--accent)] text-white hover:opacity-90 transition-opacity shadow-sm"
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 transition-opacity shadow-sm"
           >
             <Plus size={13} />
             <span>{t.interviewPromptNew}</span>
@@ -324,7 +325,7 @@ export function PromptsPanel({ invoker }: PromptsPanelProps): React.ReactElement
               <button
                 type="submit"
                 disabled={!wizardDesc.trim() || wizardLoading}
-                className="flex items-center gap-1.5 px-4 py-1.5 rounded-xl text-xs font-semibold bg-[var(--accent)] text-white hover:opacity-90 disabled:opacity-40 transition-opacity shadow-sm"
+                className="flex items-center gap-1.5 px-4 py-1.5 rounded-xl text-xs font-semibold bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 disabled:opacity-40 transition-opacity shadow-sm"
               >
                 {wizardLoading ? (
                   <Loader2 size={13} className="animate-spin" />
@@ -397,7 +398,7 @@ export function PromptsPanel({ invoker }: PromptsPanelProps): React.ReactElement
               <button
                 type="submit"
                 disabled={!formName.trim() || !formBody.trim()}
-                className="px-4 py-1.5 rounded-xl text-xs font-semibold bg-[var(--accent)] text-white hover:opacity-90 disabled:opacity-40 transition-opacity shadow-sm"
+                className="px-4 py-1.5 rounded-xl text-xs font-semibold bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 disabled:opacity-40 transition-opacity shadow-sm"
               >
                 {t.interviewPromptSave}
               </button>
@@ -463,7 +464,7 @@ export function PromptsPanel({ invoker }: PromptsPanelProps): React.ReactElement
                         type="button"
                         onClick={() => handleApplyTemplate(tpl)}
                         aria-label={`${t.template_apply || 'Применить'} ${tpl.name[lang] || tpl.name.en}`}
-                        className="px-2.5 py-1 rounded-lg text-xs font-medium bg-[var(--accent)]/15 text-[var(--accent)] hover:bg-[var(--accent)] hover:text-white transition-colors"
+                        className="px-2.5 py-1 rounded-lg text-xs font-medium bg-[var(--accent)]/15 text-[var(--accent)] hover:bg-[var(--accent)] hover:text-[var(--accent-fg)] transition-colors"
                       >
                         {t.template_apply || 'Применить'}
                       </button>
@@ -485,7 +486,7 @@ export function PromptsPanel({ invoker }: PromptsPanelProps): React.ReactElement
                 </p>
                 <button
                   onClick={handleOpenCreate}
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium bg-[var(--accent)] text-white hover:opacity-90 transition-opacity shadow-sm"
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 transition-opacity shadow-sm"
                 >
                   <Plus size={13} />
                   <span>{t.interviewPromptNew}</span>
@@ -495,7 +496,7 @@ export function PromptsPanel({ invoker }: PromptsPanelProps): React.ReactElement
               <div className="flex flex-col items-center justify-center min-h-[140px] text-center p-6 border border-[var(--border)] rounded-2xl">
                 <Search size={20} className="mb-2 opacity-30 text-[var(--text-muted)]" />
                 <p className="text-xs text-[var(--text-muted)]">
-                  {t.promptsSearch_empty || 'Промпты не найдены'}
+                  {t.promptsSearch_empty || (isRu ? 'Промпты не найдены' : 'No prompts found')}
                 </p>
               </div>
             ) : (

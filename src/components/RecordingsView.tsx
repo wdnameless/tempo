@@ -19,7 +19,18 @@ import {
 } from 'lucide-react';
 import { convertFileSrc } from '@tauri-apps/api/core';
 import { I18nService } from '../services/i18n';
-import { ScreenHeader, EmptyState, Card, Segmented } from './ui';
+import {
+  Badge,
+  Button,
+  Card,
+  Checkbox,
+  EmptyState,
+  IconButton,
+  Input,
+  ScreenHeader,
+  Segmented,
+  Select,
+} from './ui';
 import { AudioPlayer } from './AudioPlayer';
 import {
   listDevices,
@@ -474,86 +485,75 @@ export function RecordingsView(): React.ReactElement {
   const windowSources = sources.filter((s) => s.kind === 'window');
 
   return (
-    <div data-testid="recordings-view-root" className="flex flex-col gap-6 max-w-5xl mx-auto w-full pb-12">
-      {/* Header */}
-      {/* Header */}
-      <ScreenHeader
-        title={t.navRecordings}
-        subtitle={t.recLibrary}
-      />
+    <div data-testid="recordings-view-root" className="mx-auto flex w-full max-w-5xl flex-col gap-5 pb-10">
+      <ScreenHeader title={t.navRecordings} />
 
       {/* Top Half: The Recorder */}
-      <Card variant="surface" padding="lg" className="flex flex-col gap-5 shadow-sm">
+      <Card variant="surface" padding="lg" className="flex flex-col gap-5">
         {/* Tabs: Audio vs Screen */}
-        <div className="flex items-center gap-2 border-b border-[var(--border)] pb-3">
-          <button
+        <div className="flex flex-wrap items-center gap-2 border-b border-[var(--border)] pb-3">
+          <Button
             type="button"
+            variant={activeTab === 'audio' ? 'primary' : 'ghost'}
+            size="sm"
             disabled={isRecording}
             onClick={() => {
               setActiveTab('audio');
               setErrorMessage(null);
             }}
-            className={
-              activeTab === 'audio'
-                ? 'flex items-center gap-2 px-3 py-1.5 rounded-md text-xs font-semibold transition-colors bg-[var(--accent)] text-[var(--bg)] shadow-sm'
-                : 'flex items-center gap-2 px-3 py-1.5 rounded-md text-xs font-semibold transition-colors text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface-hover)]'
-            }
           >
-            <Mic size={16} />
+            <Mic size={15} />
             {t.recTabAudio}
-          </button>
-          <button
+          </Button>
+          <Button
             type="button"
+            variant={activeTab === 'screen' ? 'primary' : 'ghost'}
+            size="sm"
             disabled={isRecording}
             onClick={() => {
               setActiveTab('screen');
               setErrorMessage(null);
             }}
-            className={
-              activeTab === 'screen'
-                ? 'flex items-center gap-2 px-3 py-1.5 rounded-md text-xs font-semibold transition-colors bg-[var(--accent)] text-[var(--bg)] shadow-sm'
-                : 'flex items-center gap-2 px-3 py-1.5 rounded-md text-xs font-semibold transition-colors text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface-hover)]'
-            }
           >
-            <Monitor size={16} />
+            <Monitor size={15} />
             {t.recTabScreen}
-          </button>
+          </Button>
         </div>
         {/* Tab Content: Audio Configuration */}
         {activeTab === 'audio' && (
-          <div className="flex flex-col md:flex-row gap-4 items-start md:items-center justify-between">
-            <div className="flex flex-col sm:flex-row gap-4 items-start sm:items-center">
-              <div className="flex flex-col gap-2 w-full md:w-auto">
-                <label htmlFor="rec-device-select" className="text-xs font-medium text-[var(--text-muted)] uppercase tracking-wider">
+          <div className="flex flex-col items-start justify-between gap-4 md:flex-row md:items-end">
+            <div className="flex w-full flex-col gap-4 sm:flex-row sm:items-end md:w-auto">
+              <div className="flex w-full flex-col gap-1.5 md:w-64">
+                <label htmlFor="rec-device-select" className="text-body font-medium text-[var(--text-secondary)]">
                   {t.recDevice}
                 </label>
                 {devices.length === 0 ? (
-                  <div className="text-sm text-[var(--text-muted)]">{t.recNoDevices}</div>
+                  <div className="flex h-9 items-center text-body text-[var(--text-muted)]">{t.recNoDevices}</div>
                 ) : (
-                  <select
+                  <Select
                     id="rec-device-select"
                     aria-label={t.recDevice}
                     disabled={isRecording}
                     value={selectedDevice}
                     onChange={(e) => setSelectedDevice(e.target.value)}
-                    className="px-3 py-2 rounded-lg bg-[var(--bg)] border border-[var(--border)] text-sm text-[var(--text)] focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
                   >
                     {devices.map((dev) => (
                       <option key={dev.id} value={dev.id}>
                         {dev.name} {dev.is_default ? `(${t.recDefaultDevice})` : ''}
                       </option>
                     ))}
-                  </select>
+                  </Select>
                 )}
               </div>
 
-              <div className="flex flex-col gap-2 w-full md:w-auto">
-                <label className="text-xs font-medium text-[var(--text-muted)] uppercase tracking-wider">
+              <div className="flex flex-col gap-1.5">
+                <span className="text-body font-medium text-[var(--text-secondary)]">
                   {t.recChannels}
-                </label>
+                </span>
                 <Segmented<RecorderChannels>
                   value={channels}
                   disabled={isRecording}
+                  ariaLabel={t.recChannels}
                   onChange={(val) => void handleChannelsChange(val)}
                   options={[
                     { value: 1, label: t.recChannelsMono },
@@ -563,34 +563,33 @@ export function RecordingsView(): React.ReactElement {
               </div>
             </div>
 
-            <div className="flex items-center gap-2 pt-2 md:pt-6">
-              <input
+            <label
+              htmlFor="rec-system-sound"
+              className="flex cursor-pointer items-center gap-2 pb-1 text-body text-[var(--text)]"
+            >
+              <Checkbox
                 id="rec-system-sound"
-                type="checkbox"
                 disabled={isRecording}
                 checked={includeSystem}
                 onChange={(e) => setIncludeSystem(e.target.checked)}
-                className="rounded border-[var(--border)] text-[var(--accent)] focus:ring-[var(--accent)] w-4 h-4"
               />
-              <label htmlFor="rec-system-sound" className="text-sm text-[var(--text)] cursor-pointer">
-                {t.recSystem}
-              </label>
-            </div>
+              <span>{t.recSystem}</span>
+            </label>
           </div>
         )}
 
         {/* Tab Content: Screen Configuration */}
         {activeTab === 'screen' && (
           <div className="flex flex-col gap-4">
-            <div className="flex flex-col md:flex-row gap-4 items-start md:items-center justify-between">
-              <div className="flex flex-col gap-2 w-full md:w-auto">
-                <label htmlFor="rec-source-select" className="text-xs font-medium text-[var(--text-muted)] uppercase tracking-wider">
+            <div className="flex flex-col items-start justify-between gap-4 md:flex-row md:items-end">
+              <div className="flex w-full flex-col gap-1.5 md:w-80">
+                <label htmlFor="rec-source-select" className="text-body font-medium text-[var(--text-secondary)]">
                   {t.recSource}
                 </label>
                 {sources.length === 0 ? (
-                  <div className="text-sm text-[var(--text-muted)]">{t.recNoSources}</div>
+                  <div className="flex h-9 items-center text-body text-[var(--text-muted)]">{t.recNoSources}</div>
                 ) : (
-                  <select
+                  <Select
                     id="rec-source-select"
                     aria-label={t.recSource}
                     disabled={isRecording}
@@ -599,7 +598,6 @@ export function RecordingsView(): React.ReactElement {
                       setSelectedSourceId(e.target.value);
                       setScreenConfirmed(false);
                     }}
-                    className="px-3 py-2 rounded-lg bg-[var(--bg)] border border-[var(--border)] text-sm text-[var(--text)] focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
                   >
                     {monitorSources.length > 0 && (
                       <optgroup label={t.recMonitors}>
@@ -619,12 +617,12 @@ export function RecordingsView(): React.ReactElement {
                         ))}
                       </optgroup>
                     )}
-                  </select>
+                  </Select>
                 )}
               </div>
 
               {selectedSource && (
-                <div className="text-xs text-[var(--text-muted)] pt-2 md:pt-6">
+                <div className="pb-2 font-mono text-meta text-[var(--text-muted)]">
                   {selectedSource.width} × {selectedSource.height} px
                 </div>
               )}
@@ -654,13 +652,11 @@ export function RecordingsView(): React.ReactElement {
                 </div>
               </div>
 
-              <label className="flex items-center gap-2 cursor-pointer text-sm font-medium text-[var(--text)]">
-                <input
-                  type="checkbox"
+              <label className="flex cursor-pointer items-center gap-2 text-body font-medium text-[var(--text)]">
+                <Checkbox
                   disabled={isRecording}
                   checked={screenConfirmed}
                   onChange={(e) => setScreenConfirmed(e.target.checked)}
-                  className="rounded border-[var(--border)] text-[var(--accent)] focus:ring-[var(--accent)] w-4 h-4"
                 />
                 <span>{t.recConfirmScreen}</span>
               </label>
@@ -673,7 +669,7 @@ export function RecordingsView(): React.ReactElement {
           <div className="flex items-center justify-between text-xs text-[var(--text-muted)]">
             <span className="flex items-center gap-1">
               <Volume2 size={13} />
-              {t.recRecording}
+              {isRecording && !isPaused ? t.recRecording : (isRu ? 'Уровень звука' : 'Audio level')}
             </span>
             <span>{`${Math.round(level.peak * 100)}%`}</span>
           </div>
@@ -687,41 +683,44 @@ export function RecordingsView(): React.ReactElement {
 
         {/* Error message / permissions (R45) */}
         {(errorMessage || pendingSave) && (
-          <div className="flex items-center gap-2 p-3 rounded-lg bg-[var(--surface-hover)] border border-[var(--border)] text-sm text-[var(--text)]">
-            <AlertCircle size={16} className="text-[var(--accent)] shrink-0" />
-            <span>
+          <div className="flex flex-wrap items-center gap-2 rounded-[var(--radius-control)] border border-[var(--danger-border)] bg-[var(--danger-soft)] p-3 text-body text-[var(--text)]">
+            <AlertCircle size={16} className="shrink-0 text-[var(--danger-text)]" />
+            <span className="min-w-0 flex-1">
               {errorMessage ??
                 (isRu
                   ? 'Запись не сохранена в библиотеку. Файл остался на диске — попробуйте сохранить ещё раз.'
                   : 'Recording was not saved to the library. The file is still on disk — try saving it again.')}
             </span>
-            {pendingSave && <span className="break-all select-text">{pendingSave.result.path}</span>}
+            {pendingSave && <span className="w-full break-all font-mono text-meta text-[var(--text-muted)] select-text">{pendingSave.result.path}</span>}
             {pendingSave && (
-              <button
+              <Button
                 type="button"
+                variant="secondary"
+                size="sm"
                 disabled={isSaving}
                 onClick={handleRetrySave}
-                className="ml-auto shrink-0 px-3 py-1 rounded-md border border-[var(--border)] text-xs font-semibold hover:bg-[var(--bg)] disabled:opacity-50"
+                className="ml-auto shrink-0"
               >
                 {isRu ? 'Повторить сохранение' : 'Retry save'}
-              </button>
+              </Button>
             )}
           </div>
         )}
 
         {/* Controls: Start, Pause/Resume, Stop, Cancel, Timer */}
-        <div className="flex flex-wrap items-center justify-between gap-4 pt-2 border-t border-[var(--border)]">
+        <div className="flex flex-wrap items-center justify-between gap-4 border-t border-[var(--border)] pt-4">
           <div className="flex items-center gap-3">
             {isRecording && (
-              <div className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-[var(--bg)] border border-[var(--border)] font-mono text-sm font-semibold text-[var(--text)]">
+              <div className="flex h-9 items-center gap-2 rounded-[var(--radius-control)] border border-[var(--border)] bg-[var(--bg)] px-3 font-mono text-body font-semibold text-[var(--text)]">
                 <span
-                  className={`w-2.5 h-2.5 rounded-full ${
-                    isPaused ? 'bg-[var(--text-muted)]' : 'bg-red-500 animate-pulse'
+                  aria-hidden="true"
+                  className={`h-2.5 w-2.5 rounded-full ${
+                    isPaused ? 'bg-[var(--text-muted)]' : 'bg-[var(--danger)] animate-pulse'
                   }`}
                 />
                 <span>{formatDuration(elapsedSec)}</span>
                 {isPaused && (
-                  <span className="text-xs text-[var(--text-muted)] font-normal ml-1">
+                  <span className="ml-1 text-meta font-normal text-[var(--text-muted)]">
                     ({t.recPaused})
                   </span>
                 )}
@@ -729,54 +728,32 @@ export function RecordingsView(): React.ReactElement {
             )}
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {!isRecording ? (
-              <button
+              <Button
                 type="button"
+                variant="primary"
+                size="md"
                 onClick={handleStart}
                 disabled={isSaving}
-                className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-red-500 text-white text-sm font-semibold shadow-sm hover:bg-red-600 transition-colors cursor-pointer"
               >
-                <span className="w-2.5 h-2.5 rounded-full bg-white" />
+                <span aria-hidden="true" className="h-2.5 w-2.5 rounded-full bg-[var(--accent-fg)]" />
                 {t.recStart}
-              </button>
+              </Button>
             ) : (
               <>
-                <button
-                  type="button"
-                  onClick={handlePauseResume}
-                  className="flex items-center gap-2 px-4 py-2 rounded-xl bg-[var(--elevated)] border border-[var(--border)] text-sm font-medium text-[var(--text)] hover:bg-[var(--surface-hover)] transition-colors cursor-pointer"
-                >
-                  {isPaused ? (
-                    <>
-                      <Play size={16} />
-                      {t.recResume}
-                    </>
-                  ) : (
-                    <>
-                      <Pause size={16} />
-                      {t.recPause}
-                    </>
-                  )}
-                </button>
-
-                <button
-                  type="button"
-                  onClick={handleStop}
-                  className="flex items-center gap-2 px-5 py-2 rounded-xl bg-[var(--accent)] text-[var(--accent-fg)] text-sm font-semibold shadow-sm hover:opacity-90 transition-opacity cursor-pointer"
-                >
+                <Button type="button" variant="secondary" size="md" onClick={handlePauseResume}>
+                  {isPaused ? <Play size={16} /> : <Pause size={16} />}
+                  {isPaused ? t.recResume : t.recPause}
+                </Button>
+                <Button type="button" variant="primary" size="md" onClick={handleStop}>
                   <Square size={15} />
                   {t.recStop}
-                </button>
-
-                <button
-                  type="button"
-                  onClick={handleCancel}
-                  className="flex items-center gap-2 px-3 py-2 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-sm font-medium text-[var(--text-muted)] hover:text-[var(--danger)] hover:border-[var(--danger-border)] transition-colors cursor-pointer"
-                >
+                </Button>
+                <Button type="button" variant="ghost" size="md" onClick={handleCancel}>
                   <X size={16} />
                   {t.recCancel}
-                </button>
+                </Button>
               </>
             )}
           </div>
@@ -785,42 +762,42 @@ export function RecordingsView(): React.ReactElement {
 
       {/* Bottom Half: The Library */}
       <div className="flex flex-col gap-4">
-        <div className="flex items-center justify-between">
-          <h2 className="text-sm font-semibold tracking-tight text-[var(--text)]">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h2 className="text-heading font-semibold tracking-tight text-[var(--text)]">
             {t.recLibrary}
           </h2>
           {recordings.length > 0 && (
-            <div className="flex items-center gap-3">
-              <button
-                type="button"
-                onClick={handleTranscribePending}
-                disabled={isTranscribingBatch || !!transcribingId}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-[var(--border)] bg-[var(--surface)] text-xs font-medium text-[var(--text)] hover:bg-[var(--surface-hover)] disabled:opacity-50 transition-colors"
-              >
-                {isTranscribingBatch ? (
-                  <>
-                    <Loader2 size={13} className="animate-spin" />
-                    {t.recTranscribe}
-                  </>
-                ) : (
-                  <>
-                    <Sparkles size={13} />
-                    {t.recTranscribeAll}
-                    {batchResult && (
-                      <span className="text-xs opacity-75">
-                        ({batchResult.succeeded} ok / {batchResult.failed} failed)
-                      </span>
-                    )}
-                  </>
-                )}
-              </button>
-            </div>
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={handleTranscribePending}
+              disabled={isTranscribingBatch || !!transcribingId}
+            >
+              {isTranscribingBatch ? (
+                <>
+                  <Loader2 size={13} className="animate-spin" />
+                  {t.recTranscribe}
+                </>
+              ) : (
+                <>
+                  <Sparkles size={13} />
+                  {t.recTranscribeAll}
+                  {batchResult && (
+                    <span className="text-meta text-[var(--text-muted)]">
+                      ({batchResult.succeeded} ok / {batchResult.failed} failed)
+                    </span>
+                  )}
+                </>
+              )}
+            </Button>
           )}
         </div>
 
         {recordings.length === 0 ? (
           <EmptyState
-            icon={<FileAudio className="w-8 h-8" />}
+            className="w-full"
+            icon={<FileAudio className="h-8 w-8 text-[var(--text-faint)]" />}
             title={t.recLibrary}
             description={t.recEmpty}
           />
@@ -837,108 +814,90 @@ export function RecordingsView(): React.ReactElement {
                   padding="md"
                   className="flex flex-col gap-3"
                 >
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                    <div className="flex items-center gap-3 flex-1 min-w-0">
-                      <div className="p-2 rounded-md bg-[var(--elevated)] text-[var(--text)] shrink-0">
+                  <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                    <div className="flex min-w-0 flex-1 items-center gap-3">
+                      <div className="shrink-0 rounded-[var(--radius-control)] border border-[var(--border)] bg-[var(--elevated)] p-2 text-[var(--text-muted)]">
                         {isAudio ? <FileAudio size={18} /> : <FileVideo size={18} />}
                       </div>
 
                       {editingId === rec.id ? (
-                        <div className="flex items-center gap-2 flex-1 max-w-sm">
-                          <input
+                        <div className="flex min-w-0 max-w-sm flex-1 items-center gap-1.5">
+                          <Input
                             type="text"
+                            aria-label={t.recRename}
                             value={editTitle}
                             onChange={(e) => setEditTitle(e.target.value)}
                             onKeyDown={(e) => {
                               if (e.key === 'Enter') void handleSaveRename(rec.id);
                               if (e.key === 'Escape') setEditingId(null);
                             }}
-                            className="px-2 py-1 rounded bg-[var(--bg)] border border-[var(--border)] text-sm text-[var(--text)] w-full focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
+                            className="h-8 min-w-0 px-2 text-body"
                             autoFocus
                           />
-                          <button
-                            type="button"
-                            onClick={() => handleSaveRename(rec.id)}
-                            className="p-1 text-[var(--accent)] hover:opacity-80"
-                            aria-label={t.recRename}
-                          >
-                            <Check size={16} />
-                          </button>
+                          <IconButton
+                            icon={<Check size={16} />}
+                            label={t.recRename}
+                            onClick={() => void handleSaveRename(rec.id)}
+                          />
                         </div>
                       ) : (
-                        <div className="flex items-center gap-2 truncate">
-                          <span className="text-sm font-medium text-[var(--text)] truncate">
+                        <div className="flex min-w-0 items-center gap-2">
+                          <span className="truncate text-copy font-medium text-[var(--text)]">
                             {rec.title}
                           </span>
-                          {/* Per-row transcript state: only shown if transcript_status exists */}
                           {rec.transcript_status === 'pending' && (
-                            <span className="px-1.5 py-0.5 text-[10px] font-medium rounded bg-amber-500/10 text-amber-500 border border-amber-500/20">
-                              {t.recTranscriptPending}
-                            </span>
+                            <Badge tone="warning">{t.recTranscriptPending}</Badge>
                           )}
                           {rec.transcript_status === 'done' && (
-                            <span className="px-1.5 py-0.5 text-[10px] font-medium rounded bg-emerald-500/10 text-emerald-500 border border-emerald-500/20">
-                              {t.recTranscriptDone}
-                            </span>
+                            <Badge tone="success">{t.recTranscriptDone}</Badge>
                           )}
                           {rec.transcript_status === 'failed' && (
-                            <span className="px-1.5 py-0.5 text-[10px] font-medium rounded bg-red-500/10 text-red-500 border border-red-500/20">
-                              {t.recTranscriptFailed}
-                            </span>
+                            <Badge tone="danger">{t.recTranscriptFailed}</Badge>
                           )}
                         </div>
                       )}
                     </div>
 
-                    <div className="flex items-center gap-3 text-xs text-[var(--text-muted)]">
+                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-meta text-[var(--text-muted)]">
                       <span>{rec.kind === 'audio' ? t.recKindAudio : t.recKindScreen}</span>
-                      <span>•</span>
+                      <span aria-hidden="true">•</span>
                       <span>
                         {t.recDuration}: {formatDuration(rec.duration_sec)}
                       </span>
-                      <span>•</span>
+                      <span aria-hidden="true">•</span>
                       <span>
                         {t.recSize}: {formatBytes(sizes[rec.id])}
                       </span>
 
-                      {/* Single Transcribe Action */}
-                      <button
-                        type="button"
-                        onClick={() => handleTranscribeSingle(rec)}
-                        disabled={transcribingId === rec.id || isTranscribingBatch}
-                        className="p-1 rounded text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface-hover)] disabled:opacity-50"
-                        aria-label={t.recTranscribe}
-                        title={t.recTranscribe}
-                      >
-                        {transcribingId === rec.id ? (
-                          <Loader2 size={14} className="animate-spin text-primary" />
-                        ) : (
-                          <Sparkles size={14} />
-                        )}
-                      </button>
-                      <div className="flex items-center gap-1 pl-2 border-l border-[var(--border)]">
-                        <button
-                          type="button"
+                      <div className="flex items-center gap-0.5 pl-1.5 border-l border-[var(--border)]">
+                        <IconButton
+                          icon={
+                            transcribingId === rec.id ? (
+                              <Loader2 size={14} className="animate-spin text-[var(--accent)]" />
+                            ) : (
+                              <Sparkles size={14} />
+                            )
+                          }
+                          label={t.recTranscribe}
+                          onClick={() => void handleTranscribeSingle(rec)}
+                          disabled={transcribingId === rec.id || isTranscribingBatch}
+                        />
+                        <IconButton
+                          icon={<Edit2 size={14} />}
+                          label={t.recRename}
                           onClick={() => handleStartRename(rec)}
-                          className="p-1 rounded text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface-hover)]"
-                          aria-label={t.recRename}
-                        >
-                          <Edit2 size={14} />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleDelete(rec.id)}
-                          className="p-1 rounded text-[var(--text-muted)] hover:text-red-500 hover:bg-[var(--surface-hover)]"
-                          aria-label={t.recDelete}
-                        >
-                          <Trash2 size={14} />
-                        </button>
+                        />
+                        <IconButton
+                          icon={<Trash2 size={14} />}
+                          label={t.recDelete}
+                          onClick={() => void handleDelete(rec.id)}
+                        />
                       </div>
                     </div>
                   </div>
 
                   {/* Inline Playback */}
-                  <div className="pt-2 border-t border-[var(--border)]">
+                  <div className="border-t border-[var(--border)] pt-2">
                     {isAudio ? (
                       <AudioPlayer
                         src={fileSrc}
@@ -952,7 +911,7 @@ export function RecordingsView(): React.ReactElement {
                       <video
                         controls
                         src={fileSrc}
-                        className="w-full max-h-80 rounded-lg bg-black"
+                        className="max-h-80 w-full rounded-[var(--radius-control)] bg-[var(--bg)]"
                         onPlay={() => setPlayingId(rec.id)}
                         onPause={() => {
                           if (playingId === rec.id) setPlayingId(null);
@@ -961,21 +920,19 @@ export function RecordingsView(): React.ReactElement {
                     )}
                   </div>
 
-                  {/* Error state if single transcription failed */}
                   {rowErrors[rec.id] && (
-                    <div className="text-xs text-red-500 bg-red-500/10 p-2 rounded border border-red-500/20">
+                    <div className="rounded-[var(--radius-control)] border border-[var(--danger-border)] bg-[var(--danger-soft)] p-2 text-meta text-[var(--danger-text)]">
                       {rowErrors[rec.id]}
                     </div>
                   )}
 
-                  {/* Readable Transcript */}
                   {rec.transcript ? (
-                    <div className="pt-2 border-t border-[var(--border)] flex flex-col gap-1.5">
-                      <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-muted)]">
+                    <div className="flex flex-col gap-1.5 border-t border-[var(--border)] pt-2">
+                      <div className="flex items-center gap-1.5 text-meta font-semibold text-[var(--text-muted)]">
                         <FileText size={13} />
                         <span>{t.recTranscript}</span>
                       </div>
-                      <p className="text-xs text-[var(--text)] whitespace-pre-wrap leading-relaxed bg-[var(--bg)] p-3 rounded-lg border border-[var(--border)] select-text">
+                      <p className="select-text whitespace-pre-wrap rounded-[var(--radius-control)] border border-[var(--border)] bg-[var(--bg)] p-3 text-body leading-relaxed text-[var(--text)]">
                         {rec.transcript}
                       </p>
                     </div>

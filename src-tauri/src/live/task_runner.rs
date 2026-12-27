@@ -457,7 +457,7 @@ pub(super) async fn schedule(
     Ok(task)
 }
 
-fn extract_fs_path<'a>(args: &'a Value) -> &'a str {
+fn extract_fs_path(args: &Value) -> &str {
     for key in [
         "path",
         "file_path",

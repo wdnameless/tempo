@@ -54,6 +54,7 @@ export interface HistoryPanelProps {
 
 export function HistoryPanel({ invoker }: HistoryPanelProps): React.ReactElement {
   const t = I18nService.t();
+  const isRu = I18nService.getLang() === 'ru';
   const hasBackend = Boolean(invoker || isTauri());
   const activeInvoker: Invoker = invoker ?? invoke;
 
@@ -402,7 +403,7 @@ export function HistoryPanel({ invoker }: HistoryPanelProps): React.ReactElement
           ) : filteredSessions.length === 0 ? (
             <div className="flex flex-col items-center justify-center h-full p-6 text-center text-[var(--text-muted)]">
               <Search size={22} className="mb-2 opacity-30" />
-              <p className="text-xs">{t.historySearch_empty || 'Сессии не найдены'}</p>
+              <p className="text-xs">{t.historySearch_empty || (isRu ? 'Сессии не найдены' : 'No sessions found')}</p>
             </div>
           ) : (
             <ul role="list" className="divide-y divide-[var(--border)]/30">
@@ -639,7 +640,7 @@ export function HistoryPanel({ invoker }: HistoryPanelProps): React.ReactElement
                   onClick={() => setManualRole('question')}
                   className={`px-2 py-1 rounded-md transition-colors ${
                     manualRole === 'question'
-                      ? 'bg-[var(--accent)] text-white font-medium'
+                      ? 'bg-[var(--accent)] text-[var(--accent-fg)] font-medium'
                       : 'text-[var(--text-muted)] hover:text-[var(--text)]'
                   }`}
                 >
@@ -650,7 +651,7 @@ export function HistoryPanel({ invoker }: HistoryPanelProps): React.ReactElement
                   onClick={() => setManualRole('note')}
                   className={`px-2 py-1 rounded-md transition-colors ${
                     manualRole === 'note'
-                      ? 'bg-[var(--accent)] text-white font-medium'
+                      ? 'bg-[var(--accent)] text-[var(--accent-fg)] font-medium'
                       : 'text-[var(--text-muted)] hover:text-[var(--text)]'
                   }`}
                 >
@@ -671,7 +672,7 @@ export function HistoryPanel({ invoker }: HistoryPanelProps): React.ReactElement
                 disabled={!manualText.trim() || sendingManual}
                 aria-label={t.threadSend_send || 'Отправить'}
                 title={t.threadSend_send || 'Отправить'}
-                className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-[var(--accent)] text-white hover:opacity-90 disabled:opacity-40 transition-opacity shrink-0 shadow-sm"
+                className="flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 disabled:opacity-40 transition-opacity shrink-0 shadow-sm"
               >
                 {sendingManual ? (
                   <Loader2 size={13} className="animate-spin" />

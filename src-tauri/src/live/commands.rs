@@ -2014,8 +2014,9 @@ pub async fn live_send_text(
     }
 
     if !correction && settings_snap.voice_transport != VoiceTransport::LocalStt {
+        let route_epoch = manager.gui_epoch.load(Ordering::SeqCst);
         if let Some(route) = fast_route(&app, &text, false).await {
-            execute_fast(&app, &text, route, manager.gui_epoch.load(Ordering::SeqCst)).await?;
+            execute_fast(&app, &text, route, route_epoch).await?;
             return Ok(());
         }
     }
@@ -3710,7 +3711,18 @@ pub(super) async fn execute_fast(
                     }
                 }
                 let mgr = app_bg.state::<LiveManager>();
-                match os::classify_action(&action, os::get_foreground_window_info().as_ref()) {
+                let fg_now = os::get_foreground_window_info();
+                if !fast_commands::action_target_is_fresh(
+                    &action,
+                    fg_now.as_ref().map(|f| f.title.as_str()),
+                ) {
+                    return Ok(serde_json::json!({
+                        "ok": false,
+                        "verified": false,
+                        "error": "target_changed"
+                    }));
+                }
+                match os::classify_action(&action, fg_now.as_ref()) {
                     ActionClass::Confirm => return Ok(serde_json::json!({"ok":false,"error":"approval_required"})),
                     ActionClass::Armed if !mgr.os_armed.load(Ordering::SeqCst) => {
                         return Ok(serde_json::json!({"ok":false,"error":"os_not_armed"}));

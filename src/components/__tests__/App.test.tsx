@@ -19,6 +19,8 @@ vi.mock('../../services/shortcuts', () => ({
   installShortcutLayer: vi.fn(() => () => {}),
   registerShortcut: vi.fn(),
   listShortcuts: vi.fn(() => []),
+  subscribeShortcuts: vi.fn(() => () => {}),
+  formatKeyToken: (key: string) => key,
 }));
 
 vi.mock('../../services/update', () => ({
@@ -165,6 +167,36 @@ describe('App Shell', () => {
 
   /** Which screen the shell considers active, read the way a screen reader would. */
   const activeScreen = () => screen.getByRole('button', { current: 'page' }).getAttribute('aria-label');
+
+  it('keeps emergency stop available outside Live until the session actually ends', async () => {
+    render(<App />);
+    fireEvent.click(screen.getByRole('button', { name: I18nService.t().navAlarms }));
+    const subscriptions = vi.mocked(LiveVoice.subscribe).mock.calls;
+    const notify = subscriptions[subscriptions.length - 1][0];
+    const current = LiveVoice.status();
+    if (!current) throw new Error('Expected initial status');
+    act(() => notify({ ...current, state: 'paused' }));
+    const stop = screen.getByRole('button', { name: `${I18nService.t().liveStop} Live` });
+    vi.mocked(LiveVoice.stop).mockRejectedValueOnce(new Error('offline'));
+    await act(async () => { fireEvent.click(stop); });
+    expect(screen.getByRole('alert').textContent).toMatch(/остановить|stop/i);
+    await act(async () => { fireEvent.click(stop); });
+    expect(LiveVoice.stop).toHaveBeenCalledTimes(2);
+    act(() => notify({ ...current, state: 'idle' }));
+    expect(stop.isConnected).toBe(false);
+  });
+
+  it('opens Interview from the main command palette without starting capture', () => {
+    render(<App />);
+    const t = I18nService.t();
+    fireEvent.click(screen.getByRole('button', { name: t.paletteDialogLabel }));
+    const input = screen.getByRole('combobox', { name: t.searchPlaceholder });
+    fireEvent.change(input, { target: { value: t.navInterview } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(activeScreen()).toBe(t.navInterview);
+    expect(screen.queryByTestId('command-palette-dialog')).toBeNull();
+    expect(LiveVoice.start).not.toHaveBeenCalled();
+  });
 
   it('navigates between sections from the sidebar', () => {
     render(<App />);

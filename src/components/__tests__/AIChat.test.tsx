@@ -280,6 +280,14 @@ describe('AIChat & formatChatTimestamp', () => {
   });
 
   describe('5. Send button and chatNeedKey when no API key configured', () => {
+    it('accepts a local timer command through the send button without a remote key', () => {
+      const setTimer = vi.fn();
+      render(<AIChat aiSettings={mockAiSettings} messages={[]} onSendMessage={vi.fn()} onSetTimerMinutes={setTimer} />);
+      fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Таймер на 17 минут' } });
+      fireEvent.click(screen.getByRole('button', { name: /Отправить сообщение|Send message/i }));
+      expect(setTimer).toHaveBeenCalledWith(17);
+    });
+
     it('shows chatNeedKey and its link when there is no key, and send button is disabled', () => {
       const onOpenSettings = vi.fn();
       render(

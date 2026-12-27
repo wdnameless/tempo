@@ -170,7 +170,7 @@ export function RulesPanel({ invoker }: RulesPanelProps): React.ReactElement {
 
         <button
           onClick={handleOpenCreate}
-          className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-[var(--accent)] text-white hover:opacity-90 transition-opacity shadow-sm"
+          className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 transition-opacity shadow-sm"
         >
           <Plus size={13} />
           <span>{t.interviewLearnNew}</span>
@@ -241,7 +241,7 @@ export function RulesPanel({ invoker }: RulesPanelProps): React.ReactElement {
               <button
                 type="submit"
                 disabled={!formText.trim()}
-                className="px-4 py-1.5 rounded-xl text-xs font-semibold bg-[var(--accent)] text-white hover:opacity-90 disabled:opacity-40 transition-opacity shadow-sm"
+                className="px-4 py-1.5 rounded-xl text-xs font-semibold bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 disabled:opacity-40 transition-opacity shadow-sm"
               >
                 {t.interviewLearnSave}
               </button>
@@ -262,7 +262,7 @@ export function RulesPanel({ invoker }: RulesPanelProps): React.ReactElement {
             </p>
             <button
               onClick={handleOpenCreate}
-              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-medium bg-[var(--accent)] text-white hover:opacity-90 transition-opacity shadow-sm"
+              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-medium bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 transition-opacity shadow-sm"
             >
               <Plus size={13} />
               <span>{t.interviewLearnNew}</span>

@@ -7,6 +7,7 @@ import {
   PanelLeft,
   Trash2,
   PictureInPicture2,
+  Loader2,
 } from 'lucide-react';
 import { LiveVoice, type LiveStatus } from '../services/liveVoice';
 import { loadLiveSettings, saveLiveSettings, subscribeLiveSettings } from '../services/liveSettings';
@@ -49,6 +50,7 @@ function formatSessionDate(ts: number): string {
 
 export const LiveHubView: React.FC<LiveHubViewProps> = ({ onOpenSettings, children }) => {
   const t = I18nService.t();
+  const isRu = I18nService.getLang() === 'ru';
   const [status, setStatus] = useState<LiveStatus>(() => LiveVoice.status() ?? IDLE_STATUS);
   const isActive = status.state !== 'idle' && status.state !== 'error';
   const [showLive, setShowLive] = useState(isActive);
@@ -106,7 +108,8 @@ export const LiveHubView: React.FC<LiveHubViewProps> = ({ onOpenSettings, childr
         return true;
       })
       .catch((e: unknown) => {
-        setStartError(e instanceof Error ? e.message : String(e));
+        const message = e instanceof Error ? e.message : String(e);
+        if (message !== 'cancelled_by_stop') setStartError(message);
         return false;
       })
       .finally(() => { starting.current = null; });
@@ -193,10 +196,11 @@ export const LiveHubView: React.FC<LiveHubViewProps> = ({ onOpenSettings, childr
         }}
         className="relative z-20 h-12 px-4 border-b border-[var(--border)]/60 flex items-center gap-3 shrink-0 bg-[var(--bg)]"
       >
-        <div role="tablist" aria-label="AI" className="flex shrink-0 gap-0.5 p-0.5 rounded-lg border border-[var(--border)] bg-[var(--surface)]">
+        <div role="tablist" aria-label="AI" aria-busy={stopping} className="flex shrink-0 gap-0.5 p-0.5 rounded-lg border border-[var(--border)] bg-[var(--surface)]">
           {[false, true].map((live) => {
             const Icon = live ? AudioWaveform : MessageSquare;
             const mode = live ? 'live' : 'chat';
+            const busyChatTab = stopping && !live;
             return (
               <button
                 key={mode}
@@ -206,17 +210,26 @@ export const LiveHubView: React.FC<LiveHubViewProps> = ({ onOpenSettings, childr
                 aria-controls={`ai-${mode}`}
                 data-testid={`assistant-tab-${mode}`}
                 disabled={stopping}
+                title={
+                  !live && showLive && isActive
+                    ? isRu
+                      ? 'Перейти в чат и остановить Live'
+                      : 'Switch to Chat and stop Live'
+                    : undefined
+                }
                 onClick={() => {
                   if (live === showLive) return;
                   if (live) setShowLive(true);
                   else if (isActive || starting.current) void handleStop(true);
                   else setShowLive(false);
                 }}
-                className={`flex items-center gap-1.5 px-3 py-1 rounded-md text-xs font-medium cursor-pointer ${
-                  showLive === live ? 'bg-[var(--elevated)] text-[var(--text)] shadow-sm' : 'text-[var(--text-muted)] hover:text-[var(--text)]'
+                className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-md text-xs font-medium transition-colors cursor-pointer disabled:cursor-wait disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/60 ${
+                  showLive === live
+                    ? 'bg-[var(--elevated)] text-[var(--text)] shadow-sm'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--elevated)]/50'
                 }`}
               >
-                <Icon size={14} />
+                {busyChatTab ? <Loader2 size={14} className="animate-spin" /> : <Icon size={14} />}
                 {live ? t.assistantTabLive : t.assistantTabChat}
               </button>
             );

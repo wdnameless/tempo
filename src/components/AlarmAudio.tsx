@@ -57,7 +57,7 @@ export const AlarmAudio: React.FC<AlarmAudioProps> = ({ onAudioPrefsChange, clas
   };
   return (
     <div
-      className={`rounded-2xl border border-white/10 bg-black/40 backdrop-blur-xl px-4 py-2.5 flex items-center justify-between gap-3 shadow-lg transition-colors hover:border-white/20 ${className}`}
+      className={`rounded-[var(--radius-card)] border border-[var(--border)] bg-[var(--surface)] px-4 py-2.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-2 transition-colors hover:border-[var(--border-strong)] ${className}`}
       data-testid="alarm-audio-settings"
     >
       {/* Icon & Label */}
@@ -65,23 +65,25 @@ export const AlarmAudio: React.FC<AlarmAudioProps> = ({ onAudioPrefsChange, clas
         <button
           type="button"
           onClick={() => handleToggleEnabled(!prefs.enabled)}
-          className="p-1 rounded-lg hover:bg-white/10 transition-colors text-[var(--accent)] shrink-0 cursor-pointer"
+          className="flex h-9 w-9 items-center justify-center rounded-[var(--radius-control)] hover:bg-[var(--surface-hover)] transition-colors text-[var(--accent)] shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
           title={prefs.enabled ? t.settingsAlarmSoundEnabled : t.settingsAlarmSoundDisabled}
+          aria-label={prefs.enabled ? t.settingsAlarmSoundEnabled : t.settingsAlarmSoundDisabled}
+          aria-pressed={prefs.enabled}
         >
           {prefs.enabled ? (
             <Volume2 className="w-4 h-4 text-[var(--accent)]" />
           ) : (
-            <VolumeX className="w-4 h-4 text-white/40" />
+            <VolumeX className="w-4 h-4 text-[var(--text-faint)]" />
           )}
         </button>
-        <span className="text-xs font-semibold uppercase tracking-wider text-white/60 truncate">
+        <span className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)] truncate">
           {t.settingsAlarmAudio}
         </span>
       </div>
 
       {/* Default sound selector */}
-      <div className="flex items-center gap-2">
-        <label htmlFor="default-alarm-sound-select" className="hidden sm:inline text-xs text-white/50">
+      <div className="flex items-center gap-2 min-w-0">
+        <label htmlFor="default-alarm-sound-select" className="hidden sm:inline text-xs text-[var(--text-muted)]">
           {t.alarmsSound}:
         </label>
         <select
@@ -90,10 +92,10 @@ export const AlarmAudio: React.FC<AlarmAudioProps> = ({ onAudioPrefsChange, clas
           onChange={(e) => handleDefaultSoundChange(e.target.value)}
           data-testid="default-alarm-sound-select"
           aria-label={`${t.alarmsSound} (${t.alarmsRepeatOnce || 'по умолчанию'})`}
-          className="bg-white/5 hover:bg-white/10 border border-white/10 rounded-xl px-2.5 py-1 text-xs text-white/90 focus:outline-none focus:border-white/30 cursor-pointer transition-colors"
+          className="h-9 max-w-[180px] bg-[var(--elevated)] hover:border-[var(--border-strong)] border border-[var(--border)] rounded-[var(--radius-control)] px-2.5 text-xs text-[var(--text)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] cursor-pointer transition-colors"
         >
           {BUILTIN_ALARM_PROFILES.map((p) => (
-            <option key={p.id} value={p.id} className="bg-neutral-900 text-white">
+            <option key={p.id} value={p.id} className="bg-[var(--surface)] text-[var(--text)]">
               {p.label}
             </option>
           ))}
@@ -112,9 +114,9 @@ export const AlarmAudio: React.FC<AlarmAudioProps> = ({ onAudioPrefsChange, clas
               onChange={(e) => handleVolumeChange(parseFloat(e.target.value))}
               aria-label={t.settingsAlarmVolume}
               data-testid="slider-alarm-volume"
-              className="w-20 sm:w-28 accent-[var(--accent)] cursor-pointer h-1.5 bg-white/10 rounded-lg"
+              className="w-20 sm:w-28 accent-[var(--accent)] cursor-pointer h-1.5 bg-[var(--surface-active)] rounded-lg"
             />
-            <span className="text-[11px] font-mono tabular-nums text-white/60 w-8 text-right">
+            <span className="text-[11px] font-mono tabular-nums text-[var(--text-muted)] w-8 text-right">
               {Math.round(prefs.volume * 100)}%
             </span>
           </div>

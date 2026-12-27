@@ -1,7 +1,16 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, act, waitFor, within } from '@testing-library/react';
 import { LiveVoicePanel } from '../LiveVoicePanel';
-import { LiveVoice, type LiveStatus, type LiveTurn, type LiveJob } from '../../services/liveVoice';
+import {
+  LiveVoice,
+  type LiveStatus,
+  type LiveTurn,
+  type LiveJob,
+  type LiveToolCall,
+  type LiveToolDoneEvent,
+  type LiveActionLogEvent,
+} from '../../services/liveVoice';
+import { I18nService } from '../../services/i18n';
 import { resetSettingsCacheForTesting } from '../../services/settings';
 import { clearAllLiveSessions } from '../../services/liveSessions';
 import * as liveTools from '../../services/liveTools';
@@ -10,6 +19,9 @@ let emitLiveStatus: (s: LiveStatus) => void = () => {};
 let emitLiveTranscript: (t: LiveTurn) => void = () => {};
 let emitLiveCursor: (c: { x: number; y: number; action: string }) => void = () => {};
 let emitLiveJob: (j: LiveJob) => void = () => {};
+let emitLiveToolCall: (c: LiveToolCall) => void = () => {};
+let emitLiveToolDone: (e: LiveToolDoneEvent) => void = () => {};
+let emitLiveActionLog: (e: LiveActionLogEvent) => void = () => {};
 
 const liveModesMock = vi.hoisted(() => ({
   state: {
@@ -115,6 +127,24 @@ vi.mock('../../services/liveVoice', () => ({
       emitLiveJob = cb;
       return () => {
         emitLiveJob = () => {};
+      };
+    }),
+    subscribeTools: vi.fn((cb: (c: LiveToolCall) => void) => {
+      emitLiveToolCall = cb;
+      return () => {
+        emitLiveToolCall = () => {};
+      };
+    }),
+    subscribeToolDone: vi.fn((cb: (e: LiveToolDoneEvent) => void) => {
+      emitLiveToolDone = cb;
+      return () => {
+        emitLiveToolDone = () => {};
+      };
+    }),
+    subscribeActionLog: vi.fn((cb: (e: LiveActionLogEvent) => void) => {
+      emitLiveActionLog = cb;
+      return () => {
+        emitLiveActionLog = () => {};
       };
     }),
     cancelJob: vi.fn(async () => {}),
@@ -927,5 +957,151 @@ describe('LiveVoicePanel', () => {
     expect(screen.getAllByTestId('live-audio-visualizer')).toHaveLength(1);
     expect(screen.queryByTestId('live-dialogue-orb-stage')).toBeNull();
     expect(screen.queryByTestId('live-dialogue-orb')).toBeNull();
+  });
+
+  it('shows real capture and control scope while live and updates with state', async () => {
+    render(<LiveVoicePanel onTogglePcControl={vi.fn()} pcControlEnabled={false} />);
+    const t = I18nService.t();
+    expect(screen.queryByTestId('live-scope-strip')).toBeNull();
+
+    act(() => {
+      emitLiveStatus({
+        state: 'listening',
+        model: 'gemini-3.1-flash-live-preview',
+        vision: 'continuous',
+        osArmed: false,
+        awaitingArm: false,
+        sinceMs: 100,
+        error: null,
+      });
+    });
+    expect(screen.getByTestId('live-scope-screen').textContent).toContain('Непрерывно');
+    expect(screen.getByTestId('live-scope-pc').textContent).toContain(t.livePcControlDisabled);
+    expect(screen.getByTestId('live-scope-mic').textContent).toContain(t.liveMicLiveLabel);
+    expect(screen.getByTestId('live-scope-strip').textContent).not.toMatch(/приватн|безопасн/i);
+
+    fireEvent.click(screen.getByTestId('live-mute-btn'));
+    await waitFor(() =>
+      expect(screen.getByTestId('live-scope-mic').textContent).toContain(t.liveMicMutedLabel),
+    );
+  });
+
+  it('requires explicit verification even after an action log reports success', () => {
+    render(<LiveVoicePanel />);
+    act(() => {
+      emitLiveToolCall({ id: 'call-1', name: 'os_click_element', args: { target: 'Save' } });
+    });
+    const stream = screen.getByTestId('live-transcript-stream');
+    const card = () => within(stream).getByTestId('live-inline-tool');
+    expect(card().getAttribute('data-tool-status')).toBe('running');
+    expect(card().getAttribute('data-tool-outcome')).toBe('running');
+
+    act(() => {
+      emitLiveToolDone({ id: 'call-1', ok: true });
+    });
+    expect(card().getAttribute('data-tool-status')).toBe('done');
+    expect(card().getAttribute('data-tool-outcome')).toBe('unverified');
+    expect(card().textContent).toContain('Без проверки');
+    expect(card().textContent).not.toContain('Подтверждено');
+    expect(within(card()).getByTestId('live-inline-tool-verification').textContent).toContain(
+      'не проверен',
+    );
+
+    act(() => {
+      emitLiveActionLog({
+        id: 'call-1',
+        atMs: 10,
+        kind: 'gui',
+        label: 'Клик по элементу',
+        detail: 'Save',
+        source: 'uia',
+        durationMs: 20,
+        ok: true,
+      });
+    });
+    expect(card().getAttribute('data-tool-outcome')).toBe('unverified');
+    act(() => emitLiveToolDone({ id: 'call-1', ok: true, verified: true }));
+    expect(card().getAttribute('data-tool-outcome')).toBe('verified');
+    expect(card().textContent).toContain('Подтверждено');
+    expect(within(card()).getByTestId('live-inline-tool-verification').textContent).toContain(
+      'подтверждён',
+    );
+  });
+
+  it('does not present a read-only result as a verified desktop action', () => {
+    render(<LiveVoicePanel />);
+    act(() => {
+      emitLiveToolCall({ id: 'read', name: 'os_ui_tree', args: {} });
+      emitLiveToolDone({ id: 'read', ok: true, verified: false });
+    });
+    expect(screen.getByTestId('live-inline-tool').getAttribute('data-tool-outcome')).toBe('done');
+    expect(screen.queryByTestId('live-inline-tool-verification')).toBeNull();
+  });
+
+  it('reports failed action-log outcomes as errors and completed jobs as unverified', () => {
+    render(<LiveVoicePanel />);
+    act(() => {
+      emitLiveJob({ id: 'job-1', kind: 'shell', label: 'os_shell', status: 'completed', message: 'done' });
+    });
+    const stream = screen.getByTestId('live-transcript-stream');
+    const jobCard = within(stream).getByTestId('live-inline-tool');
+    expect(jobCard.getAttribute('data-tool-outcome')).toBe('unverified');
+
+    act(() => {
+      emitLiveActionLog({
+        id: 'act-fail',
+        atMs: 20,
+        kind: 'gui',
+        label: 'Клик по элементу',
+        detail: 'focus_lost',
+        source: 'uia',
+        durationMs: 5,
+        ok: false,
+      });
+    });
+    const failed = within(stream)
+      .getAllByTestId('live-inline-tool')
+      .find((el) => el.getAttribute('data-tool-outcome') === 'error');
+    expect(failed).toBeTruthy();
+    expect(failed!.textContent).toContain('Ошибка');
+    expect(failed!.textContent).not.toContain('Без проверки');
+  });
+
+  it('renders labeled stop and pause controls while live', () => {
+    const toggle = vi.fn();
+    render(<LiveVoicePanel onToggleLive={toggle} />);
+    const t = I18nService.t();
+    const toggleBtn = screen.getByTestId('live-hub-toggle-btn');
+    expect(toggleBtn.textContent).toContain(t.liveHubStart);
+
+    act(() => {
+      emitLiveStatus({
+        state: 'listening',
+        model: 'gemini-3.1-flash-live-preview',
+        vision: 'off',
+        osArmed: false,
+        awaitingArm: false,
+        sinceMs: 100,
+        error: null,
+      });
+    });
+    expect(toggleBtn.textContent).toContain(t.liveStop);
+    expect(toggleBtn.className).toContain('min-h-9');
+    const pauseBtn = screen.getByTestId('live-pause-btn');
+    expect(pauseBtn.textContent).toContain(t.livePause);
+    expect(pauseBtn.className).toContain('min-h-9');
+
+    act(() => {
+      emitLiveStatus({
+        state: 'paused',
+        model: 'gemini-3.1-flash-live-preview',
+        vision: 'off',
+        osArmed: false,
+        awaitingArm: false,
+        sinceMs: 100,
+        error: null,
+      });
+    });
+    expect(screen.getByTestId('live-pause-btn').textContent).toContain(t.liveResume);
   });
 });

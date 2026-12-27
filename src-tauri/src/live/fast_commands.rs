@@ -155,6 +155,22 @@ pub(super) fn is_correction(raw: &str) -> bool {
         }))
 }
 
+pub(super) fn action_target_is_fresh(
+    action: &OsAction,
+    current_foreground_title: Option<&str>,
+) -> bool {
+    match action {
+        OsAction::WindowAction {
+            title,
+            action: super::os::WindowAction::Minimize,
+        } => current_foreground_title.is_some_and(|current| {
+            let title = title.trim();
+            !title.is_empty() && current.trim().eq_ignore_ascii_case(title)
+        }),
+        _ => true,
+    }
+}
+
 /// Attempts to parse a short user text command into a direct `OsAction`.
 /// Returns `None` for any natural-language or ambiguous prompt so it flows
 /// normally to the LLM.
@@ -492,6 +508,25 @@ mod tests {
         assert_eq!(shortcut("говори быстрее", 1.5), Some(Shortcut::Rate(1.5)));
         assert_eq!(shortcut("Сделай громкость 50%", 1.0), Some(Shortcut::Volume(0.5)));
         assert_eq!(shortcut("переключись на Обсидиан", 1.0), Some(Shortcut::Desktop(OsAction::FocusWindow { title:"obsidian".into() })));
+    }
+
+    #[test]
+    fn minimize_action_must_still_match_current_foreground() {
+        let minimize = OsAction::WindowAction {
+            title: "Notes — Editor".into(),
+            action: crate::live::os::WindowAction::Minimize,
+        };
+        assert!(action_target_is_fresh(&minimize, Some("Notes — Editor")));
+        assert!(action_target_is_fresh(&minimize, Some("notes — editor")));
+        assert!(!action_target_is_fresh(&minimize, Some("Terminal")));
+        assert!(!action_target_is_fresh(&minimize, None));
+        assert!(action_target_is_fresh(
+            &OsAction::LaunchApp {
+                name: "notepad".into(),
+                args: vec![],
+            },
+            None,
+        ));
     }
 
     #[test]

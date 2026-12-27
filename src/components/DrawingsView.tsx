@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { Plus, Trash2, FileText, Loader2, AlertTriangle } from 'lucide-react';
+import { Plus, Trash2, PenLine, Loader2, AlertTriangle, X } from 'lucide-react';
 import { Excalidraw } from '@excalidraw/excalidraw';
 import '@excalidraw/excalidraw/index.css';
 
@@ -18,7 +18,7 @@ import {
   type DrawingItem,
 } from '../services/drawings';
 import { I18nService } from '../services/i18n';
-import { EmptyState } from './ui';
+import { Badge, Button, Card, EmptyState, IconButton, ScreenHeader } from './ui';
 import { listVault, readNoteFile, writeNoteFile } from '../services/vault';
 
 type ExcalidrawOnChange = NonNullable<React.ComponentProps<typeof Excalidraw>['onChange']>;
@@ -257,127 +257,143 @@ export function DrawingsView(): React.JSX.Element {
   };
 
   return (
-    <div className="flex flex-1 h-full w-full overflow-hidden select-none bg-black text-white" data-testid="drawings-view">
-      {/* Drawings sidebar */}
-      <aside className="w-56 border-r border-white/10 bg-[#060608] flex flex-col shrink-0">
-        <div className="flex items-center justify-between px-3 py-3 border-b border-white/10">
-          <span className="text-xs font-bold uppercase tracking-wider text-white/60">{t.navDrawings}</span>
-          <button
+    <div className="flex h-full w-full flex-col gap-2 overflow-hidden p-6 select-none text-[var(--text)]" data-testid="drawings-view">
+      <ScreenHeader
+        title={
+          <div className="flex items-center gap-2">
+            <PenLine size={18} className="text-[var(--accent)]" />
+            <span>{t.navDrawings}</span>
+            <Badge className="font-mono">{drawings.length}</Badge>
+          </div>
+        }
+        action={
+          <Button
             type="button"
-            onClick={handleCreateNew}
-            title={t.drawingsNew}
+            variant="primary"
+            size="md"
+            disabled={creating}
+            onClick={() => void handleCreateNew()}
             aria-label={t.drawingsNew}
-            className="p-1 rounded-lg hover:bg-white/10 text-white/70 hover:text-white transition-colors cursor-pointer"
+            title={t.drawingsNew}
           >
-            <Plus className="w-4 h-4" />
-          </button>
-        </div>
+            {creating ? <Loader2 size={14} className="animate-spin" /> : <Plus size={14} />}
+            <span>{t.drawingsNew}</span>
+          </Button>
+        }
+      />
 
-        <div className="flex-1 overflow-y-auto p-2 space-y-1">
-          {drawings.map((drawing) => {
-            const isActive = drawing.id === activeDrawingId;
-            return (
-              <div
-                key={drawing.id}
-                role="button"
-                tabIndex={0}
-                onClick={() => setActiveDrawingId(drawing.id)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    setActiveDrawingId(drawing.id);
-                  }
-                }}
-                className={`group flex items-center justify-between px-3 py-2 rounded-xl text-xs cursor-pointer transition-colors ${
-                  isActive
-                    ? 'bg-[#222226] text-white font-semibold'
-                    : 'text-white/60 hover:text-white hover:bg-white/5'
-                }`}
-              >
-                <div className="flex items-center gap-2 truncate flex-1 min-w-0">
-                  {drawing.preview_path && (
-                    <img
-                      src={convertFileSrc(drawing.preview_path, 'tempo-media')}
-                      alt={drawing.title}
-                      className="w-4 h-4 rounded object-cover shrink-0 border border-white/10"
+      <Card variant="surface" padding="none" className="flex min-h-0 flex-1 overflow-hidden">
+        {/* Drawings sidebar */}
+        {drawings.length > 0 && (
+        <aside aria-label={t.navDrawings} className="flex w-48 lg:w-60 shrink-0 flex-col border-r border-[var(--border)] bg-[var(--surface)]">
+
+          <div className="flex-1 space-y-1 overflow-y-auto p-2">
+            {drawings.map((drawing) => {
+              const isActive = drawing.id === activeDrawingId;
+              return (
+                <div
+                  key={drawing.id}
+                  className={`group flex items-center gap-0.5 rounded-[var(--radius-control)] pr-1 transition-colors ${
+                    isActive ? 'bg-[var(--accent-soft)]' : 'hover:bg-[var(--surface-hover)]'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    aria-current={isActive ? 'true' : undefined}
+                    onClick={() => setActiveDrawingId(drawing.id)}
+                    className={`flex min-w-0 flex-1 items-center gap-2 rounded-[var(--radius-control)] px-2.5 py-2 text-left text-body transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] ${
+                      isActive ? 'font-medium text-[var(--text)]' : 'text-[var(--text-muted)] hover:text-[var(--text)]'
+                    }`}
+                  >
+                    {drawing.preview_path && (
+                      <img
+                        src={convertFileSrc(drawing.preview_path, 'tempo-media')}
+                        alt={drawing.title}
+                        className="h-5 w-5 shrink-0 rounded border border-[var(--border)] object-cover"
+                      />
+                    )}
+                    <span className="truncate">{drawing.title}</span>
+                  </button>
+                  <span className="shrink-0 opacity-60 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
+                    <IconButton
+                      icon={<Trash2 size={14} />}
+                      label={t.drawingsDelete}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void handleDeleteDrawing(drawing.id);
+                      }}
                     />
-                  )}
-                  <span className="truncate">{drawing.title}</span>
+                  </span>
                 </div>
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    void handleDeleteDrawing(drawing.id);
-                  }}
-                  title={t.drawingsDelete}
-                  aria-label={t.drawingsDelete}
-                  className="opacity-0 group-hover:opacity-100 p-1 rounded hover:text-red-400 hover:bg-white/10 transition-opacity"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            );
-          })}
-        </div>
-      </aside>
+              );
+            })}
+          </div>
+        </aside>
+        )}
 
-      {/* Main Excalidraw editor area */}
-      <main className="flex-1 h-full min-h-[420px] w-full relative overflow-hidden bg-[#121212] flex flex-col">
-        {errorMsg && (
-          <div
-            data-testid="drawings-error-banner"
-            className="mx-4 mt-3 flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-red-500/15 border border-red-500/35 text-xs text-red-200 shrink-0"
-          >
-            <div className="flex items-center gap-2 min-w-0">
-              <AlertTriangle className="w-4 h-4 text-red-400 shrink-0" />
-              <span className="truncate">{errorMsg}</span>
-            </div>
-            <button
-              type="button"
-              onClick={() => setErrorMsg(null)}
-              className="px-2 py-0.5 rounded bg-white/10 hover:bg-white/20 text-xs cursor-pointer"
+        <main className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[var(--bg)]">
+          {errorMsg && (
+            <div
+              data-testid="drawings-error-banner"
+              className="mx-4 mt-3 flex shrink-0 items-center justify-between gap-3 rounded-[var(--radius-control)] border border-[var(--danger-border)] bg-[var(--danger-soft)] px-3 py-2 text-xs text-[var(--text)]"
             >
-              ✕
-            </button>
-          </div>
-        )}
-        {loading ? (
-          <div className="flex items-center justify-center flex-1 h-full text-white/50 gap-2">
-            <Loader2 className="w-5 h-5 animate-spin" />
-            <span className="text-xs">{t.commonLoading}</span>
-          </div>
-        ) : sceneData ? (
-          <div className="flex-1 w-full h-full min-h-[400px] relative" style={{ height: '100%', width: '100%' }}>
-            <Excalidraw
-              key={sceneData.id}
-              theme="dark"
-              initialData={{
-                elements: sceneData.elements,
-                appState: { theme: 'dark', ...sceneData.appState },
-              }}
-              onChange={handleExcalidrawChange}
-            />
-          </div>
-        ) : (
-          <div className="flex flex-col items-center justify-center flex-1 h-full p-6">
-            <EmptyState
-              icon={<FileText className="w-8 h-8" />}
-              title={t.navDrawings}
-              description={t.drawingsEmpty}
-              action={
-                <button
-                  type="button"
-                  disabled={creating}
-                  onClick={() => void handleCreateNew()}
-                  className="px-4 py-2 rounded-xl bg-white text-black text-xs font-semibold hover:bg-white/90 disabled:opacity-60 transition-colors cursor-pointer"
-                >
-                  {t.drawingsNew}
-                </button>
-              }
-            />
-          </div>
-        )}
-      </main>
+              <div className="flex min-w-0 items-center gap-2">
+                <AlertTriangle className="h-4 w-4 shrink-0 text-[var(--danger-text)]" />
+                <span className="truncate" title={errorMsg}>{errorMsg}</span>
+              </div>
+              <Button
+                type="button"
+                variant="secondary"
+                size="icon"
+                onClick={() => setErrorMsg(null)}
+                aria-label={t.tempo_translate_close}
+                title={t.tempo_translate_close}
+              >
+                <X size={14} />
+              </Button>
+            </div>
+          )}
+          {loading ? (
+            <div className="flex h-full flex-1 items-center justify-center gap-2 text-[var(--text-muted)]">
+              <Loader2 className="h-5 w-5 animate-spin text-[var(--accent)]" />
+              <span className="text-xs">{t.commonLoading}</span>
+            </div>
+          ) : sceneData ? (
+            <div className="relative h-full min-h-0 w-full flex-1">
+              <Excalidraw
+                key={sceneData.id}
+                theme="dark"
+                initialData={{
+                  elements: sceneData.elements,
+                  appState: { theme: 'dark', ...sceneData.appState },
+                }}
+                onChange={handleExcalidrawChange}
+              />
+            </div>
+          ) : (
+            <div className="flex h-full flex-1 flex-col items-center justify-center p-6">
+              <EmptyState
+                className="w-full max-w-md"
+                icon={<PenLine className="h-8 w-8 text-[var(--text-faint)]" />}
+                title={t.navDrawings}
+                description={t.drawingsEmpty}
+                action={
+                  <Button
+                    type="button"
+                    variant="primary"
+                    size="md"
+                    disabled={creating}
+                    onClick={() => void handleCreateNew()}
+                  >
+                    {creating ? <Loader2 size={14} className="animate-spin" /> : <Plus size={14} />}
+                    <span>{t.drawingsNew}</span>
+                  </Button>
+                }
+              />
+            </div>
+          )}
+        </main>
+      </Card>
     </div>
   );
 }

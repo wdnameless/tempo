@@ -334,7 +334,7 @@ export function ContextPanel({ invoker }: ContextPanelProps): React.ReactElement
                   <button
                     type="button"
                     onClick={() => resumeInputRef.current?.click()}
-                    className="flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium bg-[var(--accent)] text-white hover:opacity-90 transition-opacity"
+                    className="flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 transition-opacity"
                     aria-label={t.resume_upload}
                   >
                     <Upload size={12} />
@@ -430,7 +430,7 @@ export function ContextPanel({ invoker }: ContextPanelProps): React.ReactElement
                   <button
                     type="button"
                     onClick={() => vacancyInputRef.current?.click()}
-                    className="flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium bg-[var(--accent)] text-white hover:opacity-90 transition-opacity"
+                    className="flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 transition-opacity"
                     aria-label={t.vacancy_upload}
                   >
                     <Upload size={12} />
@@ -545,7 +545,7 @@ export function ContextPanel({ invoker }: ContextPanelProps): React.ReactElement
                     type="submit"
                     data-testid="job-profile-create-btn"
                     disabled={!newJobName.trim()}
-                    className="flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs font-medium bg-[var(--accent)] text-white hover:opacity-90 disabled:opacity-40 transition-opacity"
+                    className="flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs font-medium bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 disabled:opacity-40 transition-opacity"
                     aria-label={t.job_create_button}
                   >
                     <Plus size={13} />
@@ -590,7 +590,7 @@ export function ContextPanel({ invoker }: ContextPanelProps): React.ReactElement
                             aria-label={job.is_active ? t.job_active : t.job_activate}
                             className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors ${
                               job.is_active
-                                ? 'bg-[var(--accent)] text-white shadow-sm'
+                                ? 'bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm'
                                 : 'bg-[var(--card)] hover:bg-white/5 border border-[var(--border)] text-[var(--text-muted)]'
                             }`}
                           >

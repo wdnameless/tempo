@@ -120,6 +120,7 @@ interface InlineLiveTool {
   detail: string;
   argsPreview?: string;
   status: 'running' | 'done' | 'error' | 'cancelled';
+  verified?: boolean;
   at: number;
   durationMs?: number;
   endedAt?: number;
@@ -325,6 +326,7 @@ function applyJobToInlineTools(prev: InlineLiveTool[], job: LiveJob): InlineLive
     label: job.label || kind.badge,
     detail: job.label || kind.badge,
     status: mapped,
+    verified: false,
     at: now,
     endedAt: terminal ? now : undefined,
     progress: message || undefined,
@@ -744,6 +746,7 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
               next[idx] = {
                 ...existing,
                 status: mergeActivityStatus(existing.status, done.ok ? 'done' : 'error'),
+                verified: done.ok && done.verified === true,
                 endedAt,
                 durationMs: existing.durationMs ?? Math.max(1, endedAt - existing.at),
               };
@@ -770,6 +773,7 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
                   label: ev.label || existing.label,
                   detail: detail || existing.detail,
                   status: mergeActivityStatus(existing.status, ev.ok ? 'done' : 'error'),
+                  verified: ev.ok && existing.verified === true,
                   durationMs: ev.durationMs ?? existing.durationMs,
                   endedAt: existing.endedAt ?? at,
                   progress: ev.label || existing.progress,
@@ -784,6 +788,7 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
                 label: ev.label,
                 detail,
                 status: ev.ok ? 'done' : 'error',
+                verified: false,
                 at,
                 durationMs: ev.durationMs,
                 endedAt: at,
@@ -1200,6 +1205,12 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
       : 0;
   const activeVizLevel = live ? (status.state === 'speaking' ? agentLevel : keyboardOnly ? 0 : micLevel) : 0;
   const activeOrbState = keyboardOnly ? 'idle' : status.state;
+  const pcScopeAllowed = typeof pcControlEnabled === 'boolean' ? pcControlEnabled : status.osArmed;
+  const micScopeLabel = keyboardOnly
+    ? keyboardStateLabel
+    : micMuted
+      ? t.liveMicMutedLabel
+      : t.liveMicLiveLabel;
 
   const stateDotClass = isError
     ? 'bg-[var(--danger)] animate-pulse'
@@ -1396,6 +1407,54 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
               )}
           </div>
 
+          {live && (
+            <div
+              data-testid="live-scope-strip"
+              className="max-w-3xl mx-auto w-full mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px]"
+            >
+              <span
+                data-testid="live-scope-mic"
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border font-medium ${
+                  keyboardOnly || micMuted
+                    ? 'border-[var(--border)]/70 bg-[var(--elevated)]/50 text-[var(--text-muted)]'
+                    : 'border-[var(--border)]/70 bg-[var(--elevated)]/70 text-[var(--text)]'
+                }`}
+              >
+                {keyboardOnly || micMuted ? <MicOff className="w-3 h-3 shrink-0" /> : <Mic className="w-3 h-3 shrink-0" />}
+                <span>{micScopeLabel}</span>
+              </span>
+              <span
+                data-testid="live-scope-screen"
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border font-medium ${
+                  status.vision === 'off'
+                    ? 'border-[var(--border)]/70 bg-[var(--elevated)]/50 text-[var(--text-muted)]'
+                    : 'border-sky-500/40 bg-sky-500/10 text-sky-600 dark:text-sky-300'
+                }`}
+              >
+                <Eye className="w-3 h-3 shrink-0" />
+                <span>
+                  {t.liveScreenPermission}: {getVisionLabel()}
+                </span>
+              </span>
+              {typeof pcControlEnabled === 'boolean' && (
+                <span
+                  data-testid="live-scope-pc"
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border font-medium ${
+                    pcScopeAllowed
+                      ? 'border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-300'
+                      : 'border-[var(--border)]/70 bg-[var(--elevated)]/50 text-[var(--text-muted)]'
+                  }`}
+                >
+                  {pcScopeAllowed ? <ShieldAlert className="w-3 h-3 shrink-0" /> : <ShieldCheck className="w-3 h-3 shrink-0" />}
+                  <span>{pcScopeAllowed ? t.livePcControlEnabled : t.livePcControlDisabled}</span>
+                  {status.awaitingArm && !pcScopeAllowed && (
+                    <span className="opacity-80">{isRu ? '· запрошено' : '· requested'}</span>
+                  )}
+                </span>
+              )}
+            </div>
+          )}
+
           <div className="flex items-center gap-1.5 shrink-0">
             {narrationBanner?.active && (
               <span
@@ -1441,7 +1500,7 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
                   }`}
                 >
                   <Brain className={`w-3 h-3 ${activeLayers > 0 ? 'text-[var(--accent)]' : ''}`} />
-                  <span>{t.liveMemoryTitle}</span>
+                  <span>{isRu ? 'Память' : 'Memory'}</span>
                   {activeLayers > 0 && (
                     <span
                       className="w-1.5 h-1.5 rounded-full bg-emerald-400"
@@ -1903,25 +1962,15 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
                 </div>
               </div>
 
-              {/* Big tactile Hero CTA button to summon Live Agent */}
               {!live && (
                 <button
                   type="button"
                   data-testid="live-hero-call-btn"
                   onClick={onToggleLive}
                   disabled={status.state === 'connecting'}
-                  className="group relative inline-flex items-center gap-3 px-7 py-3.5 rounded-full font-semibold text-sm tracking-tight shadow-lg transition-all duration-200 hover:-translate-y-0.5 hover:shadow-xl active:translate-y-0 active:scale-[0.98] cursor-pointer disabled:opacity-55 overflow-hidden"
-                  style={{
-                    background: 'linear-gradient(135deg, var(--accent) 0%, #6366f1 100%)',
-                    color: '#ffffff',
-                    boxShadow: '0 10px 30px -6px rgba(99, 102, 241, 0.45)',
-                  }}
+                  className="inline-flex min-h-10 items-center gap-2 rounded-control bg-[var(--accent)] px-5 py-2 text-copy font-semibold text-[var(--accent-fg)] hover:opacity-90 disabled:opacity-55"
                 >
-                  <span
-                    aria-hidden="true"
-                    className="pointer-events-none absolute inset-0 bg-gradient-to-r from-transparent via-white/20 to-transparent -translate-x-full group-hover:translate-x-full transition-transform duration-700"
-                  />
-                  <span className="relative flex items-center justify-center w-7 h-7 rounded-full bg-white/18">
+                  <span className="flex items-center justify-center">
                     {status.state === 'connecting' ? (
                       <Loader2 className="w-4 h-4 animate-spin" />
                     ) : (
@@ -1940,7 +1989,7 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
                   {invokeHotkey && (
                     <kbd
                       data-testid="live-hero-hotkey-badge"
-                      className="relative ml-1 px-2 py-0.5 rounded-md bg-black/25 border border-white/20 font-mono text-[11px] font-medium text-white/95"
+                      className="ml-1 rounded-md border border-current/20 px-2 py-0.5 font-mono text-micro"
                     >
                       {invokeHotkey.replace(/CommandOrControl/g, 'Ctrl')}
                     </kbd>
@@ -1955,6 +2004,19 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
                   const item = entry.tool;
                   const steps = item.steps ?? [];
                   const isRunning = item.status === 'running';
+                  const isVerified = item.status === 'done' && item.verified === true;
+                  const isRead = item.status === 'done' && !isVerified &&
+                    ['web_search', 'web_fetch', 'os_ui_tree', 'os_list_windows', 'tempo_notes_search'].includes(item.toolName ?? '');
+                  const isUnverified = item.status === 'done' && !isVerified && !isRead;
+                  const outcome = isRunning
+                    ? 'running'
+                    : item.status === 'error'
+                      ? 'error'
+                      : item.status === 'cancelled'
+                        ? 'cancelled'
+                        : isVerified
+                          ? 'verified'
+                          : isRead ? 'done' : 'unverified';
                   const expandable = Boolean(
                     item.argsPreview || item.detail.length > 56 || item.progress || item.output || steps.length > 0,
                   );
@@ -1965,27 +2027,31 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
                   const timestampLabel = isRunning
                     ? formatElapsedClock(Math.max(0, inlineClockNow - item.at))
                     : formatInlineDuration(item.durationMs);
-                  const statusLabel =
-                    item.status === 'running'
+                  const statusLabel = isRunning
+                    ? isRu
+                      ? 'Выполняется'
+                      : 'Running'
+                    : item.status === 'cancelled'
                       ? isRu
-                        ? 'Выполняется'
-                        : 'Running'
-                      : item.status === 'done'
+                        ? 'Остановлено'
+                        : 'Stopped'
+                      : item.status === 'error'
                         ? isRu
-                          ? 'Готово'
-                          : 'Done'
-                        : item.status === 'cancelled'
+                          ? 'Ошибка'
+                          : 'Error'
+                        : isVerified
                           ? isRu
-                            ? 'Остановлено'
-                            : 'Stopped'
-                          : isRu
-                            ? 'Ошибка'
-                            : 'Error';
+                            ? 'Подтверждено'
+                            : 'Verified'
+                          : isRead
+                            ? (isRu ? 'Получено' : 'Retrieved')
+                            : (isRu ? 'Без проверки' : 'Unverified');
                   return (
                     <div
                       key={`tool-${item.id}`}
                       data-testid="live-inline-tool"
                       data-tool-status={item.status}
+                      data-tool-outcome={outcome}
                       data-tool-source={item.source}
                       data-job-kind={item.jobKind}
                       className="flex justify-start"
@@ -1998,7 +2064,9 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
                               ? 'border-[var(--accent)]/50 bg-[var(--surface)] text-[var(--text)] shadow-sm'
                               : item.status === 'cancelled'
                                 ? 'border-[var(--border)]/65 bg-[var(--surface)]/70 text-[var(--text-muted)]'
-                                : 'border-[var(--border)]/65 bg-[var(--surface)]/80 text-[var(--text-muted)]'
+                                : isUnverified
+                                  ? 'border-amber-500/35 bg-amber-500/[0.06] text-[var(--text)]'
+                                  : 'border-[var(--border)]/65 bg-[var(--surface)]/80 text-[var(--text-muted)]'
                         }`}
                       >
                         {isRunning && (
@@ -2010,6 +2078,7 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
                         <button
                           type="button"
                           disabled={!expandable}
+                          aria-expanded={expandable ? expanded : undefined}
                           onClick={() => {
                             if (!expandable) return;
                             setExpandedToolIds((prev) => ({ ...prev, [item.id]: !prev[item.id] }));
@@ -2020,8 +2089,12 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
                         >
                           {isRunning ? (
                             <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--accent)] shrink-0" />
-                          ) : item.status === 'done' ? (
-                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                          ) : isVerified ? (
+                            <ShieldCheck className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                          ) : isRead ? (
+                            <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                          ) : isUnverified ? (
+                            <AlertCircle className="w-3.5 h-3.5 text-amber-500 shrink-0" />
                           ) : item.status === 'cancelled' ? (
                             <Square className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
                           ) : (
@@ -2031,7 +2104,7 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
                             {renderInlineToolIcon(item.source)}
                             <span>{item.source}</span>
                           </span>
-                          <span className="font-mono text-[11px] font-medium text-[var(--text)] truncate">
+                          <span className="font-mono text-[11px] font-medium text-[var(--text)] truncate min-w-0 flex-1">
                             {item.label !== item.detail ? `${item.label} · ${item.detail}` : item.detail}
                           </span>
                           <span className="ml-auto flex items-center gap-1.5 text-[10px] font-mono shrink-0 pl-2">
@@ -2039,11 +2112,13 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
                               className={`px-1.5 py-0.5 rounded text-[9.5px] font-semibold ${
                                 item.status === 'running'
                                   ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
-                                  : item.status === 'done'
-                                    ? 'bg-emerald-500/12 text-emerald-500'
-                                    : item.status === 'cancelled'
-                                      ? 'bg-[var(--elevated)] text-[var(--text-muted)]'
-                                      : 'bg-[var(--danger-soft)] text-[var(--danger)]'
+                                  : item.status === 'cancelled'
+                                    ? 'bg-[var(--elevated)] text-[var(--text-muted)]'
+                                    : item.status === 'error'
+                                      ? 'bg-[var(--danger-soft)] text-[var(--danger)]'
+                                      : isVerified
+                                        ? 'bg-emerald-500/12 text-emerald-500'
+                                        : 'bg-amber-500/12 text-amber-500'
                               }`}
                             >
                               {statusLabel}
@@ -2065,6 +2140,22 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
                         {item.jobKind && item.status === 'running' && liveTasks.hasLedger && (
                           <button type="button" className="float-right ml-2 text-xs text-[var(--danger)]"
                             onClick={() => void handleCancelJob(item.id)}>{t.liveJobCancel}</button>
+                        )}
+                        {(isUnverified || isVerified) && (
+                          <p
+                            data-testid="live-inline-tool-verification"
+                            className={`mt-1 pl-5 text-[10.5px] ${
+                              isVerified ? 'text-emerald-500' : 'text-amber-600 dark:text-amber-300'
+                            }`}
+                          >
+                            {isVerified
+                              ? isRu
+                                ? 'Результат подтверждён'
+                                : 'Outcome verified'
+                              : isRu
+                                ? 'Инструмент сообщил об успехе, результат не проверен'
+                                : 'Tool reported success, outcome not verified'}
+                          </p>
                         )}
                         {!expanded && item.progress && (
                           <div
@@ -2323,13 +2414,14 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
                   aria-pressed={status.state === 'paused'}
                   aria-label={status.state === 'paused' ? t.liveResume : t.livePause}
                   title={status.state === 'paused' ? t.liveResume : t.livePause}
-                  className={`p-1.5 rounded-lg transition-colors cursor-pointer flex items-center gap-1 text-xs ${
+                  className={`inline-flex items-center justify-center gap-1.5 min-h-9 px-3 rounded-lg border text-xs font-semibold transition-colors cursor-pointer ${
                     status.state === 'paused'
-                      ? 'text-[var(--accent)] bg-[var(--accent-soft)]'
-                      : 'text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--elevated)]'
+                      ? 'border-[var(--accent)]/60 bg-[var(--accent-soft)] text-[var(--accent)] hover:opacity-90'
+                      : 'border-[var(--border)] bg-[var(--surface)] text-[var(--text)] hover:bg-[var(--elevated)]'
                   }`}
                 >
-                  {status.state === 'paused' ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
+                  {status.state === 'paused' ? <Play className="w-3.5 h-3.5 shrink-0" /> : <Pause className="w-3.5 h-3.5 shrink-0" />}
+                  <span>{status.state === 'paused' ? t.liveResume : t.livePause}</span>
                 </button>
               )}
 
@@ -2404,6 +2496,7 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
                 }}
                 aria-expanded={controlsMenuOpen}
                 aria-haspopup="menu"
+                aria-label={t.liveControlsToggle}
                 title={t.liveControlsToggle}
                 className={`px-2 py-1 rounded-lg text-[11px] font-medium transition-colors cursor-pointer flex items-center gap-1 ${
                   controlsMenuOpen
@@ -2419,13 +2512,13 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
                   type="button"
                   data-testid="live-hub-toggle-btn"
                   onClick={onToggleLive}
-                  className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-semibold transition-all cursor-pointer ${
+                  className={`inline-flex items-center justify-center gap-1.5 rounded-lg min-h-9 px-3.5 text-xs font-semibold transition-all cursor-pointer ${
                     live
-                      ? 'bg-[var(--danger-soft)] text-[var(--danger)] border border-[var(--danger-border)] hover:bg-[var(--danger)] hover:text-white'
+                      ? 'bg-[var(--danger)] text-white border border-transparent hover:opacity-90'
                       : 'bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90'
                   }`}
                 >
-                  {live ? <Square className="w-3 h-3" /> : <Play className="w-3 h-3" />}
+                  {live ? <Square className="w-3 h-3 shrink-0" /> : <Play className="w-3 h-3 shrink-0" />}
                   <span>{live ? t.liveStop : t.liveHubStart}</span>
                 </button>
               )}
@@ -2437,13 +2530,14 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
                 aria-label={t.liveStop}
                 title={t.liveStop}
                 hidden={Boolean(onToggleLive)}
-                className={`p-1.5 rounded-lg transition-colors cursor-pointer shrink-0 ${
+                className={`inline-flex items-center justify-center gap-1.5 min-h-9 px-3 rounded-lg text-xs font-semibold transition-colors cursor-pointer shrink-0 ${
                   live
-                    ? 'text-[var(--danger)] bg-[var(--danger-soft)] hover:bg-[var(--danger)] hover:text-white'
+                    ? 'bg-[var(--danger)] text-white hover:opacity-90'
                     : 'text-[var(--text-muted)]/60 hover:text-[var(--danger)] hover:bg-[var(--danger-soft)]'
                 }`}
               >
-                <Square className="w-3.5 h-3.5" />
+                <Square className="w-3.5 h-3.5 shrink-0" />
+                <span>{t.liveStop}</span>
               </button>
 
               {/* Upward Floating Context Popover (hidden until opened) */}
@@ -2452,7 +2546,7 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
                 aria-hidden={!controlsMenuOpen}
                 className={
                   controlsMenuOpen
-                    ? 'absolute right-0 bottom-full mb-2 w-72 rounded-xl border border-[var(--border)] bg-[var(--surface)] shadow-md p-3.5 space-y-3.5 z-40'
+                    ? 'absolute right-0 bottom-full mb-2 w-72 max-w-[calc(100vw-2rem)] rounded-xl border border-[var(--border)] bg-[var(--surface)] shadow-md p-3.5 space-y-3.5 z-40'
                     : 'hidden'
                 }
               >

@@ -1,6 +1,35 @@
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::cell::RefCell;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+thread_local! {
+    static UIA_CANCEL_EPOCH: RefCell<Option<(Arc<AtomicU64>, u64)>> = const { RefCell::new(None) };
+}
+
+struct UiaCancelScope;
+
+impl UiaCancelScope {
+    fn enter(cancel: Option<(Arc<AtomicU64>, u64)>) -> Self {
+        UIA_CANCEL_EPOCH.with(|slot| *slot.borrow_mut() = cancel);
+        Self
+    }
+}
+
+impl Drop for UiaCancelScope {
+    fn drop(&mut self) {
+        UIA_CANCEL_EPOCH.with(|slot| *slot.borrow_mut() = None);
+    }
+}
+
+fn uia_cancel_requested() -> bool {
+    UIA_CANCEL_EPOCH.with(|slot| {
+        slot.borrow().as_ref().is_some_and(|(epoch, expected)| {
+            epoch.load(Ordering::SeqCst) != *expected
+        })
+    })
+}
 
 use serde::Serialize;
 
@@ -638,14 +667,7 @@ pub fn select_controls_for_summary(controls: &[UiaControlNode], limit: usize) ->
             out.push(item);
         }
     }
-    let mut chrome_used = 0usize;
-    for item in chrome {
-        if out.len() >= cap || chrome_used >= chrome_cap {
-            break;
-        }
-        out.push(item);
-        chrome_used += 1;
-    }
+    out.extend(chrome.into_iter().take(chrome_cap.min(cap.saturating_sub(out.len()))));
     out
 }
 
@@ -1364,6 +1386,7 @@ fn collect_uia_snapshot_for_hwnd(
                                         }
                                     };
                                     if live_enabled && *try_select_tab
+                                        && !uia_cancel_requested()
                                         && matches!(out.control_type.as_str(), "TabItem" | "RadioButton")
                                     {
                                         if let Ok(pat) = live
@@ -1384,7 +1407,8 @@ fn collect_uia_snapshot_for_hwnd(
                                             }
                                         }
                                     }
-                                    if live_enabled && *try_invoke_pattern && !out.activated_via_uia
+                                    if live_enabled && *try_invoke_pattern && !uia_cancel_requested()
+                                        && !out.activated_via_uia
                                         && matches!(out.control_type.as_str(), "CheckBox" | "Button")
                                     {
                                         if let Ok(pat) = live
@@ -1414,6 +1438,7 @@ fn collect_uia_snapshot_for_hwnd(
                                     if live_enabled
                                         && point_unoccluded
                                         && *try_invoke_pattern
+                                        && !uia_cancel_requested()
                                         && !out.activated_via_uia
                                         && matches!(
                                             out.control_type.as_str(),
@@ -1569,9 +1594,20 @@ pub async fn click_target_via_uia_smart(
     target: String,
     try_invoke_pattern: bool,
 ) -> Option<(UiaControlNode, MonitorRect, isize)> {
+    click_target_via_uia_smart_guarded(mon_override, target, try_invoke_pattern, None).await
+}
+
+#[cfg(windows)]
+pub async fn click_target_via_uia_smart_guarded(
+    mon_override: Option<MonitorRect>,
+    target: String,
+    try_invoke_pattern: bool,
+    cancel_epoch: Option<(Arc<AtomicU64>, u64)>,
+) -> Option<(UiaControlNode, MonitorRect, isize)> {
     let slot = UiaInFlight::try_acquire()?;
     let task = tokio::task::spawn_blocking(move || {
         let _slot = slot;
+        let _cancel_scope = UiaCancelScope::enter(cancel_epoch);
         let own_pid = std::process::id();
         let fg = unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
         let mut candidates: Vec<windows_sys::Win32::Foundation::HWND> = Vec::with_capacity(2);
@@ -1684,6 +1720,16 @@ pub async fn click_target_via_uia_smart(
     _mon_override: Option<MonitorRect>,
     _target: String,
     _try_invoke_pattern: bool,
+) -> Option<(UiaControlNode, MonitorRect, isize)> {
+    None
+}
+
+#[cfg(not(windows))]
+pub async fn click_target_via_uia_smart_guarded(
+    _mon_override: Option<MonitorRect>,
+    _target: String,
+    _try_invoke_pattern: bool,
+    _cancel_epoch: Option<(Arc<AtomicU64>, u64)>,
 ) -> Option<(UiaControlNode, MonitorRect, isize)> {
     None
 }

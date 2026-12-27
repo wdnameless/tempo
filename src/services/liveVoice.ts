@@ -81,6 +81,7 @@ export interface LiveToolCall {
 export interface LiveToolDoneEvent {
   id: string;
   ok: boolean;
+  verified?: boolean;
   refusedTurnsLimitReached?: boolean;
 }
 

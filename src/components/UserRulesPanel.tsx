@@ -68,7 +68,7 @@ export const UserRulesPanel: React.FC<UserRulesPanelProps> = ({ compact = false,
         <div className="space-y-0.5">
           <div className="flex items-center gap-2 text-sm font-semibold text-[var(--text)]">
             <BookMarked className="w-4 h-4 text-[var(--accent)]" />
-            <span>User Rules (Инструкции поведения агента)</span>
+            <span>Правила агента</span>
           </div>
           <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
             Правила действуют в обоих режимах AI: в чате и в Live. Задайте тон, ограничения и рабочие привычки.
@@ -120,7 +120,7 @@ export const UserRulesPanel: React.FC<UserRulesPanelProps> = ({ compact = false,
         rows={compact ? 4 : 6}
         value={draft}
         onChange={(e) => setDraft(e.target.value)}
-        placeholder="Например:\n- Всегда отвечай на русском и приводи проверяемые факты\n- Перед деструктивными командами переспрашивай\n- Предпочитай CLI-инструменты и прямую работу с файлами"
+        placeholder={'Например:\n- Отвечай на русском.\n- Перед удалением файлов запрашивай подтверждение.'}
         className="w-full rounded-lg border px-3 py-2 text-xs font-mono leading-relaxed bg-[var(--bg)] text-[var(--text)] placeholder:text-[var(--text-muted)]/60 focus:outline-none focus:border-[var(--accent)] resize-y"
         style={{ borderColor: 'var(--border)' }}
       />

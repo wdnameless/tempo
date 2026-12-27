@@ -50,8 +50,7 @@ describe('TitleBar', () => {
     );
 
     const root = container.firstElementChild;
-    expect(root?.children.length).toBe(2);
-    const rightCluster = root?.children[1];
+    const rightCluster = root?.lastElementChild;
     expect(rightCluster).toBeDefined();
     expect(rightCluster?.textContent).not.toContain('TEMPO');
 
@@ -196,7 +195,7 @@ describe('TitleBar', () => {
       vi.useRealTimers();
     });
 
-    it('transitions idle -> checking -> available -> downloading -> ready -> restart on click flow', async () => {
+    it('installs once and prevents a second download while restarting', async () => {
       vi.mocked(checkForUpdate).mockResolvedValue({
         status: 'update',
         info: { version: '0.19.0', notes: 'New release', portable: false },
@@ -240,11 +239,11 @@ describe('TitleBar', () => {
       // Ready state after installUpdate succeeds
       expect(updateBtn.textContent).toContain(t.updateReady);
 
-      // 3. Click ready -> calls installUpdate again (to restart)
+      expect(updateBtn.hasAttribute('disabled')).toBe(true);
       await act(async () => {
         fireEvent.click(updateBtn);
       });
-      expect(vi.mocked(installUpdate)).toHaveBeenCalledTimes(2);
+      expect(vi.mocked(installUpdate)).toHaveBeenCalledTimes(1);
     });
 
     it('supports receiving initialUpdateInfo from background check and shows updateAvailable', () => {

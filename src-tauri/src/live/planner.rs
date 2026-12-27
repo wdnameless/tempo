@@ -836,7 +836,8 @@ pub async fn run_smart_agent(
         .iter()
         .any(|kw| low_goal.contains(kw));
     let mut need_screen_context = explicit_gui_goal || (vision_on && !pure_file_or_obsidian_goal);
-    let mut pending_zoom_image: Option<(Vec<u8>, (i32, i32, i32, i32))> = None;
+    type ZoomImage = (Vec<u8>, (i32, i32, i32, i32));
+    let mut pending_zoom_image: Option<ZoomImage> = None;
 
     for step_idx in 1..=MAX_PLANNER_STEPS {
         if let Err(e) = mgr.check_desktop(epoch) {

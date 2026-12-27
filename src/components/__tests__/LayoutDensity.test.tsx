@@ -20,6 +20,7 @@ vi.mock('../../services/shortcuts', () => ({
   installShortcutLayer: vi.fn(() => () => {}),
   registerShortcut: vi.fn(),
   listShortcuts: vi.fn(() => []),
+  subscribeShortcuts: vi.fn(() => () => {}),
   formatKeyToken: vi.fn((k: string) => k),
 }));
 
@@ -114,10 +115,10 @@ describe('Layout Density and Spacing Contract', () => {
       render(<SettingsView />);
 
       const tablist = screen.getByRole('tablist');
-      expect(tablist.className).toContain('w-48');
-      expect(tablist.className).not.toContain('w-60');
+      expect(tablist.closest('aside')?.className).toContain('w-48');
+      expect(tablist.closest('aside')?.className).not.toContain('w-60');
 
-      const contentScrollContainer = tablist.parentElement?.querySelector('.overflow-y-auto.p-7');
+      const contentScrollContainer = tablist.closest('aside')?.parentElement?.querySelector('.overflow-y-auto.p-7');
       expect(contentScrollContainer).not.toBeNull();
       expect(contentScrollContainer?.className).toContain('p-7');
       expect(contentScrollContainer?.className).not.toContain('p-6');

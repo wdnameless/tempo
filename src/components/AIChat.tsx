@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
-import { Brain, MessageSquare, MessageSquarePlus, Trash2 } from 'lucide-react';
+import { ArrowUpRight, Brain, MessageSquare, MessageSquarePlus, Trash2 } from 'lucide-react';
 import { applyAlarmDrafts } from '../services/alarmIntents';
 import { AIGateway } from '../services/aiGateway';
 import { recentConversation } from '../services/agentConversation';
@@ -364,7 +364,7 @@ export const AIChat: React.FC<AIChatProps> = ({
   onOpenAISettings,
 }) => {
   const [turns, setTurns] = useState(() => new Map<string, ChatTurnState>());
-  const [hasRemoteKey, setHasRemoteKey] = useState<boolean>(Boolean(aiSettings.apiKey));
+  const [hasRemoteKey, setHasRemoteKey] = useState<boolean>(Boolean(aiSettings.apiKey?.trim()));
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const messagesContainerRef = useRef<HTMLDivElement>(null);
   const followScrollRef = useRef(true);
@@ -416,6 +416,7 @@ export const AIChat: React.FC<AIChatProps> = ({
     });
   };
   const lang = I18nService.getLang();
+  const composer = useRef<HTMLInputElement>(null);
   const t = I18nService.t();
   const handleOpenAISettings = () => {
     onOpenAISettings?.();
@@ -740,7 +741,7 @@ export const AIChat: React.FC<AIChatProps> = ({
     >
       <aside
         data-testid="chat-sidebar"
-        className="w-60 shrink-0 border-r border-[var(--border)]/60 bg-[var(--surface)]/50 hidden md:flex flex-col overflow-hidden"
+        className="w-56 xl:w-60 shrink-0 border-r border-[var(--border-subtle)] bg-[var(--surface)]/50 hidden lg:flex flex-col overflow-hidden"
       >
         <div className="px-3 py-2.5 border-b border-[var(--border)]/60 flex items-center justify-between gap-2 shrink-0">
           <span className="text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)] truncate">
@@ -830,7 +831,7 @@ export const AIChat: React.FC<AIChatProps> = ({
       </aside>
       <div className="flex flex-col flex-1 min-w-0 min-h-0">
       <div className="flex items-center gap-3 px-5 py-2 text-xs border-b border-[var(--border)] shrink-0">
-            <div className="flex items-center space-x-1 md:hidden">
+            <div className="flex items-center space-x-1 lg:hidden">
               <button
                 type="button"
                 data-testid="new-chat-button-mobile"
@@ -852,7 +853,7 @@ export const AIChat: React.FC<AIChatProps> = ({
                 data-testid="chat-session-select"
                 onClick={() => setShowSessionsMenu((v) => !v)}
                 className="flex items-center space-x-1.5 max-w-[170px] truncate text-[var(--text)] hover:text-[var(--accent)] font-medium text-left transition-colors"
-                title="Переключить разговор"
+                title={lang === 'ru' ? 'Переключить разговор' : 'Switch conversation'}
               >
                 <span className="truncate">{sessionDisplayName}</span>
                 <svg className="w-3 h-3 shrink-0 text-[var(--text-muted)]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -943,7 +944,7 @@ export const AIChat: React.FC<AIChatProps> = ({
                         data-testid="chat-no-models-hint"
                         className="px-2 py-1 text-[10px] text-[var(--text-muted)] italic leading-tight"
                       >
-                        добавьте модель через Custom model или Settings → Fetch
+                        {lang === 'ru' ? 'Укажите модель ниже или загрузите список в настройках ИИ.' : 'Enter a model below or fetch the list in AI settings.'}
                       </div>
                     )}
 
@@ -988,16 +989,35 @@ export const AIChat: React.FC<AIChatProps> = ({
       >
         <div className="relative mx-auto w-full max-w-3xl min-h-full space-y-5 text-sm">
         {currentMessages.length === 0 && !isCompiling && !pendingAlarms && !pendingConfirm && (
-          <div className="absolute inset-0 flex flex-col items-center justify-center text-center p-6 text-[var(--text-muted)] gap-2 select-none">
-            <div className="w-10 h-10 rounded-2xl bg-[var(--accent)]/15 flex items-center justify-center text-[var(--accent)] text-lg">
-              <MessageSquare size={20} />
-            </div>
-            <h2 className="text-lg font-semibold tracking-tight text-[var(--text)]">{t.liveEmptyGreeting}</h2>
-            <div className="text-xs max-w-xs leading-relaxed">
-              {lang === 'ru'
-                ? 'Задайте вопрос или попросите Tempo составить расписание.'
-                : 'Ask a question or have Tempo plan your schedule.'}
-            </div>
+          <div className="mx-auto flex min-h-[min(42vh,340px)] max-w-lg flex-col justify-center py-4 text-[var(--text-muted)] select-none">
+            <MessageSquare size={24} strokeWidth={1.6} className="mb-4 text-[var(--text-secondary)]" />
+            <h2 className="text-page font-semibold tracking-tight text-[var(--text)]">{t.liveEmptyGreeting}</h2>
+            <p className="mt-2 text-copy">
+              {hasRemoteKey
+                ? (lang === 'ru' ? 'Напишите запрос или начните с примера.' : 'Ask a question or start with an example.')
+                : (lang === 'ru' ? 'Без ключа доступны локальные команды. Для свободного диалога подключите ИИ.' : 'Local commands work offline. Connect AI for open-ended chat.')}
+            </p>
+            {hasRemoteKey && !inputText && (
+              <div className="mt-5 divide-y divide-[var(--border-subtle)] border-y border-[var(--border-subtle)]">
+                {(lang === 'ru'
+                  ? ['Поставь будильник на завтра в 8:00', 'Помоги распланировать рабочий день', 'Составь повестку встречи на 30 минут']
+                  : ['Set an alarm for 8:00 tomorrow', 'Help me plan my workday', 'Draft a 30-minute meeting agenda']
+                ).map((prompt) => (
+                  <button
+                    key={prompt}
+                    type="button"
+                    className="flex w-full items-center justify-between gap-3 py-3 text-left text-body text-[var(--text-secondary)] hover:text-[var(--text)]"
+                    onClick={() => {
+                      updateTurn({ inputText: prompt });
+                      composer.current?.focus();
+                    }}
+                  >
+                    {prompt}
+                    <ArrowUpRight size={15} />
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
         )}
 
@@ -1121,6 +1141,8 @@ export const AIChat: React.FC<AIChatProps> = ({
         <div className="relative flex items-center">
           <input
             type="text"
+            ref={composer}
+            aria-label={t.chatInputPlaceholder}
             value={inputText}
             onChange={(e) => updateTurn({ inputText: e.target.value })}
             placeholder={t.chatInputPlaceholder}
@@ -1129,7 +1151,7 @@ export const AIChat: React.FC<AIChatProps> = ({
           />
           <button
             type="submit"
-            disabled={!hasRemoteKey || !inputText.trim() || isCompiling || applying}
+            disabled={!inputText.trim() || isCompiling || applying}
             className="absolute right-1.5 p-1.5 rounded-lg bg-[var(--accent)] text-[var(--accent-fg)] disabled:opacity-40 disabled:hover:bg-[var(--accent)] hover:opacity-90 transition-all cursor-pointer disabled:cursor-not-allowed"
             style={{ color: 'var(--accent-fg, #000)' }}
             aria-label={t.chatSend}
@@ -1151,10 +1173,6 @@ export const AIChat: React.FC<AIChatProps> = ({
             </button>
           </div>
         )}
-        <div className="flex justify-between items-center px-1 mt-2 text-[10px] text-[var(--text-muted)] font-mono">
-          <span className="truncate max-w-[200px]">{activeModel}</span>
-          <span>{hasRemoteKey ? t.chatOnline : t.chatOffline}</span>
-        </div>
       </form>
       </div>
     </div>

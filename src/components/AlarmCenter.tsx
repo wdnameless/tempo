@@ -303,12 +303,7 @@ export const AlarmCenter: React.FC<AlarmCenterProps> = ({
           loud rather than left in a list only the backend can see. */}
       {missedDigestEnabled && missed.length > 0 && !ringing && (
         <div
-          className="fixed top-3 left-1/2 -translate-x-1/2 z-[65] max-w-[340px] w-[calc(100%-24px)] rounded-2xl border backdrop-blur-2xl px-3.5 py-2.5"
-          style={{
-            backgroundColor: 'rgba(20,20,20,0.92)',
-            borderColor: 'rgba(255,255,255,0.16)',
-            boxShadow: '0 18px 48px rgba(0,0,0,0.55)',
-          }}
+          className="fixed top-3 left-1/2 -translate-x-1/2 z-[65] max-w-[340px] w-[calc(100%-24px)] rounded-[var(--radius-card)] border border-[var(--border-strong)] bg-[var(--surface-elevated)] px-3.5 py-2.5 shadow-xl"
         >
           <div className="flex items-start gap-2">
             <BellOff size={13} className="mt-0.5 shrink-0" style={{ color: theme.subtext }} />
@@ -328,8 +323,9 @@ export const AlarmCenter: React.FC<AlarmCenterProps> = ({
               )}
             </div>
             <button
+              type="button"
               onClick={onDismissMissed}
-              className="text-[10px] px-1.5 py-0.5 rounded-lg shrink-0 transition-colors hover:bg-white/10"
+              className="text-[10px] px-2 h-8 rounded-[var(--radius-control)] shrink-0 transition-colors hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] cursor-pointer"
               style={{ color: theme.subtext }}
               title="Скрыть"
               aria-label="Скрыть список пропущенных"
@@ -346,7 +342,7 @@ export const AlarmCenter: React.FC<AlarmCenterProps> = ({
           role="dialog"
           aria-modal="true"
           aria-label={`Будильник: ${ringing.label || ringing.title || ringing.time}`}
-          className="fixed inset-0 z-[60] flex flex-col items-center justify-center p-6 bg-[var(--bg,#050505)]/95 backdrop-blur-2xl select-none"
+          className="fixed inset-0 z-[60] flex flex-col items-center justify-center p-6 bg-[var(--bg)]/95 select-none"
           style={{
             color: theme.text || 'var(--text)',
           }}
@@ -400,7 +396,7 @@ export const AlarmCenter: React.FC<AlarmCenterProps> = ({
             return (
               <div
                 data-testid="alarm-ringing-media"
-                className="mt-4 max-w-md w-full rounded-2xl overflow-hidden border border-[var(--border)] bg-black/40 shadow-lg"
+                className="mt-4 max-w-md w-full rounded-[var(--radius-card)] overflow-hidden border border-[var(--border)] bg-[var(--surface)] shadow-lg"
               >
                 {media.kind === 'video' ? (
                   <video
@@ -410,13 +406,13 @@ export const AlarmCenter: React.FC<AlarmCenterProps> = ({
                     muted
                     playsInline
                     controls
-                    className="w-full max-h-56 object-contain bg-black"
+                    className="w-full max-h-56 object-contain bg-[var(--bg)]"
                   />
                 ) : (
                   <img
                     src={resolved}
                     alt={ringing.label || ringing.title || 'Alarm media'}
-                    className="w-full max-h-56 object-contain bg-black/30"
+                    className="w-full max-h-56 object-contain bg-[var(--bg)]"
                   />
                 )}
               </div>
@@ -453,7 +449,7 @@ export const AlarmCenter: React.FC<AlarmCenterProps> = ({
             aria-pressed={isMuted}
             aria-label={isMuted ? 'Включить звук' : 'Заглушить звук'}
             title={isMuted ? 'Включить звук' : 'Заглушить звук'}
-            className="flex items-center gap-2 px-4 py-2 rounded-full text-xs font-semibold border mt-4 transition-all cursor-pointer active:scale-95"
+            className="flex h-9 items-center gap-2 px-4 rounded-full text-xs font-semibold border mt-4 transition-all cursor-pointer active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
             style={{
               backgroundColor: isMuted ? 'var(--elevated)' : 'transparent',
               borderColor: isMuted ? (theme.accent || 'var(--accent)') : 'var(--border)',
@@ -474,7 +470,7 @@ export const AlarmCenter: React.FC<AlarmCenterProps> = ({
                 key={mins}
                 type="button"
                 onClick={() => snooze(mins)}
-                className="px-4 py-2.5 rounded-[10px] text-xs font-semibold active:scale-95 transition-transform cursor-pointer border"
+                className="h-9 px-4 rounded-[var(--radius-control)] text-xs font-semibold active:scale-95 transition-transform cursor-pointer border focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
                 style={{
                   backgroundColor: 'var(--elevated)',
                   borderColor: 'var(--border)',
@@ -489,11 +485,11 @@ export const AlarmCenter: React.FC<AlarmCenterProps> = ({
 
           <div className="flex items-center gap-2.5 mt-3.5 w-full max-w-[280px]">
             <label
-              className="flex-1 flex items-center justify-center gap-2 py-3.5 px-3 rounded-[12px] text-xs font-bold uppercase tracking-widest active:scale-[0.97] transition-transform cursor-pointer shadow-md border"
+              className="flex-1 h-11 flex items-center justify-center gap-2 px-3 rounded-[var(--radius-control)] text-xs font-bold uppercase tracking-widest active:scale-[0.97] transition-transform cursor-pointer shadow-md border focus-within:ring-2 focus-within:ring-[var(--focus-ring)]"
               style={{
                 backgroundColor: doneChecked ? (theme.accent || 'var(--accent)') : 'var(--elevated)',
                 borderColor: doneChecked ? (theme.accent || 'var(--accent)') : 'var(--border)',
-                color: doneChecked ? 'var(--accent-fg, #000)' : (theme.text || 'var(--text)'),
+                color: doneChecked ? 'var(--accent-fg)' : (theme.text || 'var(--text)'),
               }}
             >
               <input
@@ -508,7 +504,7 @@ export const AlarmCenter: React.FC<AlarmCenterProps> = ({
             <button
               type="button"
               onClick={dismiss}
-              className="flex-1 py-3.5 rounded-[12px] text-xs font-bold uppercase tracking-widest active:scale-[0.97] transition-transform cursor-pointer border"
+              className="flex-1 h-11 rounded-[var(--radius-control)] text-xs font-bold uppercase tracking-widest active:scale-[0.97] transition-transform cursor-pointer border focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
               style={{
                 backgroundColor: 'var(--elevated)',
                 borderColor: 'var(--border)',

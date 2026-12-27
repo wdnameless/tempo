@@ -157,12 +157,11 @@ export function CommandPalette(): ReactElement | null {
   // Autofocus input when opened
   useEffect(() => {
     if (isOpen) {
-      // Small timeout to ensure DOM mount and focus
-      const timer = setTimeout(() => {
-        inputRef.current?.focus();
-        inputRef.current?.select();
-      }, 20);
-      return () => clearTimeout(timer);
+      const previous = document.activeElement;
+      inputRef.current?.focus();
+      return () => {
+        if (previous instanceof HTMLElement && previous.isConnected) previous.focus();
+      };
     }
   }, [isOpen]);
 
@@ -197,8 +196,8 @@ export function CommandPalette(): ReactElement | null {
   // Prepare commands and search sources
   // Read per render, not memoised: the registry is filled by a startup effect
   // that runs after this component's first render, so a memo would cache it empty.
-  const commands = listCommands();
-  const sources = listSearchSources();
+  const commands = isOpen ? listCommands() : [];
+  const sources = isOpen ? listSearchSources() : [];
 
   // Build grouped items according to whether query is empty or present
   const groups: ItemGroup[] = (() => {
@@ -317,7 +316,10 @@ export function CommandPalette(): ReactElement | null {
   };
 
   const handleInputKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === 'ArrowDown') {
+    if (e.nativeEvent.isComposing) return;
+    if (e.key === 'Tab') {
+      e.preventDefault();
+    } else if (e.key === 'ArrowDown') {
       e.preventDefault();
       if (flatItems.length > 0) {
         setSelectedIndex((prev) => (prev + 1) % flatItems.length);
@@ -359,7 +361,7 @@ export function CommandPalette(): ReactElement | null {
 
       {/* Palette Container */}
       <div
-        className="relative w-full max-w-[620px] flex flex-col rounded-xl overflow-hidden shadow-2xl border transition-all duration-150 animate-in fade-in zoom-in-95"
+        className="relative w-full max-w-[620px] max-h-[80vh] flex flex-col rounded-panel overflow-hidden shadow-popover border"
         style={{
           backgroundColor: 'var(--elevated)',
           borderColor: 'var(--border)',
@@ -392,6 +394,8 @@ export function CommandPalette(): ReactElement | null {
             aria-expanded="true"
             aria-autocomplete="list"
             aria-controls="command-palette-results"
+            aria-label={t.searchPlaceholder}
+            aria-activedescendant={flatItems.length ? `palette-item-${activeIndex}` : undefined}
             className="flex-1 bg-transparent border-0 outline-hidden text-[15px] leading-relaxed placeholder:text-muted focus:ring-0 focus:outline-hidden"
             style={{ color: 'var(--text)' }}
             placeholder={t.searchPlaceholder}
@@ -518,11 +522,11 @@ export function CommandPalette(): ReactElement | null {
         >
           <div className="flex items-center gap-2">
             <span>↑↓</span>
-            <span>Навигация</span>
+            <span>{I18nService.getLang() === 'ru' ? 'Навигация' : 'Navigate'}</span>
           </div>
           <div className="flex items-center gap-2">
             <Kbd keys={['↵']} />
-            <span>Выбрать</span>
+            <span>{I18nService.getLang() === 'ru' ? 'Выбрать' : 'Select'}</span>
           </div>
         </div>
       </div>
