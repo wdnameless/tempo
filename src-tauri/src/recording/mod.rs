@@ -317,11 +317,7 @@ impl RecordingManager {
             ActiveSession::Screen(s) => s.stop()?,
         };
 
-        let bytes = if path.exists() {
-            fs::metadata(&path).map(|m| m.len()).unwrap_or(0)
-        } else {
-            0
-        };
+        let bytes = finished_artifact_bytes(&path)?;
 
         Ok(StopResult {
             path: path.to_string_lossy().to_string(),
@@ -411,6 +407,22 @@ pub fn choose_media_path(assets_dir: &Path, kind: &str, ext: &str) -> Result<Pat
     let full_path = target_dir.join(filename);
 
     Ok(full_path)
+}
+
+/// Verifies that a finished recording exists and contains bytes.
+pub(crate) fn finished_artifact_bytes(path: &Path) -> Result<u64, RecordingError> {
+    match fs::metadata(path) {
+        Ok(meta) if meta.is_file() && meta.len() > 0 => Ok(meta.len()),
+        Ok(_) => Err(RecordingError::DeviceBusy(
+            "Recording produced no data".to_string(),
+        )),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(RecordingError::DeviceBusy(
+            "Recording file is missing".to_string(),
+        )),
+        Err(e) => Err(RecordingError::DeviceBusy(format!(
+            "Failed to inspect recording file: {e}"
+        ))),
+    }
 }
 
 fn get_assets_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
@@ -555,6 +567,25 @@ mod tests {
         let bad_path = choose_media_path(assets_dir, "../../../evil", "wav/../exe").unwrap();
         assert!(bad_path.starts_with(assets_dir.join("evil")));
         assert!(!bad_path.to_string_lossy().contains(".."));
+
+        let _ = fs::remove_dir_all(temp_dir);
+    }
+
+    #[test]
+    fn test_finished_artifact_bytes_rejects_missing_empty_and_accepts_data() {
+        let temp_dir = std::env::temp_dir().join(format!("tempo_test_{}", Uuid::new_v4()));
+        fs::create_dir_all(&temp_dir).unwrap();
+
+        let missing = temp_dir.join("missing.wav");
+        assert!(finished_artifact_bytes(&missing).is_err());
+
+        let empty = temp_dir.join("empty.wav");
+        fs::write(&empty, b"").unwrap();
+        assert!(finished_artifact_bytes(&empty).is_err());
+
+        let data = temp_dir.join("data.wav");
+        fs::write(&data, b"data").unwrap();
+        assert_eq!(finished_artifact_bytes(&data).unwrap(), 4);
 
         let _ = fs::remove_dir_all(temp_dir);
     }

@@ -375,6 +375,36 @@ describe('A1–A4 direct TEMPO tools and C1 sync UI refresh', () => {
     expect(confirmSpy).toHaveBeenCalled();
   });
 
+  it('rejects invalid alarm schedules without changing the saved alarm', async () => {
+    const run = (args: Record<string, unknown>) => executeDirectTempoTool('tempo_alarms_manage', args, callbacks);
+    await run({ action: 'create', time: '7:05' });
+    const [id] = alarmsStore.keys();
+    for (const patch of [
+      { time: '99:10' }, { repeat: 'weekly' }, { repeat: 'days', days: [7] },
+      { repeat: 'date', date: '2027-02-29' }, { repeat: 'interval', intervalMinutes: -3 },
+    ]) {
+      expect((await run({ action: 'update', id, ...patch })).ok).toBe(false);
+    }
+    expect(alarmsStore.get(id)).toMatchObject({ time: '07:05', repeat: 'once' });
+    expect((await run({ action: 'reschedule', id, time: '8:10', repeat: 'days', days: [1, 3] })).ok).toBe(true);
+    expect(alarmsStore.get(id)).toMatchObject({ time: '08:10', repeat: 'days', days: [1, 3] });
+  });
+
+  it('never changes the timer on read or rejected input', async () => {
+    const run = (args: Record<string, unknown>) => executeDirectTempoTool('tempo_timer', args, callbacks);
+    expect((await run({ action: 'status', mode: 'stopwatch', minutes: 45 })).ok).toBe(true);
+    expect((await run({ action: 'unknown', mode: 'stopwatch' })).ok).toBe(false);
+    expect((await run({ action: 'start', mode: 'stopwatch', minutes: 1 })).ok).toBe(false);
+    expect((await run({ action: 'set_duration' })).ok).toBe(false);
+    expect(timerState).toMatchObject({ running: false, mode: 'pomodoro', total_secs: 1500 });
+    expect(mockInvoke.mock.calls.every(([cmd]) => cmd === 'timer_get_state')).toBe(true);
+  });
+
+  it('does not claim a phase change when the timer ignored the command', async () => {
+    const result = await executeDirectTempoTool('tempo_timer', { action: 'skip_phase' }, callbacks);
+    expect(result).toMatchObject({ ok: false, error: 'timer_state_unchanged' });
+  });
+
   it('A2 Timer: controls pomodoro/stopwatch and honestly rejects unsupported countdown mode', async () => {
     const unsupported = await executeDirectTempoTool(
       'tempo_timer',

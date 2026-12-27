@@ -201,6 +201,79 @@ describe('RecordingsView', () => {
     });
   });
 
+  it('shows an error when stopping the recording fails', async () => {
+    vi.mocked(recorderService.startRecording).mockResolvedValue({ path: 'test.wav', kind: 'audio' });
+    vi.mocked(recorderService.stopRecording).mockRejectedValue(new Error('backend stop failed'));
+
+    render(<RecordingsView />);
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: t.recStart })).toBeDefined();
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: t.recStart }));
+    });
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: t.recStop })).toBeDefined();
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: t.recStop }));
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText(/Не удалось остановить запись|Failed to stop recording/).textContent).toContain('test.wav');
+    });
+    expect(recordingsService.saveRecording).not.toHaveBeenCalled();
+  });
+
+  it('shows save failure and retries saving the stopped recording', async () => {
+    const result = { path: 'assets/audio/test.wav', duration_sec: 12.5, bytes: 204800 };
+    vi.mocked(recorderService.startRecording).mockResolvedValue({ path: 'test.wav', kind: 'audio' });
+    vi.mocked(recorderService.stopRecording).mockResolvedValue(result);
+    vi.mocked(recordingsService.saveRecording)
+      .mockRejectedValueOnce(new Error('db locked'))
+      .mockResolvedValueOnce({
+        id: 'rec-1',
+        title: 'New Recording',
+        kind: 'audio',
+        file_path: 'assets/audio/test.wav',
+        duration_sec: 12.5,
+        transcript: '',
+        transcript_status: 'none',
+        updated_at: new Date().toISOString(),
+      });
+
+    render(<RecordingsView />);
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: t.recStart })).toBeDefined();
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: t.recStart }));
+    });
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: t.recStop })).toBeDefined();
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: t.recStop }));
+    });
+
+    const retry = await screen.findByRole('button', { name: /Повторить сохранение|Retry save/ });
+    expect(screen.getByText(/не сохранена в библиотеку|not saved to the library/)).toBeDefined();
+
+    await act(async () => {
+      fireEvent.click(retry);
+    });
+
+    await waitFor(() => {
+      expect(recordingsService.saveRecording).toHaveBeenCalledTimes(2);
+      expect(recordingsService.saveRecording).toHaveBeenLastCalledWith(result, 'audio');
+    });
+    await waitFor(() => {
+      expect(screen.queryByRole('button', { name: /Повторить сохранение|Retry save/ })).toBeNull();
+    });
+  });
+
   it('cancelling calls cancelRecording and saves nothing', async () => {
     vi.mocked(recorderService.startRecording).mockResolvedValue({ path: 'test.wav', kind: 'audio' });
     vi.mocked(recorderService.cancelRecording).mockResolvedValue(undefined);

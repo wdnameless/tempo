@@ -4,6 +4,7 @@
 
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 import {
   Play,
   Square,
@@ -18,7 +19,7 @@ import {
 } from 'lucide-react';
 import { I18nService } from '../../services/i18n';
 import { isTauri } from '../../services/platform';
-import { startDictation, stopDictation } from '../../services/stt';
+import { sanitizeErrorMessage } from '../../services/interview/answers';
 import type { Scenario } from '../../services/interview/session';
 import { setAnswerMode } from '../../services/interview/answerMode';
 import { getPillMode, switchMode } from '../../services/interview/pillMode';
@@ -45,30 +46,25 @@ export function InterviewView(): React.ReactElement {
   const [activeTab, setActiveTab] = useState<InterviewTab>('live');
   const [isRunning, setIsRunning] = useState(false);
   const isRunningRef = useRef(isRunning);
+  const sessionEpoch = useRef(0);
+  const ownsLoopback = useRef(false);
   const [status, setStatus] = useState<InterviewStatus>('idle');
   const [scenario, setScenario] = useState<Scenario>('interview');
   const activeSessionRef = useRef<string | null>(null);
   const feedEndRef = useRef<HTMLDivElement | null>(null);
 
-  useEffect(() => {
-    isRunningRef.current = isRunning;
-  }, [isRunning]);
-
-  // Ensure STT dictation is stopped on unmount so no mic session leaks on tab switch.
-  // Guard: only stop when pill is NOT listening. When getPillMode() === 'meeting',
-  // pill owns both loopback and mic session, so navigating between app tabs must not
-  // kill the ongoing pill meeting capture. Keep leak-fix for tab-only sessions.
-  useEffect(() => {
-    return () => {
-      if (isTauri()) {
-        void invoke('interview_set_session_active', { active: false }).catch(() => {});
-      }
-      if (getPillMode() === 'meeting') {
-        return;
-      }
-      void stopDictation().catch(() => {});
-    };
+  const stopCapture = useCallback(() => {
+    if (!isRunningRef.current) return;
+    isRunningRef.current = false;
+    sessionEpoch.current++;
+    activeSessionRef.current = null;
+    if (!isTauri()) return;
+    void invoke('interview_microphone', { active: false }).catch(console.error);
+    if (ownsLoopback.current) void switchMode('dictation', undefined, 'main');
+    ownsLoopback.current = false;
   }, []);
+
+  useEffect(() => stopCapture, [stopCapture]);
 
   const getSessionId = useCallback(() => activeSessionRef.current, []);
 
@@ -82,22 +78,13 @@ export function InterviewView(): React.ReactElement {
     }
   }, []);
 
-  const handleEmptyFlush = useCallback(() => {
-    if (isRunningRef.current) {
-      void stopDictation().then(() => startDictation('insert')).catch(() => {});
-    }
-  }, []);
-
   const live = useInterviewLive({
     scenario,
     lang: lang === 'ru' ? 'ru' : 'en',
     active: isRunning,
     persistTurns: true,
     getSessionId,
-    reportSpeechErrors: true,
-    restartDictationOnStop: true,
     onStatusChange: handleLiveStatus,
-    onEmptyFlush: handleEmptyFlush,
     feedEndRef,
   });
   const activeMode = useAnswerMode();
@@ -114,60 +101,63 @@ export function InterviewView(): React.ReactElement {
 
   // Start / Stop session lifecycle
   const handleStartSession = async () => {
-    setErrorMessage(null);
+    if (isRunningRef.current) return;
+    if (!isTauri()) {
+      setErrorMessage(lang === 'ru' ? 'Запись доступна в приложении Tempo для Windows.' : 'Recording requires Tempo for Windows.');
+      return;
+    }
+    const epoch = ++sessionEpoch.current;
+    live.handleClearFeed();
     isRunningRef.current = true;
     setIsRunning(true);
-    setStatus('listening');
-
-    // Fire-and-forget LLM pre-warm once per session start
-    if (isTauri()) {
-      void invoke('interview_warm_llm').catch(() => {});
-    }
-
-    // Create session in backend if Tauri
-    if (isTauri()) {
-      try {
-        const sid = await invoke<string>('interview_create_session', {
-          title: `${t.navInterview} ${new Date().toLocaleTimeString()}`,
-          scenario,
-        });
-        activeSessionRef.current = sid;
-      } catch {
-        // Fallback to local session if Rust backend not yet compiled
-        activeSessionRef.current = `session_${Date.now()}`;
-      }
-    }
-    // Start STT recording loop
+    setStatus('idle');
+    void invoke('interview_warm_llm').catch(() => {});
     try {
-      await startDictation('insert');
-      if (isTauri()) {
-        void invoke('interview_set_session_active', { active: true }).catch(() => {});
-      }
-    } catch (err) {
-      console.warn('STT start warning:', err);
+      const sid = await invoke<string>('interview_create_session', {
+        title: `${t.navInterview} ${new Date().toLocaleTimeString()}`,
+        scenario,
+      });
+      if (epoch !== sessionEpoch.current) return;
+      activeSessionRef.current = sid;
+      await invoke('interview_microphone', { active: true });
+      if (activeSessionRef.current !== sid) return;
+      setStatus('listening');
+    } catch (error) {
+      if (epoch !== sessionEpoch.current) return;
+      stopCapture();
+      setIsRunning(false);
+      setStatus('error');
+      setErrorMessage(sanitizeErrorMessage(String(error)));
     }
   };
 
-  const handleStopSession = async () => {
-    isRunningRef.current = false;
+  const handleStopSession = () => {
+    stopCapture();
     setIsRunning(false);
     setStatus('idle');
-    live.assemblerRef.current?.flush();
-
-    if (isTauri()) {
-      void invoke('interview_set_session_active', { active: false }).catch(() => {});
-    }
-
-    if (live.isLoopbackActive) {
-      void switchMode('dictation');
-    }
-
-    try {
-      await stopDictation();
-    } catch {
-      // Ignore
-    }
+    live.stopAnswer();
   };
+
+  useEffect(() => {
+    if (!isTauri()) return;
+    let cancelled = false;
+    let unlisten: (() => void) | undefined;
+    void listen<string>('interview://capture-ended', () => {
+      if (!isRunningRef.current) return;
+      isRunningRef.current = false;
+      sessionEpoch.current++;
+      activeSessionRef.current = null;
+      ownsLoopback.current = false;
+      setIsRunning(false);
+    }).then((off) => {
+      if (cancelled) off();
+      else unlisten = off;
+    }).catch(console.error);
+    return () => {
+      cancelled = true;
+      if (unlisten) unlisten();
+    };
+  }, []);
 
   const emptyState = (
     <div className="flex flex-col items-center justify-center h-full min-h-[300px] text-center p-8">
@@ -176,12 +166,18 @@ export function InterviewView(): React.ReactElement {
       </div>
       <h3 className="text-base font-semibold mb-1">{t.navInterview}</h3>
       <p className="text-xs text-[var(--text-muted)] max-w-sm mb-6 leading-relaxed">
-        {t.interviewEmpty}
+        {live.isLoopbackActive
+          ? (lang === 'ru'
+            ? 'Автоответ реагирует на собеседника. Ваша речь остаётся в ленте как заметки.'
+            : 'Auto-answer follows the other speaker. Your speech appears as notes.')
+          : (lang === 'ru'
+            ? 'Начните сессию для записи микрофона. Для звонка включите «Системный звук», чтобы получать ответы на вопросы собеседника.'
+            : 'Start a session for microphone input. On a call, enable system audio to answer the other speaker’s questions.')}
       </p>
       {!isRunning && (
         <button
           onClick={() => void handleStartSession()}
-          className="flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-medium bg-[var(--accent)] text-white hover:opacity-90 transition-opacity shadow-sm"
+          className="flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-medium bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 transition-opacity shadow-sm"
         >
           <Play size={13} className="fill-current" />
           <span>{t.interviewStart}</span>
@@ -242,7 +238,7 @@ export function InterviewView(): React.ReactElement {
           ) : (
             <button
               onClick={() => void handleStartSession()}
-              className="flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-[var(--accent)] text-white hover:opacity-90 transition-opacity shadow-sm"
+              className="flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 transition-opacity shadow-sm"
             >
               <Play size={13} className="fill-current" />
               <span>{t.interviewStart}</span>
@@ -299,7 +295,7 @@ export function InterviewView(): React.ReactElement {
                   onClick={() => setAnswerMode(m)}
                   className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer ${
                     active
-                      ? 'bg-[var(--accent)] text-white shadow-sm'
+                      ? 'bg-[var(--accent)] text-[var(--accent-fg)] shadow-sm'
                       : 'text-[var(--text-muted)] hover:text-[var(--text)]'
                   }`}
                 >
@@ -334,8 +330,11 @@ export function InterviewView(): React.ReactElement {
             aria-pressed={live.isLoopbackActive}
             aria-label={t.interviewLoopbackAria || t.loopback_aria || 'Loopback'}
             title={live.isLoopbackActive ? (t.interviewLoopbackOn || t.loopback_on) : (t.interviewLoopbackOff || t.loopback_off)}
-            onClick={() => void live.toggleLoopback()}
-            disabled={!isTauri()}
+            onClick={() => {
+              ownsLoopback.current = getPillMode() !== 'meeting';
+              void live.toggleLoopback();
+            }}
+            disabled={!isTauri() || !isRunning}
             className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
               live.isLoopbackActive
                 ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30 shadow-sm'

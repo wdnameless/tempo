@@ -89,22 +89,31 @@ function scheduleStatusPoll(): void {
  * dictation -> invokes interview_loopback_stop + status poll fallback
  * non-Tauri -> local state update only.
  */
-export async function switchMode(next: PillMode): Promise<void> {
+export async function switchMode(
+  next: PillMode,
+  onError?: (error: unknown) => void,
+  owner?: 'main' | 'pill',
+): Promise<boolean> {
   if (!isTauri()) {
     notifySubscribers(next);
-    return;
+    return true;
   }
 
   try {
+    const args = owner ? { owner } : undefined;
     if (next === 'meeting') {
-      await invoke('interview_loopback_start');
+      await invoke('interview_loopback_start', args);
     } else {
-      await invoke('interview_loopback_stop');
+      await invoke('interview_loopback_stop', args);
     }
+    if (currentMode !== next) notifySubscribers(next);
     scheduleStatusPoll();
+    return true;
   } catch (err) {
-    console.warn('Failed to switch loopback mode in Tauri:', err);
+    if (onError) onError(err);
+    else console.warn('Failed to switch loopback mode in Tauri:', err);
     scheduleStatusPoll();
+    return false;
   }
 }
 

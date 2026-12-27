@@ -9,6 +9,10 @@
 - **Export**: Copy-to-clipboard or save-to-file of the flattened (screenshot + scene) PNG. NOT autosave or history.
 - **NOT history/gallery**: This slice has no screenshot library; deferred explicitly.
 
+### Interview
+- **Interview microphone (`interview_microphone`)**: Session-owned microphone transcription, separate from global dictation. It never pastes speech into the focused application.
+- **System audio**: The selected playback stream, not speaker identification. With system audio on, remote speech drives auto-answer and microphone speech becomes notes.
+
 ### Live voice operator (`src-tauri/src/live/`, `LiveVoicePanel`)
 - **Tier**: Execution path — Tier 0 internal modules, Tier 1 MCP stdio sidecars, Tier 2 GUI fallback primitives. NOT a priority level.
 - **Guard verdict**: `Allow | Confirm | Deny` from `guard(level, auto_approve, class)`; OsConfirm always confirms. NOT the arm toggle.

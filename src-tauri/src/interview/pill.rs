@@ -67,6 +67,8 @@ pub fn toggle_interview_pill(app: &AppHandle, open: Option<bool>) -> Result<(), 
         win.show().map_err(|e| format!("Failed to show pill overlay: {e}"))?;
         let _ = app.emit("pill://visibility", true);
     } else {
+        #[cfg(windows)]
+        super::loopback::stop_pill_session(app)?;
         win.hide().map_err(|e| format!("Failed to hide pill overlay: {e}"))?;
         let _ = app.emit("pill://visibility", false);
     }

@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as platform from '../platform';
 import {
   listSources,
@@ -17,9 +17,30 @@ import {
   PREF_SCREENSHOTS_DIR,
 } from '../settings';
 
+interface TauriInternals {
+  invoke: (...args: unknown[]) => Promise<unknown>;
+}
+
+function getTauriInternals(): TauriInternals {
+  const internals: unknown = Reflect.get(window, '__TAURI_INTERNALS__');
+  if (
+    internals === null ||
+    typeof internals !== 'object' ||
+    !('invoke' in internals) ||
+    typeof internals.invoke !== 'function'
+  ) {
+    throw new Error('__TAURI_INTERNALS__.invoke is unavailable');
+  }
+  return internals as TauriInternals;
+}
+
 describe('screenshots service', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
   });
 
   describe('listSources', () => {
@@ -61,6 +82,32 @@ describe('screenshots service', () => {
       const sample = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
       const res = await savePng(sample);
       expect(res === null || typeof res === 'string').toBe(true);
+    });
+
+    it('returns the native saved path', async () => {
+      const sample = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+      const invokeSpy = vi.spyOn(getTauriInternals(), 'invoke').mockResolvedValue('C:/shots/shot.png');
+
+      await expect(savePng(sample)).resolves.toBe('C:/shots/shot.png');
+      expect(invokeSpy.mock.calls[0][0]).toBe('screenshot_save_png');
+    });
+
+    it('returns null when the native dialog is canceled without downloading', async () => {
+      const sample = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+      vi.spyOn(getTauriInternals(), 'invoke').mockResolvedValue(null);
+      const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+
+      await expect(savePng(sample)).resolves.toBeNull();
+      expect(clickSpy).not.toHaveBeenCalled();
+    });
+
+    it('propagates native save failure instead of silently downloading', async () => {
+      const sample = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+      vi.spyOn(getTauriInternals(), 'invoke').mockRejectedValue(new Error('disk full'));
+      const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+
+      await expect(savePng(sample)).rejects.toThrow('disk full');
+      expect(clickSpy).not.toHaveBeenCalled();
     });
   });
 

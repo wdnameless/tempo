@@ -459,6 +459,14 @@ pub(crate) fn annotate_gui_verification(
             .unwrap_or(false);
 
     if let Some(obj) = result.as_object_mut() {
+        if let Some(verdict @ ("verified" | "failed" | "unknown")) =
+            obj.get("verification").and_then(serde_json::Value::as_str)
+        {
+            let verified = ok && verdict == "verified";
+            obj.insert("verified".into(), verified.into());
+            obj.insert("visualEvidence".into(), verification);
+            return;
+        }
         obj.insert("verification".into(), verification);
         if ok && state_unchanged {
             obj.insert("stateUnchanged".into(), serde_json::json!(true));
@@ -4350,6 +4358,13 @@ mod tests {
             fg_process: Some("chrome".into()),
             fingerprint: Some(fp_changed),
         };
+        for verdict in ["unknown", "failed"] {
+            let mut result = serde_json::json!({"ok": true, "verification": verdict});
+            annotate_gui_verification(&mut result, &before, &after_changed);
+            assert_eq!(result["verified"], false);
+            assert_eq!(result["verification"], verdict);
+            assert_eq!(result["visualEvidence"]["screenChanged"], true);
+        }
         let mut res_changed = serde_json::json!({ "ok": true });
         annotate_gui_verification(&mut res_changed, &before, &after_changed);
         assert!(res_changed.get("stateUnchanged").is_none());

@@ -54,7 +54,6 @@ export const PillPanel: React.FC<PillPanelProps> = ({
     scenario,
     lang: lang === 'ru' ? 'ru' : 'en',
     routeDictationToBuffer: true,
-    sessionActiveOnToggle: true,
     onStatusChange: (s) => onStatusChange?.(s),
     feedEndRef,
   });
@@ -84,15 +83,6 @@ export const PillPanel: React.FC<PillPanelProps> = ({
       void invoke('interview_warm_llm').catch(() => {});
     }
   }, []);
-
-  // Backend suppresses global dictation while the pill meeting session is live.
-  useEffect(() => {
-    if (!isTauri() || !isLoopbackActive) return;
-    void invoke('interview_set_session_active', { active: true }).catch(() => {});
-    return () => {
-      void invoke('interview_set_session_active', { active: false }).catch(() => {});
-    };
-  }, [isLoopbackActive]);
 
   const handleClearDictation = useCallback(() => {
     live.setDictationText('');

@@ -77,7 +77,7 @@ export function InterviewInputDock(props: InterviewInputDockProps): React.ReactE
         className={
           isPill
             ? 'flex items-center gap-1 px-3 py-2 rounded-xl text-xs font-semibold bg-white text-black hover:bg-neutral-200 transition-colors cursor-pointer shrink-0 shadow-sm'
-            : 'flex items-center gap-1.5 px-4 py-2.5 rounded-xl text-xs font-semibold bg-[var(--accent)] text-white hover:opacity-90 transition-opacity shadow-sm'
+            : 'flex items-center gap-1.5 px-4 py-2.5 rounded-xl text-xs font-semibold bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 transition-opacity shadow-sm'
         }
       >
         <Send size={13} className={isPill ? 'w-3.5 h-3.5' : undefined} />

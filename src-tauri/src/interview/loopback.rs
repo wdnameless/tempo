@@ -72,32 +72,21 @@ pub async fn transcribe_pcm(app: &AppHandle, pcm: &[f32]) -> Result<String, Stri
     let cfg = crate::stt::load_speech_config(app);
 
     if cfg.engine == "cloud" {
-        let (text, _) = crate::stt::cloud::transcribe_cloud(pcm, 16000, None, None, None)
-            .await
-            .map_err(|e| e.to_string())?;
+        let (text, _) = crate::stt::cloud::transcribe_cloud_with_lang(
+            pcm,
+            16000,
+            Some(cfg.cloud_base_url),
+            None,
+            Some(cfg.cloud_model),
+            cfg.language,
+        )
+        .await?;
         return Ok(text);
     }
 
-    let model_id = cfg.model_id.as_deref().unwrap_or("whisper-small");
-    let (resolved_model_id, model_path) = match state.models.installed_path(model_id) {
-        Some(p) => (model_id.to_string(), p),
-        None => {
-            let list = state.models.list().await;
-            match list.into_iter().find_map(|m| {
-                if m.installed {
-                    m.path.map(|p| (m.id, std::path::PathBuf::from(p)))
-                } else {
-                    None
-                }
-            }) {
-                Some((id, path)) => (id, path),
-                None => {
-                    return Err(format!("no_model: Model '{model_id}' is not installed"));
-                }
-            }
-        }
-    };
-
+    let (resolved_model_id, model_path) =
+        crate::stt::resolve_local_asr_model(&state.models, cfg.model_id.as_deref())
+            .ok_or_else(|| "no_model: Install a speech recognition model".to_string())?;
     let engine_name = state
         .models
         .resolve_engine(&resolved_model_id)
@@ -273,6 +262,7 @@ impl LoopbackController {
 #[cfg(windows)]
 pub struct WindowsWasapiDevice {
     app: Mutex<AppHandle>,
+    microphone: bool,
 }
 
 #[cfg(windows)]
@@ -280,6 +270,7 @@ impl WindowsWasapiDevice {
     pub fn new(app: AppHandle) -> Self {
         Self {
             app: Mutex::new(app),
+            microphone: false,
         }
     }
 
@@ -304,11 +295,12 @@ impl LoopbackDevice for WindowsWasapiDevice {
             .unwrap_or_else(|e| e.into_inner())
             .clone();
         let dev_id_owned = device_id.unwrap_or("default").to_string();
+        let microphone = self.microphone;
 
         std::thread::Builder::new()
             .name("interview-loopback-pump".into())
             .spawn(move || {
-                run_wasapi_loopback_pump(app, &dev_id_owned, should_stop, init_result);
+                run_wasapi_loopback_pump(app, &dev_id_owned, microphone, should_stop, init_result);
             })
             .map_err(|e| format!("Failed to spawn loopback pump thread: {e}"))?;
 
@@ -320,6 +312,7 @@ impl LoopbackDevice for WindowsWasapiDevice {
 fn run_wasapi_loopback_pump(
     app: AppHandle,
     dev_id: &str,
+    microphone: bool,
     should_stop: Arc<AtomicBool>,
     init_result: Arc<Mutex<Option<Result<(), String>>>>,
 ) {
@@ -348,24 +341,27 @@ fn run_wasapi_loopback_pump(
         }
     };
 
-    let device = if dev_id == "default" || dev_id.is_empty() {
-        enumerator.get_default_device(&wasapi::Direction::Render)
+    let direction = if microphone {
+        wasapi::Direction::Capture
     } else {
-        enumerator
-            .get_device_collection(&wasapi::Direction::Render)
-            .and_then(|col| {
-                let count = col.get_nbr_devices()?;
-                for i in 0..count {
-                    if let Ok(d) = col.get_device_at_index(i) {
-                        if let Ok(id) = d.get_id() {
-                            if id == dev_id {
-                                return Ok(d);
-                            }
-                        }
-                    }
-                }
-                col.get_device_at_index(0)
+        wasapi::Direction::Render
+    };
+    let device = if dev_id == "default" || dev_id.is_empty() {
+        enumerator.get_default_device(&direction)
+    } else {
+        let found = enumerator.get_device_collection(&direction).ok().and_then(|devices| {
+            (0..devices.get_nbr_devices().ok()?).find_map(|index| {
+                let device = devices.get_device_at_index(index).ok()?;
+                let matches = device.get_id().is_ok_and(|id| id == dev_id)
+                    || (microphone && device.get_friendlyname().is_ok_and(|name| name == dev_id));
+                matches.then_some(device)
             })
+        });
+        let Some(device) = found else {
+            set_err(format!("Audio device unavailable: {dev_id}"));
+            return;
+        };
+        Ok(device)
     };
 
     let device = match device {
@@ -424,8 +420,43 @@ fn run_wasapi_loopback_pump(
         return;
     }
 
-    set_ok();
     const SAMPLE_RATE: u32 = 44100;
+    let stream = if microphone { "me" } else { "them" };
+    let target = capture_target();
+    let (sender, mut receiver) = tokio::sync::mpsc::channel::<Vec<f32>>(4);
+    let worker_app = app.clone();
+    let stopped = should_stop.clone();
+    tauri::async_runtime::spawn(async move {
+        while let Some(samples) = receiver.recv().await {
+            if stopped.load(Ordering::SeqCst) {
+                break;
+            }
+            let pcm = crate::stt::capture::resample_linear(&samples, SAMPLE_RATE, 16000);
+            let result = transcribe_pcm(&worker_app, &pcm).await;
+            if stopped.load(Ordering::SeqCst) {
+                break;
+            }
+            match result {
+                Ok(text) if !text.trim().is_empty() => {
+                    let _ = worker_app.emit_to(target, "interview://stream", InterviewStreamPayload {
+                        stream: stream.into(),
+                        text: text.trim().into(),
+                        is_final: true,
+                    });
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    let _ = worker_app.emit_to(target, "interview://speech-error", error);
+                }
+            }
+        }
+    });
+    let dispatch = |samples: Vec<f32>| {
+        if samples.len() >= MIN_UTTERANCE_SAMPLES && sender.try_send(samples).is_err() {
+            let _ = app.emit_to(target, "interview://speech-error", "Speech recognition queue full");
+        }
+    };
+    set_ok();
     const BLOCK_SIZE: usize = 4410; // ~100 ms
     const SILENCE_TIMEOUT_SAMPLES: usize = 30870; // ~700 ms silence
     const MAX_UTTERANCE_SAMPLES: usize = 441000; // ~10 s max
@@ -444,11 +475,17 @@ fn run_wasapi_loopback_pump(
     let mut utterance = Vec::with_capacity(SAMPLE_RATE as usize * 4);
     let mut has_speech = false;
     let mut silence_samples = 0usize;
+    let mut last_packet = Instant::now();
 
     while !should_stop.load(Ordering::SeqCst) {
-        if h_event.wait_for_event(100).is_ok()
-            && capture_client.read_from_device_to_deque(&mut deque_raw).is_ok()
-        {
+        if h_event.wait_for_event(100).is_ok() {
+            if let Err(error) = capture_client.read_from_device_to_deque(&mut deque_raw) {
+                let _ = app.emit_to(target, "interview://speech-error", error.to_string());
+                break;
+            }
+            if !deque_raw.is_empty() {
+                last_packet = Instant::now();
+            }
             while deque_raw.len() >= 8 {
                 let b0 = deque_raw.pop_front().unwrap_or(0);
                 let b1 = deque_raw.pop_front().unwrap_or(0);
@@ -483,7 +520,7 @@ fn run_wasapi_loopback_pump(
                             let samples_to_send = std::mem::take(&mut utterance);
                             has_speech = false;
                             silence_samples = 0;
-                            dispatch_utterance(&app, samples_to_send, SAMPLE_RATE);
+                            dispatch(samples_to_send);
                         }
                     } else {
                         for s in block {
@@ -498,45 +535,108 @@ fn run_wasapi_loopback_pump(
                         let samples_to_send = std::mem::take(&mut utterance);
                         has_speech = false;
                         silence_samples = 0;
-                        dispatch_utterance(&app, samples_to_send, SAMPLE_RATE);
+                        dispatch(samples_to_send);
                     }
                 }
             }
         }
+        if has_speech && last_packet.elapsed() >= Duration::from_millis(700) {
+            utterance.append(&mut mono_accumulator);
+            dispatch(std::mem::take(&mut utterance));
+            has_speech = false;
+            silence_samples = 0;
+        }
     }
-
-    if has_speech && utterance.len() >= MIN_UTTERANCE_SAMPLES {
-        dispatch_utterance(&app, utterance, SAMPLE_RATE);
-    }
-
     let _ = audio_client.stop_stream();
+    if !should_stop.load(Ordering::SeqCst) {
+        let _lock = CAPTURE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if !should_stop.load(Ordering::SeqCst) {
+            let _ = stop_session(&app);
+            let _ = app.emit_to(target, "interview://capture-ended", stream);
+        }
+    }
 }
 
 #[cfg(windows)]
-fn dispatch_utterance(app: &AppHandle, raw_samples: Vec<f32>, sample_rate: u32) {
-    if raw_samples.len() < 17640 {
-        return;
+static MIC_CONTROLLER: Mutex<Option<LoopbackController>> = Mutex::new(None);
+#[cfg(windows)]
+static CAPTURE_LOCK: Mutex<()> = Mutex::new(());
+#[cfg(windows)]
+static PILL_OWNS_CAPTURE: AtomicBool = AtomicBool::new(false);
+
+#[cfg(windows)]
+fn capture_target() -> &'static str {
+    if PILL_OWNS_CAPTURE.load(Ordering::SeqCst) { super::pill::PILL_LABEL } else { "main" }
+}
+
+#[cfg(windows)]
+fn stop_session(app: &AppHandle) -> Result<(), String> {
+    stop_loopback(app)?;
+    set_microphone(app.clone(), false)?;
+    PILL_OWNS_CAPTURE.store(false, Ordering::SeqCst);
+    super::set_interview_session_active(false);
+    Ok(())
+}
+
+#[cfg(windows)]
+pub(super) fn stop_pill_session(app: &AppHandle) -> Result<(), String> {
+    let _lock = CAPTURE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    if PILL_OWNS_CAPTURE.load(Ordering::SeqCst) {
+        stop_session(app)?;
     }
-    let pcm_16k = crate::stt::capture::resample_linear(&raw_samples, sample_rate, 16000);
-    let app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        match transcribe_pcm(&app, &pcm_16k).await {
-            Ok(text) => {
-                let trimmed = text.trim();
-                if !trimmed.is_empty() {
-                    let payload = InterviewStreamPayload {
-                        stream: "them".to_string(),
-                        text: trimmed.to_string(),
-                        is_final: true,
-                    };
-                    let _ = app.emit("interview://stream", payload);
-                }
-            }
-            Err(e) => {
-                eprintln!("[interview/loopback] Transcription error: {e}");
-            }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn interview_microphone(app: AppHandle, active: bool) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let _lock = CAPTURE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if PILL_OWNS_CAPTURE.load(Ordering::SeqCst) {
+            return if active { Err("Stop the floating interview session first".into()) } else { Ok(()) };
         }
-    });
+        if !active {
+            return stop_session(&app);
+        }
+        set_microphone(app, true)?;
+        super::set_interview_session_active(true);
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (app, active);
+        Err("unsupported".into())
+    }
+}
+
+#[cfg(windows)]
+fn set_microphone(app: AppHandle, active: bool) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let mut guard = MIC_CONTROLLER.lock().unwrap_or_else(|e| e.into_inner());
+        if !active {
+            if let Some(controller) = &*guard {
+                controller.stop()?;
+            }
+            return Ok(());
+        }
+        let cfg = crate::stt::load_speech_config(&app);
+        let state = app.state::<crate::stt::SttState>();
+        if cfg.engine == "cloud" {
+            if !crate::stt::cloud_stt_is_configured(&cfg) {
+                return Err("cloud_refused: missing API key".into());
+            }
+        } else if crate::stt::resolve_local_asr_model(&state.models, cfg.model_id.as_deref()).is_none() {
+            return Err("no_model: Install a speech recognition model".into());
+        }
+        let controller = guard.get_or_insert_with(|| {
+            LoopbackController::new(Box::new(WindowsWasapiDevice {
+                app: Mutex::new(app.clone()),
+                microphone: true,
+            }))
+        });
+        controller.start(cfg.device)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -566,29 +666,68 @@ static LOOPBACK_CONTROLLER: Mutex<Option<LoopbackController>> = Mutex::new(None)
 pub async fn interview_loopback_start(
     app: AppHandle,
     device_id: Option<String>,
+    owner: Option<String>,
 ) -> Result<(), String> {
+    let _lock = CAPTURE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let owns_pill = PILL_OWNS_CAPTURE.load(Ordering::SeqCst);
+    let main_active = super::is_interview_session_active() && !owns_pill;
+    let pill = match owner.as_deref() {
+        Some("pill") => true,
+        Some("main") => false,
+        _ => !main_active,
+    };
+    if pill && main_active {
+        return Err("Main interview session is active. Stop it first.".into());
+    }
+    if !pill && owns_pill {
+        return Err("Floating interview session is active. Stop it first.".into());
+    }
+    if pill {
+        PILL_OWNS_CAPTURE.store(true, Ordering::SeqCst);
+        if let Err(error) = set_microphone(app.clone(), true) {
+            PILL_OWNS_CAPTURE.store(false, Ordering::SeqCst);
+            return Err(error);
+        }
+    }
     let mut guard = LOOPBACK_CONTROLLER.lock().unwrap_or_else(|e| e.into_inner());
     if guard.is_none() {
         let device = Box::new(WindowsWasapiDevice::new(app.clone()));
         *guard = Some(LoopbackController::new(device));
     }
     if let Some(controller) = &*guard {
-        controller.start(device_id)?;
+        if let Err(error) = controller.start(device_id) {
+            if pill {
+                let _ = set_microphone(app.clone(), false);
+                PILL_OWNS_CAPTURE.store(false, Ordering::SeqCst);
+            }
+            return Err(error);
+        }
     }
     drop(guard);
+    super::set_interview_session_active(true);
     emit_loopback_state(&app, true);
     Ok(())
 }
 
 #[cfg(windows)]
 #[tauri::command]
-pub async fn interview_loopback_stop(app: AppHandle) -> Result<(), String> {
+pub async fn interview_loopback_stop(app: AppHandle, owner: Option<String>) -> Result<(), String> {
+    let _lock = CAPTURE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let owns_pill = PILL_OWNS_CAPTURE.load(Ordering::SeqCst);
+    if owns_pill && owner.as_deref() != Some("main") {
+        return stop_session(&app);
+    }
+    stop_loopback(&app)
+}
+
+#[cfg(windows)]
+fn stop_loopback(app: &AppHandle) -> Result<(), String> {
     let guard = LOOPBACK_CONTROLLER.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(controller) = &*guard {
         controller.stop()?;
     }
     drop(guard);
-    emit_loopback_state(&app, false);
+    emit_loopback_state(app, false);
     Ok(())
 }
 
@@ -603,13 +742,14 @@ pub fn is_loopback_running() -> bool {
 pub async fn interview_loopback_start(
     _app: AppHandle,
     _device_id: Option<String>,
+    _owner: Option<String>,
 ) -> Result<(), String> {
     Err("unsupported".to_string())
 }
 
 #[cfg(not(windows))]
 #[tauri::command]
-pub async fn interview_loopback_stop(_app: AppHandle) -> Result<(), String> {
+pub async fn interview_loopback_stop(_app: AppHandle, _owner: Option<String>) -> Result<(), String> {
     Err("unsupported".to_string())
 }
 

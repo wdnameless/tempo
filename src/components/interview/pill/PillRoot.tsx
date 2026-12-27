@@ -140,7 +140,26 @@ export const PillRoot: React.FC = () => {
   const handleTogglePin = useCallback(() => setIsPinned((prev) => !prev), []);
   const handleToggleStealth = useCallback(() => setIsStealth((prev) => !prev), []);
   const handleOpacityChange = useCallback((val: number) => setOpacity(val), []);
-  const handleModeChange = useCallback((next: PillMode) => void switchMode(next), []);
+  const handleModeChange = useCallback(async (next: PillMode) => {
+    const switched = await switchMode(next, () => setStatus('error'), 'pill');
+    if (switched) setStatus(next === 'meeting' ? 'listening' : 'idle');
+  }, []);
+
+  useEffect(() => {
+    if (!isTauri()) return;
+    let cancelled = false;
+    let unlisten: (() => void) | undefined;
+    void listen('interview://capture-ended', () => {
+      if (!cancelled) setStatus('error');
+    }).then((off) => {
+      if (cancelled) off();
+      else unlisten = off;
+    }).catch(console.error);
+    return () => {
+      cancelled = true;
+      if (unlisten) unlisten();
+    };
+  }, []);
 
   return (
     <div
@@ -166,7 +185,7 @@ export const PillRoot: React.FC = () => {
         isThemActive={isThemActive}
       />
 
-      {isExpanded && (
+      <div style={{ display: isExpanded ? 'block' : 'none' }}>
         <PillPanel
           opacity={opacity}
           height={panelHeight}
@@ -174,7 +193,7 @@ export const PillRoot: React.FC = () => {
           onClose={handleToggleExpand}
           onStatusChange={setStatus}
         />
-      )}
+      </div>
     </div>
   );
 };

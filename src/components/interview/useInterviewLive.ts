@@ -9,7 +9,6 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { isTauri } from '../../services/platform';
 import { onSttEvent } from '../../services/sttEvents';
-import { startDictation } from '../../services/stt';
 import {
   InterviewAssembler,
   type Scenario,
@@ -82,15 +81,7 @@ export interface UseInterviewLiveOptions {
   /** Append turns to the persisted session (main view only). */
   persistTurns?: boolean;
   getSessionId?: () => string | null;
-  /** Report STT speech errors in the error banner (main view). */
-  reportSpeechErrors?: boolean;
-  /** Restart dictation after each dictation-stopped final (main view loop). */
-  restartDictationOnStop?: boolean;
-  /** Set `interview_set_session_active` from the loopback toggle (pill). */
-  sessionActiveOnToggle?: boolean;
   onStatusChange?: (status: InterviewLiveStatus) => void;
-  /** Called when manual action flushes an empty speech buffer. */
-  onEmptyFlush?: () => void;
   feedEndRef?: React.RefObject<HTMLDivElement | null>;
 }
 
@@ -138,6 +129,7 @@ export interface InterviewLiveState {
   ) => Promise<void>;
   handleManualAction: () => void;
   handleClearFeed: () => void;
+  stopAnswer: () => void;
   handleCaptureRule: (text: string, turnId?: string) => Promise<void>;
   applyRuleCandidate: () => Promise<void>;
   dismissRuleCandidate: () => void;
@@ -170,11 +162,7 @@ export function useInterviewLive(options: UseInterviewLiveOptions): InterviewLiv
     routeDictationToBuffer = false,
     persistTurns = false,
     getSessionId,
-    reportSpeechErrors = false,
-    restartDictationOnStop = false,
-    sessionActiveOnToggle = false,
     onStatusChange,
-    onEmptyFlush,
     feedEndRef,
   } = options;
 
@@ -200,16 +188,24 @@ export function useInterviewLive(options: UseInterviewLiveOptions): InterviewLiv
   const behaviorWatcherRef = useRef(new BehaviorWatchSession(3));
   const currentStreamRef = useRef<'me' | 'them'>('me');
   const correctionsRef = useRef<VocabCorrection[]>([]);
-  const activeRef = useRef(active);
+  const generation = useRef(0);
+  const held = useRef<{ text: string; stream: 'me' | 'them' } | null>(null);
   const scenarioRef = useRef(scenario);
   const autoAskRef = useRef(autoAsk);
+  const onStatusChangeRef = useRef(onStatusChange);
+  useEffect(() => {
+    onStatusChangeRef.current = onStatusChange;
+  });
 
   useEffect(() => {
     turnsRef.current = turns;
   });
-  useEffect(() => {
-    activeRef.current = active;
-  }, [active]);
+  const invalidateSession = useCallback(() => {
+    generation.current++;
+    held.current = null;
+    assemblerRef.current?.destroy();
+  }, []);
+  useEffect(() => invalidateSession, [active, dictationMode, invalidateSession]);
   useEffect(() => {
     scenarioRef.current = scenario;
     assemblerRef.current?.setScenario(scenario);
@@ -250,10 +246,13 @@ export function useInterviewLive(options: UseInterviewLiveOptions): InterviewLiv
     stream?: 'me' | 'them',
     alreadyCorrected = false,
   ) => {
-    const q = (
+    const speaker = stream ?? (force && held.current?.text === questionText
+      ? held.current.stream : alreadyCorrected ? currentStreamRef.current : 'me');
+    const text = (
       alreadyCorrected ? questionText : applyCorrections(questionText, correctionsRef.current)
     ).trim();
-    if (!q) return;
+    if (!text) return;
+    const q = !force && held.current?.stream === speaker ? `${held.current.text} ${text}` : text;
 
     const candidate = extractRuleCandidate(q);
     if (candidate) {
@@ -266,13 +265,16 @@ export function useInterviewLive(options: UseInterviewLiveOptions): InterviewLiv
 
     // Turn-gate: speech ended on an unfinished marker and not forced -> hold.
     if (!force && shouldHold(q)) {
+      held.current = { text: q, stream: speaker };
       setGatedQuestion(q);
       return;
     }
+    held.current = null;
     setGatedQuestion(null);
+    const request = ++generation.current;
 
     const historySnapshot = turnsRef.current;
-    const qTurn = makeTurn('question', q, stream ?? currentStreamRef.current);
+    const qTurn = makeTurn('question', q, speaker);
     setTurns((prev) => [...prev, qTurn]);
     persistTurn('question', q);
 
@@ -282,26 +284,15 @@ export function useInterviewLive(options: UseInterviewLiveOptions): InterviewLiv
 
     try {
       // Fresh context per question: prompt/docs/rules edits apply immediately.
-      let basePrompt: string | undefined;
-      let contextDocs: string[] = [];
-      let rules: string[] = [];
-      if (isTauri()) {
-        try {
-          basePrompt = (await getDefaultPrompt(invoke))?.body;
-        } catch {
-          basePrompt = undefined;
-        }
-        try {
-          contextDocs = (await getEnabledDocs(invoke)).map((d) => d.body);
-        } catch {
-          contextDocs = [];
-        }
-        try {
-          rules = (await getEnabledRules(invoke)).map((r) => r.text);
-        } catch {
-          rules = [];
-        }
-      }
+      const [basePrompt, contextDocs, rules, hits] = isTauri()
+        ? await Promise.all([
+            getDefaultPrompt(invoke).then((p) => p?.body).catch(() => undefined),
+            getEnabledDocs(invoke).then((docs) => docs.map((d) => d.body)).catch(() => []),
+            getEnabledRules(invoke).then((items) => items.map((r) => r.text)).catch(() => []),
+            memorySearch(invoke, q, 3).catch(() => []),
+          ])
+        : [undefined, [], [], []] satisfies [undefined, string[], string[], never[]];
+      if (request !== generation.current) return;
 
       const lengthPreset =
         typeof localStorage !== 'undefined'
@@ -314,7 +305,6 @@ export function useInterviewLive(options: UseInterviewLiveOptions): InterviewLiv
       const targetLang: 'ru' | 'en' =
         outputLangPref === 'ru' || outputLangPref === 'en' ? outputLangPref : lang;
 
-      const hits = isTauri() ? await memorySearch(invoke, q, 3).catch(() => []) : [];
       const prompt = buildPrompt({
         scenario,
         mode: getAnswerMode(),
@@ -331,6 +321,7 @@ export function useInterviewLive(options: UseInterviewLiveOptions): InterviewLiv
       let accumulated = '';
       let isFirstToken = true;
       const finalAnswer = await streamAnswer(prompt, (token) => {
+        if (request !== generation.current) return;
         if (isFirstToken) {
           isFirstToken = false;
           setFillerText(null);
@@ -339,6 +330,7 @@ export function useInterviewLive(options: UseInterviewLiveOptions): InterviewLiv
         setStreamingText(accumulated);
       });
 
+      if (request !== generation.current) return;
       const ansText = (finalAnswer || accumulated).trim();
       if (ansText) {
         setTurns((prev) => [...prev, makeTurn('answer', ansText)]);
@@ -350,11 +342,14 @@ export function useInterviewLive(options: UseInterviewLiveOptions): InterviewLiv
       }
       onStatusChange?.('idle');
     } catch (err: unknown) {
+      if (request !== generation.current) return;
       setErrorMessage(sanitizeErrorMessage(err instanceof Error ? err.message : String(err)));
       onStatusChange?.('error');
     } finally {
-      setFillerText(null);
-      setStreamingText(null);
+      if (request === generation.current) {
+        setFillerText(null);
+        setStreamingText(null);
+      }
     }
   };
 
@@ -396,75 +391,74 @@ export function useInterviewLive(options: UseInterviewLiveOptions): InterviewLiv
     };
   }, [active]);
 
-  // Microphone STT finals
   useEffect(() => {
-    if (!active) return;
-    const unlisten = onSttEvent((e) => {
+    if (!active || !dictationMode) return;
+    return onSttEvent((e) => {
       if (e.type === 'dictation-stopped' && e.result?.text) {
-        if (dictationMode) {
-          setDictationText((prev) =>
-            appendDictationTranscript(prev, applyCorrections(e.result.text, correctionsRef.current)),
-          );
-        } else {
-          currentStreamRef.current = 'me';
-          assemblerRef.current?.pushFinal(e.result.text);
-        }
-      }
-      if (restartDictationOnStop && activeRef.current) {
-        void startDictation('insert').catch(() => {});
-      }
-      if (reportSpeechErrors && e.type === 'speech-error' && e.code !== 'no_speech') {
-        setErrorMessage(sanitizeErrorMessage(e.message || e.code));
+        const text = applyCorrections(e.result.text, correctionsRef.current);
+        setDictationText((prev) => appendDictationTranscript(prev, text));
       }
     });
-    return unlisten;
-  }, [active, dictationMode, restartDictationOnStop, reportSpeechErrors]);
+  }, [active, dictationMode]);
 
-  // System loopback finals (dual stream)
   useEffect(() => {
-    if (!active || !isTauri()) return;
-    let unlisten: (() => void) | undefined;
+    if (!active || !isTauri() || dictationMode) return;
     let cancelled = false;
-    listen<LoopbackEvent>('interview://stream', (event) => {
-      const payload = event.payload;
-      if (!payload?.text || !(payload.is_final || payload.final)) return;
-      const text = payload.text.trim();
-      if (!text) return;
-      currentStreamRef.current = payload.stream === 'me' ? 'me' : 'them';
-      if (dictationMode && payload.stream === 'me') {
-        setDictationText((prev) =>
-          appendDictationTranscript(prev, applyCorrections(text, correctionsRef.current)),
-        );
-      } else {
-        assemblerRef.current?.pushFinal(text);
-      }
-    })
-      .then((unsub) => {
-        if (cancelled) unsub();
-        else unlisten = unsub;
-      })
-      .catch(() => {});
+    const report = (error: unknown) => {
+      if (!cancelled) setErrorMessage(sanitizeErrorMessage(String(error)));
+    };
+    const subscriptions = [
+      listen<LoopbackEvent>('interview://stream', ({ payload }) => {
+        if (cancelled || !payload?.text || !(payload.is_final || payload.final)) return;
+        const text = payload.text.trim();
+        if (!text || (payload.stream !== 'me' && payload.stream !== 'them')) return;
+        if (payload.stream === 'me' && getPillMode() === 'meeting') {
+          const note = applyCorrections(text, correctionsRef.current);
+          setTurns((prev) => [...prev, makeTurn('note', note, 'me')]);
+          persistTurn('note', note);
+          return;
+        }
+        const assembler = assemblerRef.current;
+        if (!assembler) return;
+        if (currentStreamRef.current !== payload.stream) {
+          if (assembler.getAutoAsk()) assembler.flush();
+          else {
+            const previous = [assembler.getMonologue(), assembler.getBuffer()].join(' ').trim();
+            if (previous) {
+              const note = makeTurn('note', previous, currentStreamRef.current);
+              setTurns((prev) => [...prev, note]);
+              persistTurn('note', previous);
+            }
+            assembler.destroy();
+          }
+        }
+        currentStreamRef.current = payload.stream;
+        assembler.pushFinal(text);
+        if (assembler.getAutoAsk() && /[?？]$/.test(text)) assembler.flush();
+      }),
+      listen<string>('interview://capture-ended', ({ payload }) => {
+        if (cancelled) return;
+        setErrorMessage(sanitizeErrorMessage(payload || 'Audio capture stopped unexpectedly'));
+        onStatusChangeRef.current?.('error');
+      }),
+      listen<string>('interview://speech-error', ({ payload }) => report(payload)),
+    ];
+    for (const subscription of subscriptions) void subscription.catch(report);
     return () => {
       cancelled = true;
-      unlisten?.();
+      for (const subscription of subscriptions) void subscription.then((off) => off()).catch(report);
     };
-  }, [active, dictationMode]);
+  }, [active, dictationMode, persistTurn]);
 
   const toggleLoopback = useCallback(async () => {
     const next: PillMode = getPillMode() === 'meeting' ? 'dictation' : 'meeting';
-    await switchMode(next);
-    if (sessionActiveOnToggle && isTauri()) {
-      void invoke('interview_set_session_active', { active: next === 'meeting' }).catch(() => {});
-    }
-  }, [sessionActiveOnToggle]);
+    await switchMode(
+      next,
+      (error) => setErrorMessage(sanitizeErrorMessage(String(error))),
+      routeDictationToBuffer ? 'pill' : 'main',
+    );
+  }, [routeDictationToBuffer]);
 
-  useEffect(() => {
-    const handleToggle = () => {
-      void toggleLoopback();
-    };
-    window.addEventListener('pill://loopback-toggle', handleToggle);
-    return () => window.removeEventListener('pill://loopback-toggle', handleToggle);
-  }, [toggleLoopback]);
 
   const handleManualAction = () => {
     const trimmed = inputText.trim();
@@ -487,30 +481,33 @@ export function useInterviewLive(options: UseInterviewLiveOptions): InterviewLiv
     if (gatedQuestion) {
       const q = gatedQuestion;
       setGatedQuestion(null);
-      void processQuestion(q, true);
+      void processQuestion(q, true, held.current?.stream, true);
       return;
     }
 
     // Empty input flushes the speech assembler (monologue when autoAsk is off).
     if (assemblerRef.current) {
-      const buffered = autoAsk
-        ? assemblerRef.current.flush()
-        : assemblerRef.current.flushMonologue();
-      if (!buffered) {
-        onEmptyFlush?.();
-      }
+      if (autoAsk) assemblerRef.current.flush();
+      else assemblerRef.current.flushMonologue();
     }
   };
 
-  const handleClearFeed = useCallback(() => {
-    setTurns([]);
+  const stopAnswer = useCallback(() => {
+    invalidateSession();
     setStreamingText(null);
-    setErrorMessage(null);
     setGatedQuestion(null);
     setFillerText(null);
-    assemblerRef.current?.clearBuffer();
-    assemblerRef.current?.clearMonologue();
-  }, []);
+  }, [invalidateSession]);
+
+  const handleClearFeed = useCallback(() => {
+    stopAnswer();
+    turnsRef.current = [];
+    setTurns([]);
+    setErrorMessage(null);
+    setWatchPrompt(null);
+    setRuleCandidate(null);
+    onStatusChange?.('idle');
+  }, [stopAnswer, onStatusChange]);
 
   const handleCaptureRule = useCallback(async (text: string, turnId?: string) => {
     if (isTauri()) {
@@ -590,6 +587,7 @@ export function useInterviewLive(options: UseInterviewLiveOptions): InterviewLiv
     processQuestion,
     handleManualAction,
     handleClearFeed,
+    stopAnswer,
     handleCaptureRule,
     applyRuleCandidate,
     dismissRuleCandidate,

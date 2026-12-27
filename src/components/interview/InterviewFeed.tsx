@@ -110,7 +110,9 @@ export function InterviewFeed(props: InterviewFeedProps): React.ReactElement {
                     : 'text-emerald-300 bg-emerald-500/10 border-emerald-500/30'
                 }`}
               >
-                {turn.stream}
+                {turn.stream === 'me'
+                  ? (lang === 'ru' ? 'Я' : 'Me')
+                  : (lang === 'ru' ? 'Собеседник' : 'Interviewer')}
               </span>
             </div>
           )}

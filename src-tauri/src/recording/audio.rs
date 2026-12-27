@@ -447,9 +447,12 @@ impl AudioRecordingSession {
                 .map_err(|_| RecordingError::DeviceBusy("Audio thread panicked".to_string()))?
                 .map_err(RecordingError::DeviceBusy)?
         } else {
-            0.0
+            return Err(RecordingError::DeviceBusy(
+                "Audio recording thread is not running".to_string(),
+            ));
         };
 
+        super::finished_artifact_bytes(&self.output_path)?;
         Ok((self.output_path, duration))
     }
 
@@ -486,6 +489,7 @@ fn run_audio_capture_loop(
 
     // Microphone stream setup
     let mic_buffer = Arc::new(Mutex::new(VecDeque::<f32>::new()));
+    let mic_error = Arc::new(Mutex::new(None));
     let mic_choice = resolve_mic_choice(mic_device_id.as_deref());
     let _mic_stream = match mic_choice {
         MicChoice::Disabled => {
@@ -509,8 +513,7 @@ fn run_audio_capture_loop(
                 }
             }
 
-            // Fall back to the default input device if named device wasn't found or for DefaultDevice
-            if chosen.is_none() {
+            if matches!(mic_choice, MicChoice::DefaultDevice) {
                 chosen = host.default_input_device();
             }
 
@@ -522,7 +525,10 @@ fn run_audio_capture_loop(
                 let channels = config.channels();
 
                 let mic_buf_clone = Arc::clone(&mic_buffer);
-                let err_fn = |err| eprintln!("CPAL stream error: {err}");
+                let error = mic_error.clone();
+                let err_fn = move |err| {
+                    *error.lock().unwrap() = Some(format!("CPAL stream error: {err}"));
+                };
                 let mut denoise_pipeline = crate::stt::denoise::DenoisePipeline::new(denoise_cfg, sample_rate, channels);
                 let stream_res = dev.build_input_stream(
                     &config.into(),
@@ -540,43 +546,54 @@ fn run_audio_capture_loop(
 
                 match stream_res {
                     Ok(stream) => {
-                        if stream.play().is_ok() {
-                            Some(stream)
-                        } else {
-                            None
-                        }
+                        stream.play().map_err(|e| format!("Failed to start microphone: {e}"))?;
+                        Some(stream)
                     }
                     Err(e) => return Err(format!("Failed to build mic stream: {e}")),
                 }
             } else {
-                None
+                return Err("Selected microphone is unavailable".to_string());
             }
         }
     };
 
     // System sound stream setup (WASAPI Loopback on Windows)
     #[cfg(windows)]
-    let (sys_buffer, _sys_thread) = if let Some(sys_id) = &sys_device_id {
+    let (sys_buffer, sys_error, sys_thread) = if let Some(sys_id) = &sys_device_id {
         if sys_id != "none" {
-            let (buf, handle) = start_wasapi_loopback_capture(sys_id, Arc::clone(&should_stop))
+            let handle = start_wasapi_loopback_capture(sys_id, Arc::clone(&should_stop))
                 .map_err(|e| format!("{e:?}"))?;
-            (Some(buf), Some(handle))
+            (Some(handle.buffer), Some(handle.error), Some(handle.thread))
         } else {
-            (None, None)
+            (None, None, None)
         }
     } else {
-        (None, None)
+        (None, None, None)
     };
 
     #[cfg(not(windows))]
     let sys_buffer: Option<Arc<Mutex<VecDeque<f32>>>> = None;
 
     let mut total_samples_written: u64 = 0;
+    let mut loop_error: Option<String> = None;
     let block_size = (TARGET_SAMPLE_RATE / 10 * target_channels as u32) as usize; // ~100ms
     let mut last_tick = Instant::now();
 
     while !should_stop.load(Ordering::SeqCst) {
         thread::sleep(Duration::from_millis(50));
+
+        if let Some(error) = mic_error.lock().unwrap().take() {
+            loop_error = Some(error);
+            break;
+        }
+        #[cfg(windows)]
+        if let Some(err) = &sys_error {
+            if let Some(msg) = err.lock().unwrap().take() {
+                loop_error = Some(msg);
+                break;
+            }
+        }
+
         let now = Instant::now();
         let elapsed = now.duration_since(last_tick);
         last_tick = now;
@@ -584,7 +601,7 @@ fn run_audio_capture_loop(
         if is_paused.load(Ordering::SeqCst) {
             // Drop samples when paused
             mic_buffer.lock().unwrap().clear();
-            if let Some(ref sb) = sys_buffer {
+            if let Some(sb) = &sys_buffer {
                 sb.lock().unwrap().clear();
             }
             level_peak.store(0, Ordering::Relaxed);
@@ -604,7 +621,7 @@ fn run_audio_capture_loop(
         };
 
         // Drain sys buffer
-        let sys_samples: Vec<f32> = if let Some(ref sb) = sys_buffer {
+        let sys_samples: Vec<f32> = if let Some(sb) = &sys_buffer {
             let mut buf = sb.lock().unwrap();
             let raw: Vec<f32> = buf.drain(..).collect();
             convert_channels(&raw, 2, target_channels)
@@ -627,10 +644,13 @@ fn run_audio_capture_loop(
 
             let sample_i16 = (combined * 32767.0) as i16;
             if let Err(e) = writer.write_sample(sample_i16) {
-                eprintln!("Failed to write WAV sample: {e}");
-            } else {
-                total_samples_written += 1;
+                loop_error = Some(format!("Failed to write WAV sample: {e}"));
+                break;
             }
+            total_samples_written += 1;
+        }
+        if loop_error.is_some() {
+            break;
         }
 
         // Calculate peak & rms for the latest chunk (last block_size)
@@ -641,13 +661,59 @@ fn run_audio_capture_loop(
         level_rms.store(lvl.rms.to_bits(), Ordering::Relaxed);
     }
 
-    writer.flush().map_err(|e| format!("WAV flush error: {e}"))?;
-    let duration_sec = (total_samples_written / target_channels as u64) as f64 / TARGET_SAMPLE_RATE as f64;
+    if loop_error.is_none() && total_samples_written == 0 {
+        loop_error = Some("Audio recording captured no samples".to_string());
+    }
+    if loop_error.is_some() {
+        should_stop.store(true, Ordering::SeqCst);
+    }
+
+    #[cfg(windows)]
+    if let Some(handle) = sys_thread {
+        match handle.join() {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => {
+                if loop_error.is_none() {
+                    loop_error = Some(e);
+                }
+            }
+            Err(_) => {
+                if loop_error.is_none() {
+                    loop_error = Some("Loopback capture thread panicked".to_string());
+                }
+            }
+        }
+    }
+
+    if let Some(err) = loop_error {
+        return Err(err);
+    }
+
+    finalize_audio_output(writer, total_samples_written, target_channels)
+}
+
+fn finalize_audio_output(
+    writer: hound::WavWriter<std::io::BufWriter<std::fs::File>>,
+    total_samples_written: u64,
+    target_channels: u16,
+) -> Result<f64, String> {
+    if total_samples_written == 0 {
+        return Err("Audio recording captured no samples".to_string());
+    }
+    writer
+        .finalize()
+        .map_err(|e| format!("WAV finalize error: {e}"))?;
+    let duration_sec =
+        (total_samples_written / target_channels as u64) as f64 / TARGET_SAMPLE_RATE as f64;
     Ok(duration_sec)
 }
 
 #[cfg(windows)]
-type WasapiCaptureHandle = (Arc<Mutex<VecDeque<f32>>>, JoinHandle<()>);
+struct WasapiCaptureHandle {
+    buffer: Arc<Mutex<VecDeque<f32>>>,
+    error: Arc<Mutex<Option<String>>>,
+    thread: JoinHandle<Result<(), String>>,
+}
 
 #[cfg(windows)]
 fn start_wasapi_loopback_capture(
@@ -656,110 +722,114 @@ fn start_wasapi_loopback_capture(
 ) -> Result<WasapiCaptureHandle, RecordingError> {
     let wasapi_buffer = Arc::new(Mutex::new(VecDeque::new()));
     let buf_clone = Arc::clone(&wasapi_buffer);
+    let error = Arc::new(Mutex::new(None));
+    let error_clone = Arc::clone(&error);
     let dev_id_owned = device_id.to_string();
 
     let handle = thread::spawn(move || {
-        let _ = wasapi::initialize_mta();
-        let enumerator = match wasapi::DeviceEnumerator::new() {
-            Ok(e) => e,
-            Err(e) => {
-                eprintln!("Failed to create DeviceEnumerator: {e}");
-                return;
+        let result = run_wasapi_loopback_capture(
+            &dev_id_owned,
+            &should_stop,
+            &buf_clone,
+        );
+        if let Err(msg) = &result {
+            if let Ok(mut slot) = error_clone.lock() {
+                *slot = Some(msg.clone());
             }
-        };
-
-        let device = if dev_id_owned == "default" {
-            enumerator.get_default_device(&wasapi::Direction::Render)
-        } else {
-            enumerator.get_device_collection(&wasapi::Direction::Render)
-                .and_then(|col| {
-                    col.get_device_at_index(0) // fallback
-                })
-        };
-
-        let device = match device {
-            Ok(d) => d,
-            Err(e) => {
-                eprintln!("Failed to get loopback device: {e}");
-                return;
-            }
-        };
-
-        let mut audio_client = match device.get_iaudioclient() {
-            Ok(ac) => ac,
-            Err(e) => {
-                eprintln!("Failed to get audio client: {e}");
-                return;
-            }
-        };
-
-        let desired_format = wasapi::WaveFormat::new(32, 32, &wasapi::SampleType::Float, 44100, 2, None);
-        let min_time = match audio_client.get_device_period() {
-            Ok((_, m)) => m,
-            Err(_) => 100000,
-        };
-
-        let mode = wasapi::StreamMode::EventsShared {
-            autoconvert: true,
-            buffer_duration_hns: min_time,
-        };
-
-        if let Err(e) = audio_client.initialize_client(&desired_format, &wasapi::Direction::Capture, &mode) {
-            eprintln!("WASAPI initialize_client error: {e}");
-            return;
         }
+        result
+    });
 
-        let h_event = match audio_client.set_get_eventhandle() {
-            Ok(h) => h,
-            Err(e) => {
-                eprintln!("WASAPI event handle error: {e}");
-                return;
-            }
-        };
+    Ok(WasapiCaptureHandle {
+        buffer: wasapi_buffer,
+        error,
+        thread: handle,
+    })
+}
 
-        let capture_client = match audio_client.get_audiocaptureclient() {
-            Ok(cc) => cc,
-            Err(e) => {
-                eprintln!("WASAPI capture client error: {e}");
-                return;
-            }
-        };
+#[cfg(windows)]
+fn run_wasapi_loopback_capture(
+    device_id: &str,
+    should_stop: &AtomicBool,
+    buf: &Arc<Mutex<VecDeque<f32>>>,
+) -> Result<(), String> {
+    let _ = wasapi::initialize_mta();
+    let enumerator = wasapi::DeviceEnumerator::new()
+        .map_err(|e| format!("Failed to create DeviceEnumerator: {e}"))?;
 
-        if let Err(e) = audio_client.start_stream() {
-            eprintln!("WASAPI start_stream error: {e}");
-            return;
-        }
+    let device = if device_id == "default" {
+        enumerator.get_default_device(&wasapi::Direction::Render)
+            .map_err(|e| format!("Failed to get loopback device: {e}"))?
+    } else {
+        let devices = enumerator.get_device_collection(&wasapi::Direction::Render)
+            .map_err(|e| format!("Failed to enumerate loopback devices: {e}"))?;
+        let count = devices.get_nbr_devices().map_err(|e| e.to_string())?;
+        (0..count).find_map(|index| {
+            let device = devices.get_device_at_index(index).ok()?;
+            device.get_id().is_ok_and(|id| id == device_id).then_some(device)
+        }).ok_or_else(|| "Selected loopback device is unavailable".to_string())?
+    };
 
-        let mut deque_raw = VecDeque::new();
-        while !should_stop.load(Ordering::SeqCst) {
-            if h_event.wait_for_event(100).is_ok()
-                && capture_client.read_from_device_to_deque(&mut deque_raw).is_ok()
-            {
-                while deque_raw.len() >= 8 {
-                    let b0 = deque_raw.pop_front().unwrap_or(0);
-                    let b1 = deque_raw.pop_front().unwrap_or(0);
-                    let b2 = deque_raw.pop_front().unwrap_or(0);
-                    let b3 = deque_raw.pop_front().unwrap_or(0);
-                    let s_left = f32::from_le_bytes([b0, b1, b2, b3]);
+    let mut audio_client = device
+        .get_iaudioclient()
+        .map_err(|e| format!("Failed to get audio client: {e}"))?;
 
-                    let b4 = deque_raw.pop_front().unwrap_or(0);
-                    let b5 = deque_raw.pop_front().unwrap_or(0);
-                    let b6 = deque_raw.pop_front().unwrap_or(0);
-                    let b7 = deque_raw.pop_front().unwrap_or(0);
-                    let s_right = f32::from_le_bytes([b4, b5, b6, b7]);
+    let desired_format =
+        wasapi::WaveFormat::new(32, 32, &wasapi::SampleType::Float, 44100, 2, None);
+    let min_time = match audio_client.get_device_period() {
+        Ok((_, m)) => m,
+        Err(_) => 100000,
+    };
 
-                    if let Ok(mut buf) = buf_clone.lock() {
-                        buf.push_back(s_left);
-                        buf.push_back(s_right);
-                    }
+    let mode = wasapi::StreamMode::EventsShared {
+        autoconvert: true,
+        buffer_duration_hns: min_time,
+    };
+
+    audio_client
+        .initialize_client(&desired_format, &wasapi::Direction::Capture, &mode)
+        .map_err(|e| format!("WASAPI initialize_client error: {e}"))?;
+
+    let h_event = audio_client
+        .set_get_eventhandle()
+        .map_err(|e| format!("WASAPI event handle error: {e}"))?;
+
+    let capture_client = audio_client
+        .get_audiocaptureclient()
+        .map_err(|e| format!("WASAPI capture client error: {e}"))?;
+
+    audio_client
+        .start_stream()
+        .map_err(|e| format!("WASAPI start_stream error: {e}"))?;
+
+    let mut deque_raw = VecDeque::new();
+    while !should_stop.load(Ordering::SeqCst) {
+        if h_event.wait_for_event(100).is_ok() {
+            capture_client.read_from_device_to_deque(&mut deque_raw)
+                .map_err(|e| format!("WASAPI read failed: {e}"))?;
+            while deque_raw.len() >= 8 {
+                let b0 = deque_raw.pop_front().unwrap_or(0);
+                let b1 = deque_raw.pop_front().unwrap_or(0);
+                let b2 = deque_raw.pop_front().unwrap_or(0);
+                let b3 = deque_raw.pop_front().unwrap_or(0);
+                let s_left = f32::from_le_bytes([b0, b1, b2, b3]);
+
+                let b4 = deque_raw.pop_front().unwrap_or(0);
+                let b5 = deque_raw.pop_front().unwrap_or(0);
+                let b6 = deque_raw.pop_front().unwrap_or(0);
+                let b7 = deque_raw.pop_front().unwrap_or(0);
+                let s_right = f32::from_le_bytes([b4, b5, b6, b7]);
+
+                if let Ok(mut buf) = buf.lock() {
+                    buf.push_back(s_left);
+                    buf.push_back(s_right);
                 }
             }
         }
+    }
 
-        let _ = audio_client.stop_stream();
-    });
-
-    Ok((wasapi_buffer, handle))
+    let _ = audio_client.stop_stream();
+    Ok(())
 }
 
 #[cfg(test)]
@@ -927,6 +997,79 @@ mod tests {
         let st_samples_read: Vec<i16> = stereo_reader.samples::<i16>().map(|s| s.unwrap()).collect();
         // In 2-channel WAV: 2 samples per frame = 200 samples
         assert_eq!(st_samples_read.len(), 200);
+
+        let _ = std::fs::remove_dir_all(temp_dir);
+    }
+
+    fn test_session(
+        output_path: PathBuf,
+        thread: JoinHandle<Result<f64, String>>,
+    ) -> AudioRecordingSession {
+        AudioRecordingSession {
+            output_path,
+            is_paused: Arc::new(AtomicBool::new(false)),
+            should_stop: Arc::new(AtomicBool::new(false)),
+            level_peak: Arc::new(AtomicU32::new(0)),
+            level_rms: Arc::new(AtomicU32::new(0)),
+            recording_thread: Some(thread),
+            accumulated_active_duration: Arc::new(Mutex::new(Duration::ZERO)),
+            pause_start: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    #[test]
+    fn test_finalize_audio_output_rejects_zero_samples_and_computes_duration() {
+        let temp_dir = std::env::temp_dir().join(format!("tempo_test_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&temp_dir).unwrap();
+
+        let empty_path = temp_dir.join("empty.wav");
+        let empty_writer = create_wav_writer(&empty_path, TARGET_SAMPLE_RATE, 2).unwrap();
+        let err = finalize_audio_output(empty_writer, 0, 2).unwrap_err();
+        assert!(err.contains("no samples"));
+
+        let good_path = temp_dir.join("good.wav");
+        let mut writer = create_wav_writer(&good_path, TARGET_SAMPLE_RATE, 2).unwrap();
+        for _ in 0..44100 {
+            writer.write_sample(0i16).unwrap();
+        }
+        let duration = finalize_audio_output(writer, 44100, 2).unwrap();
+        assert!((duration - 0.5).abs() < 1e-6);
+        assert!(std::fs::metadata(&good_path).unwrap().len() > 44);
+
+        let _ = std::fs::remove_dir_all(temp_dir);
+    }
+
+    #[test]
+    fn test_audio_stop_propagates_worker_failure_and_rejects_missing_or_empty_output() {
+        let temp_dir = std::env::temp_dir().join(format!("tempo_test_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        let path = temp_dir.join("out.wav");
+
+        let err = test_session(
+            path.clone(),
+            thread::spawn(|| Err("Loopback failed: no device".to_string())),
+        )
+        .stop()
+        .unwrap_err();
+        assert!(matches!(err, RecordingError::DeviceBusy(msg) if msg.contains("Loopback failed")));
+
+        let err = test_session(path.clone(), thread::spawn(|| Ok(1.0)))
+            .stop()
+            .unwrap_err();
+        assert!(matches!(err, RecordingError::DeviceBusy(msg) if msg.contains("missing")));
+
+        std::fs::write(&path, b"").unwrap();
+        let err = test_session(path.clone(), thread::spawn(|| Ok(1.0)))
+            .stop()
+            .unwrap_err();
+        assert!(matches!(err, RecordingError::DeviceBusy(_)));
+
+        std::fs::write(&path, b"wavdata").unwrap();
+        let (out, duration) = test_session(path.clone(), thread::spawn(|| Ok(1.0)))
+            .stop()
+            .unwrap();
+        assert_eq!(out, path);
+        assert_eq!(duration, 1.0);
 
         let _ = std::fs::remove_dir_all(temp_dir);
     }

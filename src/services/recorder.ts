@@ -158,7 +158,7 @@ export async function startRecording(options: StartOptions): Promise<{ path: str
 
 export async function pauseRecording(paused: boolean): Promise<void> {
   try {
-    await invoke<void>('recording_pause', { paused });
+    await invoke<void>(paused ? 'recording_pause' : 'recording_resume');
   } catch (err) {
     throw parseRecordingError(err);
   }

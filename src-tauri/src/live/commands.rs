@@ -247,6 +247,7 @@ pub fn default_tool_declarations() -> Vec<serde_json::Value> {
                     "time": { "type": "STRING", "description": "Локальное время ЧЧ:ММ" },
                     "label": { "type": "STRING", "description": "Подпись будильника" },
                     "repeat": { "type": "STRING", "description": "once | daily | days | date | interval" },
+                    "intervalMinutes": { "type": "INTEGER", "description": "Шаг в минутах для repeat=interval" },
                     "days": { "type": "ARRAY", "items": { "type": "INTEGER" }, "description": "Дни недели (0=Вс..6=Сб)" },
                     "date": { "type": "STRING", "description": "Дата YYYY-MM-DD для repeat=date" },
                     "enabled": { "type": "BOOLEAN", "description": "Включить/выключить" },
@@ -258,11 +259,11 @@ pub fn default_tool_declarations() -> Vec<serde_json::Value> {
         },
         {
             "name": "tempo_timer",
-            "description": "Управление таймером TEMPO (поддерживаются только режимы pomodoro и stopwatch): status, start, pause, resume, reset, set_mode, set_duration.",
+            "description": "Таймер TEMPO: pomodoro для фокус-сессий, stopwatch для отслеживания времени. skip_phase пропускает текущую фазу Pomodoro.",
             "parameters": {
                 "type": "OBJECT",
                 "properties": {
-                    "action": { "type": "STRING", "description": "status | start | pause | resume | reset | set_mode | set_duration" },
+                    "action": { "type": "STRING", "description": "status | start | pause | resume | reset | set_mode | set_duration | skip_phase" },
                     "mode": { "type": "STRING", "description": "pomodoro | stopwatch" },
                     "minutes": { "type": "INTEGER", "description": "Длительность Pomodoro в минутах (10–120)" }
                 },

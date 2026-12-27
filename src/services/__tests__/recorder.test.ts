@@ -148,10 +148,11 @@ describe('recorder service', () => {
   });
 
   describe('pause, stop, cancel, state', () => {
-    it('pauseRecording passes boolean', async () => {
-      mockInvoke.mockResolvedValueOnce(undefined);
+    it('pauses and resumes through distinct native commands', async () => {
       await pauseRecording(true);
-      expect(mockInvoke).toHaveBeenCalledWith('recording_pause', { paused: true });
+      await pauseRecording(false);
+      expect(mockInvoke).toHaveBeenNthCalledWith(1, 'recording_pause');
+      expect(mockInvoke).toHaveBeenNthCalledWith(2, 'recording_resume');
     });
 
     it('stopRecording returns path, duration_sec, bytes', async () => {

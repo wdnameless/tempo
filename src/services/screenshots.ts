@@ -157,12 +157,8 @@ export async function copyPng(png: Uint8Array): Promise<void> {
  */
 export async function savePng(png: Uint8Array): Promise<string | null> {
   if (isTauri()) {
-    try {
-      const res = await invoke<string | null>('screenshot_save_png', { png: Array.from(png) });
-      if (res !== undefined) return res;
-    } catch {
-      // fallback below
-    }
+    const res = await invoke<string | null>('screenshot_save_png', { png: Array.from(png) });
+    return res ?? null;
   }
   if (typeof document !== 'undefined') {
     const blob = new Blob([toBlobPart(png)], { type: 'image/png' });

@@ -139,6 +139,26 @@ async function resolveUniqueNote(
   return { status: 'not_found' };
 }
 
+function alarmSchedule(args: Record<string, unknown>, previous?: Alarm) {
+  const repeat = args.repeat === undefined ? previous?.repeat ?? 'once' : asTrimmedString(args.repeat);
+  if (!['once', 'daily', 'days', 'date', 'interval'].includes(repeat)) return null;
+  const days = args.days ?? previous?.days ?? [];
+  const date = args.date === undefined ? previous?.date : asTrimmedString(args.date);
+  const intervalMinutes = args.intervalMinutes ?? previous?.intervalMinutes;
+  if (repeat === 'days' && (!Array.isArray(days) || !days.length ||
+      days.some((day) => !Number.isInteger(day) || day < 0 || day > 6))) return null;
+  if (repeat === 'date' && (!date || !/^\d{4}-\d\d-\d\d$/.test(date) ||
+      !Number.isFinite(Date.parse(date)) || new Date(date).toISOString().slice(0, 10) !== date)) return null;
+  if (repeat === 'interval' && (typeof intervalMinutes !== 'number' ||
+      !Number.isInteger(intervalMinutes) || intervalMinutes < 1 || intervalMinutes > 1440)) return null;
+  return {
+    repeat: repeat as AlarmRepeat,
+    days: repeat === 'days' && Array.isArray(days) ? days : [],
+    date: repeat === 'date' ? date : null,
+    intervalMinutes: repeat === 'interval' && typeof intervalMinutes === 'number' ? intervalMinutes : null,
+  };
+}
+
 function formatAlarmSummary(alarm: Alarm, now: Date) {
   const preview = computeLocalAlarmPreview(alarm, 1, now);
   return {
@@ -403,28 +423,24 @@ export async function executeDirectTempoTool(
   if (name === 'tempo_alarms_manage') {
     const action = asTrimmedString(args.action);
     const idArg = asTrimmedString(args.id);
-    const timeArg = asTrimmedString(args.time);
+    const time = asTrimmedString(args.time);
+    if ((action === 'create' || action === 'reschedule' || args.time !== undefined) &&
+        !/^(?:[01]?\d|2[0-3]):[0-5]\d$/.test(time)) {
+      return { ok: false, error: 'invalid_time', explanation: 'Некорректное время (00:00–23:59).' };
+    }
+    const timeArg = time && time.padStart(5, '0');
     const labelArg = asTrimmedString(args.label);
     const allFlag = args.all === true;
     const now = new Date();
 
     if (action === 'create') {
-      if (!/^\d{1,2}:\d{2}$/.test(timeArg)) {
-        return { ok: false, error: 'invalid_time', explanation: 'Укажите время будильника в формате ЧЧ:ММ.' };
-      }
-      const [hh, mm] = timeArg.split(':').map(Number);
-      if (hh < 0 || hh > 23 || mm < 0 || mm > 59) {
-        return { ok: false, error: 'invalid_time', explanation: 'Некорректное время (00:00–23:59).' };
-      }
-      const paddedTime = `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
-      const repeat = (asTrimmedString(args.repeat) || 'once') as AlarmRepeat;
-      const days = Array.isArray(args.days) ? args.days.filter((d): d is number => typeof d === 'number') : [];
-      const date = asTrimmedString(args.date) || undefined;
+      const schedule = alarmSchedule(args);
+      if (!schedule) return { ok: false, error: 'invalid_schedule', explanation: 'Проверьте повторение, дни, интервал или дату будильника.' };
       const created = await applyAlarmDrafts([
-        { time: paddedTime, label: labelArg || 'Будильник', repeat, days, date },
+        { time: timeArg, label: labelArg || 'Будильник', ...schedule },
       ]);
-      const first = created[0];
-      if (!first) {
+      const first = created[0] && (await listAlarms()).find((alarm) => alarm.id === created[0].id);
+      if (!first || first.time !== timeArg || first.repeat !== schedule.repeat) {
         return { ok: false, error: 'alarm_create_failed', explanation: 'Не удалось создать будильник.' };
       }
       const summary = formatAlarmSummary(first, now);
@@ -543,18 +559,23 @@ export async function executeDirectTempoTool(
     }
 
     if (action === 'update' || action === 'reschedule') {
-      const nextTime = /^\d{1,2}:\d{2}$/.test(timeArg) ? timeArg : target.time;
+      const schedule = alarmSchedule(args, target);
+      if (!schedule) return { ok: false, error: 'invalid_schedule', explanation: 'Проверьте повторение, дни, интервал или дату будильника.' };
+      const nextTime = timeArg || target.time;
       const nextAlarm: Alarm = {
         ...target,
         time: nextTime,
         ...(labelArg ? { label: labelArg } : {}),
         ...(typeof args.enabled === 'boolean' ? { enabled: args.enabled } : {}),
-        ...(asTrimmedString(args.repeat) ? { repeat: asTrimmedString(args.repeat) as AlarmRepeat } : {}),
+        ...schedule,
       };
       await saveAlarm(nextAlarm);
       const after = (await listAlarms()).find((a) => a.id === target.id);
       return {
-        ok: Boolean(after && after.time === nextTime),
+        ok: Boolean(after && after.time === nextTime && after.label === nextAlarm.label &&
+          after.enabled === nextAlarm.enabled && after.repeat === schedule.repeat &&
+          after.days.join() === schedule.days.join() && (after.date ?? null) === (schedule.date ?? null) &&
+          (after.intervalMinutes ?? null) === schedule.intervalMinutes),
         result: { alarm: after ? formatAlarmSummary(after, now) : null },
         explanation: `Будильник «${nextAlarm.label}» обновлён (${nextAlarm.time}).`,
       };
@@ -576,23 +597,34 @@ export async function executeDirectTempoTool(
       };
     }
 
-    if (rawMode) {
-      await TimerService.setMode(rawMode as TimerMode);
+    const mode = action === 'start' || action === 'set_mode' ? rawMode as TimerMode | '' : '';
+    const minutes = action === 'start' || action === 'set_duration' ? args.minutes : undefined;
+    if (action === 'set_mode' && !mode) {
+      return { ok: false, error: 'unsupported_timer_mode', explanation: 'Укажите режим таймера.' };
     }
-    if (typeof args.minutes === 'number' && Number.isFinite(args.minutes)) {
-      const mins = Math.round(args.minutes);
-      if (mins < MIN_MINUTES || mins > MAX_MINUTES) {
-        return {
-          ok: false,
-          error: 'duration_out_of_range',
-          explanation: `Длительность Pomodoro должна быть от ${MIN_MINUTES} до ${MAX_MINUTES} минут.`,
-        };
+    if ((action === 'set_duration' || minutes !== undefined) &&
+        (typeof minutes !== 'number' || !Number.isInteger(minutes) || minutes < MIN_MINUTES ||
+         minutes > MAX_MINUTES || mode === 'stopwatch')) {
+      return { ok: false, error: 'duration_out_of_range', explanation: `Длительность Pomodoro должна быть от ${MIN_MINUTES} до ${MAX_MINUTES} минут.` };
+    }
+    const before = await TimerService.getState();
+    if (mode && before.mode !== mode) {
+      if (before.phase !== 'focus') {
+        return { ok: false, error: 'timer_on_break', explanation: 'Сначала завершите перерыв.' };
       }
-      await TimerService.setDuration(mins);
+      await TimerService.setMode(mode);
     }
-
+    if (typeof minutes === 'number') {
+      const current = mode && before.mode !== mode ? await TimerService.getState() : before;
+      if (current.mode !== 'pomodoro' || current.running || current.phase !== 'focus') {
+        return { ok: false, error: 'timer_busy', explanation: 'Для изменения длительности приостановите фокус-сессию Pomodoro.' };
+      }
+      await TimerService.setDuration(minutes);
+    }
     switch (action) {
       case 'status':
+      case 'set_mode':
+      case 'set_duration':
         break;
       case 'start':
       case 'resume':
@@ -604,14 +636,21 @@ export async function executeDirectTempoTool(
       case 'reset':
         await TimerService.reset();
         break;
-      case 'set_mode':
-      case 'set_duration':
+      case 'skip_phase':
+        await TimerService.skipPhase();
         break;
       default:
         return { ok: false, error: 'unsupported_action', explanation: `Неизвестное действие таймера: ${action}.` };
     }
 
-    const snap = await TimerService.getState();
+    const snap = action === 'status' ? before : await TimerService.getState();
+    if ((mode && snap.mode !== mode) ||
+        (typeof minutes === 'number' && snap.total_secs !== minutes * 60) ||
+        (action === 'skip_phase' && snap.phase === before.phase) ||
+        ((action === 'start' || action === 'resume') && !snap.running) ||
+        ((action === 'pause' || action === 'reset') && snap.running)) {
+      return { ok: false, error: 'timer_state_unchanged', explanation: 'Таймер не подтвердил изменение.' };
+    }
     return {
       ok: true,
       result: {
@@ -739,9 +778,9 @@ export async function executeDirectTempoTool(
   // ---------------- A4: REAL PERIOD STATS ----------------
   if (name === 'tempo_stats') {
     const days = clampInt(args.days, 7, 1, 90);
-    const cutoff = new Date(Date.now() - days * 86_400_000).toISOString();
+    const cutoff = Date.now() - days * 86_400_000;
     const allSessions = await listSessions();
-    const periodSessions = allSessions.filter((s) => s.started_at >= cutoff);
+    const periodSessions = allSessions.filter((s) => Date.parse(s.started_at) >= cutoff);
     const focusSec = totalFocusedSec(periodSessions);
     const pomodoros = pomodoroCount(periodSessions);
     const streak = currentStreak(allSessions);

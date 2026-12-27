@@ -1,8 +1,8 @@
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use crate::recording::{RecordingError, SourceInfo};
+use crate::recording::{finished_artifact_bytes, RecordingError, SourceInfo};
 
 #[cfg(windows)]
 use windows_capture::{
@@ -24,6 +24,8 @@ pub struct ScreenRecordingSession {
     is_paused: Arc<AtomicBool>,
     should_stop: Arc<AtomicBool>,
     duration_tracker: Arc<Mutex<ScreenDurationTracker>>,
+    frames_encoded: Arc<AtomicU64>,
+    error: Arc<Mutex<Option<String>>>,
     #[cfg(windows)]
     capture_control: Option<CaptureControl<ScreenCaptureHandler, String>>,
     #[cfg(not(windows))]
@@ -55,10 +57,14 @@ impl ScreenRecordingSession {
         let is_paused = Arc::new(AtomicBool::new(false));
         let should_stop = Arc::new(AtomicBool::new(false));
         let duration_tracker = Arc::new(Mutex::new(ScreenDurationTracker::default()));
+        let frames_encoded = Arc::new(AtomicU64::new(0));
+        let error = Arc::new(Mutex::new(None));
 
         let is_paused_clone = Arc::clone(&is_paused);
         let should_stop_clone = Arc::clone(&should_stop);
         let duration_clone = Arc::clone(&duration_tracker);
+        let frames_clone = Arc::clone(&frames_encoded);
+        let error_clone = Arc::clone(&error);
 
         // Find target source (monitor or window)
         let parts: Vec<&str> = source_id.splitn(2, ':').collect();
@@ -79,9 +85,11 @@ impl ScreenRecordingSession {
 
             let flags = ScreenCaptureFlags {
                 output_path: output_path.clone(),
-                is_paused: is_paused_clone,
-                should_stop: should_stop_clone,
-                duration_tracker: duration_clone,
+                is_paused: Arc::clone(&is_paused_clone),
+                should_stop: Arc::clone(&should_stop_clone),
+                duration_tracker: Arc::clone(&duration_clone),
+                frames_encoded: Arc::clone(&frames_clone),
+                error: Arc::clone(&error_clone),
             };
 
             let settings = Settings::new(
@@ -112,9 +120,11 @@ impl ScreenRecordingSession {
 
             let flags = ScreenCaptureFlags {
                 output_path: output_path.clone(),
-                is_paused: is_paused_clone,
-                should_stop: should_stop_clone,
-                duration_tracker: duration_clone,
+                is_paused: Arc::clone(&is_paused_clone),
+                should_stop: Arc::clone(&should_stop_clone),
+                duration_tracker: Arc::clone(&duration_clone),
+                frames_encoded: Arc::clone(&frames_clone),
+                error: Arc::clone(&error_clone),
             };
 
             let settings = Settings::new(
@@ -139,6 +149,8 @@ impl ScreenRecordingSession {
             is_paused,
             should_stop,
             duration_tracker,
+            frames_encoded,
+            error,
             capture_control: Some(capture_control),
         })
     }
@@ -167,9 +179,25 @@ impl ScreenRecordingSession {
     pub fn stop(mut self) -> Result<(PathBuf, f64), RecordingError> {
         self.should_stop.store(true, Ordering::SeqCst);
         #[cfg(windows)]
+        let mut stop_error: Option<String> = None;
+        #[cfg(not(windows))]
+        let stop_error: Option<String> = None;
+        #[cfg(windows)]
         if let Some(control) = self.capture_control.take() {
-            let _ = control.stop();
+            if let Err(e) = control.stop() {
+                stop_error = Some(format!("Screen capture stop failed: {e}"));
+            }
         }
+        let handler_error = self.error.lock().unwrap().take();
+        if let Some(msg) = handler_error.or(stop_error) {
+            return Err(RecordingError::DeviceBusy(msg));
+        }
+        if self.frames_encoded.load(Ordering::SeqCst) == 0 {
+            return Err(RecordingError::DeviceBusy(
+                "Screen recording captured no frames".to_string(),
+            ));
+        }
+        finished_artifact_bytes(&self.output_path)?;
         let duration = self.duration_tracker.lock().unwrap().accumulated_secs;
         Ok((self.output_path, duration))
     }
@@ -192,6 +220,18 @@ pub struct ScreenCaptureFlags {
     pub is_paused: Arc<AtomicBool>,
     pub should_stop: Arc<AtomicBool>,
     pub duration_tracker: Arc<Mutex<ScreenDurationTracker>>,
+    pub frames_encoded: Arc<AtomicU64>,
+    pub error: Arc<Mutex<Option<String>>>,
+}
+
+impl ScreenCaptureFlags {
+    fn record_error(&self, msg: String) {
+        if let Ok(mut slot) = self.error.lock() {
+            if slot.is_none() {
+                *slot = Some(msg);
+            }
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -218,11 +258,16 @@ impl GraphicsCaptureApiHandler for ScreenCaptureHandler {
         capture_control: InternalCaptureControl,
     ) -> Result<(), Self::Error> {
         if self.flags.should_stop.load(Ordering::SeqCst) {
-            if let Some(encoder) = self.encoder.take() {
-                let _ = encoder.finish();
-            }
+            let result = match self.encoder.take() {
+                Some(encoder) => encoder.finish().map_err(|e| {
+                    let msg = format!("Failed to finish screen recording: {e}");
+                    self.flags.record_error(msg.clone());
+                    msg
+                }),
+                None => Ok(()),
+            };
             capture_control.stop();
-            return Ok(());
+            return result;
         }
 
         let is_paused = self.flags.is_paused.load(Ordering::SeqCst);
@@ -245,19 +290,32 @@ impl GraphicsCaptureApiHandler for ScreenCaptureHandler {
             let audio_settings = AudioSettingsBuilder::default().disabled(true);
             let container_settings = ContainerSettingsBuilder::default();
 
-            let enc = VideoEncoder::new(
+            let enc = match VideoEncoder::new(
                 video_settings,
                 audio_settings,
                 container_settings,
                 out_str,
-            )
-            .map_err(|e| e.to_string())?;
+            ) {
+                Ok(enc) => enc,
+                Err(e) => {
+                    let msg = format!("Failed to initialize screen encoder: {e}");
+                    self.flags.record_error(msg.clone());
+                    capture_control.stop();
+                    return Err(msg);
+                }
+            };
 
             self.encoder = Some(enc);
         }
 
-        if let Some(ref mut encoder) = self.encoder {
-            let _ = encoder.send_frame(frame);
+        if let Some(encoder) = &mut self.encoder {
+            if let Err(e) = encoder.send_frame(frame) {
+                let msg = format!("Failed to encode screen frame: {e}");
+                self.flags.record_error(msg.clone());
+                capture_control.stop();
+                return Err(msg);
+            }
+            self.flags.frames_encoded.fetch_add(1, Ordering::SeqCst);
         }
 
         Ok(())
@@ -265,7 +323,11 @@ impl GraphicsCaptureApiHandler for ScreenCaptureHandler {
 
     fn on_closed(&mut self) -> Result<(), Self::Error> {
         if let Some(encoder) = self.encoder.take() {
-            let _ = encoder.finish();
+            if let Err(e) = encoder.finish() {
+                let msg = format!("Failed to finish screen recording: {e}");
+                self.flags.record_error(msg.clone());
+                return Err(msg);
+            }
         }
         Ok(())
     }
@@ -475,6 +537,65 @@ impl GraphicsCaptureApiHandler for PreviewHandler {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use uuid::Uuid;
+
+    fn test_session(
+        output_path: PathBuf,
+        frames: u64,
+        error: Option<String>,
+    ) -> ScreenRecordingSession {
+        ScreenRecordingSession {
+            output_path,
+            is_paused: Arc::new(AtomicBool::new(false)),
+            should_stop: Arc::new(AtomicBool::new(false)),
+            duration_tracker: Arc::new(Mutex::new(ScreenDurationTracker::default())),
+            frames_encoded: Arc::new(AtomicU64::new(frames)),
+            error: Arc::new(Mutex::new(error)),
+            #[cfg(windows)]
+            capture_control: None,
+            #[cfg(not(windows))]
+            _phantom: std::marker::PhantomData,
+        }
+    }
+
+    #[test]
+    fn test_screen_stop_rejects_missing_and_empty_output() {
+        let temp_dir = std::env::temp_dir().join(format!("tempo_test_{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&temp_dir).unwrap();
+
+        let missing = temp_dir.join("missing.mp4");
+        let err = test_session(missing.clone(), 3, None).stop().unwrap_err();
+        assert!(matches!(err, RecordingError::DeviceBusy(_)));
+
+        let empty = temp_dir.join("empty.mp4");
+        std::fs::write(&empty, b"").unwrap();
+        let err = test_session(empty, 3, None).stop().unwrap_err();
+        assert!(matches!(err, RecordingError::DeviceBusy(_)));
+
+        let _ = std::fs::remove_dir_all(temp_dir);
+    }
+
+    #[test]
+    fn test_screen_stop_rejects_zero_frames_and_propagates_handler_error() {
+        let temp_dir = std::env::temp_dir().join(format!("tempo_test_{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        let path = temp_dir.join("out.mp4");
+        std::fs::write(&path, b"data").unwrap();
+
+        let err = test_session(path.clone(), 0, None).stop().unwrap_err();
+        assert!(matches!(err, RecordingError::DeviceBusy(msg) if msg.contains("no frames")));
+
+        let err = test_session(path.clone(), 5, Some("encoder failed".to_string()))
+            .stop()
+            .unwrap_err();
+        assert!(matches!(err, RecordingError::DeviceBusy(msg) if msg.contains("encoder failed")));
+
+        let (out, duration) = test_session(path.clone(), 5, None).stop().unwrap();
+        assert_eq!(out, path);
+        assert_eq!(duration, 0.0);
+
+        let _ = std::fs::remove_dir_all(temp_dir);
+    }
 
     #[test]
     fn test_screen_duration_tracker_active_and_paused() {

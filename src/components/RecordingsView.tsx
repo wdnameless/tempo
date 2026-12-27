@@ -37,6 +37,7 @@ import {
   type SourceInfo,
   type StartOptions,
   type RecorderChannels,
+  type RecordingResult,
 } from '../services/recorder';
 import {
   listRecordings,
@@ -85,6 +86,7 @@ function formatBytes(bytes?: number | null): string {
 
 export function RecordingsView(): React.ReactElement {
   const t = I18nService.t();
+  const isRu = I18nService.getLang() === 'ru';
 
   // Mode and tabs
   const [activeTab, setActiveTab] = useState<'audio' | 'screen'>('audio');
@@ -113,6 +115,9 @@ export function RecordingsView(): React.ReactElement {
   /** The meter reads zero whenever nothing is being captured. */
   const level = isRecording ? audioLevel : { peak: 0, rms: 0 };
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [pendingSave, setPendingSave] = useState<{ result: RecordingResult; kind: 'audio' | 'screen' } | null>(null);
+  const [isSaving, setIsSaving] = useState<boolean>(false);
+  const recordingPath = useRef('');
 
   // Library state
   const [recordings, setRecordings] = useState<RecordingItem[]>([]);
@@ -314,7 +319,8 @@ export function RecordingsView(): React.ReactElement {
     };
 
     try {
-      await startRecording(options);
+      const started = await startRecording(options);
+      recordingPath.current = started.path;
       setIsRecording(true);
       setIsPaused(false);
       setCurrentKind(activeTab);
@@ -335,21 +341,50 @@ export function RecordingsView(): React.ReactElement {
     }
   };
 
-  const handleStop = async () => {
+  const saveStoppedRecording = async (result: RecordingResult, kind: 'audio' | 'screen') => {
+    if (isSaving) return;
+    setIsSaving(true);
     try {
-      const result = await stopRecording();
+      await saveRecording(result, kind);
+      setPendingSave(null);
+      setErrorMessage(null);
+      await refreshLibrary();
+    } catch (err) {
+      console.error('Failed to save recording:', err);
+      setPendingSave({ result, kind });
+      setErrorMessage(
+        isRu
+          ? 'Запись не сохранена в библиотеку. Файл остался на диске — попробуйте сохранить ещё раз.'
+          : 'Recording was not saved to the library. The file is still on disk — try saving it again.',
+      );
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleStop = async () => {
+    let result: RecordingResult;
+    try {
+      result = await stopRecording();
+    } catch (err) {
+      console.error('Failed to stop recording:', err);
       setIsRecording(false);
       setIsPaused(false);
       setElapsedSec(0);
-
-      // Save into recordings library
-      await saveRecording(result, currentKind);
-      await refreshLibrary();
-    } catch (err) {
-      console.error('Failed to stop/save recording:', err);
-      setIsRecording(false);
-      setIsPaused(false);
+      setErrorMessage(isRu
+        ? `Не удалось остановить запись. Проверьте файл, он может быть неполным: ${recordingPath.current}`
+        : `Failed to stop recording. Check for a partial file at: ${recordingPath.current}`);
+      return;
     }
+    setIsRecording(false);
+    setIsPaused(false);
+    setElapsedSec(0);
+    await saveStoppedRecording(result, currentKind);
+  };
+
+  const handleRetrySave = async () => {
+    if (!pendingSave) return;
+    await saveStoppedRecording(pendingSave.result, pendingSave.kind);
   };
 
   const handleCancel = async () => {
@@ -651,10 +686,26 @@ export function RecordingsView(): React.ReactElement {
         </div>
 
         {/* Error message / permissions (R45) */}
-        {errorMessage && (
+        {(errorMessage || pendingSave) && (
           <div className="flex items-center gap-2 p-3 rounded-lg bg-[var(--surface-hover)] border border-[var(--border)] text-sm text-[var(--text)]">
             <AlertCircle size={16} className="text-[var(--accent)] shrink-0" />
-            <span>{errorMessage}</span>
+            <span>
+              {errorMessage ??
+                (isRu
+                  ? 'Запись не сохранена в библиотеку. Файл остался на диске — попробуйте сохранить ещё раз.'
+                  : 'Recording was not saved to the library. The file is still on disk — try saving it again.')}
+            </span>
+            {pendingSave && <span className="break-all select-text">{pendingSave.result.path}</span>}
+            {pendingSave && (
+              <button
+                type="button"
+                disabled={isSaving}
+                onClick={handleRetrySave}
+                className="ml-auto shrink-0 px-3 py-1 rounded-md border border-[var(--border)] text-xs font-semibold hover:bg-[var(--bg)] disabled:opacity-50"
+              >
+                {isRu ? 'Повторить сохранение' : 'Retry save'}
+              </button>
+            )}
           </div>
         )}
 
@@ -683,6 +734,7 @@ export function RecordingsView(): React.ReactElement {
               <button
                 type="button"
                 onClick={handleStart}
+                disabled={isSaving}
                 className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-red-500 text-white text-sm font-semibold shadow-sm hover:bg-red-600 transition-colors cursor-pointer"
               >
                 <span className="w-2.5 h-2.5 rounded-full bg-white" />

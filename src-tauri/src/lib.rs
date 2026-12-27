@@ -2165,6 +2165,7 @@ pub fn run() {
             interview::pill::pill_set_opacity,
             interview::pill::pill_set_pinned,
             interview::pill::pill_set_stealth,
+            interview::loopback::interview_microphone,
             interview::loopback::interview_loopback_start,
             interview::loopback::interview_loopback_stop,
             interview::loopback::interview_loopback_status,
