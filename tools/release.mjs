@@ -246,7 +246,7 @@ function publish(version, target, notesFile) {
   const dl = mkdtempSync(join(tmpdir(), 'rel-'));
   run('curl', ['-sL', '-m', '300', '-o', join(dl, setupName), `${origin(tag)}/${setupName}`]);
   const same = sha256(join(dl, setupName)) === sha256(join(stage, setupName));
-  const served = run('curl', ['-sL', '-m', '30', `https://github.com/${DIST_REPO}/releases/latest/download/latest.json`]);
+  const served = run('curl', ['-fsSL', '-m', '30', `https://github.com/${DIST_REPO}/releases/latest/download/latest.json?cb=${Date.now()}`]);
   rmSync(dl, { recursive: true, force: true });
   if (!same) fail(`dist ${setupName} differs from staged bytes`);
   let manifest;
