@@ -23,8 +23,7 @@ import {
   FileText,
   Brain,
 } from 'lucide-react';
-import { Toggle } from './ui/Toggle';
-import { Slider } from './ui/Slider';
+import { Badge, Button, Checkbox, Field, Input, Segmented, Select, Slider, Toggle } from './ui';
 import { ExtensionsSection } from './ExtensionsSection';
 import { UserRulesPanel } from './UserRulesPanel';
 import { MemoryContextSettings } from './MemoryContextSettings';
@@ -1112,59 +1111,37 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
   };
 
   return (
-    <div
-      className="flex flex-col h-full overflow-hidden"
-      style={{ backgroundColor: 'var(--bg)', color: 'var(--text)' }}
-    >
-      {/* Header bar */}
-      <div
-        className="flex items-center justify-between px-6 py-4 border-b shrink-0"
-        style={{ borderColor: 'var(--border)' }}
-      >
-        <div>
-          <h1 className="text-xl font-bold tracking-tight">{t.settingsTitle}</h1>
-          <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-            {t.settingsSubtitle}
-          </p>
+    <div className="settings-view flex h-full flex-col overflow-hidden bg-[var(--bg)] text-[var(--text)]">
+      <header className="flex shrink-0 flex-wrap items-start justify-between gap-4 border-b border-[var(--border)] px-6 py-5 lg:px-8">
+        <div className="min-w-0">
+          <h1 className="text-page font-semibold tracking-[-0.03em]">{t.settingsTitle}</h1>
+          <p className="mt-1 text-body text-[var(--text-muted)]">{t.settingsSubtitle}</p>
         </div>
-
-        {/* Save indicator */}
-        <div className="flex items-center gap-3">
+        <div className="flex min-h-8 min-w-0 shrink-0 items-center gap-2">
           {saveStatus === 'saved' && (
             <span
               role="status"
-              className="inline-flex items-center gap-1.5 text-xs font-medium px-2.5 py-1 rounded-md"
-              style={{
-                backgroundColor: 'rgba(34, 197, 94, 0.15)',
-                color: '#22c55e',
-              }}
+              className="inline-flex items-center gap-1.5 rounded-full border border-[var(--success-border)] bg-[var(--success-soft)] px-3 py-1 text-meta font-medium text-[var(--success)]"
             >
-              <Check className="w-3.5 h-3.5" />
+              <Check className="h-3.5 w-3.5" />
               {t.settingsSaved}
             </span>
           )}
           {saveStatus === 'error' && (
             <span
               role="alert"
-              className="inline-flex items-center gap-1.5 text-xs font-medium px-2.5 py-1 rounded-md"
-              style={{
-                backgroundColor: 'rgba(239, 68, 68, 0.15)',
-                color: '#ef4444',
-              }}
+              className="inline-flex max-w-[360px] items-center gap-1.5 truncate rounded-full border border-[var(--danger-border)] bg-[var(--danger-soft)] px-3 py-1 text-meta font-medium text-[var(--danger-text)]"
             >
-              <ShieldAlert className="w-3.5 h-3.5" />
-              {saveErrorMessage || 'Save failed'}
+              <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">{saveErrorMessage || 'Save failed'}</span>
             </span>
           )}
         </div>
-      </div>
+      </header>
 
-      {/* Body: Left column sidebar + Main content pane */}
-      <div className="flex flex-1 min-h-0 overflow-hidden">
-        {/* Navigation sidebar (macOS System Settings style) */}
+      <div className="flex min-h-0 flex-1 overflow-hidden">
         <aside
-          className="w-48 shrink-0 border-r overflow-y-auto p-3 flex flex-col gap-1 select-none"
-          style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface)' }}
+          className="flex w-48 min-[1180px]:w-56 shrink-0 flex-col gap-0.5 overflow-y-auto border-r border-[var(--border)] bg-[var(--surface)] p-2.5 select-none"
           role="tablist"
           aria-orientation="vertical"
           aria-label={t.settingsTitle}
@@ -1180,22 +1157,31 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
                   aria-selected={isActive}
                   aria-controls={`section-${sec.id}`}
                   onClick={() => handleSelectSection(sec.id)}
-                  className="flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm font-medium transition-colors text-left w-full cursor-pointer hover:bg-white/5"
-                  style={{
-                    backgroundColor: isActive ? 'var(--elevated)' : 'transparent',
-                    color: isActive ? 'var(--accent)' : 'var(--text-muted)',
-                  }}
+                  title={t[sec.labelKey]}
+                  className={`group relative flex w-full cursor-pointer items-center gap-2 rounded-[var(--radius-control)] px-2.5 py-2 text-left text-body font-medium leading-tight transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] ${
+                    isActive
+                      ? 'bg-[var(--surface-active)] text-[var(--text)]'
+                      : 'text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]'
+                  }`}
                 >
-                  <span className="shrink-0">{sec.icon}</span>
-                  <span className="truncate">{t[sec.labelKey]}</span>
+                  {isActive && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute left-0 top-1/2 h-4 w-0.5 -translate-y-1/2 rounded-full bg-[var(--accent)]"
+                    />
+                  )}
+                  <span
+                    className={`shrink-0 ${
+                      isActive ? 'text-[var(--accent)]' : 'text-[var(--text-muted)] group-hover:text-[var(--text)]'
+                    }`}
+                  >
+                    {sec.icon}
+                  </span>
+                  <span className="min-w-0 py-px">{t[sec.labelKey]}</span>
                 </button>
 
-                {/* Sub-items for long sections (under active section) */}
                 {isActive && subItems && subItems.length > 0 && (
-                  <div
-                    className="ml-6 pl-3 border-l space-y-0.5 my-1"
-                    style={{ borderColor: 'var(--border)' }}
-                  >
+                  <div className="my-1 ml-4 space-y-0.5 border-l border-[var(--border)] pl-2.5">
                     {subItems.map((sub) => {
                       const isSubActive = activeSubItem === sub.id;
                       return (
@@ -1204,12 +1190,11 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
                           type="button"
                           data-testid={`settings-subitem-${sub.id}`}
                           onClick={() => handleSubItemClick(sub)}
-                          className="w-full text-left px-2 py-1.5 rounded text-xs transition-colors block truncate cursor-pointer hover:bg-white/5"
-                          style={{
-                            color: isSubActive ? 'var(--accent)' : 'var(--text-muted)',
-                            fontWeight: isSubActive ? 600 : 400,
-                            backgroundColor: isSubActive ? 'rgba(255, 255, 255, 0.05)' : 'transparent',
-                          }}
+                          className={`block w-full cursor-pointer rounded-md px-2.5 py-1.5 text-left text-meta leading-tight transition-colors ${
+                            isSubActive
+                              ? 'bg-[var(--surface-hover)] font-semibold text-[var(--accent)]'
+                              : 'font-normal text-[var(--text-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--text)]'
+                          }`}
                           aria-current={isSubActive ? 'true' : undefined}
                         >
                           {t[sub.labelKey]}
@@ -1223,269 +1208,189 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
           })}
         </aside>
 
-        {/* Main content scroll container */}
-        <div ref={contentRef} className="flex-1 overflow-y-auto p-7">
-          <div className="max-w-4xl w-full mx-auto space-y-7">
+        <div ref={contentRef} className="min-w-0 flex-1 overflow-y-auto overflow-x-hidden p-7">
+          <div className="mx-auto w-full max-w-4xl space-y-7">
             {/* ========================================================================= */}
             {/* 1. GENERAL SECTION                                                        */}
             {/* ========================================================================= */}
             {activeSection === 'general' && (
               <section id="section-general" role="tabpanel" aria-label={t.settingsGeneral} className="space-y-7">
-                {/* Timer & Pomodoro Configuration */}
                 <div
                   id="general-timer-focus"
-                  className="p-5 rounded-xl border space-y-4 scroll-mt-4"
-                  style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
+                  className="scroll-mt-6 space-y-5 rounded-[var(--radius-card)] border border-[var(--border)] bg-[var(--surface)] p-5 sm:p-6"
                 >
-              <h2 className="text-sm font-semibold tracking-wide" style={{ color: 'var(--text-muted)' }}>
-                {t.settingsTimerFocus}
-              </h2>
+                  <h2 className="text-heading font-semibold tracking-[-0.015em]">
+                    {t.settingsTimerFocus}
+                  </h2>
 
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-xs font-medium mb-1.5" style={{ color: 'var(--text-muted)' }}>
-                    {t.settingsDefaultMode}
-                  </label>
-                  <select
-                    aria-label={t.settingsDefaultMode}
-                    value={general.timerMode}
-                    onChange={(e) =>
-                      handleSaveGeneral({
-                        timerMode: e.target.value as GeneralSettings['timerMode'],
-                      })
-                    }
-                    className="w-full px-3 py-2 rounded-md border text-sm focus:outline-none"
-                    style={{
-                      backgroundColor: 'var(--elevated)',
-                      borderColor: 'var(--border)',
-                      color: 'var(--text)',
-                    }}
-                  >
-                    <option value="pomodoro">{t.settingsModePomodoro}</option>
-                    <option value="block">{t.settingsBlockPreset}</option>
-                    <option value="stopwatch">{t.settingsModeStopwatch}</option>
-                  </select>
+                  <div className="grid grid-cols-1 gap-4 min-[1120px]:grid-cols-2">
+                    <Field label={t.settingsDefaultMode}>
+                      <Select
+                        aria-label={t.settingsDefaultMode}
+                        value={general.timerMode}
+                        onChange={(e) =>
+                          handleSaveGeneral({
+                            timerMode: e.target.value as GeneralSettings['timerMode'],
+                          })
+                        }
+                      >
+                        <option value="pomodoro">{t.settingsModePomodoro}</option>
+                        <option value="block">{t.settingsBlockPreset}</option>
+                        <option value="stopwatch">{t.settingsModeStopwatch}</option>
+                      </Select>
+                    </Field>
+
+                    <Field label={t.settingsEndSound}>
+                      <Select
+                        aria-label={t.settingsEndSound}
+                        value={general.endSound}
+                        onChange={(e) => handleSaveGeneral({ endSound: e.target.value })}
+                      >
+                        <option value="chime">{t.settingsSoundChime}</option>
+                        <option value="bell">{t.settingsSoundBell}</option>
+                        <option value="alarm">{t.settingsSoundAlarm}</option>
+                        <option value="digital">{t.settingsSoundDigital}</option>
+                      </Select>
+                    </Field>
+                  </div>
+
+                  <div className="grid grid-cols-2 items-end gap-3 pt-1 min-[1120px]:grid-cols-4">
+                    <Field label={t.settingsFocusMinutes}>
+                      <Input
+                        aria-label={t.settingsFocusDurationAria}
+                        type="number"
+                        min="1"
+                        max="180"
+                        value={general.focusMinutes}
+                        onChange={(e) =>
+                          handleSaveGeneral({ focusMinutes: parseInt(e.target.value, 10) || 25 })
+                        }
+                      />
+                    </Field>
+
+                    <Field label={t.settingsShortBreak}>
+                      <Input
+                        aria-label={t.settingsShortBreakAria}
+                        type="number"
+                        min="1"
+                        max="60"
+                        value={general.shortBreakMinutes}
+                        onChange={(e) =>
+                          handleSaveGeneral({ shortBreakMinutes: parseInt(e.target.value, 10) || 5 })
+                        }
+                      />
+                    </Field>
+
+                    <Field label={t.settingsLongBreak}>
+                      <Input
+                        aria-label={t.settingsLongBreakAria}
+                        type="number"
+                        min="1"
+                        max="90"
+                        value={general.longBreakMinutes}
+                        onChange={(e) =>
+                          handleSaveGeneral({ longBreakMinutes: parseInt(e.target.value, 10) || 15 })
+                        }
+                      />
+                    </Field>
+
+                    <Field label={t.settingsLongBreakEvery}>
+                      <Input
+                        aria-label={t.settingsLongBreakEveryAria}
+                        type="number"
+                        min="1"
+                        max="12"
+                        value={general.longBreakEvery}
+                        onChange={(e) =>
+                          handleSaveGeneral({ longBreakEvery: parseInt(e.target.value, 10) || 4 })
+                        }
+                      />
+                    </Field>
+                  </div>
                 </div>
 
-                <div>
-                  <label className="block text-xs font-medium mb-1.5" style={{ color: 'var(--text-muted)' }}>
-                    {t.settingsEndSound}
-                  </label>
-                  <select
-                    aria-label={t.settingsEndSound}
-                    value={general.endSound}
-                    onChange={(e) => handleSaveGeneral({ endSound: e.target.value })}
-                    className="w-full px-3 py-2 rounded-md border text-sm focus:outline-none"
-                    style={{
-                      backgroundColor: 'var(--elevated)',
-                      borderColor: 'var(--border)',
-                      color: 'var(--text)',
-                    }}
-                  >
-                    <option value="chime">{t.settingsSoundChime}</option>
-                    <option value="bell">{t.settingsSoundBell}</option>
-                    <option value="alarm">{t.settingsSoundAlarm}</option>
-                    <option value="digital">{t.settingsSoundDigital}</option>
-                  </select>
-                </div>
-              </div>
-
-              {/* Focus and Break Durations */}
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-2">
-                <div>
-                  <label className="block text-xs font-medium mb-1" style={{ color: 'var(--text-muted)' }}>
-                    {t.settingsFocusMinutes}
-                  </label>
-                  <input
-                    aria-label={t.settingsFocusDurationAria}
-                    type="number"
-                    min="1"
-                    max="180"
-                    value={general.focusMinutes}
-                    onChange={(e) =>
-                      handleSaveGeneral({ focusMinutes: parseInt(e.target.value, 10) || 25 })
-                    }
-                    className="w-full px-3 py-1.5 rounded-md border text-sm"
-                    style={{
-                      backgroundColor: 'var(--elevated)',
-                      borderColor: 'var(--border)',
-                      color: 'var(--text)',
-                    }}
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-medium mb-1" style={{ color: 'var(--text-muted)' }}>
-                    {t.settingsShortBreak}
-                  </label>
-                  <input
-                    aria-label={t.settingsShortBreakAria}
-                    type="number"
-                    min="1"
-                    max="60"
-                    value={general.shortBreakMinutes}
-                    onChange={(e) =>
-                      handleSaveGeneral({ shortBreakMinutes: parseInt(e.target.value, 10) || 5 })
-                    }
-                    className="w-full px-3 py-1.5 rounded-md border text-sm"
-                    style={{
-                      backgroundColor: 'var(--elevated)',
-                      borderColor: 'var(--border)',
-                      color: 'var(--text)',
-                    }}
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-medium mb-1" style={{ color: 'var(--text-muted)' }}>
-                    {t.settingsLongBreak}
-                  </label>
-                  <input
-                    aria-label={t.settingsLongBreakAria}
-                    type="number"
-                    min="1"
-                    max="90"
-                    value={general.longBreakMinutes}
-                    onChange={(e) =>
-                      handleSaveGeneral({ longBreakMinutes: parseInt(e.target.value, 10) || 15 })
-                    }
-                    className="w-full px-3 py-1.5 rounded-md border text-sm"
-                    style={{
-                      backgroundColor: 'var(--elevated)',
-                      borderColor: 'var(--border)',
-                      color: 'var(--text)',
-                    }}
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-medium mb-1" style={{ color: 'var(--text-muted)' }}>
-                    {t.settingsLongBreakEvery}
-                  </label>
-                  <input
-                    aria-label={t.settingsLongBreakEveryAria}
-                    type="number"
-                    min="1"
-                    max="12"
-                    value={general.longBreakEvery}
-                    onChange={(e) =>
-                      handleSaveGeneral({ longBreakEvery: parseInt(e.target.value, 10) || 4 })
-                    }
-                    className="w-full px-3 py-1.5 rounded-md border text-sm"
-                    style={{
-                      backgroundColor: 'var(--elevated)',
-                      borderColor: 'var(--border)',
-                      color: 'var(--text)',
-                    }}
-                  />
-                </div>
-              </div>
-            </div>
-
-            {/* Day rollover */}
             <div
               id="general-rollover"
-              className="p-5 rounded-xl border space-y-4 scroll-mt-4"
-              style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
+              className="scroll-mt-6 space-y-5 rounded-[var(--radius-card)] border border-[var(--border)] bg-[var(--surface)] p-5 sm:p-6"
             >
-              <div className="flex items-center justify-between">
-                <div>
-                  <h2 className="text-sm font-semibold tracking-wide" style={{ color: 'var(--text-muted)' }}>
+              <div className="flex flex-wrap items-start justify-between gap-4">
+                <div className="min-w-0 space-y-1">
+                  <h2 className="text-heading font-semibold tracking-[-0.015em]">
                     {t.settingsRollover}
                   </h2>
-                  <p className="text-xs mt-1" style={{ color: 'var(--text-muted)' }}>
-                    {t.settingsRolloverHint}
-                  </p>
+                  <p className="text-body text-[var(--text-muted)]">{t.settingsRolloverHint}</p>
                 </div>
-                <label className="flex items-center gap-2 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    data-testid="toggle-rollover-enabled"
-                    aria-label={t.settingsRollover}
-                    checked={rolloverEnabled}
-                    onChange={(e) => void handleToggleRollover(e.target.checked)}
-                    className="w-4 h-4 rounded cursor-pointer"
-                  />
-                  <span className="text-xs font-medium" style={{ color: 'var(--text)' }}>
+                <div className="flex shrink-0 items-center gap-2.5">
+                  <span className="text-meta text-[var(--text-muted)]">
                     {rolloverEnabled ? t.settingsEnabled : t.settingsDisabled}
                   </span>
-                </label>
+                  <Toggle
+                    checked={rolloverEnabled}
+                    onChange={(checked) => void handleToggleRollover(checked)}
+                    ariaLabel={t.settingsRollover}
+                    testId="toggle-rollover-enabled"
+                  />
+                </div>
               </div>
-              <div>
-                <label className="block text-xs font-medium mb-1" style={{ color: 'var(--text-muted)' }}>
-                  {t.settingsRolloverHour}
-                </label>
-                <p className="text-xs mb-2" style={{ color: 'var(--text-muted)' }}>
-                  {t.settingsRolloverHint}
-                </p>
-                <select
-                  aria-label={t.settingsRolloverHour}
-                  value={general.rolloverHour}
-                  onChange={(e) =>
-                    handleSaveGeneral({ rolloverHour: parseInt(e.target.value, 10) })
-                  }
-                  className="w-full px-3 py-2 rounded-md border text-sm"
-                  style={{
-                    backgroundColor: 'var(--elevated)',
-                    borderColor: 'var(--border)',
-                    color: 'var(--text)',
-                  }}
-                >
-                  {Array.from({ length: 24 }).map((_, h) => (
-                    <option key={h} value={h}>
-                      {String(h).padStart(2, '0')}:00 {h < 12 ? 'AM' : 'PM'}
-                    </option>
-                  ))}
-                </select>
+              <div className="max-w-xs">
+                <Field label={t.settingsRolloverHour}>
+                  <Select
+                    aria-label={t.settingsRolloverHour}
+                    value={general.rolloverHour}
+                    onChange={(e) =>
+                      handleSaveGeneral({ rolloverHour: parseInt(e.target.value, 10) })
+                    }
+                  >
+                    {Array.from({ length: 24 }).map((_, h) => (
+                      <option key={h} value={h}>
+                        {String(h).padStart(2, '0')}:00
+                      </option>
+                    ))}
+                  </Select>
+                </Field>
               </div>
             </div>
 
-            {/* Media Usage & Pruning (R43) */}
             <div
               id="general-media"
-              className="p-5 rounded-xl border space-y-4 scroll-mt-4"
+              className="scroll-mt-6 space-y-5 rounded-[var(--radius-card)] border border-[var(--border)] bg-[var(--surface)] p-5 sm:p-6"
             >
-              <div className="flex items-center justify-between">
-                <div>
-                  <h2 className="text-sm font-semibold tracking-wide" style={{ color: 'var(--text-muted)' }}>
-                    {t.settingsMedia}
-                  </h2>
-                  <p className="text-xs mt-1" style={{ color: 'var(--text-muted)' }}>
-                    {t.settingsMediaHint}
-                  </p>
+              <div className="flex flex-wrap items-start justify-between gap-4">
+                <div className="min-w-0 space-y-1">
+                  <h2 className="text-heading font-semibold tracking-[-0.015em]">{t.settingsMedia}</h2>
+                  <p className="text-body text-[var(--text-muted)]">{t.settingsMediaHint}</p>
                 </div>
-
-                <button
-                  type="button"
-                  onClick={handlePruneMedia}
-                  disabled={isPruning}
-                  className="px-3 py-1.5 rounded-md border text-xs font-medium transition-colors inline-flex items-center gap-1.5"
-                  style={{
-                    backgroundColor: 'var(--elevated)',
-                    borderColor: 'var(--border)',
-                    color: 'var(--text)',
-                  }}
-                >
-                  {isPruning ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <HardDrive className="w-3.5 h-3.5" />}
+                <Button variant="secondary" size="sm" onClick={handlePruneMedia} disabled={isPruning}>
+                  {isPruning ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <HardDrive className="h-3.5 w-3.5" />
+                  )}
                   {t.settingsPruneMedia}
-                </button>
+                </Button>
               </div>
 
-              <div
-                className="p-3 rounded-md border text-sm flex items-center justify-between"
-                style={{ backgroundColor: 'var(--elevated)', borderColor: 'var(--border)' }}
-              >
-                <div>
+              <div className="flex flex-wrap items-center justify-between gap-4 rounded-[var(--radius-control)] border border-[var(--border)] bg-[var(--elevated)] p-3.5 text-body">
+                <div className="min-w-0 space-y-0.5">
                   <div className="font-medium">
-                    {t.settingsMediaUsed.replace('{used}', mediaStats ? formatBytes(mediaStats.total) : '0 B')}
+                    {t.settingsMediaUsed.replace(
+                      '{used}',
+                      mediaStats ? formatBytes(mediaStats.total) : '0 B',
+                    )}
                   </div>
-                  <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                    {t.settingsMediaLimit.replace('{limit}', formatBytes(general.mediaLimitBytes || DEFAULT_MEDIA_LIMIT_BYTES))}
+                  <div className="text-meta text-[var(--text-muted)]">
+                    {t.settingsMediaLimit.replace(
+                      '{limit}',
+                      formatBytes(general.mediaLimitBytes || DEFAULT_MEDIA_LIMIT_BYTES),
+                    )}
                   </div>
                 </div>
                 {mediaStats && (
-                  <div className="text-xs text-right" style={{ color: 'var(--text-muted)' }}>
-                    {t.settingsCategoriesTracked.replace('{count}', String(Object.keys(mediaStats.by_kind ?? {}).length))}
+                  <div className="text-right text-meta text-[var(--text-muted)]">
+                    {t.settingsCategoriesTracked.replace(
+                      '{count}',
+                      String(Object.keys(mediaStats.by_kind ?? {}).length),
+                    )}
                   </div>
                 )}
               </div>
@@ -1501,12 +1406,12 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
             <UserRulesPanel />
 
             <div
-              className="p-5 rounded-xl border space-y-5"
+              className="space-y-5 rounded-[var(--radius-card)] border border-[var(--border)] bg-[var(--surface)] p-5 sm:p-6"
               style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
             >
               <div className="flex items-center gap-2">
-                <Sparkles className="w-4 h-4" style={{ color: 'var(--accent)' }} />
-                <h2 className="text-sm font-semibold tracking-wide" style={{ color: 'var(--text-muted)' }}>
+                <Sparkles className="h-4 w-4 text-[var(--accent)]" />
+                <h2 className="text-heading font-semibold tracking-[-0.015em]">
                   {t.settingsAssistant}
                 </h2>
               </div>
@@ -1793,7 +1698,7 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
             {/* CARD 1: Live Conversation Model */}
             <div
               data-testid="voice-live-model-card"
-              className="p-5 rounded-xl border space-y-5"
+              className="space-y-5 rounded-[var(--radius-card)] border border-[var(--border)] bg-[var(--surface)] p-5 sm:p-6"
               style={{ backgroundColor: 'var(--surface)', borderColor: 'rgba(56, 189, 248, 0.28)' }}
             >
               <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[var(--border)]">
@@ -2023,7 +1928,7 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
             {/* CARD 2: Intuitive 2-Mode AI Architecture + Turbo Mode */}
             <div
               data-testid="voice-executor-section"
-              className="p-5 rounded-xl border space-y-4"
+              className="space-y-4 rounded-[var(--radius-card)] border border-[var(--border)] bg-[var(--surface)] p-5 sm:p-6"
               style={{ backgroundColor: 'var(--surface)', borderColor: 'rgba(139, 92, 246, 0.30)' }}
             >
               <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[var(--border)]">
@@ -2418,7 +2323,7 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
 
             {/* CARD 3: OS Control, Timings & Optimizations */}
             <div
-              className="p-5 rounded-xl border space-y-5"
+              className="space-y-5 rounded-[var(--radius-card)] border border-[var(--border)] bg-[var(--surface)] p-5 sm:p-6"
               style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
             >
               <div className="flex items-center gap-2 pb-1">
@@ -3308,7 +3213,7 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
             className="space-y-6"
           >
             <div
-              className="p-5 rounded-xl border space-y-4"
+              className="space-y-4 rounded-[var(--radius-card)] border border-[var(--border)] bg-[var(--surface)] p-5 sm:p-6"
               style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
             >
               <div className="flex items-start justify-between gap-3">
@@ -3418,7 +3323,7 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
             {/* Global Live Agent Invoke Hotkey */}
             <div
               data-testid="live-invoke-hotkey-card"
-              className="p-5 rounded-xl border space-y-4"
+              className="space-y-4 rounded-[var(--radius-card)] border border-[var(--border)] bg-[var(--surface)] p-5 sm:p-6"
               style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
             >
               <div className="flex items-start justify-between gap-4">
@@ -3528,7 +3433,7 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
             </div>
 
             <div
-              className="p-5 rounded-xl border space-y-4"
+              className="space-y-4 rounded-[var(--radius-card)] border border-[var(--border)] bg-[var(--surface)] p-5 sm:p-6"
               style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
             >
               <div>
@@ -3658,277 +3563,239 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
         {/* 5. ABOUT & ACCOUNT SECTION                                                */}
         {/* ========================================================================= */}
             {activeSection === 'notifications' && (
-              <section id="section-notifications" role="tabpanel" aria-label={t.settingsNotificationsTab} className="space-y-7">
+              <section
+                id="section-notifications"
+                role="tabpanel"
+                aria-label={t.settingsNotificationsTab}
+                className="space-y-7"
+              >
                 <div
                   id="notifications-missed"
-                  className="p-5 rounded-xl border space-y-4 scroll-mt-4"
-                  style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
+                  className="scroll-mt-6 space-y-5 rounded-[var(--radius-card)] border border-[var(--border)] bg-[var(--surface)] p-5 sm:p-6"
                 >
-                  <h2 className="text-sm font-semibold tracking-wide" style={{ color: 'var(--text-muted)' }}>
+                  <h2 className="text-heading font-semibold tracking-[-0.015em]">
                     {t.notifMissedTitle}
                   </h2>
-                  <div className="flex items-center justify-between gap-3">
-                    <div className="text-sm font-medium" style={{ color: 'var(--text)' }}>
-                      {t.notifMissedHint}
-                    </div>
-                    <Toggle checked={notif.missedDigestEnabled} onChange={(v) => void handleSaveNotif({ missedDigestEnabled: v })} />
+                  <div className="flex items-center justify-between gap-4">
+                    <div className="text-body font-medium">{t.notifMissedHint}</div>
+                    <Toggle
+                      checked={notif.missedDigestEnabled}
+                      onChange={(v) => void handleSaveNotif({ missedDigestEnabled: v })}
+                      ariaLabel={t.notifMissedHint}
+                    />
                   </div>
-                  <div>
-                    <label className="block text-xs font-medium mb-1.5" style={{ color: 'var(--text-muted)' }}>
-                      {t.notifMissedMax}
-                    </label>
-                    <select
-                      aria-label={t.notifMissedMax}
-                      value={notif.missedDigestMax}
-                      disabled={!notif.missedDigestEnabled}
-                      onChange={(e) => void handleSaveNotif({ missedDigestMax: Number(e.target.value) })}
-                      className="w-full px-3 py-2 rounded-md border text-sm focus:outline-none disabled:opacity-40"
-                      style={{ backgroundColor: 'var(--elevated)', borderColor: 'var(--border)', color: 'var(--text)' }}
-                    >
-                      <option value={3}>3</option>
-                      <option value={5}>5</option>
-                      <option value={10}>10</option>
-                    </select>
+                  <div className="max-w-xs">
+                    <Field label={t.notifMissedMax}>
+                      <Select
+                        aria-label={t.notifMissedMax}
+                        value={notif.missedDigestMax}
+                        disabled={!notif.missedDigestEnabled}
+                        onChange={(e) =>
+                          void handleSaveNotif({ missedDigestMax: Number(e.target.value) })
+                        }
+                      >
+                        <option value={3}>3</option>
+                        <option value={5}>5</option>
+                        <option value={10}>10</option>
+                      </Select>
+                    </Field>
                   </div>
                 </div>
                 <div
                   id="notifications-sound"
-                  className="p-5 rounded-xl border space-y-4 scroll-mt-4"
-                  style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
+                  className="scroll-mt-6 space-y-5 rounded-[var(--radius-card)] border border-[var(--border)] bg-[var(--surface)] p-5 sm:p-6"
                 >
-                  <h2 className="text-sm font-semibold tracking-wide" style={{ color: 'var(--text-muted)' }}>
+                  <h2 className="text-heading font-semibold tracking-[-0.015em]">
                     {t.notifSoundTitle}
                   </h2>
-                  <div className="flex items-center justify-between gap-3">
-                    <div className="text-sm font-medium" style={{ color: 'var(--text)' }}>
-                      {t.notifSoundHint}
-                    </div>
-                    <Toggle checked={props.alarmEnabled ?? true} onChange={(v) => props.onAlarmAudioChange?.(props.alarmVolume ?? 0.8, v)} />
+                  <div className="flex items-center justify-between gap-4">
+                    <div className="text-body font-medium">{t.notifSoundHint}</div>
+                    <Toggle
+                      checked={props.alarmEnabled ?? true}
+                      onChange={(v) =>
+                        props.onAlarmAudioChange?.(props.alarmVolume ?? 0.8, v)
+                      }
+                      ariaLabel={t.notifSoundHint}
+                    />
                   </div>
-                  <div>
-                    <label className="block text-xs font-medium mb-1.5" style={{ color: 'var(--text-muted)' }}>
+                  <div className="space-y-2">
+                    <div className="text-body font-medium text-[var(--text-secondary)]">
                       {t.notifVolume}
-                    </label>
-                    <Slider value={props.alarmVolume ?? 0.8} min={0} max={1} step={0.05} disabled={!(props.alarmEnabled ?? true)} onChange={(v) => props.onAlarmAudioChange?.(v, props.alarmEnabled ?? true)} />
+                    </div>
+                    <Slider
+                      ariaLabel={t.notifVolume}
+                      value={props.alarmVolume ?? 0.8}
+                      min={0}
+                      max={1}
+                      step={0.05}
+                      disabled={!(props.alarmEnabled ?? true)}
+                      onChange={(v) =>
+                        props.onAlarmAudioChange?.(v, props.alarmEnabled ?? true)
+                      }
+                    />
                   </div>
                 </div>
                 <div
                   id="notifications-updates"
-                  className="p-5 rounded-xl border space-y-4 scroll-mt-4"
-                  style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
+                  className="scroll-mt-6 space-y-5 rounded-[var(--radius-card)] border border-[var(--border)] bg-[var(--surface)] p-5 sm:p-6"
                 >
-                  <h2 className="text-sm font-semibold tracking-wide" style={{ color: 'var(--text-muted)' }}>
+                  <h2 className="text-heading font-semibold tracking-[-0.015em]">
                     {t.notifUpdatesTitle}
                   </h2>
-                  <div className="flex items-center justify-between gap-3">
-                    <div className="flex flex-col gap-0.5">
-                      <div className="text-sm font-medium" style={{ color: 'var(--text)' }}>
-                        {t.notifAutoCheck}
-                      </div>
-                      <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                  <div className="flex items-center justify-between gap-4">
+                    <div className="flex flex-col gap-1">
+                      <div className="text-body font-medium">{t.notifAutoCheck}</div>
+                      <div className="text-meta text-[var(--text-muted)]">
                         {t.notifAutoCheckHint}
                       </div>
                     </div>
-                    <Toggle checked={notif.updateAutoCheck} onChange={(v) => void handleSaveNotif({ updateAutoCheck: v })} />
+                    <Toggle
+                      checked={notif.updateAutoCheck}
+                      onChange={(v) => void handleSaveNotif({ updateAutoCheck: v })}
+                      ariaLabel={t.notifAutoCheck}
+                    />
                   </div>
                 </div>
               </section>
             )}
         {activeSection === 'about' && (
           <section id="section-about" role="tabpanel" aria-label={t.settingsAboutTab} className="space-y-7">
-            <div
-              className="p-5 rounded-xl border space-y-4"
-              style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
-            >
-              <div>
-                <h2 className="text-base font-semibold">{t.settingsAbout}</h2>
-                <p className="text-xs mt-1" style={{ color: 'var(--text-muted)' }}>
-                  {t.settingsAboutHint}
-                </p>
-              </div>
+            <div className="space-y-1.5">
+              <h2 className="text-section font-semibold tracking-[-0.02em]">{t.settingsAbout}</h2>
+              <p className="text-body leading-relaxed text-[var(--text-muted)]">
+                {t.settingsAboutHint}
+              </p>
+            </div>
 
-              {/* Version & Build */}
-            {/* 1. Хранилище и система (Matching User Reference) */}
             <div className="space-y-3">
-              <div>
-                <h2 className="text-base font-semibold text-white">{t.settingsStorageAndSystem}</h2>
-                <p className="text-xs text-white/50 mt-0.5">
+              <div className="space-y-0.5">
+                <h2 className="text-heading font-semibold tracking-[-0.015em]">
+                  {t.settingsStorageAndSystem}
+                </h2>
+                <p className="text-body text-[var(--text-muted)]">
                   {t.settingsStorageAndSystemHint}
                 </p>
               </div>
 
-              {/* Портативный режим */}
-              <div
-                className="p-4 rounded-xl border flex items-center justify-between gap-4"
-                style={{ backgroundColor: 'var(--elevated)', borderColor: 'var(--border)' }}
-              >
-                <div className="space-y-1">
+              <div className="flex flex-wrap items-start justify-between gap-4 rounded-[var(--radius-card)] border border-[var(--border)] bg-[var(--elevated)] p-4 sm:p-5">
+                <div className="min-w-0 flex-1 basis-64 space-y-1.5">
                   <div className="flex items-center gap-2">
-                    <Package className="w-4 h-4 text-white/70" />
-                    <span className="text-sm font-semibold text-white">{t.settingsPortable}</span>
+                    <Package className="h-4 w-4 shrink-0 text-[var(--text-muted)]" />
+                    <span className="text-copy font-semibold">{t.settingsPortable}</span>
                   </div>
-                  <p className="text-xs text-white/50 leading-relaxed max-w-xl">
+                  <p className="max-w-xl text-body leading-relaxed text-[var(--text-muted)]">
                     {t.settingsPortableDesc}
                   </p>
-                  <div className="text-[11px] font-mono text-white/40 pt-0.5">
+                  <div
+                    className="truncate pt-0.5 font-mono text-meta text-[var(--text-muted)]"
+                    title={dataDir || 'C:\\Users\\Administrator\\AppData\\Roaming\\app.tempo.desktop'}
+                  >
                     {isPortable ? 'портативный • ' : 'обычный • '}
                     <span>{dataDir || 'C:\\Users\\Administrator\\AppData\\Roaming\\app.tempo.desktop'}</span>
                   </div>
                 </div>
-
-                <span
-                  className={`text-xs font-semibold px-2.5 py-1 rounded-full shrink-0 ${
-                    isPortable ? 'bg-white/15 text-white' : 'bg-white/5 text-white/50'
-                  }`}
-                >
+                <Badge tone={isPortable ? 'success' : 'neutral'}>
                   {isPortable ? 'Включен' : 'Обычный'}
-                </span>
+                </Badge>
               </div>
 
-              {/* Каталоги */}
-              <div
-                className="p-4 rounded-xl border space-y-3"
-                style={{ backgroundColor: 'var(--elevated)', borderColor: 'var(--border)' }}
-              >
-                <div className="flex items-center gap-2 mb-1">
-                  <Folder className="w-4 h-4 text-white/70" />
-                  <span className="text-sm font-semibold text-white">{t.settingsDirectories}</span>
+              <div className="space-y-3 rounded-[var(--radius-card)] border border-[var(--border)] bg-[var(--elevated)] p-4 sm:p-5">
+                <div className="flex items-center gap-2">
+                  <Folder className="h-4 w-4 text-[var(--text-muted)]" />
+                  <span className="text-copy font-semibold">{t.settingsDirectories}</span>
                 </div>
-
-                <div className="space-y-2 text-xs">
-                  {/* Модели */}
-                  <div className="flex items-center justify-between gap-3">
-                    <span className="w-16 font-medium text-white/60">{t.settingsDirModels}</span>
-                    <input
-                      type="text"
-                      readOnly
-                      value={dataDir ? `${dataDir}\\models` : 'C:\\...\\models'}
-                      className="flex-1 px-3 py-1.5 rounded-lg border font-mono text-xs bg-[var(--surface)] border-[var(--border)] text-white/80 select-all"
-                    />
-                    <button
-                      type="button"
-                      title={t.settingsOpenFolder}
-                      onClick={() => handleOpenFolder(dataDir ? `${dataDir}\\models` : '')}
-                      className="p-2 rounded-lg border border-white/10 hover:bg-white/10 text-white/70 transition-colors shrink-0"
-                    >
-                      <FolderOpen className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-
-                  {/* Движок */}
-                  <div className="flex items-center justify-between gap-3">
-                    <span className="w-16 font-medium text-white/60">{t.settingsDirEngine}</span>
-                    <input
-                      type="text"
-                      readOnly
-                      value={dataDir ? `${dataDir}\\bin` : 'C:\\...\\bin'}
-                      className="flex-1 px-3 py-1.5 rounded-lg border font-mono text-xs bg-[var(--surface)] border-[var(--border)] text-white/80 select-all"
-                    />
-                    <button
-                      type="button"
-                      title={t.settingsOpenFolder}
-                      onClick={() => handleOpenFolder(dataDir ? `${dataDir}\\bin` : '')}
-                      className="p-2 rounded-lg border border-white/10 hover:bg-white/10 text-white/70 transition-colors shrink-0"
-                    >
-                      <FolderOpen className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-
-                  {/* Логи */}
-                  <div className="flex items-center justify-between gap-3">
-                    <span className="w-16 font-medium text-white/60">{t.settingsDirLogs}</span>
-                    <input
-                      type="text"
-                      readOnly
-                      value={dataDir ? `${dataDir}\\logs` : 'C:\\...\\logs'}
-                      className="flex-1 px-3 py-1.5 rounded-lg border font-mono text-xs bg-[var(--surface)] border-[var(--border)] text-white/80 select-all"
-                    />
-                    <button
-                      type="button"
-                      title={t.settingsOpenFolder}
-                      onClick={() => handleOpenFolder(dataDir ? `${dataDir}\\logs` : '')}
-                      className="p-2 rounded-lg border border-white/10 hover:bg-white/10 text-white/70 transition-colors shrink-0"
-                    >
-                      <FolderOpen className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
+                <div className="space-y-2.5">
+                  {[
+                    {
+                      label: t.settingsDirModels,
+                      display: dataDir ? `${dataDir}\\models` : 'C:\\...\\models',
+                      target: dataDir ? `${dataDir}\\models` : '',
+                    },
+                    {
+                      label: t.settingsDirEngine,
+                      display: dataDir ? `${dataDir}\\bin` : 'C:\\...\\bin',
+                      target: dataDir ? `${dataDir}\\bin` : '',
+                    },
+                    {
+                      label: t.settingsDirLogs,
+                      display: dataDir ? `${dataDir}\\logs` : 'C:\\...\\logs',
+                      target: dataDir ? `${dataDir}\\logs` : '',
+                    },
+                  ].map((item) => (
+                    <div key={item.label} className="flex items-center gap-3">
+                      <span className="w-16 shrink-0 text-body font-medium text-[var(--text-secondary)]">
+                        {item.label}
+                      </span>
+                      <Input
+                        type="text"
+                        readOnly
+                        value={item.display}
+                        className="min-w-0 flex-1 select-all font-mono text-meta"
+                      />
+                      <Button
+                        variant="secondary"
+                        size="icon"
+                        aria-label={t.settingsOpenFolder}
+                        title={t.settingsOpenFolder}
+                        onClick={() => handleOpenFolder(item.target)}
+                      >
+                        <FolderOpen className="h-3.5 w-3.5" />
+                      </Button>
+                    </div>
+                  ))}
                 </div>
               </div>
 
-              {/* Состояние распознавания */}
-              <div
-                className="p-4 rounded-xl border space-y-1.5"
-                style={{ backgroundColor: 'var(--elevated)', borderColor: 'var(--border)' }}
-              >
-                <div className="text-sm font-semibold text-white">{t.settingsRecognitionStatus}</div>
+              <div className="space-y-2 rounded-[var(--radius-card)] border border-[var(--border)] bg-[var(--elevated)] p-4 sm:p-5">
+                <div className="text-copy font-semibold">{t.settingsRecognitionStatus}</div>
                 {models.some((m) => m.installed) ? (
-                  <div className="flex items-center gap-2 text-xs text-emerald-400">
-                    <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" />
+                  <div className="flex items-start gap-2 text-body text-[var(--success)]">
+                    <span className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-[var(--success)]" />
                     <span>
                       {t.settingsWhisperInstalled
                         .replace('{model}', models.find((m) => m.installed)?.name ?? 'Base')
-                        .replace('{size}', String(Math.round((models.find((m) => m.installed)?.bytes ?? 0) / 1048576)))}
+                        .replace(
+                          '{size}',
+                          String(Math.round((models.find((m) => m.installed)?.bytes ?? 0) / 1048576)),
+                        )}
                     </span>
                   </div>
                 ) : (
-                  <div className="space-y-1">
-                    <div className="flex items-center gap-2 text-xs text-amber-400">
-                      <span className="w-2 h-2 rounded-full bg-amber-400 shrink-0" />
-                      <span>{t.settingsWhisperNotFound}</span>
-                    </div>
-                    <div className="text-[11px] text-white/40 pl-4">
-                      {t.settingsWhisperNotFoundHint}
-                    </div>
+                  <div className="flex items-start gap-2 text-body text-[var(--warning)]">
+                    <span className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-[var(--warning)]" />
+                    <span>{t.settingsWhisperNotFound}</span>
                   </div>
                 )}
               </div>
 
-              {/* Запускать свёрнутым в трей */}
-              <div
-                className="p-4 rounded-xl border flex items-center justify-between gap-4"
-                style={{ backgroundColor: 'var(--elevated)', borderColor: 'var(--border)' }}
-              >
-                <div className="space-y-1">
+              <div className="flex items-center justify-between gap-4 rounded-[var(--radius-card)] border border-[var(--border)] bg-[var(--elevated)] p-4 sm:p-5">
+                <div className="min-w-0 space-y-1">
                   <div className="flex items-center gap-2">
-                    <Zap className="w-4 h-4 text-white/70" />
-                    <span className="text-sm font-semibold text-white">{t.settingsAutostart}</span>
+                    <Zap className="h-4 w-4 shrink-0 text-[var(--text-muted)]" />
+                    <span className="text-copy font-semibold">{t.settingsAutostart}</span>
                   </div>
-                  <p className="text-xs text-white/50">
-                    {t.settingsAutostartHint}
-                  </p>
+                  <p className="text-body text-[var(--text-muted)]">{t.settingsAutostartHint}</p>
                 </div>
-                <button
-                  type="button"
-                  onClick={handleToggleAutostart}
-                  className={`w-11 h-6 rounded-full transition-colors relative p-0.5 shrink-0 ${
-                    autostartActive ? 'bg-white' : 'bg-white/20'
-                  }`}
-                >
-                  <span
-                    className={`block w-5 h-5 rounded-full transition-transform ${
-                      autostartActive ? 'translate-x-5 bg-black' : 'translate-x-0 bg-white'
-                    }`}
-                  />
-                </button>
+                <Toggle
+                  checked={autostartActive}
+                  onChange={() => void handleToggleAutostart()}
+                  ariaLabel={t.settingsAutostart}
+                />
               </div>
             </div>
 
-            {/* 2. Обновления (Matching User Reference) */}
             <div className="space-y-3">
-              <div>
-                <h2 className="text-base font-semibold text-white">{t.settingsUpdatesTitle}</h2>
-                <p className="text-xs text-white/50 mt-0.5">
-                  {t.settingsUpdatesSubtitle}
-                </p>
+              <div className="space-y-0.5">
+                <h2 className="text-heading font-semibold tracking-[-0.015em]">
+                  {t.settingsUpdatesTitle}
+                </h2>
+                <p className="text-body text-[var(--text-muted)]">{t.settingsUpdatesSubtitle}</p>
               </div>
-              <div
-                className="p-4 rounded-xl border space-y-3"
-                style={{ backgroundColor: 'var(--elevated)', borderColor: 'var(--border)' }}
-              >
-                <div className="flex items-center justify-between">
-                  <div>
-                    <div className="text-sm font-medium text-white">{t.settingsVersion}</div>
-                    <div className="text-xs text-white/50">
+              <div className="space-y-4 rounded-[var(--radius-card)] border border-[var(--border)] bg-[var(--elevated)] p-4 sm:p-5">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="text-copy font-medium">{t.settingsVersion}</div>
+                    <div className="text-body text-[var(--text-muted)]">
                       {updateInfo
                         ? `Update ${updateInfo.version} is ready to install`
                         : t.settingsUpdateHint}
@@ -3936,224 +3803,189 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
                   </div>
                   <span
                     data-testid="app-version"
-                    className="font-mono text-sm px-2.5 py-1 rounded-md border"
-                    style={{
-                      backgroundColor: 'var(--surface)',
-                      borderColor: 'var(--border)',
-                      color: 'var(--text)',
-                    }}
+                    className="shrink-0 rounded-[var(--radius-control)] border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1 font-mono text-meta text-[var(--text)]"
                   >
                     {appVersion}
                   </span>
                 </div>
 
-                <div className="pt-3 flex items-center justify-between border-t gap-3" style={{ borderColor: 'var(--border)' }}>
-                  <div className="text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border)] pt-4">
+                  <div className="min-w-0 text-body">
                     {updateCheckStatus === 'checking' && (
-                       <span className="inline-flex items-center gap-2 text-white/70">
-                        <Loader2 className="w-3.5 h-3.5 animate-spin text-white" />
+                      <span className="inline-flex items-center gap-2 text-[var(--text-muted)]">
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
                         <span>{t.settingsCheckingUpdates}</span>
                       </span>
                     )}
                     {updateCheckStatus === 'latest' && (
-                      <span className="inline-flex items-center gap-1.5 text-emerald-400 font-medium">
-                        <Check className="w-3.5 h-3.5 text-emerald-400" />
+                      <span className="inline-flex items-center gap-1.5 font-medium text-[var(--success)]">
+                        <Check className="h-3.5 w-3.5" />
                         <span>{t.settingsLatestVersionInstalled.replace('{version}', appVersion)}</span>
                       </span>
                     )}
                     {updateCheckStatus === 'error' && (
-                      <span className="inline-flex items-center gap-1.5 text-amber-400 font-medium">
+                      <span className="inline-flex items-center gap-1.5 font-medium text-[var(--warning)]">
                         <span>{t.settingsCheckUpdateFailed}</span>
                       </span>
                     )}
                     {updateCheckStatus === 'idle' && (
-                      <span className="text-white/40">
-                        {t.settingsCheckUpdateHint}
-                      </span>
+                      <span className="text-[var(--text-muted)]">{t.settingsCheckUpdateHint}</span>
                     )}
                   </div>
 
-                  <div>
-                    {updateInfo ? (
-                      <button
-                        type="button"
-                        onClick={handleInstallUpdate}
-                        disabled={isInstallingUpdate}
-                        className="px-3 py-1.5 rounded-md text-xs font-medium"
-                        style={{ backgroundColor: 'var(--accent)', color: 'var(--bg)' }}
-                      >
-                        {isInstallingUpdate ? t.settingsInstalling : t.settingsInstallUpdate}
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={handleCheckUpdate}
-                        disabled={isCheckingUpdate}
-                        className={`px-3.5 py-1.5 rounded-lg border text-xs font-medium inline-flex items-center gap-2 transition-all ${
-                          isCheckingUpdate
-                            ? 'opacity-70 cursor-not-allowed bg-white/10 text-white'
-                            : 'text-white/90 hover:text-white hover:bg-white/10 bg-[var(--surface)]'
-                        }`}
-                        style={{
-                          borderColor: 'var(--border)',
-                        }}
-                      >
-                        {isCheckingUpdate ? (
-                          <>
-                            <Loader2 className="w-3.5 h-3.5 animate-spin text-white" />
-                            <span>{t.settingsChecking}</span>
-                          </>
-                        ) : (
-                          <>
-                            <RefreshCw className="w-3.5 h-3.5" />
-                            <span>{updateCheckStatus === 'latest' ? t.settingsCheckAgain : t.settingsCheckUpdate}</span>
-                          </>
-                        )}
-                      </button>
-                    )}
-                  </div>
+                  {updateInfo ? (
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      onClick={handleInstallUpdate}
+                      disabled={isInstallingUpdate}
+                    >
+                      {isInstallingUpdate ? t.settingsInstalling : t.settingsInstallUpdate}
+                    </Button>
+                  ) : (
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={handleCheckUpdate}
+                      disabled={isCheckingUpdate}
+                    >
+                      {isCheckingUpdate ? (
+                        <>
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          <span>{t.settingsChecking}</span>
+                        </>
+                      ) : (
+                        <>
+                          <RefreshCw className="h-3.5 w-3.5" />
+                          <span>{updateCheckStatus === 'latest' ? t.settingsCheckAgain : t.settingsCheckUpdate}</span>
+                        </>
+                      )}
+                    </Button>
+                  )}
                 </div>
               </div>
             </div>
 
-              {/* Device Sync (R26, R27) */}
-              <div
-                className="p-4 rounded-xl border space-y-4"
-                style={{ backgroundColor: 'var(--elevated)', borderColor: 'var(--border)' }}
-              >
-                <div className="flex items-center justify-between">
+              <div className="space-y-4 rounded-[var(--radius-card)] border border-[var(--border)] bg-[var(--elevated)] p-4 sm:p-5">
+                <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="flex items-center gap-2">
-                    <RefreshCw className="w-4 h-4" style={{ color: 'var(--accent)' }} />
-                    <span className="text-sm font-medium">{t.syncTitle}</span>
+                    <RefreshCw className="h-4 w-4 text-[var(--accent)]" />
+                    <span className="text-copy font-semibold">{t.syncTitle}</span>
                   </div>
                   {syncStatus && (
-                    <span
-                      className="text-xs font-mono px-2 py-0.5 rounded"
-                      style={{ backgroundColor: 'var(--surface)', color: 'var(--text-muted)' }}
-                      title={`${t.syncDeviceIdFull.replace('{id}', syncStatus.device_id)}`}
+                    <Badge
+                      tone="neutral"
+                      className="max-w-[200px] truncate font-mono text-micro"
+                      title={t.syncDeviceIdFull.replace('{id}', syncStatus.device_id)}
                     >
                       Device: {syncStatus.device_id.slice(0, 8)}
-                    </span>
+                    </Badge>
                   )}
                 </div>
 
-                {/* Transport selection */}
                 <div className="space-y-2">
-                  <label className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
+                  <div
+                    id="sync-method-label"
+                    className="text-body font-medium text-[var(--text-secondary)]"
+                  >
                     {t.syncMethod}
-                  </label>
-                  <div className="flex gap-4">
-                    <label className="flex items-center gap-2 text-xs cursor-pointer">
-                      <input
-                        type="radio"
-                        name="syncTransport"
-                        value="none"
-                        checked={syncStatus?.transport === 'none'}
-                        onChange={() => handleSetSyncTransport('none')}
-                        className="cursor-pointer"
-                      />
-                      {t.syncDisabled}
-                    </label>
-                    <label className="flex items-center gap-2 text-xs cursor-pointer">
-                      <input
-                        type="radio"
-                        name="syncTransport"
-                        value="folder"
-                        checked={syncStatus?.transport === 'folder'}
-                        onChange={() => handleSetSyncTransport('folder', syncFolderInput || null)}
-                        className="cursor-pointer"
-                      />
-                      {t.syncSharedFolder}
-                    </label>
                   </div>
+                  <Segmented
+                    ariaLabelledBy="sync-method-label"
+                    value={syncStatus?.transport === 'folder' ? 'folder' : 'none'}
+                    options={[
+                      { value: 'none', label: t.syncDisabled },
+                      { value: 'folder', label: t.syncSharedFolder },
+                    ]}
+                    onChange={(value) => {
+                      if (value === 'folder') {
+                        void handleSetSyncTransport('folder', syncFolderInput || null);
+                      } else {
+                        void handleSetSyncTransport('none');
+                      }
+                    }}
+                  />
                 </div>
 
-                {/* Shared folder path input */}
                 {syncStatus?.transport === 'folder' && (
-                  <div className="space-y-2 pt-1">
-                    <label className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
+                  <div className="space-y-2">
+                    <div className="text-body font-medium text-[var(--text-secondary)]">
                       {t.syncSharedFolderPath}
-                    </label>
-                    <div className="flex gap-2">
-                      <div className="relative flex-1">
-                        <Folder
-                          className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
-                          style={{ color: 'var(--text-muted)' }}
-                        />
-                        <input
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <div className="relative min-w-[180px] flex-1">
+                        <Folder className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--text-muted)]" />
+                        <Input
                           type="text"
+                          aria-label={t.syncSharedFolderPath}
                           placeholder={t.syncFolderPlaceholder}
                           value={syncFolderInput}
                           onChange={(e) => setSyncFolderInput(e.target.value)}
-                          className="w-full pl-9 pr-3 py-1.5 rounded-md border text-xs outline-none focus:ring-1"
-                          style={{
-                            backgroundColor: 'var(--surface)',
-                            borderColor: 'var(--border)',
-                            color: 'var(--text)',
-                          }}
+                          className="pl-9"
                         />
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => handleSetSyncTransport('folder', syncFolderInput.trim() || null)}
-                        className="px-3 py-1.5 rounded-md text-xs font-medium"
-                        style={{ backgroundColor: 'var(--accent)', color: 'var(--bg)' }}
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        onClick={() =>
+                          handleSetSyncTransport('folder', syncFolderInput.trim() || null)
+                        }
                       >
                         {t.syncSavePath}
-                      </button>
+                      </Button>
                     </div>
                   </div>
                 )}
 
-                {/* Sync status, pending count, sync now */}
                 {syncStatus && syncStatus.transport !== 'none' && (
-                  <div
-                    className="p-3 rounded-md border space-y-3"
-                    style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
-                  >
-                    <div className="flex items-center justify-between">
-                      <div className="space-y-0.5">
-                        <div className="text-xs font-medium">
+                  <div className="space-y-3 rounded-[var(--radius-control)] border border-[var(--border)] bg-[var(--surface)] p-3.5">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="text-body font-medium">
                           {t.syncChangesPending
                             .replace('{count}', String(syncStatus.pending))
-                            .replace('{pendingText}', syncStatus.pending === 1 ? 'change pending' : 'changes pending')}
+                            .replace(
+                              '{pendingText}',
+                              syncStatus.pending === 1 ? 'change pending' : 'changes pending',
+                            )}
                         </div>
-                        <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                        <div className="text-meta text-[var(--text-muted)]">
                           {syncStatus.last_sync
                             ? `${t.syncLastSync.replace('{when}', new Date(syncStatus.last_sync).toLocaleString())}`
                             : t.syncNeverSynced}
                         </div>
                       </div>
-                      <button
-                        type="button"
+                      <Button
+                        variant="secondary"
+                        size="sm"
                         onClick={handleSyncNow}
                         disabled={isSyncing || (syncStatus.transport === 'folder' && !syncStatus.folder)}
-                        className="px-3 py-1.5 rounded-md text-xs font-medium inline-flex items-center gap-1.5 disabled:opacity-50"
-                        style={{ backgroundColor: 'var(--accent)', color: 'var(--bg)' }}
                       >
                         {isSyncing ? (
-                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
                         ) : (
-                          <RefreshCw className="w-3.5 h-3.5" />
+                          <RefreshCw className="h-3.5 w-3.5" />
                         )}
                         {t.syncNow}
-                      </button>
+                      </Button>
                     </div>
 
-                    {/* Sync outcome display */}
                     {syncOutcome && (
-                      <div className="text-xs space-y-1 pt-1 border-t" style={{ borderColor: 'var(--border)' }}>
-                        <div className="flex flex-wrap gap-x-4 gap-y-1" style={{ color: 'var(--text)' }}>
+                      <div className="space-y-1 border-t border-[var(--border)] pt-3 text-meta">
+                        <div className="flex flex-wrap gap-x-4 gap-y-1 text-[var(--text)]">
                           <span>{t.syncOutcomeSent.replace('{count}', String(syncOutcome.sent))}</span>
                           <span>{t.syncOutcomeReceived.replace('{count}', String(syncOutcome.received))}</span>
                           <span>{t.syncOutcomeApplied.replace('{count}', String(syncOutcome.applied))}</span>
                           <span>{t.syncOutcomeMediaCopied.replace('{count}', String(syncOutcome.media_copied))}</span>
                         </div>
                         {syncOutcome.conflicts > 0 && (
-                          <div className="text-xs font-medium" style={{ color: '#eab308' }}>
+                          <div className="font-medium text-[var(--warning)]">
                             {syncOutcome.conflicts === 1
                               ? t.syncOutcomeConflictSingle
-                              : t.syncOutcomeConflictPlural.replace('{count}', String(syncOutcome.conflicts))}
+                              : t.syncOutcomeConflictPlural.replace(
+                                  '{count}',
+                                  String(syncOutcome.conflicts),
+                                )}
                           </div>
                         )}
                       </div>
@@ -4161,17 +3993,9 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
                   </div>
                 )}
 
-                {/* Sync error display */}
                 {syncError && (
-                  <div
-                    className="p-3 rounded-md border flex items-start gap-2 text-xs"
-                    style={{
-                      backgroundColor: 'rgba(239, 68, 68, 0.1)',
-                      borderColor: 'rgba(239, 68, 68, 0.3)',
-                      color: '#ef4444',
-                    }}
-                  >
-                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <div className="flex items-start gap-2.5 rounded-[var(--radius-control)] border border-[var(--danger-border)] bg-[var(--danger-soft)] p-3.5 text-body text-[var(--danger-text)]">
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
                     <div className="space-y-0.5">
                       <span className="font-semibold">{t.syncError}</span>
                       <div>{syncError}</div>
@@ -4179,128 +4003,90 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
                   </div>
                 )}
 
-                {/* Background Sync (opt-in) */}
                 {syncStatus && syncStatus.transport === 'folder' && (
-                  <div className="pt-2 border-t space-y-2" style={{ borderColor: 'var(--border)' }}>
-                    <div className="flex items-center justify-between gap-3">
-                      <div>
-                        <div className="text-xs font-medium">{t.syncBackgroundTitle}</div>
-                        <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                  <div className="space-y-3 border-t border-[var(--border)] pt-4">
+                    <div className="flex items-center justify-between gap-4">
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="text-body font-medium">{t.syncBackgroundTitle}</div>
+                        <div className="text-meta text-[var(--text-muted)]">
                           {t.syncBackgroundDescription}
                         </div>
                       </div>
-                      <input
-                        type="checkbox"
+                      <Toggle
                         checked={bgSync.enabled}
-                        onChange={(e) => void handleUpdateBgSync({ enabled: e.target.checked })}
-                        className="w-4 h-4 rounded cursor-pointer"
+                        onChange={(enabled) => void handleUpdateBgSync({ enabled })}
+                        ariaLabel={t.syncBackgroundTitle}
                       />
                     </div>
                     {bgSync.enabled && (
-                      <div className="flex items-center justify-between gap-2 pt-1">
-                        <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                      <div className="flex items-center justify-between gap-3">
+                        <span className="text-meta text-[var(--text-muted)]">
                           {t.syncBackgroundInterval}
                         </span>
-                        <select
+                        <Select
+                          wrapperClassName="w-28"
+                          aria-label={t.syncBackgroundInterval}
                           value={bgSync.intervalSec}
-                          onChange={(e) => void handleUpdateBgSync({ intervalSec: Number(e.target.value) })}
-                          className="px-2 py-1 rounded border text-xs outline-none"
-                          style={{
-                            backgroundColor: 'var(--surface)',
-                            borderColor: 'var(--border)',
-                            color: 'var(--text)',
-                          }}
+                          onChange={(e) =>
+                            void handleUpdateBgSync({ intervalSec: Number(e.target.value) })
+                          }
                         >
                           <option value={30}>30s</option>
                           <option value={60}>1m</option>
                           <option value={300}>5m</option>
                           <option value={900}>15m</option>
-                        </select>
+                        </Select>
                       </div>
                     )}
                   </div>
                 )}
 
-                {/* Media Sync Flag */}
-                <div className="pt-2 border-t space-y-2" style={{ borderColor: 'var(--border)' }}>
-                  <div className="flex items-center justify-between">
-                    <div>
-                      <div className="text-xs font-medium">{t.syncMediaFiles}</div>
-                      <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                        {t.syncMediaWarning}
-                      </div>
+                <div className="space-y-3 border-t border-[var(--border)] pt-4">
+                  <div className="flex items-center justify-between gap-4">
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="text-body font-medium">{t.syncMediaFiles}</div>
+                      <div className="text-meta text-[var(--text-muted)]">{t.syncMediaWarning}</div>
                     </div>
-                    <input
-                      type="checkbox"
+                    <Checkbox
+                      aria-label={t.syncMediaFiles}
                       checked={syncStatus?.media ?? false}
                       onChange={(e) => handleToggleMedia(e.target.checked)}
-                      className="w-4 h-4 rounded cursor-pointer"
                     />
                   </div>
 
-                  {/* Media Confirmation Warning Banner */}
                   {showMediaConfirm && (
-                    <div
-                      className="p-3 rounded-md border space-y-2 text-xs"
-                      style={{
-                        backgroundColor: 'rgba(234, 179, 8, 0.1)',
-                        borderColor: 'rgba(234, 179, 8, 0.3)',
-                        color: 'var(--text)',
-                      }}
-                    >
-                      <div className="flex items-center gap-2 font-medium" style={{ color: '#eab308' }}>
-                        <AlertTriangle className="w-4 h-4 shrink-0" />
+                    <div className="space-y-2.5 rounded-[var(--radius-control)] border border-[var(--warning-border)] bg-[var(--warning-soft)] p-3.5 text-body text-[var(--text)]">
+                      <div className="flex items-center gap-2 font-medium text-[var(--warning)]">
+                        <AlertTriangle className="h-4 w-4 shrink-0" />
                         <span>{t.syncConfirmMedia}</span>
                       </div>
-                      <p style={{ color: 'var(--text-muted)' }}>
-                        {t.syncConfirmMediaDescription}
-                      </p>
-                      <div className="flex gap-2 pt-1">
-                        <button
-                          type="button"
-                          onClick={() => handleToggleMedia(true)}
-                          className="px-2.5 py-1 rounded text-xs font-medium"
-                          style={{ backgroundColor: 'var(--accent)', color: 'var(--bg)' }}
-                        >
+                      <p className="text-[var(--text-muted)]">{t.syncConfirmMediaDescription}</p>
+                      <div className="flex flex-wrap gap-2 pt-1">
+                        <Button variant="primary" size="sm" onClick={() => handleToggleMedia(true)}>
                           {t.syncEnableMedia}
-                        </button>
-                        <button
-                          type="button"
+                        </Button>
+                        <Button
+                          variant="secondary"
+                          size="sm"
                           onClick={() => setShowMediaConfirm(false)}
-                          className="px-2.5 py-1 rounded text-xs font-medium border"
-                          style={{
-                            backgroundColor: 'var(--surface)',
-                            borderColor: 'var(--border)',
-                            color: 'var(--text)',
-                          }}
                         >
                           {t.syncCancel}
-                        </button>
+                        </Button>
                       </div>
                     </div>
                   )}
                 </div>
 
-                {/* Google Drive Status (Honest State) */}
-                <div
-                  className="p-3 rounded-md border space-y-1.5"
-                  style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-medium">{t.syncDriveTitle}</span>
-                    <span
-                      className="text-[11px] font-medium px-2 py-0.5 rounded-full"
-                      style={{ backgroundColor: 'var(--surface-muted, rgba(120, 120, 120, 0.15))', color: 'var(--text-muted)' }}
-                    >
-                      {t.syncUnavailable}
-                    </span>
+                <div className="space-y-1.5 rounded-[var(--radius-control)] border border-[var(--border)] bg-[var(--surface)] p-3.5">
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="text-body font-medium">{t.syncDriveTitle}</span>
+                    <Badge tone="neutral">{t.syncUnavailable}</Badge>
                   </div>
-                  <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                  <p className="text-meta leading-relaxed text-[var(--text-muted)]">
                     {t.syncDriveBlocked}
                   </p>
                 </div>
               </div>
-            </div>
           </section>
         )}
           </div>

@@ -9,6 +9,7 @@ export interface SliderProps {
   minLabel?: React.ReactNode;
   maxLabel?: React.ReactNode;
   disabled?: boolean;
+  ariaLabel?: string;
 }
 
 export function Slider({
@@ -20,6 +21,7 @@ export function Slider({
   minLabel,
   maxLabel,
   disabled = false,
+  ariaLabel,
 }: SliderProps) {
   const clampedValue = Math.min(Math.max(value, min), max);
   const percentage = max === min ? 0 : ((clampedValue - min) / (max - min)) * 100;
@@ -45,13 +47,14 @@ export function Slider({
         <div className="relative flex items-center flex-1 h-5">
           <input
             type="range"
+            aria-label={ariaLabel}
             min={min}
             max={max}
             step={step}
             value={clampedValue}
             disabled={disabled}
             onChange={handleChange}
-            className="w-full h-1.5 rounded-full appearance-none cursor-pointer focus-visible:outline-none"
+            className="ds-range h-1.5 w-full appearance-none cursor-pointer rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--bg)]"
             style={{
               background: `linear-gradient(to right, var(--accent) 0%, var(--accent) ${percentage}%, var(--elevated) ${percentage}%, var(--elevated) 100%)`,
               border: '1px solid var(--border)',

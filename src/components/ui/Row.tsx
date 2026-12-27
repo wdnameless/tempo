@@ -39,35 +39,26 @@ export function Row({
       onClick={handleClick}
       onKeyDown={isClickable ? handleKeyDown : undefined}
       aria-disabled={isDisabled ? true : undefined}
-      className={`group flex items-center justify-between gap-4 py-3 px-3.5 rounded-[10px] transition-colors ${
+      className={`group flex items-center justify-between gap-4 rounded-[var(--radius-control)] px-3.5 py-3 transition-colors ${
         isClickable
-          ? 'cursor-pointer hover:bg-[var(--elevated)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent)]'
+          ? 'cursor-pointer hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]'
           : ''
-      } ${isDisabled ? 'opacity-45 cursor-not-allowed select-none' : ''}`}
+      } ${isDisabled ? 'cursor-not-allowed opacity-45 select-none' : ''}`}
       style={{
         backgroundColor: isClickable ? undefined : 'transparent',
       }}
     >
       <div className="flex flex-col gap-0.5 min-w-0 flex-1">
-        <div
-          className="text-sm font-medium leading-snug truncate"
-          style={{ color: 'var(--text)' }}
-        >
+        <div className="truncate text-copy font-medium leading-snug text-[var(--text)]">
           {label}
         </div>
         {description && (
-          <div
-            className="text-xs leading-relaxed"
-            style={{ color: 'var(--text-muted)' }}
-          >
+          <div className="text-body leading-relaxed text-[var(--text-muted)]">
             {description}
           </div>
         )}
         {disabledReason && (
-          <div
-            className="text-xs leading-relaxed italic"
-            style={{ color: 'var(--text-faint)' }}
-          >
+          <div className="text-body italic leading-relaxed text-[var(--text-faint)]">
             {disabledReason}
           </div>
         )}

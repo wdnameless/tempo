@@ -48,28 +48,21 @@ export function Field({
         <div className="flex items-center justify-between gap-2">
           <label
             htmlFor={fieldId}
-            className="text-xs font-medium select-none"
-            style={{ color: 'var(--text-muted)' }}
+            className="text-body font-medium select-none text-[var(--text-secondary)]"
           >
             {label}
-            {required && <span className="ml-1 text-[var(--accent-red,#EF4444)]">*</span>}
+            {required && <span className="ml-1 text-[var(--danger-text)]">*</span>}
           </label>
         </div>
       )}
       {renderedChild}
       {description && !error && (
-        <p
-          className="text-[11px] leading-normal select-none"
-          style={{ color: 'var(--text-faint)' }}
-        >
+        <p className="text-meta leading-normal select-none text-[var(--text-muted)]">
           {description}
         </p>
       )}
       {error && (
-        <p
-          className="text-[11px] leading-normal font-medium"
-          style={{ color: 'var(--accent-red,#EF4444)' }}
-        >
+        <p className="text-meta leading-normal font-medium text-[var(--danger-text)]">
           {error}
         </p>
       )}

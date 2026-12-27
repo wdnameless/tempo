@@ -13,6 +13,11 @@ export interface CardProps {
   onClick?: (e: React.MouseEvent<HTMLDivElement>) => void;
   /** Optional inline styles */
   style?: React.CSSProperties;
+  id?: string;
+  role?: React.AriaRole;
+  'aria-label'?: string;
+  'aria-labelledby'?: string;
+  'data-testid'?: string;
 }
 
 const PADDING_MAP = {
@@ -38,12 +43,21 @@ export function Card({
   className = '',
   onClick,
   style,
+  id,
+  role,
+  'aria-label': ariaLabel,
+  'aria-labelledby': ariaLabelledBy,
+  'data-testid': dataTestId,
 }: CardProps) {
   const isClickable = Boolean(onClick);
 
   return (
     <div
-      role={isClickable ? 'button' : undefined}
+      id={id}
+      data-testid={dataTestId}
+      aria-label={ariaLabel}
+      aria-labelledby={ariaLabelledBy}
+      role={isClickable ? 'button' : role}
       tabIndex={isClickable ? 0 : undefined}
       onClick={onClick}
       onKeyDown={
@@ -58,7 +72,7 @@ export function Card({
       }
       className={`rounded-xl transition-colors ${VARIANT_BG[variant]} ${PADDING_MAP[padding]} ${
         isClickable
-          ? 'cursor-pointer hover:border-[var(--border-strong)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent)]'
+          ? 'cursor-pointer hover:border-[var(--border-strong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]'
           : ''
       } ${className}`}
       style={style}

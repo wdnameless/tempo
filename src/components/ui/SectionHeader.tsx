@@ -6,12 +6,7 @@ export interface SectionHeaderProps {
 
 export function SectionHeader({ children }: SectionHeaderProps) {
   return (
-    <h3
-      className="text-xs font-medium uppercase tracking-wider px-3.5 pt-4 pb-1.5 select-none"
-      style={{
-        color: 'var(--text-muted)',
-      }}
-    >
+    <h3 className="select-none px-3.5 pb-1.5 pt-4 text-micro font-semibold uppercase tracking-[0.08em] text-[var(--text-muted)]">
       {children}
     </h3>
   );

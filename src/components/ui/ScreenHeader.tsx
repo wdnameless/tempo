@@ -24,16 +24,12 @@ export function ScreenHeader({
     <header className={`flex items-start justify-between gap-4 pb-4 select-none ${className}`}>
       <div className="flex flex-col gap-0.5 min-w-0">
         <h1
-          className="text-lg font-semibold tracking-tight truncate"
-          style={{ color: 'var(--text)' }}
+          className="text-page font-semibold tracking-[-0.025em] truncate text-[var(--text)]"
         >
           {title}
         </h1>
         {subtitle && (
-          <div
-            className="text-xs leading-relaxed"
-            style={{ color: 'var(--text-muted)' }}
-          >
+          <div className="text-body leading-relaxed text-[var(--text-muted)]">
             {subtitle}
           </div>
         )}
