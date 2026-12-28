@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { PracticeInterview } from '../PracticeInterview';
 import { LiveVoice, type LiveTurn, type LiveStatus } from '../../../services/liveVoice';
 import { invoke } from '@tauri-apps/api/core';
-import { gemma } from '../../../services/interview/coach';
+import { coachPreference, freeRouter, gemma } from '../../../services/interview/coach';
 
 let transcript: (turn: LiveTurn) => void;
 let status: (state: Partial<LiveStatus>) => void;
@@ -47,12 +47,24 @@ it('separates the microphone from question finals and never voices the coach rep
   await screen.findByText('Короткий ответ');
   expect(invoke).toHaveBeenCalledTimes(2);
   expect(invoke).toHaveBeenLastCalledWith('interview_coach_hint', {
-    question: 'Как настроить кластер?', topic: 'DevOps', previous: 'Я работал с Kubernetes', language: 'ru', model: gemma,
+    question: 'Как настроить кластер?', topic: 'DevOps', previous: 'Я работал с Kubernetes', language: 'ru', model: freeRouter,
   });
   expect(LiveVoice.sendText).toHaveBeenCalledTimes(1);
   expect(LiveVoice.sendText).toHaveBeenCalledWith(expect.stringMatching(/Начни интервью/));
   view.unmount();
   expect(LiveVoice.stop).toHaveBeenCalledTimes(1);
+});
+
+it('respects an explicitly selected Gemma route when starting practice', async () => {
+  localStorage.setItem(coachPreference, gemma);
+  try {
+    await begin();
+    say('one', 'Что такое индекс?');
+    await screen.findByText('Короткий ответ');
+    expect(invoke).toHaveBeenLastCalledWith('interview_coach_hint', expect.objectContaining({ model: gemma }));
+  } finally {
+    localStorage.removeItem(coachPreference);
+  }
 });
 
 it('drops out-of-order results and late completions after external stop', async () => {

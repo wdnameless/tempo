@@ -24,7 +24,7 @@ export function PracticeInterview({ lang }: { lang: 'ru' | 'en' }) {
   const ru = lang === 'ru';
   const [topic, setTopic] = useState('');
   const [language, setLanguage] = useState<string>(lang);
-  const [model, setModel] = useState(() => localStorage.getItem(coachPreference) === freeRouter ? freeRouter : gemma);
+  const [model, setModel] = useState(() => localStorage.getItem(coachPreference) === gemma ? gemma : freeRouter);
   const [ready, setReady] = useState(false);
   const [phase, setPhase] = useState<LiveState>('idle');
   const [stopping, setStopping] = useState(false);
