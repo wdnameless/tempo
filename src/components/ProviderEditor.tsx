@@ -1,4 +1,4 @@
-import React, { useId, useState } from 'react';
+import React, { useId, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -10,6 +10,14 @@ import {
   X,
 } from 'lucide-react';
 import { Badge, Button, Card, Field, Input } from './ui';
+import { ModelPicker } from './ModelPicker';
+import {
+  buildModelLatencies,
+  mergeModelLatencies,
+  pickBenchmarkModels,
+  probeProviderModels,
+  type ModelLatency,
+} from '../services/modelSpeed';
 import {
   deleteProvider,
   listProviderModels,
@@ -281,6 +289,9 @@ export function ProviderEditor({
   const [savedNotice, setSavedNotice] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [models, setModels] = useState<string[]>([]);
+  const [modelLatencies, setModelLatencies] = useState<ModelLatency[]>([]);
+  const [probingModels, setProbingModels] = useState(false);
+  const probeRequest = useRef(0);
   const [testResult, setTestResult] = useState<{ tone: 'success' | 'danger'; text: string } | null>(
     null,
   );
@@ -299,6 +310,9 @@ export function ProviderEditor({
     setSavedNotice(false);
     setFormError(null);
     setModels([]);
+    setModelLatencies([]);
+    setProbingModels(false);
+    probeRequest.current += 1;
     setTestResult(null);
     setConfirmDelete(false);
   };
@@ -383,6 +397,9 @@ export function ProviderEditor({
       setModel(profile.model);
       setKey('');
       setModels([]);
+      setModelLatencies([]);
+      setProbingModels(false);
+      probeRequest.current += 1;
       setTestResult(null);
       setConfirmDelete(false);
       setSavedNotice(true);
@@ -414,12 +431,35 @@ export function ProviderEditor({
         ),
       );
       setModels(ids);
+      setModelLatencies(buildModelLatencies(ids));
       setTestResult({
         tone: 'success',
         text: ids.length > 0 ? copy.testOk(ids.length) : copy.modelsEmpty,
       });
+      const requestId = ++probeRequest.current;
+      const candidates = pickBenchmarkModels(ids, model);
+      if (candidates.length > 0) {
+        setProbingModels(true);
+        void probeProviderModels(editingId, candidates)
+          .then((measured) => {
+            if (probeRequest.current !== requestId) return;
+            setModelLatencies((previous) =>
+              mergeModelLatencies(
+                previous.length > 0 ? previous : buildModelLatencies(ids),
+                measured,
+              ),
+            );
+          })
+          .catch(() => {})
+          .finally(() => {
+            if (probeRequest.current === requestId) setProbingModels(false);
+          });
+      }
     } catch (err) {
       setModels([]);
+      setModelLatencies([]);
+      setProbingModels(false);
+      probeRequest.current += 1;
       setTestResult({ tone: 'danger', text: mapError(err, copy, 'test') });
     } finally {
       setTesting(false);
@@ -588,6 +628,22 @@ export function ProviderEditor({
                 </datalist>
               </Field>
             </div>
+
+            {modelLatencies.length > 0 && (
+              <ModelPicker
+                ru={ru}
+                models={modelLatencies}
+                value={model}
+                probing={probingModels}
+                testIdSelect="provider-model-select"
+                label={ru ? 'Найденные модели' : 'Discovered models'}
+                onChange={(id) => {
+                  setModel(id);
+                  setSavedNotice(false);
+                  setFormError(null);
+                }}
+              />
+            )}
 
             {insecureUrl && (
               <div

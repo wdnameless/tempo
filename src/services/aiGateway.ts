@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { isTauri } from './platform';
 import { getAIProvider } from './providers';
+import { probeBaseModels, probeProviderModels, type ModelLatency } from './modelSpeed';
 
 /**
  * The single door to the language model.
@@ -215,6 +216,24 @@ export class AIGateway {
       return await invoke<string[]>('ai_list_models', {
         baseUrl: baseUrl || 'https://api.openai.com/v1',
       });
+    } catch {
+      return [];
+    }
+  }
+
+  static async probeModels(
+    baseUrl: string,
+    models: string[],
+    samples = 2,
+  ): Promise<ModelLatency[]> {
+    if (!isTauri()) return [];
+    try {
+      const provider = getAIProvider();
+      if (provider) {
+        return await probeProviderModels(provider.id, models, samples);
+      }
+      const url = baseUrl.trim() || 'https://api.openai.com/v1';
+      return await probeBaseModels(url, models, samples);
     } catch {
       return [];
     }

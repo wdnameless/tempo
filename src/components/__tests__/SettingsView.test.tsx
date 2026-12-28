@@ -198,6 +198,7 @@ const { mockAIGateway } = vi.hoisted(() => ({
     hasKey: vi.fn().mockResolvedValue(true),
     setKey: vi.fn().mockResolvedValue(undefined),
     listModels: vi.fn().mockResolvedValue(['gpt-4o', 'claude-3-5-sonnet', 'deepseek-chat']),
+    probeModels: vi.fn().mockResolvedValue([]),
   },
 }));
 vi.mock('../../services/aiGateway', async (importOriginal) => ({
@@ -279,6 +280,7 @@ describe('SettingsView Component', () => {
     mockAIProviders.error = '';
     mockAIProviders.loading = false;
     mockAIGateway.hasKey.mockResolvedValue(true);
+    mockAIGateway.probeModels.mockResolvedValue([]);
   });
 
   it('renders all sections and each is reachable by its label', async () => {
@@ -580,6 +582,11 @@ describe('SettingsView Component', () => {
       'claude-3-5-sonnet',
       'deepseek-chat',
     ]);
+    mockAIGateway.probeModels.mockResolvedValue([
+      { id: 'gpt-4o', latencyMs: 350, samples: 2 },
+      { id: 'claude-3-5-sonnet', latencyMs: 720, samples: 2 },
+      { id: 'deepseek-chat', latencyMs: null, samples: 0, error: 'http_502' },
+    ]);
 
     render(
       <SettingsView
@@ -603,6 +610,15 @@ describe('SettingsView Component', () => {
     await waitFor(() => {
       expect(mockAIGateway.listModels).toHaveBeenCalledWith('https://api.openai.com/v1');
       expect(screen.getByTestId('ai-model-select')).toBeDefined();
+    });
+
+    await waitFor(() => {
+      expect(mockAIGateway.probeModels).toHaveBeenCalledWith(
+        'https://api.openai.com/v1',
+        ['gpt-4o', 'claude-3-5-sonnet', 'deepseek-chat'],
+        2,
+      );
+      expect(screen.getByTestId('ai-model-select').textContent).toContain('350 мс');
     });
 
     // Select model from dropdown

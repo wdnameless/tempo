@@ -188,6 +188,20 @@ async fn ai_list_models(base_url: String, provider_id: Option<String>) -> Result
     }
     ai::list_models(&base_url, &credentials::get().unwrap_or_default()).await
 }
+#[tauri::command]
+async fn ai_probe_models(
+    base_url: String,
+    provider_id: Option<String>,
+    models: Vec<String>,
+    samples: Option<u32>,
+) -> Result<Vec<ai::ModelLatency>, String> {
+    let (url, key) = if let Some(id) = provider_id {
+        providers::resolve(&id)?
+    } else {
+        (base_url, credentials::get().unwrap_or_default())
+    };
+    Ok(ai::probe_models(&url, &key, models, samples).await)
+}
 
 
 /// Saves the API key to the OS credential store; an empty key clears it.
@@ -1918,6 +1932,7 @@ pub fn run() {
             media::media_delete_import,
             ai_complete,
             ai_list_models,
+            ai_probe_models,
             providers::providers_list,
             providers::provider_save,
             providers::provider_delete,

@@ -12,7 +12,10 @@
 //! Requests therefore go out from Rust, where neither constraint exists, and the
 //! key is held in the OS credential store instead of the data file.
 
+use futures_util::stream::{self, StreamExt};
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+use std::time::{Duration, Instant};
 
 /// A chat message in OpenAI wire format.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -237,6 +240,148 @@ fn catalog_models(parsed: &serde_json::Value) -> Vec<String> {
     models
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelLatency {
+    pub id: String,
+    pub latency_ms: Option<u64>,
+    pub samples: u32,
+    pub error: Option<String>,
+}
+
+const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+const PROBE_MAX_MODELS: usize = 24;
+const PROBE_CONCURRENCY: usize = 4;
+const PROBE_SAMPLES: u32 = 2;
+
+async fn probe_once(
+    client: &reqwest::Client,
+    url: &str,
+    key: &str,
+    model: &str,
+    stream_response: bool,
+) -> Result<u64, String> {
+    let mut request = client
+        .post(url)
+        .header("Content-Type", "application/json")
+        .json(&serde_json::json!({
+            "model": model,
+            "messages": [{"role": "user", "content": "Reply with OK."}],
+            "max_tokens": 4,
+            "stream": stream_response,
+        }));
+    if !key.trim().is_empty() {
+        request = request.bearer_auth(key.trim());
+    }
+    let started = Instant::now();
+    let response = request.send().await.map_err(|_| "probe_failed".to_string())?;
+    if !response.status().is_success() {
+        return Err(format!("http_{}", response.status().as_u16()));
+    }
+    if stream_response {
+        let mut body = response.bytes_stream();
+        while let Some(chunk) = body.next().await {
+            let chunk = chunk.map_err(|_| "probe_failed".to_string())?;
+            if !chunk.is_empty() {
+                return Ok(started.elapsed().as_millis().max(1) as u64);
+            }
+        }
+        return Err("empty_response".into());
+    }
+    let bytes = response.bytes().await.map_err(|_| "probe_failed".to_string())?;
+    if bytes.is_empty() {
+        return Err("empty_response".into());
+    }
+    Ok(started.elapsed().as_millis().max(1) as u64)
+}
+
+async fn probe_model(
+    client: &reqwest::Client,
+    url: &str,
+    key: &str,
+    model: &str,
+    samples: u32,
+) -> ModelLatency {
+    let mut times = Vec::new();
+    let mut last_error = None;
+    for _ in 0..samples {
+        match probe_once(client, url, key, model, true).await {
+            Ok(ms) => times.push(ms),
+            Err(error) if error.starts_with("http_400") || error.starts_with("http_422") => {
+                match probe_once(client, url, key, model, false).await {
+                    Ok(ms) => times.push(ms),
+                    Err(fallback_error) => last_error = Some(fallback_error),
+                }
+            }
+            Err(error) => last_error = Some(error),
+        }
+    }
+    let latency_ms = if times.is_empty() {
+        None
+    } else {
+        Some(times.iter().sum::<u64>() / times.len() as u64)
+    };
+    ModelLatency {
+        id: model.to_owned(),
+        latency_ms,
+        samples: times.len() as u32,
+        error: if latency_ms.is_some() { None } else { last_error },
+    }
+}
+
+pub async fn probe_models(
+    base_url: &str,
+    api_key: &str,
+    models: Vec<String>,
+    samples: Option<u32>,
+) -> Vec<ModelLatency> {
+    let mut seen = HashSet::new();
+    let ids: Vec<String> = models
+        .into_iter()
+        .map(|id| id.trim().to_owned())
+        .filter(|id| {
+            !id.is_empty()
+                && id.len() <= 256
+                && !id.chars().any(char::is_control)
+                && seen.insert(id.clone())
+        })
+        .take(PROBE_MAX_MODELS)
+        .collect();
+    let samples = samples.unwrap_or(PROBE_SAMPLES).clamp(1, 3);
+    let url = format!("{}/chat/completions", base_url.trim_end_matches('/'));
+    let client = reqwest::Client::builder()
+        .timeout(PROBE_TIMEOUT)
+        .connect_timeout(Duration::from_secs(4))
+        .redirect(reqwest::redirect::Policy::none())
+        .build();
+    let client = match client {
+        Ok(client) => client,
+        Err(_) => {
+            return ids
+                .into_iter()
+                .map(|id| ModelLatency {
+                    id,
+                    latency_ms: None,
+                    samples: 0,
+                    error: Some("client_error".into()),
+                })
+                .collect()
+        }
+    };
+    let futures = ids.into_iter().enumerate().map(|(index, id)| {
+        let client = client.clone();
+        let url = url.clone();
+        let key = api_key.to_owned();
+        async move { (index, probe_model(&client, &url, &key, &id, samples).await) }
+    });
+    let mut probed = stream::iter(futures)
+        .buffer_unordered(PROBE_CONCURRENCY)
+        .collect::<Vec<_>>()
+        .await;
+    probed.sort_by_key(|(index, _)| *index);
+    probed.into_iter().map(|(_, latency)| latency).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -287,5 +432,28 @@ mod tests {
     async fn list_models_unreachable_endpoint_fails_gracefully() {
         let res = list_models("http://127.0.0.1:1", "sk-test").await;
         assert!(res.is_err());
+    }
+
+    #[tokio::test]
+    async fn probe_models_reports_unreachable_without_panicking() {
+        let result = probe_models("http://127.0.0.1:1", "", vec!["test-model".into()], Some(1)).await;
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0].id, "test-model");
+        assert!(result[0].latency_ms.is_none());
+        assert_eq!(result[0].samples, 0);
+        assert!(result[0].error.is_some());
+    }
+
+    #[test]
+    fn probe_candidates_are_unique_trimmed_and_bounded() {
+        let ids: Vec<String> = (0..30).map(|index| format!("model-{index}")).collect();
+        let mut seen = HashSet::new();
+        let bounded: Vec<String> = ids
+            .into_iter()
+            .map(|id| id.trim().to_owned())
+            .filter(|id| !id.is_empty() && seen.insert(id.clone()))
+            .take(PROBE_MAX_MODELS)
+            .collect();
+        assert_eq!(bounded.len(), PROBE_MAX_MODELS);
     }
 }

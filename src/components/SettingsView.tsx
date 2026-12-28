@@ -67,6 +67,13 @@ import {
   setAIProvider,
 } from '../services/providers';
 import { ProviderEditor } from './ProviderEditor';
+import { ModelPicker } from './ModelPicker';
+import {
+  buildModelLatencies,
+  mergeModelLatencies,
+  pickBenchmarkModels,
+  type ModelLatency,
+} from '../services/modelSpeed';
 import { checkForUpdate, currentVersion, detectPortable, installUpdate, type UpdateInfo } from '../services/update';
 import {
   loadGeneralSettings,
@@ -141,6 +148,18 @@ export type SettingsSection = 'general' | 'ai' | 'voice' | 'memory' | 'notes' | 
  * The sections exposed by SettingsView. The labels are resolved at render time:
  * this array lives outside the component, where there is no translation in scope.
  */
+const SECTION_INTROS: Record<SettingsSection, { ru: string; en: string }> = {
+  general: { ru: 'Таймер, фокус и поведение окна — в одном месте.', en: 'Timer, focus and window behavior in one place.' },
+  ai: { ru: 'Провайдеры, модели и правила ассистента.', en: 'Providers, models and assistant rules.' },
+  voice: { ru: 'Голос, микрофон и голосовые сценарии.', en: 'Voice, microphone and speech scenarios.' },
+  memory: { ru: 'Контекст и долговременная память.', en: 'Context and long-term memory.' },
+  notes: { ru: 'Заметки и быстрый ввод.', en: 'Notes and quick capture.' },
+  integrations: { ru: 'Расширения и внешние сервисы.', en: 'Extensions and external services.' },
+  shortcuts: { ru: 'Горячие клавиши и управление.', en: 'Hotkeys and controls.' },
+  notifications: { ru: 'Оповещения и звуки.', en: 'Notifications and sounds.' },
+  about: { ru: 'Версия, обновления и сведения о приложении.', en: 'Version, updates and app information.' },
+};
+
 const SECTION_DEFS: Array<{ id: SettingsSection; labelKey: keyof Translations; icon: React.ReactNode }> = [
   { id: 'general', labelKey: 'settingsGeneral', icon: <Sliders className="w-4 h-4" /> },
   { id: 'ai', labelKey: 'settingsAiTab', icon: <Sparkles className="w-4 h-4" /> },
@@ -719,7 +738,7 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
   const [apiKeyInput, setApiKeyInput] = useState<string>('');
   const [isKeySaving, setIsKeySaving] = useState<boolean>(false);
   // AI Model list fetching state
-  const [fetchedModels, setFetchedModels] = useState<string[]>([]);
+  const [fetchedModels, setFetchedModels] = useState<ModelLatency[]>([]);
   const [isFetchingModels, setIsFetchingModels] = useState<boolean>(false);
   const [fetchModelsError, setFetchModelsError] = useState<string | null>(null);
   const [fetchModelsSuccess, setFetchModelsSuccess] = useState<boolean>(false);
@@ -1449,11 +1468,23 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
     try {
       const list = await AIGateway.listModels(ai.baseUrl);
       if (list && list.length > 0) {
-        setFetchedModels(list);
+        const base = buildModelLatencies(list);
+        setFetchedModels(base);
         setFetchModelsSuccess(true);
         const existingRegistry = StoreService.getPreference<string[]>('tempo_ai_models', []);
         const mergedRegistry = Array.from(new Set([...existingRegistry, ...list]));
         await StoreService.setPreference('tempo_ai_models', mergedRegistry);
+        const candidates = pickBenchmarkModels(list, ai.model);
+        if (typeof AIGateway.probeModels === 'function' && candidates.length > 0) {
+          const probed = await Promise.resolve(
+            AIGateway.probeModels(ai.baseUrl, candidates, 2),
+          ).catch(() => []);
+          if (Array.isArray(probed)) {
+            setFetchedModels((previous) =>
+              mergeModelLatencies(previous.length > 0 ? previous : base, probed),
+            );
+          }
+        }
       } else {
         setFetchModelsError(t.settingsModelsFailed);
       }
@@ -1516,38 +1547,24 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
     return `${(bytes / Math.pow(1024, i)).toFixed(1)} ${units[i] || 'GB'}`;
   };
 
-  return (
-    <div className="settings-view flex h-full flex-col overflow-hidden bg-[var(--bg)] text-[var(--text)]">
-      <header className="flex shrink-0 flex-wrap items-start justify-between gap-4 border-b border-[var(--border)] px-6 py-5 lg:px-8">
-        <div className="min-w-0">
-          <h1 className="text-page font-semibold tracking-[-0.03em]">{t.settingsTitle}</h1>
-          <p className="mt-1 text-body text-[var(--text-muted)]">{t.settingsSubtitle}</p>
-        </div>
-        <div className="flex min-h-8 min-w-0 shrink-0 items-center gap-2">
-          {saveStatus === 'saved' && (
-            <span
-              role="status"
-              className="inline-flex items-center gap-1.5 rounded-full border border-[var(--success-border)] bg-[var(--success-soft)] px-3 py-1 text-meta font-medium text-[var(--success)]"
-            >
-              <Check className="h-3.5 w-3.5" />
-              {t.settingsSaved}
-            </span>
-          )}
-          {saveStatus === 'error' && (
-            <span
-              role="alert"
-              className="inline-flex max-w-[360px] items-center gap-1.5 truncate rounded-full border border-[var(--danger-border)] bg-[var(--danger-soft)] px-3 py-1 text-meta font-medium text-[var(--danger-text)]"
-            >
-              <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
-              <span className="truncate">{saveErrorMessage || 'Save failed'}</span>
-            </span>
-          )}
-        </div>
-      </header>
+  const activeSectionDef = SECTION_DEFS.find((section) => section.id === activeSection);
+  const sectionIntro = SECTION_INTROS[activeSection];
 
-      <div className="flex min-h-0 flex-1 overflow-hidden">
-        <aside className="flex w-48 min-[1180px]:w-56 shrink-0 flex-col border-r border-[var(--border)] bg-[var(--surface)] select-none">
-          <div className="shrink-0 p-2.5 pb-2">
+  return (
+    <div className="settings-view flex h-full overflow-hidden bg-[var(--bg)] text-[var(--text)]">
+      <aside className="flex w-48 min-[1180px]:w-56 shrink-0 flex-col border-r border-[var(--border)] bg-[var(--surface)] select-none">
+        <div className="shrink-0 px-3 pb-4 pt-5">
+          <div className="flex items-center gap-2.5">
+            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[var(--radius-control)] border border-[var(--border)] bg-[var(--elevated)] text-[var(--accent)]">
+              <Sliders className="h-4 w-4" aria-hidden="true" />
+            </span>
+            <div className="min-w-0">
+              <h1 className="truncate text-heading font-semibold tracking-[-0.02em]">{t.settingsTitle}</h1>
+              <p className="truncate text-[11px] text-[var(--text-muted)]">{t.settingsSubtitle}</p>
+            </div>
+          </div>
+        </div>
+        <div className="shrink-0 px-2.5 pb-2">
             <div className="relative">
               <Search
                 className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]"
@@ -1740,6 +1757,44 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
 
         <div ref={contentRef} className="min-w-0 flex-1 overflow-y-auto overflow-x-hidden p-7">
           <div className="mx-auto w-full max-w-4xl space-y-7">
+            <div className="flex flex-wrap items-start justify-between gap-4">
+              <div className="flex min-w-0 items-start gap-3">
+                <span className="mt-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-[var(--radius-panel)] border border-[var(--border)] bg-[var(--surface)] text-[var(--accent)] shadow-sm">
+                  {activeSectionDef?.icon}
+                </span>
+                <div className="min-w-0">
+                  <div className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[var(--text-muted)]">
+                    {L('Настройки', 'Settings')}
+                  </div>
+                  <h2 className="mt-0.5 text-page font-semibold tracking-[-0.03em]">
+                    {activeSectionDef ? t[activeSectionDef.labelKey] : t.settingsTitle}
+                  </h2>
+                  <p className="mt-1 max-w-xl text-body text-[var(--text-muted)]">
+                    {ru ? sectionIntro.ru : sectionIntro.en}
+                  </p>
+                </div>
+              </div>
+              <div className="flex min-h-8 min-w-0 shrink-0 items-center gap-2">
+                {saveStatus === 'saved' && (
+                  <span
+                    role="status"
+                    className="inline-flex items-center gap-1.5 rounded-full border border-[var(--success-border)] bg-[var(--success-soft)] px-3 py-1 text-meta font-medium text-[var(--success)]"
+                  >
+                    <Check className="h-3.5 w-3.5" />
+                    {t.settingsSaved}
+                  </span>
+                )}
+                {saveStatus === 'error' && (
+                  <span
+                    role="alert"
+                    className="inline-flex max-w-[360px] items-center gap-1.5 truncate rounded-full border border-[var(--danger-border)] bg-[var(--danger-soft)] px-3 py-1 text-meta font-medium text-[var(--danger-text)]"
+                  >
+                    <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
+                    <span className="truncate">{saveErrorMessage || 'Save failed'}</span>
+                  </span>
+                )}
+              </div>
+            </div>
             {/* ========================================================================= */}
             {/* 1. GENERAL SECTION                                                        */}
             {/* ========================================================================= */}
@@ -1939,322 +1994,306 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
         {/* 2. AI SECTION                                                             */}
         {/* ========================================================================= */}
         {activeSection === 'ai' && (
-          <section id="section-ai" role="tabpanel" aria-label={t.settingsAiTab} className="space-y-7">
-
-            <div
-              className="space-y-5 rounded-[var(--radius-card)] border border-[var(--border)] bg-[var(--surface)] p-5 sm:p-6"
-              style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
-            >
-              <div className="flex items-center gap-2">
-                <Sparkles className="h-4 w-4 text-[var(--accent)]" />
-                <h2 className="text-heading font-semibold tracking-[-0.015em]">
-                  {t.settingsAssistant}
-                </h2>
+          <section id="section-ai" role="tabpanel" aria-label={t.settingsAiTab} className="space-y-6">
+            <div className="overflow-hidden rounded-[var(--radius-card)] border border-[var(--border)] bg-[var(--surface)]">
+              <div className="flex items-start gap-3 border-b border-[var(--border)] px-5 py-4 sm:px-6">
+                <span className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-[var(--radius-control)] bg-[var(--elevated)] text-[var(--accent)]">
+                  <Sparkles className="h-4 w-4" aria-hidden="true" />
+                </span>
+                <div className="min-w-0">
+                  <h2 className="text-heading font-semibold tracking-[-0.015em]">
+                    {t.settingsAssistant}
+                  </h2>
+                  <p className="mt-0.5 text-meta text-[var(--text-muted)]">
+                    {L(
+                      'Выберите провайдера, модель и правила, по которым ассистент отвечает.',
+                      'Choose the provider, model and rules the assistant follows.',
+                    )}
+                  </p>
+                </div>
               </div>
 
-              <div className="space-y-3" data-testid="ai-provider-section">
-                <label
-                  htmlFor="setting-ai-provider"
-                  className="block text-xs font-medium"
-                  style={{ color: 'var(--text-muted)' }}
-                >
-                  {L('Провайдер ИИ', 'AI provider')}
-                </label>
-                <Select
-                  id="setting-ai-provider"
-                  data-testid="ai-provider-select"
-                  aria-label={L('Провайдер ИИ', 'AI provider')}
-                  value={activeAIProviderId}
-                  onChange={(e) => setAIProvider(e.target.value)}
-                >
-                  <option value="">{L('По умолчанию (встроенный ключ)', 'Default (built-in key)')}</option>
-                  {aiProfiles.map((profile) => (
-                    <option key={profile.id} value={profile.id}>
-                      {profile.name}
-                    </option>
-                  ))}
-                </Select>
-                {aiProvidersLoading && (
-                  <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                    {L('Загрузка провайдеров…', 'Loading providers…')}
-                  </p>
-                )}
-                {aiProvidersError && (
-                  <p role="alert" className="text-xs text-[var(--danger-text)]">
-                    {aiProvidersError}
-                  </p>
-                )}
-                <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                  {usingCustomAIProvider
-                    ? L(
-                        'Запросы идут через выбранный профиль. Его URL, ключ и модель хранятся в профиле.',
-                        'Requests use the selected profile. Its URL, key and model are stored in the profile.',
-                      )
-                    : L(
-                        'Запросы идут через встроенного провайдера с ключом ниже.',
-                        'Requests use the default provider with the key below.',
-                      )}
-                </p>
-                <ProviderEditor
-                  ru={ru}
-                  selectedId={activeAIProviderId}
-                  onSelect={(profile) => setAIProvider(profile?.id ?? '')}
-                />
-              </div>
-
-              {!usingCustomAIProvider && (
-                <>
-              {/* API Key management */}
-              <div className="space-y-2">
-                <label className="block text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
-                  {t.settingsApiKey}
-                </label>
-                <div className="flex items-center gap-2">
-                  <div className="relative flex-1">
-                    <input
-                      id="setting-ai-api-key"
-                      aria-label={t.settingsApiKeyAria}
-                      type="password"
-                      placeholder={keyStored ? t.syncApiKeyPlaceholderStored : t.syncApiKeyPlaceholderEmpty}
-                      value={apiKeyInput}
-                      onChange={(e) => setApiKeyInput(e.target.value)}
-                      className="w-full px-3 py-2 rounded-md border text-sm font-mono"
-                      style={{
-                        backgroundColor: 'var(--elevated)',
-                        borderColor: 'var(--border)',
-                        color: 'var(--text)',
-                      }}
-                    />
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={handleSaveApiKey}
-                    disabled={isKeySaving || !apiKeyInput.trim()}
-                    className="px-4 py-2 rounded-md text-xs font-medium transition-colors"
-                    style={{
-                      backgroundColor: 'var(--accent)',
-                      color: 'var(--bg)',
-                      opacity: isKeySaving || !apiKeyInput.trim() ? 0.6 : 1,
-                    }}
+              <div className="space-y-6 px-5 py-5 sm:px-6">
+                <div className="space-y-3" data-testid="ai-provider-section">
+                  <label
+                    htmlFor="setting-ai-provider"
+                    className="block text-meta font-medium text-[var(--text-secondary)]"
                   >
-                    {isKeySaving ? t.settingsSaving : t.settingsSaveKey}
-                  </button>
-
-                  {keyStored && (
-                    <button
-                      type="button"
-                      onClick={handleClearApiKey}
-                      disabled={isKeySaving}
-                      className="px-3 py-2 rounded-md border text-xs font-medium"
-                      style={{
-                        backgroundColor: 'transparent',
-                        borderColor: 'var(--border)',
-                        color: '#ef4444',
-                      }}
-                    >
-                      {t.settingsRemove}
-                    </button>
-                  )}
-                </div>
-                <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                  {keyStored ? t.settingsKeyHidden : t.settingsKeyStored}
-                </p>
-                {(() => {
-                  const hint = keyProviderHint(ai.baseUrl, apiKeyInput);
-                  return hint ? (
-                    <p className="text-xs" style={{ color: '#f59e0b' }}>
-                      {t.settingsKeyMismatch.replace('{provider}', hint)}
-                    </p>
-                  ) : null;
-                })()}
-                <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                  {t.settingsKeyOptionalHint}
-                </p>
-              </div>
-
-              {/* Base URL and Fetch Models */}
-                <div className="space-y-3 pt-2 border-t border-[var(--border)]">
-                <SettingsDisclosure
-                  id="ai-provider-presets"
-                  title={L('Быстрый выбор провайдера', 'Provider presets')}
-                  hint={L('OpenAI, Anthropic, Gemini, OpenRouter, OpenCode Go', 'OpenAI, Anthropic, Gemini, OpenRouter, OpenCode Go')}
-                >
-                  <div className="flex flex-wrap gap-1.5">
-                    {AI_PROVIDER_PRESETS.map((preset) => (
-                      <button
-                        key={preset.id}
-                        type="button"
-                        data-testid={`ai-provider-preset-${preset.id}`}
-                        onClick={() =>
-                          onUpdateAISettings?.({
-                            ...ai,
-                            baseUrl: preset.baseUrl,
-                            model: preset.defaultModel,
-                          })
-                        }
-                        className="px-2.5 py-1 rounded-md text-[11px] font-medium border border-[var(--border)] bg-[var(--elevated)] text-[var(--text)] hover:border-[var(--accent)] transition-colors cursor-pointer"
-                      >
-                        {preset.label}
-                      </button>
-                    ))}
-                  </div>
-                </SettingsDisclosure>
-
-                <div>
-                  <label className="block text-xs font-medium mb-1" style={{ color: 'var(--text-muted)' }}>
-                    {t.settingsBaseUrl}
+                    {L('Провайдер ИИ', 'AI provider')}
                   </label>
-                  <div className="flex items-center gap-2">
-                    <input
-                      id="setting-ai-base-url"
-                      aria-label={t.settingsBaseUrlAria}
-                      type="text"
-                      value={ai.baseUrl}
-                      onChange={(e) =>
-                        onUpdateAISettings?.({
-                          ...ai,
-                          baseUrl: e.target.value,
-                        })
-                      }
-                      className="flex-1 px-3 py-2 rounded-md border text-sm font-mono"
-                      style={{
-                        backgroundColor: 'var(--elevated)',
-                        borderColor: 'var(--border)',
-                        color: 'var(--text)',
-                      }}
-                    />
-                    <button
-                      type="button"
-                      data-testid="fetch-models-button"
-                      onClick={handleFetchModels}
-                      disabled={isFetchingModels}
-                      className="px-3 py-2 rounded-md border text-xs font-medium inline-flex items-center gap-1.5 transition-colors shrink-0"
-                      style={{
-                        backgroundColor: 'var(--elevated)',
-                        borderColor: 'var(--border)',
-                        color: 'var(--text)',
-                      }}
-                    >
-                      {isFetchingModels ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      ) : (
-                        <RefreshCw className="w-3.5 h-3.5" />
-                      )}
-                      <span>{isFetchingModels ? t.settingsFetchingModels : t.settingsFetchModels}</span>
-                    </button>
-                  </div>
-                </div>
-
-                {/* Status or error of model fetch */}
-                {fetchModelsError && (
-                  <div className="p-2.5 rounded-md bg-red-500/10 border border-red-500/20 text-xs text-red-400" data-testid="fetch-models-error">
-                    {fetchModelsError}
-                  </div>
-                )}
-                {fetchModelsSuccess && (
-                  <div className="p-2 rounded-md bg-emerald-500/10 border border-emerald-500/20 text-xs text-emerald-400 flex items-center gap-1.5">
-                    <Check className="w-3.5 h-3.5" />
-                    <span>{t.settingsModelsFetched} ({fetchedModels.length})</span>
-                  </div>
-                )}
-              </div>
-
-              {/* Model Picker & Free-text fallback */}
-              <div className="space-y-2 pt-2 border-t border-[var(--border)]">
-                <label className="block text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
-                  {t.settingsModel}
-                </label>
-
-                {fetchedModels.length > 0 && (
-                  <div>
-                    <select
-                      aria-label={t.syncSelectAiModel}
-                      data-testid="ai-model-select"
-                      value={ai.model}
-                      onChange={(e) =>
-                        onUpdateAISettings?.({
-                          ...ai,
-                          model: e.target.value,
-                        })
-                      }
-                      className="w-full px-3 py-2 rounded-md border text-sm font-mono mb-2"
-                      style={{
-                        backgroundColor: 'var(--elevated)',
-                        borderColor: 'var(--border)',
-                        color: 'var(--text)',
-                      }}
-                    >
-                      {!fetchedModels.includes(ai.model) && (
-                        <option value={ai.model}>{ai.model} (current)</option>
-                      )}
-                      {fetchedModels.map((m) => (
-                        <option key={m} value={m}>
-                          {m} {m === ai.model ? '✓' : ''}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                )}
-
-                <div>
-                  <input
-                    id="setting-ai-model"
-                    aria-label={t.settingsModelAria}
-                    data-testid="ai-model-input"
-                    type="text"
-                    placeholder={t.syncAiModelPlaceholder}
-                    value={ai.model}
-                    onChange={(e) =>
-                      onUpdateAISettings?.({
-                        ...ai,
-                        model: e.target.value,
-                      })
-                    }
-                    className="w-full px-3 py-2 rounded-md border text-sm font-mono"
-                    style={{
-                      backgroundColor: 'var(--elevated)',
-                      borderColor: 'var(--border)',
-                      color: 'var(--text)',
-                    }}
-                  />
-                  <p className="text-[11px] mt-1" style={{ color: 'var(--text-muted)' }}>
-                    {t.settingsCustomModelHint}
+                  <Select
+                    id="setting-ai-provider"
+                    data-testid="ai-provider-select"
+                    aria-label={L('Провайдер ИИ', 'AI provider')}
+                    value={activeAIProviderId}
+                    onChange={(e) => setAIProvider(e.target.value)}
+                  >
+                    <option value="">
+                      {L('По умолчанию (встроенный ключ)', 'Default (built-in key)')}
+                    </option>
+                    {aiProfiles.map((profile) => (
+                      <option key={profile.id} value={profile.id}>
+                        {profile.name}
+                      </option>
+                    ))}
+                  </Select>
+                  {aiProvidersLoading && (
+                    <p className="text-meta text-[var(--text-muted)]">
+                      {L('Загрузка провайдеров…', 'Loading providers…')}
+                    </p>
+                  )}
+                  {aiProvidersError && (
+                    <p role="alert" className="text-meta text-[var(--danger-text)]">
+                      {aiProvidersError}
+                    </p>
+                  )}
+                  <p className="text-meta leading-relaxed text-[var(--text-muted)]">
+                    {usingCustomAIProvider
+                      ? L(
+                          'Запросы идут через выбранный профиль. Его URL, ключ и модель хранятся в профиле.',
+                          'Requests use the selected profile. Its URL, key and model are stored in the profile.',
+                        )
+                      : L(
+                          'Запросы идут через встроенного провайдера с ключом ниже.',
+                          'Requests use the default provider with the key below.',
+                        )}
                   </p>
+                  <ProviderEditor
+                    ru={ru}
+                    selectedId={activeAIProviderId}
+                    onSelect={(profile) => setAIProvider(profile?.id ?? '')}
+                  />
                 </div>
 
-                {ai.baseUrl.trim() && (
-                  <div className="pt-2 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border)]">
-                    <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                      {liveSettings.executorMode === 'external' &&
-                      liveSettings.executorBaseUrl.trim() === ai.baseUrl.trim() &&
-                      liveSettings.executorModel.trim() === (ai.model.trim() || liveSettings.executorModel.trim())
-                        ? `Live уже использует этот провайдер (${liveSettings.executorModel}${liveSettings.thinVoiceRouting ? ', Тонкий голос' : ''})`
-                        : 'Подключить этот провайдер как основной исполнитель Live (Tier 1 + Тонкий голос)'}
-                    </span>
-                    <button
-                      type="button"
-                      data-testid="ai-sync-to-live-executor-btn"
-                      onClick={() =>
-                        void handleLivePatch({
-                          executorMode: 'external',
-                          executorProvider: ai.baseUrl.toLowerCase().includes('generativelanguage')
-                            ? 'gemini'
-                            : 'openai_compatible',
-                          executorBaseUrl: ai.baseUrl.trim(),
-                          executorModel: ai.model.trim() || 'deepseek-v4.1-flash',
-                          thinVoiceRouting: true,
-                        })
-                      }
-                      className="h-9 px-3 rounded-control text-meta font-semibold border border-[var(--border)] bg-[var(--elevated)] text-[var(--text)] hover:border-[var(--border-strong)] cursor-pointer"
-                    >
-                      {L('Использовать модель и в Live', 'Also use this model in Live')}
-                    </button>
+                {!usingCustomAIProvider && (
+                  <div className="space-y-6 border-t border-[var(--border)] pt-6">
+                    <div className="space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <label
+                          htmlFor="setting-ai-api-key"
+                          className="text-meta font-medium text-[var(--text-secondary)]"
+                        >
+                          {t.settingsApiKey}
+                        </label>
+                        {keyStored && (
+                          <Badge tone="success">{L('Ключ сохранён', 'Key stored')}</Badge>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <input
+                          id="setting-ai-api-key"
+                          aria-label={t.settingsApiKeyAria}
+                          type="password"
+                          placeholder={
+                            keyStored ? t.syncApiKeyPlaceholderStored : t.syncApiKeyPlaceholderEmpty
+                          }
+                          value={apiKeyInput}
+                          onChange={(e) => setApiKeyInput(e.target.value)}
+                          className="h-9 min-w-[220px] flex-1 rounded-[var(--radius-control)] border border-[var(--border)] bg-[var(--elevated)] px-3 font-mono text-body text-[var(--text)] outline-none transition-colors placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--focus-ring)]"
+                        />
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="primary"
+                          onClick={handleSaveApiKey}
+                          disabled={isKeySaving || !apiKeyInput.trim()}
+                        >
+                          {isKeySaving ? t.settingsSaving : t.settingsSaveKey}
+                        </Button>
+                        {keyStored && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            onClick={handleClearApiKey}
+                            disabled={isKeySaving}
+                          >
+                            {t.settingsRemove}
+                          </Button>
+                        )}
+                      </div>
+                      <p className="text-meta text-[var(--text-muted)]">
+                        {keyStored ? t.settingsKeyHidden : t.settingsKeyStored}
+                      </p>
+                      {(() => {
+                        const hint = keyProviderHint(ai.baseUrl, apiKeyInput);
+                        return hint ? (
+                          <p className="text-meta text-[var(--warning)]">
+                            {t.settingsKeyMismatch.replace('{provider}', hint)}
+                          </p>
+                        ) : null;
+                      })()}
+                      <p className="text-meta text-[var(--text-muted)]">{t.settingsKeyOptionalHint}</p>
+                    </div>
+
+                    <div className="space-y-3">
+                      <SettingsDisclosure
+                        id="ai-provider-presets"
+                        title={L('Быстрый выбор провайдера', 'Provider presets')}
+                        hint={L(
+                          'OpenAI, Anthropic, Gemini, OpenRouter, OpenCode Go',
+                          'OpenAI, Anthropic, Gemini, OpenRouter, OpenCode Go',
+                        )}
+                      >
+                        <div className="flex flex-wrap gap-1.5">
+                          {AI_PROVIDER_PRESETS.map((preset) => (
+                            <button
+                              key={preset.id}
+                              type="button"
+                              data-testid={`ai-provider-preset-${preset.id}`}
+                              onClick={() =>
+                                onUpdateAISettings?.({
+                                  ...ai,
+                                  baseUrl: preset.baseUrl,
+                                  model: preset.defaultModel,
+                                })
+                              }
+                              className="cursor-pointer rounded-[var(--radius-control)] border border-[var(--border)] bg-[var(--elevated)] px-2.5 py-1.5 text-meta font-medium text-[var(--text)] transition-colors hover:border-[var(--accent)]"
+                            >
+                              {preset.label}
+                            </button>
+                          ))}
+                        </div>
+                      </SettingsDisclosure>
+
+                      <div className="space-y-1.5">
+                        <label
+                          htmlFor="setting-ai-base-url"
+                          className="block text-meta font-medium text-[var(--text-secondary)]"
+                        >
+                          {t.settingsBaseUrl}
+                        </label>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <input
+                            id="setting-ai-base-url"
+                            aria-label={t.settingsBaseUrlAria}
+                            type="text"
+                            value={ai.baseUrl}
+                            onChange={(e) =>
+                              onUpdateAISettings?.({
+                                ...ai,
+                                baseUrl: e.target.value,
+                              })
+                            }
+                            className="h-9 min-w-[220px] flex-1 rounded-[var(--radius-control)] border border-[var(--border)] bg-[var(--elevated)] px-3 font-mono text-body text-[var(--text)] outline-none transition-colors focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--focus-ring)]"
+                          />
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="secondary"
+                            data-testid="fetch-models-button"
+                            onClick={handleFetchModels}
+                            disabled={isFetchingModels}
+                          >
+                            {isFetchingModels ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                            ) : (
+                              <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                            )}
+                            <span>
+                              {isFetchingModels
+                                ? t.settingsFetchingModels
+                                : t.settingsFetchModels}
+                            </span>
+                          </Button>
+                        </div>
+                      </div>
+
+                      {fetchModelsError && (
+                        <div
+                          className="flex items-center gap-2 rounded-[var(--radius-control)] border border-[var(--danger-border)] bg-[var(--danger-soft)] px-3 py-2 text-meta text-[var(--danger-text)]"
+                          data-testid="fetch-models-error"
+                        >
+                          <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                          <span>{fetchModelsError}</span>
+                        </div>
+                      )}
+                      {fetchModelsSuccess && (
+                        <div className="flex items-center gap-2 rounded-[var(--radius-control)] border border-[var(--success-border)] bg-[var(--success-soft)] px-3 py-2 text-meta text-[var(--success)]">
+                          <Check className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                          <span>
+                            {t.settingsModelsFetched} ({fetchedModels.length})
+                          </span>
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="space-y-3 border-t border-[var(--border)] pt-5">
+                      <label className="block text-meta font-medium text-[var(--text-secondary)]">
+                        {t.settingsModel}
+                      </label>
+
+                      {fetchedModels.length > 0 && (
+                        <ModelPicker
+                          ru={ru}
+                          models={fetchedModels}
+                          value={ai.model}
+                          probing={isFetchingModels}
+                          onChange={(model) =>
+                            onUpdateAISettings?.({
+                              ...ai,
+                              model,
+                            })
+                          }
+                        />
+                      )}
+
+                      <div className="space-y-1">
+                        <input
+                          id="setting-ai-model"
+                          aria-label={t.settingsModelAria}
+                          data-testid="ai-model-input"
+                          type="text"
+                          placeholder={t.syncAiModelPlaceholder}
+                          value={ai.model}
+                          onChange={(e) =>
+                            onUpdateAISettings?.({
+                              ...ai,
+                              model: e.target.value,
+                            })
+                          }
+                          className="h-9 w-full rounded-[var(--radius-control)] border border-[var(--border)] bg-[var(--elevated)] px-3 font-mono text-body text-[var(--text)] outline-none transition-colors focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--focus-ring)]"
+                        />
+                        <p className="text-meta text-[var(--text-muted)]">
+                          {t.settingsCustomModelHint}
+                        </p>
+                      </div>
+
+                      {ai.baseUrl.trim() && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border)] pt-3">
+                          <span className="max-w-md text-meta text-[var(--text-muted)]">
+                            {liveSettings.executorMode === 'external' &&
+                            liveSettings.executorBaseUrl.trim() === ai.baseUrl.trim() &&
+                            liveSettings.executorModel.trim() ===
+                              (ai.model.trim() || liveSettings.executorModel.trim())
+                              ? `Live уже использует этот провайдер (${liveSettings.executorModel}${liveSettings.thinVoiceRouting ? ', Тонкий голос' : ''})`
+                              : 'Подключить этот провайдер как основной исполнитель Live (Tier 1 + Тонкий голос)'}
+                          </span>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="secondary"
+                            data-testid="ai-sync-to-live-executor-btn"
+                            onClick={() =>
+                              void handleLivePatch({
+                                executorMode: 'external',
+                                executorProvider: ai.baseUrl.toLowerCase().includes('generativelanguage')
+                                  ? 'gemini'
+                                  : 'openai_compatible',
+                                executorBaseUrl: ai.baseUrl.trim(),
+                                executorModel: ai.model.trim() || 'deepseek-v4.1-flash',
+                                thinVoiceRouting: true,
+                              })
+                            }
+                          >
+                            {L('Использовать модель и в Live', 'Also use this model in Live')}
+                          </Button>
+                        </div>
+                      )}
+                    </div>
                   </div>
                 )}
               </div>
-                </>
-              )}
             </div>
             <UserRulesPanel />
           </section>
@@ -4698,7 +4737,6 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
         )}
           </div>
         </div>
-      </div>
     </div>
   );
 };
