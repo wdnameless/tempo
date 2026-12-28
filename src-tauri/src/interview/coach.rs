@@ -363,6 +363,9 @@ fn is_unsupported_reasoning(status: StatusCode, body: &str) -> bool {
         return false;
     }
     let lower = body.to_ascii_lowercase();
+    if status.as_u16() == 502 && (lower.contains("<!doctype html") || lower.contains("<html")) {
+        return true;
+    }
     if lower.contains("mandatory") || lower.contains("required") {
         return false;
     }
@@ -731,6 +734,10 @@ mod tests {
         assert!(is_unsupported_reasoning(
             StatusCode::BAD_GATEWAY,
             r#"{"error":{"message":"all candidates failed (task=chat): HTTP 400"}}"#
+        ));
+        assert!(is_unsupported_reasoning(
+            StatusCode::BAD_GATEWAY,
+            "<!DOCTYPE html><html>Bad gateway</html>"
         ));
         assert!(!is_unsupported_reasoning(
             StatusCode::BAD_REQUEST,
