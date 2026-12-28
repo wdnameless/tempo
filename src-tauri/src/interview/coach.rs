@@ -174,7 +174,7 @@ fn system_prompt(language: Language, topic: &str) -> String {
     }
 }
 
-fn build_request_body(input: &HintInput, stream: bool, custom: bool) -> Value {
+fn build_request_body(input: &HintInput, stream: bool, reasoning_none: bool) -> Value {
     let mut user = String::new();
     if !input.previous.is_empty() {
         user.push_str("Previous interview context:\n");
@@ -193,7 +193,7 @@ fn build_request_body(input: &HintInput, stream: bool, custom: bool) -> Value {
         "max_tokens": MAX_COMPLETION_TOKENS,
         "stream": stream,
     });
-    if !custom {
+    if reasoning_none {
         body["reasoning"] = json!({"effort": "none"});
     }
     body
@@ -358,6 +358,34 @@ fn is_unsupported_stream(status: StatusCode, body: &str) -> bool {
     .any(|needle| lower.contains(needle))
 }
 
+fn is_unsupported_reasoning(status: StatusCode, body: &str) -> bool {
+    if !matches!(status.as_u16(), 400 | 422 | 502) {
+        return false;
+    }
+    let lower = body.to_ascii_lowercase();
+    if lower.contains("mandatory") || lower.contains("required") {
+        return false;
+    }
+    let mentions_reasoning = lower.contains("reasoning")
+        || lower.contains("request arg")
+        || lower.contains("candidate");
+    let unsupported = [
+        "unrecognized",
+        "unknown",
+        "unsupported",
+        "not supported",
+        "does not support",
+        "doesn't support",
+        "cannot be represented",
+        "not allowed",
+        "all candidates failed",
+        "invalid parameter",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle));
+    mentions_reasoning && unsupported
+}
+
 fn map_status_for(status: StatusCode, custom: bool) -> String {
     let provider = if custom { "the provider" } else { "OpenRouter" };
     match status.as_u16() {
@@ -454,9 +482,11 @@ async fn post_completion(
     on_delta: Option<&tauri::ipc::Channel<String>>,
 ) -> Result<String, String> {
     let mut stream = on_delta.is_some();
-    let mut fallback_used = false;
+    let mut stream_fallback_used = false;
+    let mut reasoning_none = true;
+    let mut reasoning_fallback_used = false;
     loop {
-        let body = build_request_body(input, stream, target.custom);
+        let body = build_request_body(input, stream, reasoning_none);
         let mut request = client()?
             .post(&target.url)
             .header("Content-Type", "application/json")
@@ -469,9 +499,18 @@ async fn post_completion(
         let status = response.status();
         if !status.is_success() {
             let error_body = read_limited_text(response, MAX_ERROR_BODY_BYTES).await;
-            if stream && !fallback_used && is_unsupported_stream(status, &error_body) {
+            if target.custom
+                && reasoning_none
+                && !reasoning_fallback_used
+                && is_unsupported_reasoning(status, &error_body)
+            {
+                reasoning_none = false;
+                reasoning_fallback_used = true;
+                continue;
+            }
+            if stream && !stream_fallback_used && is_unsupported_stream(status, &error_body) {
                 stream = false;
-                fallback_used = true;
+                stream_fallback_used = true;
                 continue;
             }
             return Err(map_status_for(status, target.custom));
@@ -640,7 +679,7 @@ mod tests {
             "Interviewer: hello",
         )
         .unwrap();
-        let body = build_request_body(&input, false, false);
+        let body = build_request_body(&input, false, true);
         assert_eq!(body["model"], "google/gemma-4-26b-a4b-it:free");
         assert_eq!(body["stream"], false);
         assert_eq!(body["reasoning"]["effort"], "none");
@@ -659,7 +698,7 @@ mod tests {
     }
 
     #[test]
-    fn custom_request_body_omits_reasoning_and_streams_when_requested() {
+    fn custom_request_body_disables_reasoning_and_streams_when_requested() {
         let input = prepare_custom_input(
             "Why do you want this role?",
             "backend",
@@ -671,16 +710,42 @@ mod tests {
         let body = build_request_body(&input, true, true);
         assert_eq!(body["model"], "gpt-4o-mini");
         assert_eq!(body["stream"], true);
-        assert!(body.get("reasoning").is_none());
+        assert_eq!(body["reasoning"]["effort"], "none");
         let non_stream = build_request_body(&input, false, true);
         assert_eq!(non_stream["stream"], false);
-        assert!(non_stream.get("reasoning").is_none());
+        assert_eq!(non_stream["reasoning"]["effort"], "none");
+        let fallback = build_request_body(&input, false, false);
+        assert!(fallback.get("reasoning").is_none());
+    }
+
+    #[test]
+    fn reasoning_fallback_is_limited_to_provider_parameter_errors() {
+        assert!(is_unsupported_reasoning(
+            StatusCode::BAD_REQUEST,
+            r#"{"error":{"message":"[unsupported_parameter] Unrecognized request arg"}}"#
+        ));
+        assert!(is_unsupported_reasoning(
+            StatusCode::BAD_REQUEST,
+            r#"{"error":{"message":"reasoning: cannot be represented"}}"#
+        ));
+        assert!(is_unsupported_reasoning(
+            StatusCode::BAD_GATEWAY,
+            r#"{"error":{"message":"all candidates failed (task=chat): HTTP 400"}}"#
+        ));
+        assert!(!is_unsupported_reasoning(
+            StatusCode::BAD_REQUEST,
+            r#"{"error":{"message":"Reasoning is mandatory for this endpoint"}}"#
+        ));
+        assert!(!is_unsupported_reasoning(
+            StatusCode::UNAUTHORIZED,
+            r#"{"error":{"message":"invalid API key"}}"#
+        ));
     }
 
     #[test]
     fn russian_request_asks_for_short_russian_output_with_useful_first_line() {
         let input = prepare_input("Расскажите о себе", "", "ru", "openrouter/free", "").unwrap();
-        let body = build_request_body(&input, false, false);
+        let body = build_request_body(&input, false, true);
         let system = body["messages"][0]["content"].as_str().unwrap();
         assert!(system.contains("Russian"));
         assert!(system.contains("Первая строка"));
