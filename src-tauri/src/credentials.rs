@@ -65,6 +65,7 @@ const GOOGLE_LIVE_ACCOUNT: &str = "google-live-key";
 const LIVE_EXECUTOR_ACCOUNT: &str = "live-executor-key";
 const LIVE_HINDSIGHT_ACCOUNT: &str = "live-hindsight-key";
 const STT_CLOUD_ACCOUNT: &str = "stt-cloud-key";
+const INTERVIEW_COACH_ACCOUNT: &str = "interview-coach-key";
 
 /// Stores the Gemini Live API key, or clears it when `key` is empty.
 pub fn set_live(key: &str) -> Result<(), String> {
@@ -120,6 +121,18 @@ pub fn get_stt_cloud() -> Option<String> {
 /// True when a dedicated Cloud (BYOK) STT API key is stored.
 pub fn has_stt_cloud() -> bool {
     get_stt_cloud().is_some()
+}
+
+pub fn set_interview_coach(key: &str) -> Result<(), String> {
+    set_for(INTERVIEW_COACH_ACCOUNT, key.trim())
+}
+
+pub fn get_interview_coach() -> Option<String> {
+    get_for(INTERVIEW_COACH_ACCOUNT)
+}
+
+pub fn has_interview_coach() -> bool {
+    get_interview_coach().is_some()
 }
 
 /// Validates that a preset key id contains only `[a-z0-9-]` to prevent injection into credential account names.

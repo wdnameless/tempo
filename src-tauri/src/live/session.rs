@@ -703,6 +703,26 @@ mod tests {
     }
 
     #[test]
+    fn interview_setup_is_audio_only_without_tool_declarations() {
+        let cfg = SessionConfig {
+            model: "gemini-live-1".into(),
+            voice: "Puck".into(),
+            language_hint: "ru-RU".into(),
+            system_instruction: "Ты — интервьюер. Задавай один вопрос за раз.".into(),
+            vad_silence_ms: 500,
+        };
+        let no_tools = build_setup_payload(&cfg, None, None);
+        let setup = &no_tools["setup"];
+        assert!(setup.get("tools").is_none());
+        assert_eq!(
+            setup["generationConfig"]["responseModalities"],
+            serde_json::json!(["AUDIO"])
+        );
+        let empty_tools = build_setup_payload(&cfg, Some(Vec::<serde_json::Value>::new()), None);
+        assert!(empty_tools["setup"].get("tools").is_none());
+    }
+
+    #[test]
     fn gemini_4_live_uses_minimal_thinking_for_non_blocking_tools() {
         let cfg = SessionConfig {
             model: "gemini-4-live".into(),

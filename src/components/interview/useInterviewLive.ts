@@ -6,6 +6,7 @@
 
 import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import { coachError, coachHint, coachPreference } from '../../services/interview/coach';
 import { listen } from '@tauri-apps/api/event';
 import { isTauri } from '../../services/platform';
 import { onSttEvent } from '../../services/sttEvents';
@@ -283,7 +284,19 @@ export function useInterviewLive(options: UseInterviewLiveOptions): InterviewLiv
     setFillerText(pickFiller(lang as FillerLang));
 
     try {
-      // Fresh context per question: prompt/docs/rules edits apply immediately.
+      const model = localStorage.getItem(coachPreference);
+      const outputLangPref = localStorage.getItem('tempo_interview_output_lang');
+      const targetLang = outputLangPref === 'ru' || outputLangPref === 'en' ? outputLangPref : lang;
+      if (model && scenario === 'interview' && getAnswerMode() === 'interview') {
+        const hint = await coachHint(model, targetLang, '', q, '').catch((err) => {
+          throw new Error(coachError(err, lang === 'ru'));
+        });
+        if (request !== generation.current) return;
+        setTurns((prev) => [...prev, makeTurn('answer', hint)]);
+        persistTurn('answer', hint);
+        onStatusChange?.('idle');
+        return;
+      }
       const [basePrompt, contextDocs, rules, hits] = isTauri()
         ? await Promise.all([
             getDefaultPrompt(invoke).then((p) => p?.body).catch(() => undefined),
@@ -298,12 +311,6 @@ export function useInterviewLive(options: UseInterviewLiveOptions): InterviewLiv
         typeof localStorage !== 'undefined'
           ? ((localStorage.getItem('tempo_interview_resp_len') as LengthPreset) || 'auto')
           : 'auto';
-      const outputLangPref =
-        typeof localStorage !== 'undefined'
-          ? localStorage.getItem('tempo_interview_output_lang')
-          : null;
-      const targetLang: 'ru' | 'en' =
-        outputLangPref === 'ru' || outputLangPref === 'en' ? outputLangPref : lang;
 
       const prompt = buildPrompt({
         scenario,

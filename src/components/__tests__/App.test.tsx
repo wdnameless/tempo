@@ -186,6 +186,14 @@ describe('App Shell', () => {
     expect(stop.isConnected).toBe(false);
   });
 
+  it('opens practice from Live without starting the mic before the user is ready', () => {
+    render(<App />);
+    fireEvent.click(screen.getByTestId('assistant-tab-live'));
+    fireEvent.click(screen.getByRole('button', { name: /Пробное интервью|Mock interview/ }));
+    expect(screen.getByRole('heading', { name: /Пробное интервью|Mock interview/ })).toBeDefined();
+    expect(LiveVoice.start).not.toHaveBeenCalled();
+  });
+
   it('opens Interview from the main command palette without starting capture', () => {
     render(<App />);
     const t = I18nService.t();

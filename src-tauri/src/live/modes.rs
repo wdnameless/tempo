@@ -209,7 +209,7 @@ pub fn listen_for_captions(app: &AppHandle) {
     let owner = app.clone();
     app.listen("live://transcript", move |event| {
         let manager = owner.state::<LiveManager>();
-        if manager.modes.read().unwrap().reply_mode != ReplyMode::Captions {
+        if manager.interview_active() || manager.modes.read().unwrap().reply_mode != ReplyMode::Captions {
             return;
         }
         let mut buffer = manager.captions.lock().unwrap();
@@ -278,6 +278,9 @@ pub async fn live_modes_set(
     control_mode: Option<ControlMode>,
 ) -> Result<LiveModes, String> {
     let _serial = manager.mode_update.lock().await;
+    if manager.interview_active() {
+        return Err("interview_mode_locked".into());
+    }
     let next = {
         let mut current = manager.modes.write().unwrap();
         let running = manager.starting.load(Ordering::SeqCst) || manager.is_active();

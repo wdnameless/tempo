@@ -10,6 +10,8 @@
 - **NOT history/gallery**: This slice has no screenshot library; deferred explicitly.
 
 ### Interview
+- **Practice**: Start from Live → Mock interview or Interview → Practice. Gemini Live conducts a voice-only interview without desktop tools. Leaving practice ends the session.
+- **Coach**: A separate OpenRouter key unlocks free-model hints. Practice sends the topic, interviewer question and latest candidate answer as text. Regular Interview → Settings can opt into question-only hints instead of using the chat model. Hints never go back to Live.
 - **Interview microphone (`interview_microphone`)**: Session-owned microphone transcription, separate from global dictation. It never pastes speech into the focused application.
 - **System audio**: The selected playback stream, not speaker identification. With system audio on, remote speech drives auto-answer and microphone speech becomes notes.
 

@@ -15,9 +15,13 @@ import {
 import { I18nService } from '../../services/i18n';
 import { StoreService, DEFAULT_AI_SETTINGS } from '../../services/store';
 import type { LengthPreset } from '../../services/interview/answers';
+import { CoachSettings } from './CoachSettings';
+import { coachPreference } from '../../services/interview/coach';
 
 export function SetupPanel(): React.ReactElement {
   const t = I18nService.t();
+  const ru = I18nService.getLang() === 'ru';
+  const [coachModel, setCoachModel] = useState(() => localStorage.getItem(coachPreference) ?? '');
 
   // (a) Responses presets state
   const [lengthPreset, setLengthPreset] = useState<LengthPreset>(() => {
@@ -108,6 +112,17 @@ export function SetupPanel(): React.ReactElement {
         </div>
       </div>
 
+      <section className="space-y-3 rounded-panel border border-[var(--border)] bg-[var(--surface)] p-5">
+        <CoachSettings ru={ru} model={coachModel} onChange={(value) => {
+          localStorage.setItem(coachPreference, value);
+          setCoachModel(value);
+        }} />
+        <p className="text-meta text-[var(--text-muted)]">
+          {coachModel
+            ? (ru ? 'Для коротких подсказок в обычном интервью OpenRouter получает только текущий вопрос. Промпты, память и документы не передаются.' : 'For quick hints during regular interviews, OpenRouter receives only the current question. No prompts, memory or documents are shared.')
+            : (ru ? 'Обычное интервью использует модель чата. Для тренировки модель выбирается отдельно.' : 'Regular interviews use the chat model. Practice has a separate model selector.')}
+        </p>
+      </section>
       {/* (a) Responses presets */}
       <section className="p-5 rounded-2xl bg-[var(--card)] border border-[var(--border)] shadow-sm space-y-4">
         <div className="flex items-center gap-2 mb-2">

@@ -4,10 +4,11 @@ import { useInterviewLive, type LoopbackEvent } from '../useInterviewLive';
 import { streamAnswer } from '../../../services/interview/answers';
 import type * as Answers from '../../../services/interview/answers';
 import { setPillMode } from '../../../services/interview/pillMode';
+import { coachPreference, gemma } from '../../../services/interview/coach';
 
 const ipc = vi.hoisted(() => ({
   listeners: new Map<string, (event: { payload: unknown }) => void>(),
-  invoke: vi.fn(async (command: string) => command === 'interview_loopback_status' ? true : []),
+  invoke: vi.fn(async (command: string): Promise<unknown> => command === 'interview_loopback_status' ? true : []),
 }));
 vi.mock('@tauri-apps/api/core', () => ({ invoke: ipc.invoke }));
 vi.mock('@tauri-apps/api/event', () => ({
@@ -52,6 +53,27 @@ describe('Interview audio routing', () => {
       { role: 'answer', text: 'Ответ' },
     ]);
     expect(streamAnswer).toHaveBeenCalledTimes(1);
+  });
+
+  it('sends only the current question to an opted-in coach during an ordinary meeting', async () => {
+    localStorage.setItem(coachPreference, gemma);
+    try {
+      ipc.invoke.mockImplementation(async (command: string): Promise<unknown> =>
+        command === 'interview_coach_hint' ? 'План ответа' : []);
+      const { result } = renderHook(() => useInterviewLive({ scenario: 'interview', lang: 'ru' }));
+      await act(async () => {
+        final('me', 'Приватная заметка');
+        final('them', 'Что такое B-tree?');
+      });
+      expect(ipc.invoke).toHaveBeenCalledWith('interview_coach_hint', {
+        model: gemma, language: 'ru', previous: '', question: 'Что такое B-tree?', topic: '',
+      });
+      expect(result.current.turns.at(-1)?.text).toBe('План ответа');
+      expect(streamAnswer).not.toHaveBeenCalled();
+    } finally {
+      localStorage.removeItem(coachPreference);
+      ipc.invoke.mockRestore();
+    }
   });
 
   it('leaves explicit questions in the manual buffer when auto-answer is off', async () => {

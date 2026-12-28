@@ -237,7 +237,8 @@ function MainShell() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
     return StoreService.getPreference<boolean>('tempo_sidebar_collapsed', false);
   });
-  const [activeTab, setActiveTab] = useState<ScreenId>('live');
+  const [screen, setActiveTab] = useState<ScreenId | 'practice'>('live');
+  const activeTab = screen === 'practice' ? 'interview' : screen;
   const [initialSettingsSection, setInitialSettingsSection] = useState<'general' | 'ai' | 'voice' | 'integrations' | 'shortcuts' | 'notifications' | 'about'>('general');
   const openSettingsSection = (section: 'general' | 'ai' | 'voice' | 'integrations' | 'shortcuts' | 'notifications' | 'about' = 'general') => {
     setInitialSettingsSection(section);
@@ -839,7 +840,10 @@ function MainShell() {
               }`}
             >
               {activeTab === 'live' && (
-                <LiveHubView onOpenSettings={(section) => openSettingsSection(section ?? 'voice')}>
+                <LiveHubView
+                  onOpenSettings={(section) => openSettingsSection(section ?? 'voice')}
+                  onPractice={() => setActiveTab('practice')}
+                >
                   <AIChat
                     aiSettings={aiSettings}
                     onUpdateAISettings={(settings) => {
@@ -909,7 +913,7 @@ function MainShell() {
 
               {activeTab === 'stt' && <SpeechPanel />}
               {activeTab === 'translate' && <TranslatorPanel />}
-              {activeTab === 'interview' && <InterviewView />}
+              {activeTab === 'interview' && <InterviewView practiceEntry={screen === 'practice'} />}
 
               {activeTab === 'settings' && (
                 <SettingsView

@@ -75,6 +75,9 @@ pub fn validate_declarations(declarations: &[serde_json::Value]) -> Result<Vec<S
 /// by design: on models without `contextUpdate` the registration still
 /// lands (start/reconnect merge it), only the mid-call push is a no-op.
 pub async fn push_tool_update(manager: &LiveManager) {
+    if manager.interview_active() {
+        return;
+    }
     let Some(tx) = manager.outbound_tx.lock().await.as_ref().cloned() else {
         return;
     };
@@ -1687,6 +1690,9 @@ pub fn merged_tool_declarations(manager: &LiveManager) -> Vec<serde_json::Value>
 /// tools while `vision == Off`, memory tools when no memory provider is active,
 /// MCP resource tools when no MCP server is configured).
 pub fn active_session_tool_declarations(manager: &LiveManager) -> Vec<serde_json::Value> {
+    if manager.interview_active() {
+        return Vec::new();
+    }
     let all = merged_tool_declarations(manager);
     let settings = manager.settings.read().unwrap().clone();
     let vision_on = *manager.vision_mode.read().unwrap() == VisionMode::Continuous;
@@ -1836,9 +1842,13 @@ pub(crate) fn filter_session_tools(
 pub async fn live_start(
     _app: AppHandle,
     resume_context: Option<String>,
+    interview_prompt: Option<String>,
     manager: State<'_, LiveManager>,
 ) -> Result<LiveStatus, String> {
-    manager.start_with_context(resume_context).await
+    match interview_prompt {
+        Some(prompt) if !prompt.trim().is_empty() => manager.start_interview(prompt).await,
+        _ => manager.start_with_context(resume_context).await,
+    }
 }
 
 #[tauri::command]
@@ -1977,6 +1987,24 @@ pub async fn live_send_text(
         }
         return Err("Сессия на паузе. Нажмите «Продолжить» или напишите «продолжай».".into());
     }
+    if manager.interview_active() {
+        if text.trim().is_empty() {
+            return Ok(());
+        }
+        if !manager.is_active() {
+            return Err("session_not_active".into());
+        }
+        let tx = manager
+            .outbound_tx
+            .lock()
+            .await
+            .clone()
+            .ok_or("session_not_active")?;
+        return tx
+            .send(OutboundMsg::Text(text))
+            .await
+            .map_err(|e| e.to_string());
+    }
     if text.trim().is_empty() || !begin_intent(&app, &text).await {
         return Ok(());
     }
@@ -2070,6 +2098,9 @@ pub async fn live_set_vision(
     mode: String,
     manager: State<'_, LiveManager>,
 ) -> Result<LiveStatus, String> {
+    if manager.interview_active() {
+        return Err("interview_mode_locked".into());
+    }
     let parsed_mode = VisionMode::parse(&mode)?;
     let epoch = {
         let mut mode = manager.vision_mode.write().unwrap();
@@ -2144,6 +2175,9 @@ pub async fn live_arm_os(
     armed: bool,
     manager: State<'_, LiveManager>,
 ) -> Result<LiveStatus, String> {
+    if manager.interview_active() {
+        return Err("interview_mode_locked".into());
+    }
     {
         let mut settings = manager.settings.write().unwrap();
         settings.access_level = if armed { AccessLevel::Full } else { AccessLevel::Ask };
@@ -2185,6 +2219,9 @@ pub async fn live_tools_register(
     declarations: Vec<serde_json::Value>,
     manager: State<'_, LiveManager>,
 ) -> Result<Vec<String>, String> {
+    if manager.interview_active() {
+        return Err("interview_mode_locked".into());
+    }
     let names = validate_declarations(&declarations)?;
     {
         let mut extra = manager.extra_tools.write().unwrap();
@@ -2203,6 +2240,9 @@ pub async fn live_tools_unregister(
     names: Vec<String>,
     manager: State<'_, LiveManager>,
 ) -> Result<Vec<String>, String> {
+    if manager.interview_active() {
+        return Err("interview_mode_locked".into());
+    }
     {
         let mut extra = manager.extra_tools.write().unwrap();
         for name in &names {
@@ -2221,6 +2261,9 @@ pub async fn live_inject_context(
     text: String,
     manager: State<'_, LiveManager>,
 ) -> Result<(), String> {
+    if manager.interview_active() {
+        return Err("interview_mode_locked".into());
+    }
     if !manager.is_active() {
         return Err("session_not_active".into());
     }
@@ -2383,6 +2426,9 @@ pub async fn live_settings_set(
     patch: serde_json::Value,
     manager: State<'_, LiveManager>,
 ) -> Result<LiveSettings, String> {
+    if manager.interview_active() {
+        return Err("interview_mode_locked".into());
+    }
     let access = control_patch(&patch)?;
     let result = update_settings(&manager, &patch, access)?;
     if let Some(level) = access {

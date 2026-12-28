@@ -1,6 +1,7 @@
 // src-tauri/src/interview/mod.rs
 // Tauri IPC commands for the interview module.
 
+pub mod coach;
 pub mod loopback;
 pub mod pill;
 pub mod stealth;

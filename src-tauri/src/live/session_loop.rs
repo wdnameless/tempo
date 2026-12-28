@@ -274,6 +274,7 @@ pub(crate) fn spawn_session_loop(
         let mut conversation_history: Vec<(String, String)> = Vec::new();
         let mut decoder = super::duplex::Decoder::default();
         let manager = app.state::<super::LiveManager>();
+        let interview = manager.interview_active();
         let audio_paused = Arc::clone(&paused);
         let audio_muted = Arc::clone(&manager.mic_muted);
 
@@ -344,6 +345,9 @@ pub(crate) fn spawn_session_loop(
         let vision_app = app.clone();
         let vision_paused = Arc::clone(&paused);
         let vision_pump = tauri::async_runtime::spawn(async move {
+            if interview {
+                return;
+            }
             let mut interval = tokio::time::interval(Duration::from_millis(650));
             let mut last_sent_fp: Option<FrameFingerprint> = None;
             loop {
@@ -1000,6 +1004,15 @@ pub(crate) fn spawn_session_loop(
                     let mode = *vision_mode.read().unwrap();
                     let epoch = gui_epoch.load(Ordering::SeqCst);
                     let msg = match msg {
+                        OutboundMsg::Video(..)
+                        | OutboundMsg::OneShotVideo(..)
+                        | OutboundMsg::TextWithImage { .. }
+                        | OutboundMsg::ContextInject(_)
+                            if interview =>
+                        {
+                            continue 'read;
+                        }
+                        OutboundMsg::ToolsUpdate(_) if interview => continue 'read,
                         OutboundMsg::HotSwapVoice { voice, announce, prev_voice } => {
                             local_reply = None;
                             tool_started = false;
@@ -1363,7 +1376,7 @@ pub(crate) fn spawn_session_loop(
                                     if let Some(sess) = inner.lock().await.as_ref() {
                                         sess.playback.push(&pcm24k);
                                     }
-                                    if manager.modes.read().unwrap().reply_mode == super::modes::ReplyMode::Captions {
+                                    if !interview && manager.modes.read().unwrap().reply_mode == super::modes::ReplyMode::Captions {
                                         continue;
                                     }
                                     let mut s = state.write().unwrap();
@@ -1484,8 +1497,21 @@ pub(crate) fn spawn_session_loop(
                                     // endpointing_ms of silence; new model content
                                     // bumps the generation and voids this timer.
                                     seal_generation += 1;
-                                    let delay = settings.read().unwrap().endpointing_ms;
-                                    seal_at = Some(std::time::Instant::now() + Duration::from_millis(delay));
+                                    if interview {
+                                        seal_at = None;
+                                        seal_model_turn(
+                                            &app,
+                                            &mut model_turn_id,
+                                            &mut model_turn_text,
+                                            &mut model_turn_seq,
+                                            seal_generation,
+                                            &mut sealed_generation,
+                                            &mut conversation_history,
+                                        );
+                                    } else {
+                                        let delay = settings.read().unwrap().endpointing_ms;
+                                        seal_at = Some(std::time::Instant::now() + Duration::from_millis(delay));
+                                    }
                                 }
                                 ServerEvent::InteractionIdle(true) => {
                                     // Reasoning finished while a seal is pending:
@@ -1551,13 +1577,16 @@ pub(crate) fn spawn_session_loop(
                                         user_turn_seq = 0;
                                         if !sealed_text.trim().is_empty() {
                                             let filter_mode = settings.read().unwrap().ambient_filter_mode;
-                                            let skip_noise = filter_mode
-                                                != super::ambient_filter::AmbientFilterMode::Off
+                                            let skip_noise = !interview
+                                                && filter_mode
+                                                    != super::ambient_filter::AmbientFilterMode::Off
                                                 && super::ambient_filter::is_asr_noise_hallucination(
                                                     &sealed_text,
                                                 );
                                             if !skip_noise {
-                                                if super::scope::hold_reason(&sealed_text).is_some() {
+                                                if !interview
+                                                    && super::scope::hold_reason(&sealed_text).is_some()
+                                                {
                                                     crate::live::hud::emit_transcript(
                                                         &app,
                                                         serde_json::json!({
@@ -1585,24 +1614,26 @@ pub(crate) fn spawn_session_loop(
                                                     seal_at = None;
                                                     continue;
                                                 }
-                                                if !super::commands::begin_intent(&app, &sealed_text).await {
-                                                    model_turn_text.clear();
-                                                    seal_at = None;
-                                                } else if !tool_started {
-                                                    local_reply = LocalReply::start(&app, &sealed_text).await;
-                                                }
-                                                if let Some(requested_vision) = detect_explicit_vision_command(&sealed_text) {
-                                                    let cur = *vision_mode.read().unwrap();
-                                                    if cur != requested_vision {
-                                                        manager.gui_epoch.fetch_add(1, Ordering::SeqCst);
-                                                        *vision_mode.write().unwrap() = requested_vision;
-                                                        if requested_vision == VisionMode::Off {
-                                                            *last_monitor.write().unwrap() = None;
-                                                            super::vision::drop_cached_frame();
-                                                        } else {
-                                                            manager.vision_wake.notify_one();
+                                                if !interview {
+                                                    if !super::commands::begin_intent(&app, &sealed_text).await {
+                                                        model_turn_text.clear();
+                                                        seal_at = None;
+                                                    } else if !tool_started {
+                                                        local_reply = LocalReply::start(&app, &sealed_text).await;
+                                                    }
+                                                    if let Some(requested_vision) = detect_explicit_vision_command(&sealed_text) {
+                                                        let cur = *vision_mode.read().unwrap();
+                                                        if cur != requested_vision {
+                                                            manager.gui_epoch.fetch_add(1, Ordering::SeqCst);
+                                                            *vision_mode.write().unwrap() = requested_vision;
+                                                            if requested_vision == VisionMode::Off {
+                                                                *last_monitor.write().unwrap() = None;
+                                                                super::vision::drop_cached_frame();
+                                                            } else {
+                                                                manager.vision_wake.notify_one();
+                                                            }
+                                                            manager.emit_state();
                                                         }
-                                                        manager.emit_state();
                                                     }
                                                 }
                                                 push_history_turn(&mut conversation_history, "user", &sealed_text);
@@ -1761,6 +1792,9 @@ pub(crate) fn spawn_session_loop(
                                     // Server will close soon; resumption handle will reconnect
                                 }
                                 ServerEvent::ToolCall { mut function_calls } => {
+                                    if interview {
+                                        continue;
+                                    }
                                     if let Some(reply) = &local_reply {
                                         function_calls.retain(|call| !reply.answer_duplicate(&app, &outbound_tx, call));
                                     }
@@ -2001,6 +2035,7 @@ pub(crate) fn spawn_session_loop(
         // does its own cleanup; an aborted task never reaches here), and
         // a newer session's state must never be cleared by this loop.
         if generation.load(Ordering::SeqCst) == my_generation {
+            manager.interview_mode.store(false, Ordering::SeqCst);
             capture.clear_audio_watchers();
             if let Some(h) = capture_handle.lock().unwrap().take() {
                 let _ = h.stop();

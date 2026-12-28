@@ -263,6 +263,25 @@ describe('LiveVoice slice D host binding', () => {
     expect(unlistenFn).toHaveBeenCalled();
   });
 
+  it('starts training without resuming personal chat or sending normal user instructions', async () => {
+    const invoke = vi.mocked(coreApi.invoke);
+    invoke.mockImplementation(async (cmd) => cmd === 'live_status' ? { state: 'idle' } : { state: 'listening' });
+    await LiveVoice.startInterview('Backend', new AbortController().signal);
+    expect(invoke).toHaveBeenCalledWith('live_start', { interviewPrompt: 'Backend' });
+  });
+
+  it('does not replace another session or start after cancellation', async () => {
+    const invoke = vi.mocked(coreApi.invoke);
+    const controller = new AbortController();
+    invoke.mockResolvedValueOnce({ state: 'speaking' });
+    await expect(LiveVoice.startInterview('QA', controller.signal)).rejects.toThrow('live_busy');
+    controller.abort();
+    invoke.mockResolvedValueOnce({ state: 'idle' });
+    await expect(LiveVoice.startInterview('QA', controller.signal)).rejects.toMatchObject({ name: 'AbortError' });
+    expect(invoke.mock.calls.map(([cmd]) => cmd)).not.toContain('live_start');
+    expect(invoke.mock.calls.map(([cmd]) => cmd)).not.toContain('live_stop');
+  });
+
   it('start pushes persisted settings (incl. mcpServers) before live_start', async () => {
     const invoke = vi.mocked(coreApi.invoke);
     const order: string[] = [];

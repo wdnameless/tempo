@@ -317,19 +317,37 @@ export class LiveVoice {
     const sessionCtx = resumeContext !== undefined ? resumeContext : buildPreviousSessionContext();
     const rulesBlock = buildUserRulesPromptBlock();
     const ctx = [rulesBlock, sessionCtx].filter(Boolean).join('\n\n') || undefined;
-    let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
+    return LiveVoice.connect(ctx ? { resumeContext: ctx } : {});
+  }
+
+  static async startInterview(interviewPrompt: string, signal: AbortSignal): Promise<LiveStatus> {
+    if (!isTauri()) throw new Error('desktop_required');
+    const current = await invoke<LiveStatus>('live_status');
+    if (current.state !== 'idle' && current.state !== 'error') throw new Error('live_busy');
+    signal.throwIfAborted();
+    await pushLiveSettingsToBackend();
+    signal.throwIfAborted();
+    return LiveVoice.connect({ interviewPrompt }, signal);
+  }
+
+  private static async connect(args: { resumeContext?: string; interviewPrompt?: string }, signal?: AbortSignal): Promise<LiveStatus> {
+    let timeoutHandle: number | undefined;
+    const cancel = () => { void LiveVoice.stop().catch(() => {}); };
     try {
-      const startPromise = invoke<LiveStatus>('live_start', ctx ? { resumeContext: ctx } : {});
+      const startPromise = invoke<LiveStatus>('live_start', args);
+      signal?.addEventListener('abort', cancel, { once: true });
       const timeoutPromise = new Promise<never>((_, reject) => {
-        timeoutHandle = setTimeout(() => {
-          void invoke('live_stop').catch(() => {});
+        timeoutHandle = window.setTimeout(() => {
+          if (!signal?.aborted) cancel();
           reject(new Error('Live connection timed out'));
         }, LIVE_START_TIMEOUT_MS);
       });
       const s = await Promise.race([startPromise, timeoutPromise]);
+      signal?.throwIfAborted();
       cachedStatus = s;
       return s;
     } catch (err) {
+      if (signal?.aborted || err === 'busy' || err === 'cancelled_by_stop') throw err;
       cachedStatus = {
         ...(cachedStatus ?? DEV_IDLE_STATUS),
         state: 'error',
@@ -337,7 +355,8 @@ export class LiveVoice {
       };
       throw err;
     } finally {
-      if (timeoutHandle !== null) clearTimeout(timeoutHandle);
+      signal?.removeEventListener('abort', cancel);
+      window.clearTimeout(timeoutHandle);
     }
   }
 

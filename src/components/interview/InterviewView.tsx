@@ -28,6 +28,7 @@ import { PromptsPanel } from './PromptsPanel';
 import { ContextPanel } from './ContextPanel';
 import { RulesPanel } from './RulesPanel';
 import { SetupPanel } from './SetupPanel';
+import { PracticeInterview } from './PracticeInterview';
 import { InterviewFeed } from './InterviewFeed';
 import { InterviewInputDock } from './InterviewInputDock';
 import { EmptyState } from '../ui/EmptyState';
@@ -38,13 +39,13 @@ import {
 } from './useInterviewLive';
 
 export type InterviewStatus = 'idle' | 'listening' | 'answering' | 'error';
-export type InterviewTab = 'live' | 'history' | 'prompts' | 'context' | 'learn' | 'setup';
+export type InterviewTab = 'live' | 'practice' | 'history' | 'prompts' | 'context' | 'learn' | 'setup';
 
-export function InterviewView(): React.ReactElement {
+export function InterviewView({ practiceEntry = false }: { practiceEntry?: boolean }): React.ReactElement {
   const t = I18nService.t();
   const lang = I18nService.getLang();
 
-  const [activeTab, setActiveTab] = useState<InterviewTab>('live');
+  const [activeTab, setActiveTab] = useState<InterviewTab>(practiceEntry ? 'practice' : 'live');
   const [isRunning, setIsRunning] = useState(false);
   const isRunningRef = useRef(isRunning);
   const sessionEpoch = useRef(0);
@@ -201,11 +202,13 @@ export function InterviewView(): React.ReactElement {
         <div className="flex items-center justify-between gap-3 flex-wrap">
           <div className="flex items-center gap-2 min-w-0 flex-wrap">
           {/* Sub-tab switcher */}
-          <div className="flex items-center p-0.5 rounded-[var(--radius-control)] bg-[var(--surface)] border border-[var(--border)]">
-            {(['live', 'history', 'prompts', 'context', 'learn', 'setup'] as const).map((tab) => {
+          <div className="flex items-center flex-wrap p-0.5 rounded-[var(--radius-control)] bg-[var(--surface)] border border-[var(--border)]">
+            {(['live', 'practice', 'history', 'prompts', 'context', 'learn', 'setup'] as const).map((tab) => {
               const label =
                 tab === 'live'
                   ? t.interviewTabLive
+                  : tab === 'practice'
+                  ? (lang === 'ru' ? 'Тренировка' : 'Practice')
                   : tab === 'history'
                   ? t.interviewTabHistory
                   : tab === 'prompts'
@@ -220,9 +223,11 @@ export function InterviewView(): React.ReactElement {
                 <button
                   key={tab}
                   type="button"
+                  disabled={tab === 'practice' && isRunning}
+                  title={tab === 'practice' && isRunning ? t.interviewStop : undefined}
                   onClick={() => setActiveTab(tab)}
                   aria-pressed={active}
-                  className={`h-8 px-3 rounded-[8px] text-xs font-medium transition-colors cursor-pointer ${
+                  className={`h-8 px-3 rounded-[8px] text-xs font-medium transition-colors cursor-pointer disabled:opacity-40 ${
                     active
                       ? 'bg-[var(--surface-active)] text-[var(--text)]'
                       : 'text-[var(--text-muted)] hover:text-[var(--text)]'
@@ -234,7 +239,7 @@ export function InterviewView(): React.ReactElement {
             })}
           </div>
 
-          {isRunning ? (
+          {activeTab !== 'practice' && (isRunning ? (
             <button
               type="button"
               onClick={() => void handleStopSession()}
@@ -252,7 +257,7 @@ export function InterviewView(): React.ReactElement {
               <Play size={13} className="fill-current" />
               <span>{t.interviewStart}</span>
             </button>
-          )}
+          ))}
 
           {activeTab === 'live' && (
             <>
@@ -363,8 +368,7 @@ export function InterviewView(): React.ReactElement {
         </div>
         )}
 
-        {/* Status indicator and feed actions */}
-        <div className="flex items-center justify-between gap-3">
+        {activeTab !== 'practice' && <div className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-2 text-xs font-medium">
             {status === 'listening' && (
               <span className="flex items-center gap-1.5 text-[var(--success)]">
@@ -423,8 +427,9 @@ export function InterviewView(): React.ReactElement {
               </button>
             )}
           </div>
-        </div>
+        </div>}
       </header>
+      {activeTab === 'practice' && <PracticeInterview lang={lang === 'ru' ? 'ru' : 'en'} />}
 
       {activeTab === 'history' && <HistoryPanel />}
       {activeTab === 'prompts' && <PromptsPanel />}

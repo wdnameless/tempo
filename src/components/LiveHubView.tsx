@@ -27,6 +27,7 @@ import { LiveVoicePanel } from './LiveVoicePanel';
 
 export interface LiveHubViewProps {
   onOpenSettings: (section?: 'voice' | 'ai') => void;
+  onPractice?: () => void;
   children: React.ReactNode;
 }
 
@@ -48,7 +49,7 @@ function formatSessionDate(ts: number): string {
   }
 }
 
-export const LiveHubView: React.FC<LiveHubViewProps> = ({ onOpenSettings, children }) => {
+export const LiveHubView: React.FC<LiveHubViewProps> = ({ onOpenSettings, onPractice, children }) => {
   const t = I18nService.t();
   const isRu = I18nService.getLang() === 'ru';
   const [status, setStatus] = useState<LiveStatus>(() => LiveVoice.status() ?? IDLE_STATUS);
@@ -289,6 +290,17 @@ export const LiveHubView: React.FC<LiveHubViewProps> = ({ onOpenSettings, childr
             >
               <PictureInPicture2 size={13} className="text-[var(--accent)]" />
               <span className="hidden sm:inline">{hudOpen ? t.liveHudToggleActive : t.liveHudToggle}</span>
+            </button>
+          )}
+          {showLive && onPractice && (
+            <button
+              type="button"
+              disabled={isActive || stopping}
+              title={isActive ? (isRu ? 'Сначала остановите текущий Live' : 'Stop the current Live session first') : undefined}
+              onClick={onPractice}
+              className="h-8 rounded-control border border-[var(--border)] px-3 text-meta hover:bg-[var(--surface-hover)] disabled:opacity-50"
+            >
+              {isRu ? 'Пробное интервью' : 'Mock interview'}
             </button>
           )}
           <button
