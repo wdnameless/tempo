@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { isTauri } from './platform';
+import { getAIProvider } from './providers';
 
 /**
  * The single door to the language model.
@@ -86,7 +87,14 @@ export class AIGateway {
   /** True when a key is stored in the OS credential store. */
   static async hasKey(): Promise<boolean> {
     if (!isTauri()) return false;
+    let providerId: string | undefined;
     try {
+      providerId = getAIProvider()?.id;
+    } catch {
+      return false;
+    }
+    try {
+      if (providerId) return await invoke<boolean>('has_api_key', { providerId });
       return await invoke<boolean>('has_api_key');
     } catch {
       return false;
@@ -117,11 +125,20 @@ export class AIGateway {
     ];
 
     try {
-      const outcome = await invoke<{ content: string; error: string | null }>('ai_complete', {
-        baseUrl: request.baseUrl,
-        model: request.model,
-        messages,
-      });
+      const provider = getAIProvider();
+      const payload = provider
+        ? {
+            baseUrl: provider.baseUrl,
+            model: provider.model,
+            providerId: provider.id,
+            messages,
+          }
+        : {
+            baseUrl: request.baseUrl,
+            model: request.model,
+            messages,
+          };
+      const outcome = await invoke<{ content: string; error: string | null }>('ai_complete', payload);
 
       if (outcome.error) {
         return { value: {}, error: outcome.error };
@@ -157,11 +174,21 @@ export class AIGateway {
       { role: 'user', content: user },
     ];
 
-    const outcome = await invoke<{ content: string; error: string | null }>('ai_complete', {
-      baseUrl: settings.baseUrl || 'https://api.openai.com/v1',
-      model: settings.model || 'gpt-4o-mini',
-      messages,
-    });
+    const provider = getAIProvider();
+    const payload = provider
+      ? {
+          baseUrl: provider.baseUrl,
+          model: provider.model,
+          providerId: provider.id,
+          plain: true,
+          messages,
+        }
+      : {
+          baseUrl: settings.baseUrl || 'https://api.openai.com/v1',
+          model: settings.model || 'gpt-4o-mini',
+          messages,
+        };
+    const outcome = await invoke<{ content: string; error: string | null }>('ai_complete', payload);
 
     if (outcome.error) {
       throw new Error(outcome.error);
@@ -178,6 +205,13 @@ export class AIGateway {
       return [];
     }
     try {
+      const provider = getAIProvider();
+      if (provider) {
+        return await invoke<string[]>('ai_list_models', {
+          baseUrl: provider.baseUrl,
+          providerId: provider.id,
+        });
+      }
       return await invoke<string[]>('ai_list_models', {
         baseUrl: baseUrl || 'https://api.openai.com/v1',
       });

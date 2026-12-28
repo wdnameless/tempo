@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AudioWaveform, Lightbulb, Mic, Play, Square } from 'lucide-react';
 import { LiveVoice, type LiveState, type LiveTurn } from '../../services/liveVoice';
-import { coachError, coachHint, coachPreference, freeRouter, gemma } from '../../services/interview/coach';
+import { coachError, coachHint, coachPreference, coachRoute, freeRouter, gemma } from '../../services/interview/coach';
+import { useProviders } from '../../services/providers';
 import { isTauri } from '../../services/platform';
 import { Button, Input, Select } from '../ui';
 import { CoachSettings } from './CoachSettings';
@@ -24,7 +25,11 @@ export function PracticeInterview({ lang }: { lang: 'ru' | 'en' }) {
   const ru = lang === 'ru';
   const [topic, setTopic] = useState('');
   const [language, setLanguage] = useState<string>(lang);
-  const [model, setModel] = useState(() => localStorage.getItem(coachPreference) === gemma ? gemma : freeRouter);
+  const [model, setModel] = useState(() => localStorage.getItem(coachPreference) || freeRouter);
+  const { profiles } = useProviders();
+  const route = coachRoute(model);
+  const provider = profiles.find((p) => p.id === route.providerId);
+  const coachName = route.providerId ? `${provider?.name ?? '—'} · ${route.model}` : model === gemma ? 'Gemma 4' : 'OpenRouter Free';
   const [ready, setReady] = useState(false);
   const [phase, setPhase] = useState<LiveState>('idle');
   const [stopping, setStopping] = useState(false);
@@ -70,7 +75,9 @@ export function PracticeInterview({ lang }: { lang: 'ru' | 'en' }) {
     const request = ++latest.current;
     setQuestion(q);
     try {
-      const hint = await coachHint(model, language, topic.trim(), q.text, q.previous);
+      const hint = await coachHint(model, language, topic.trim(), q.text, q.previous, (partial) => {
+        if (latest.current === request) setQuestion({ ...q, hint: partial });
+      });
       if (latest.current === request) setQuestion({ ...q, hint });
     } catch (reason) {
       if (latest.current === request) setQuestion({ ...q, error: coachError(reason, ru) });
@@ -116,7 +123,7 @@ export function PracticeInterview({ lang }: { lang: 'ru' | 'en' }) {
   }, []);
 
   async function start() {
-    if (session.current || !ready || !topic.trim() || !isTauri()) return;
+    if (session.current || !ready || !topic.trim() || !isTauri() || (route.providerId && !provider)) return;
     const run: Session = { controller: new AbortController(), connected: false, lastAnswer: '', seen: new Set() };
     session.current = run;
     setError('');
@@ -174,7 +181,11 @@ export function PracticeInterview({ lang }: { lang: 'ru' | 'en' }) {
               </label>
             </div>
             <CoachSettings ru={ru} model={model} onChange={setModel} onReady={setReady} />
-            <p className="text-meta leading-relaxed text-[var(--text-muted)]">{ru ? 'Микрофон → Gemini Live (Настройки → Голос). Тема, вопрос и последний ответ текстом → OpenRouter. Бесплатные подсказки ограничены квотой; голос оплачивается по тарифу Gemini. При выходе тренировка остановится.' : 'Microphone → Gemini Live (Settings → Voice). Topic, question and latest answer as text → OpenRouter. Free hints are rate limited; Gemini voice rates apply. Leaving ends practice.'}</p>
+            <p className="text-meta leading-relaxed text-[var(--text-muted)]">
+              {ru
+                ? `Микрофон → Gemini Live. Тема, вопрос и последний ответ текстом → ${provider?.name ?? 'OpenRouter'}. Тариф и обработка данных зависят от провайдера. При выходе тренировка остановится.`
+                : `Microphone → Gemini Live. Topic, question and latest answer as text → ${provider?.name ?? 'OpenRouter'}. Provider rates and data policies apply. Leaving ends practice.`}
+            </p>
             <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border)] pt-4">
               <span className="inline-flex items-center gap-2 text-meta text-[var(--text-secondary)]"><Mic size={15}/>{isTauri() ? (ru ? 'Без захвата экрана и звука ПК' : 'No screen or system audio capture') : (ru ? 'Для запуска откройте Tempo для Windows' : 'Open Tempo for Windows to start')}</span>
               <Button variant="primary" disabled={!isTauri() || !ready || !topic.trim()} onClick={() => void start()}><Play size={14}/>{ru ? 'Начать интервью' : 'Start interview'}</Button>
@@ -184,7 +195,7 @@ export function PracticeInterview({ lang }: { lang: 'ru' | 'en' }) {
           <>
             <div className="border-l-2 border-[var(--accent)] pl-4 text-lg leading-relaxed break-words">{draft || question?.text || turns.find((t) => t.role === 'model')?.text || (ru ? 'Ждём первый вопрос…' : 'Waiting for the first question…')}</div>
             {question && !draft && <div aria-live="polite" className="space-y-3 rounded-panel border border-[var(--border)] bg-[var(--surface)] p-5">
-              <h3 className="flex items-center gap-2 text-meta text-[var(--text-secondary)]"><Lightbulb size={16}/>{ru ? 'Подсказка' : 'Hint'} · {model === gemma ? 'Gemma 4' : 'OpenRouter Free'}</h3>
+              <h3 className="flex items-center gap-2 text-meta text-[var(--text-secondary)]"><Lightbulb size={16}/>{ru ? 'Подсказка' : 'Hint'} · {coachName}</h3>
               {question.error ? <div className="space-y-3"><p role="alert">{question.error}</p>{active && <Button variant="secondary" onClick={() => void requestHint({ text: question.text, previous: question.previous })}>{ru ? 'Повторить' : 'Retry'}</Button>}</div> : <p className="whitespace-pre-wrap break-words leading-7">{question.hint || (ru ? 'Готовлю подсказку…' : 'Preparing hint…')}</p>}
             </div>}
             {turns.length > 0 && <div className="divide-y divide-[var(--border)]">

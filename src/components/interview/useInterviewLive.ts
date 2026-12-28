@@ -288,7 +288,11 @@ export function useInterviewLive(options: UseInterviewLiveOptions): InterviewLiv
       const outputLangPref = localStorage.getItem('tempo_interview_output_lang');
       const targetLang = outputLangPref === 'ru' || outputLangPref === 'en' ? outputLangPref : lang;
       if (model && scenario === 'interview' && getAnswerMode() === 'interview') {
-        const hint = await coachHint(model, targetLang, '', q, '').catch((err) => {
+        const hint = await coachHint(model, targetLang, '', q, '', (partial) => {
+          if (request !== generation.current) return;
+          setFillerText(null);
+          setStreamingText(partial);
+        }).catch((err) => {
           throw new Error(coachError(err, lang === 'ru'));
         });
         if (request !== generation.current) return;

@@ -5,6 +5,7 @@ use tauri::{
 };
 use scheduler::ScheduledAlarm;
 mod ai;
+mod providers;
 mod alarm_sound;
 mod credentials;
 pub mod hourglass;
@@ -151,11 +152,18 @@ async fn ai_complete(
     messages: Vec<ai::ChatMessage>,
     api_key: Option<String>,
     plain: Option<bool>,
+    provider_id: Option<String>,
 ) -> Result<ai::ChatOutcome, String> {
-    let key = api_key
-        .filter(|k| !k.trim().is_empty())
-        .or_else(credentials::get)
-        .unwrap_or_default();
+    if let Some(id) = provider_id {
+        providers::validate_model(&model)?;
+        let (base_url, key) = providers::resolve(&id)?;
+        let outcome = ai::send_chat_completion(&base_url, &key, &model, messages, !plain.unwrap_or(false)).await;
+        return match outcome.error {
+            Some(_) => Err("provider_request_failed".into()),
+            None => Ok(outcome),
+        };
+    }
+    let key = api_key.filter(|k| !k.trim().is_empty()).or_else(credentials::get).unwrap_or_default();
     if plain.unwrap_or(false) {
         let mut system = String::new();
         let mut user = String::new();
@@ -173,9 +181,12 @@ async fn ai_complete(
 }
 /// Lists models available from the provider's `/models` endpoint.
 #[tauri::command]
-async fn ai_list_models(base_url: String) -> Result<Vec<String>, String> {
-    let key = credentials::get().unwrap_or_default();
-    ai::list_models(&base_url, &key).await
+async fn ai_list_models(base_url: String, provider_id: Option<String>) -> Result<Vec<String>, String> {
+    if let Some(id) = provider_id {
+        let (url, key) = providers::resolve(&id)?;
+        return ai::list_models(&url, &key).await.map_err(|_| "provider_catalog_unavailable".into());
+    }
+    ai::list_models(&base_url, &credentials::get().unwrap_or_default()).await
 }
 
 
@@ -187,8 +198,11 @@ async fn set_api_key(key: String) -> Result<(), String> {
 
 /// Whether a key is stored, without returning it to the webview.
 #[tauri::command]
-async fn has_api_key() -> Result<bool, String> {
-    Ok(credentials::has())
+async fn has_api_key(provider_id: Option<String>) -> Result<bool, String> {
+    match provider_id {
+        Some(id) => providers::resolve(&id).map(|_| true),
+        None => Ok(credentials::has()),
+    }
 }
 
 /// Silences a ring started by the backend (window hidden or in the tray).
@@ -1904,6 +1918,9 @@ pub fn run() {
             media::media_delete_import,
             ai_complete,
             ai_list_models,
+            providers::providers_list,
+            providers::provider_save,
+            providers::provider_delete,
             set_api_key,
             has_api_key,
             store_dir,

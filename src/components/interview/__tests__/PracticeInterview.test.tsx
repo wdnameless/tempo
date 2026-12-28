@@ -8,7 +8,7 @@ import { coachPreference, freeRouter, gemma } from '../../../services/interview/
 let transcript: (turn: LiveTurn) => void;
 let status: (state: Partial<LiveStatus>) => void;
 vi.mock('../../../services/platform', () => ({ isTauri: () => true }));
-vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn() }));
+vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(), Channel: class {} }));
 vi.mock('../../../services/liveVoice', () => ({ LiveVoice: {
   subscribeTranscript: (callback: typeof transcript) => { transcript = callback; return () => {}; },
   subscribe: (callback: typeof status) => { status = callback; return () => {}; },
@@ -48,6 +48,7 @@ it('separates the microphone from question finals and never voices the coach rep
   expect(invoke).toHaveBeenCalledTimes(2);
   expect(invoke).toHaveBeenLastCalledWith('interview_coach_hint', {
     question: 'Как настроить кластер?', topic: 'DevOps', previous: 'Я работал с Kubernetes', language: 'ru', model: freeRouter,
+    onDelta: expect.anything(),
   });
   expect(LiveVoice.sendText).toHaveBeenCalledTimes(1);
   expect(LiveVoice.sendText).toHaveBeenCalledWith(expect.stringMatching(/Начни интервью/));
@@ -65,6 +66,24 @@ it('respects an explicitly selected Gemma route when starting practice', async (
   } finally {
     localStorage.removeItem(coachPreference);
   }
+});
+
+it('shows incremental speech hints before completion and ignores stale deltas', async () => {
+  await begin();
+  const response = Promise.withResolvers<string>();
+  vi.mocked(invoke).mockReturnValueOnce(response.promise);
+  say('one', 'Что такое процесс?');
+  const args = vi.mocked(invoke).mock.calls.at(-1)?.[1] as { onDelta: { onmessage: (s: string) => void } };
+  act(() => args.onDelta.onmessage('Процесс'));
+  expect(screen.getByText('Процесс')).toBeDefined();
+  act(() => args.onDelta.onmessage(' изолирован'));
+  expect(screen.getByText('Процесс изолирован')).toBeDefined();
+  say('two', 'Что такое поток?');
+  await screen.findByText('Короткий ответ');
+  act(() => args.onDelta.onmessage(' — старый вопрос'));
+  expect(screen.queryByText(/старый вопрос/)).toBeNull();
+  await act(async () => response.resolve('Предыдущая подсказка'));
+  expect(screen.getByText('Короткий ответ')).toBeDefined();
 });
 
 it('drops out-of-order results and late completions after external stop', async () => {
@@ -91,7 +110,7 @@ it('keeps the voice session going when hints hit the quota, supports retry and e
   await begin();
   vi.mocked(invoke).mockRejectedValueOnce('coach_rate_limited');
   say('one', 'Расскажите о себе');
-  await screen.findByText(/Лимит OpenRouter/);
+  expect((await screen.findByRole('alert')).textContent).toContain('Лимит запросов');
   fireEvent.click(screen.getByText('Повторить'));
   await screen.findByText('Короткий ответ');
   fireEvent.click(screen.getByText('Завершить'));

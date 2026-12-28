@@ -22,7 +22,7 @@ fn entry_for(account: &str) -> Result<Entry, String> {
 ///
 /// Split out from the account name so a test can round-trip through the real
 /// store without touching the credential the running application uses.
-fn set_for(account: &str, key: &str) -> Result<(), String> {
+pub(crate) fn set_for(account: &str, key: &str) -> Result<(), String> {
     let entry = entry_for(account)?;
     if key.trim().is_empty() {
         // Deleting a missing entry is not an error worth surfacing.
@@ -36,8 +36,15 @@ fn set_for(account: &str, key: &str) -> Result<(), String> {
         .map_err(|e| format!("could not save the key: {e}"))
 }
 
-/// Reads the key stored under `account`. `None` when nothing is stored or the
-/// store is absent.
+pub(crate) fn read_provider(account: &str) -> Result<Option<String>, String> {
+    let entry = entry_for(account).map_err(|_| "provider_storage")?;
+    match entry.get_password() {
+        Ok(value) => Ok(Some(value)),
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(_) => Err("provider_storage".into()),
+    }
+}
+
 fn get_for(account: &str) -> Option<String> {
     let entry = entry_for(account).ok()?;
     match entry.get_password() {

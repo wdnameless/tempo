@@ -119,7 +119,7 @@ export function SetupPanel(): React.ReactElement {
         }} />
         <p className="text-meta text-[var(--text-muted)]">
           {coachModel
-            ? (ru ? 'Для коротких подсказок в обычном интервью OpenRouter получает только текущий вопрос. Промпты, память и документы не передаются.' : 'For quick hints during regular interviews, OpenRouter receives only the current question. No prompts, memory or documents are shared.')
+            ? (ru ? 'Для коротких подсказок в обычном интервью выбранный провайдер получает только текущий вопрос. Память и документы не передаются.' : 'For quick hints during regular interviews, the selected provider receives only the current question. Memory and documents are not shared.')
             : (ru ? 'Обычное интервью использует модель чата. Для тренировки модель выбирается отдельно.' : 'Regular interviews use the chat model. Practice has a separate model selector.')}
         </p>
       </section>

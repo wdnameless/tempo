@@ -10,7 +10,7 @@ const ipc = vi.hoisted(() => ({
   listeners: new Map<string, (event: { payload: unknown }) => void>(),
   invoke: vi.fn(async (command: string): Promise<unknown> => command === 'interview_loopback_status' ? true : []),
 }));
-vi.mock('@tauri-apps/api/core', () => ({ invoke: ipc.invoke }));
+vi.mock('@tauri-apps/api/core', () => ({ invoke: ipc.invoke, Channel: class {} }));
 vi.mock('@tauri-apps/api/event', () => ({
   listen: async (name: string, handler: (event: { payload: unknown }) => void) => {
     ipc.listeners.set(name, handler);
@@ -67,6 +67,7 @@ describe('Interview audio routing', () => {
       });
       expect(ipc.invoke).toHaveBeenCalledWith('interview_coach_hint', {
         model: gemma, language: 'ru', previous: '', question: 'Что такое B-tree?', topic: '',
+        onDelta: expect.anything(),
       });
       expect(result.current.turns.at(-1)?.text).toBe('План ответа');
       expect(streamAnswer).not.toHaveBeenCalled();

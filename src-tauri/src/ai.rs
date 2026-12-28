@@ -39,7 +39,7 @@ const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 /// Returns `ChatOutcome` rather than a hard error: a failed request is a normal
 /// outcome the UI must report, not an exception to swallow and paper over with
 /// a canned local reply.
-async fn send_chat_completion(
+pub(crate) async fn send_chat_completion(
     base_url: &str,
     api_key: &str,
     model: &str,
@@ -56,7 +56,7 @@ async fn send_chat_completion(
         };
     }
 
-    let client = match reqwest::Client::builder().timeout(TIMEOUT).build() {
+    let client = match reqwest::Client::builder().timeout(TIMEOUT).redirect(reqwest::redirect::Policy::none()).build() {
         Ok(client) => client,
         Err(e) => {
             return ChatOutcome {

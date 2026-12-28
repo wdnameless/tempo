@@ -61,6 +61,12 @@ import { I18nService, type Translations } from '../services/i18n';
 import { StoreService } from '../services/store';
 import type { ScreenId } from '../App';
 import { AIGateway, keyProviderHint } from '../services/aiGateway';
+import {
+  useProviders,
+  useAIProvider,
+  setAIProvider,
+} from '../services/providers';
+import { ProviderEditor } from './ProviderEditor';
 import { checkForUpdate, currentVersion, detectPortable, installUpdate, type UpdateInfo } from '../services/update';
 import {
   loadGeneralSettings,
@@ -719,6 +725,10 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
   const [fetchModelsSuccess, setFetchModelsSuccess] = useState<boolean>(false);
   /** Spreading a partial prop would drop the fields the caller did not mention. */
   const ai = aiSettings ?? DEFAULT_AI_SETTINGS;
+  const { profiles: aiProfiles, error: aiProvidersError, loading: aiProvidersLoading } = useProviders();
+  const activeAIProvider = useAIProvider();
+  const activeAIProviderId = activeAIProvider?.id ?? '';
+  const usingCustomAIProvider = Boolean(activeAIProvider);
 
   // Live Voice Settings
   const [liveSettings, setLiveSettings] = useState<LiveSettings>(() => loadLiveSettings());
@@ -1171,11 +1181,6 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
     // Run 0.3 -> 0.13 preferences migration once on mount
     void migrateLegacyPreferences();
 
-    // Key existence check
-    void AIGateway.hasKey().then((has) => {
-      setKeyStored(has);
-    });
-
     // Version & portable detection
     void currentVersion().then((v) => {
       if (v) setAppVersion(v);
@@ -1390,8 +1395,23 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
     }
   };
 
+  useEffect(() => {
+    if (usingCustomAIProvider) {
+      setKeyStored(false);
+      setApiKeyInput('');
+      return;
+    }
+    let active = true;
+    void AIGateway.hasKey().then((has) => {
+      if (active) setKeyStored(has);
+    });
+    return () => {
+      active = false;
+    };
+  }, [usingCustomAIProvider, activeAIProviderId]);
+
   const handleSaveApiKey = async () => {
-    if (!apiKeyInput.trim()) return;
+    if (usingCustomAIProvider || !apiKeyInput.trim()) return;
     setIsKeySaving(true);
     try {
       await AIGateway.setKey(apiKeyInput.trim());
@@ -1407,6 +1427,7 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
   };
 
   const handleClearApiKey = async () => {
+    if (usingCustomAIProvider) return;
     setIsKeySaving(true);
     try {
       await AIGateway.setKey('');
@@ -1421,6 +1442,7 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
   };
 
   const handleFetchModels = async () => {
+    if (usingCustomAIProvider) return;
     setIsFetchingModels(true);
     setFetchModelsError(null);
     setFetchModelsSuccess(false);
@@ -1930,6 +1952,58 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
                 </h2>
               </div>
 
+              <div className="space-y-3" data-testid="ai-provider-section">
+                <label
+                  htmlFor="setting-ai-provider"
+                  className="block text-xs font-medium"
+                  style={{ color: 'var(--text-muted)' }}
+                >
+                  {L('Провайдер ИИ', 'AI provider')}
+                </label>
+                <Select
+                  id="setting-ai-provider"
+                  data-testid="ai-provider-select"
+                  aria-label={L('Провайдер ИИ', 'AI provider')}
+                  value={activeAIProviderId}
+                  onChange={(e) => setAIProvider(e.target.value)}
+                >
+                  <option value="">{L('По умолчанию (встроенный ключ)', 'Default (built-in key)')}</option>
+                  {aiProfiles.map((profile) => (
+                    <option key={profile.id} value={profile.id}>
+                      {profile.name}
+                    </option>
+                  ))}
+                </Select>
+                {aiProvidersLoading && (
+                  <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                    {L('Загрузка провайдеров…', 'Loading providers…')}
+                  </p>
+                )}
+                {aiProvidersError && (
+                  <p role="alert" className="text-xs text-[var(--danger-text)]">
+                    {aiProvidersError}
+                  </p>
+                )}
+                <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                  {usingCustomAIProvider
+                    ? L(
+                        'Запросы идут через выбранный профиль. Его URL, ключ и модель хранятся в профиле.',
+                        'Requests use the selected profile. Its URL, key and model are stored in the profile.',
+                      )
+                    : L(
+                        'Запросы идут через встроенного провайдера с ключом ниже.',
+                        'Requests use the default provider with the key below.',
+                      )}
+                </p>
+                <ProviderEditor
+                  ru={ru}
+                  selectedId={activeAIProviderId}
+                  onSelect={(profile) => setAIProvider(profile?.id ?? '')}
+                />
+              </div>
+
+              {!usingCustomAIProvider && (
+                <>
               {/* API Key management */}
               <div className="space-y-2">
                 <label className="block text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
@@ -2179,6 +2253,8 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
                   </div>
                 )}
               </div>
+                </>
+              )}
             </div>
             <UserRulesPanel />
           </section>

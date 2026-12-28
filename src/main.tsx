@@ -9,6 +9,7 @@ import { LiveHud } from "./overlay/LiveHud";
 import { AnnotateOverlay } from "./overlay/AnnotateOverlay";
 import { PillRoot } from "./components/interview/pill/PillRoot";
 import { dbReady } from "./services/db";
+import { initializeProviders } from "./services/providers";
 import { isTauri } from "./services/platform";
 import { installSearchRegistry } from "./services/searchRegistry";
 import "./index.css";
@@ -109,7 +110,7 @@ export function Main() {
     // building WebView2 windows lazily during hotkey/Live start deadlocks or stalls the UI thread.
     void invoke('stt_prepare_overlay').catch(() => {});
     void invoke('live_prepare_hud').catch(() => {});
-    dbReady()
+    Promise.all([dbReady(), initializeProviders()])
       .then(() => setReady(true))
       .catch((err) => {
         console.error("Failed to initialize database:", err);

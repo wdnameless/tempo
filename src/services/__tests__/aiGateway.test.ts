@@ -17,6 +17,19 @@ vi.mock('@tauri-apps/api/core', () => ({
 let tauri = true;
 vi.mock('../platform', () => ({ isTauri: () => tauri }));
 
+const { mockProviderState } = vi.hoisted(() => ({
+  mockProviderState: {
+    current: undefined as { id: string; name: string; baseUrl: string; model: string } | undefined,
+    error: null as string | null,
+  },
+}));
+vi.mock('../providers', () => ({
+  getAIProvider: () => {
+    if (mockProviderState.error) throw new Error(mockProviderState.error);
+    return mockProviderState.current;
+  },
+}));
+
 const request = {
   system: 'system',
   user: 'user',
@@ -28,6 +41,8 @@ describe('AIGateway', () => {
   beforeEach(() => {
     invokeMock.mockReset();
     tauri = true;
+    mockProviderState.current = undefined;
+    mockProviderState.error = null;
   });
 
   it('keeps earlier replies out of the system instruction and the current request', async () => {
@@ -142,5 +157,93 @@ describe('AIGateway', () => {
     await AIGateway.setKey('sk-secret');
 
     expect(invokeMock).toHaveBeenCalledWith('set_api_key', { key: 'sk-secret' });
+  });
+
+  describe('custom provider routing', () => {
+    const profile = {
+      id: 'p1',
+      name: 'Custom',
+      baseUrl: 'https://custom.example/v1',
+      model: 'custom-model',
+    };
+
+    it('routes hasKey to the active provider id', async () => {
+      mockProviderState.current = profile;
+      invokeMock.mockResolvedValue(true);
+
+      expect(await AIGateway.hasKey()).toBe(true);
+      expect(invokeMock).toHaveBeenCalledWith('has_api_key', { providerId: 'p1' });
+    });
+
+    it('routes requestJson to the active provider and ignores legacy URL/model/key', async () => {
+      mockProviderState.current = profile;
+      invokeMock.mockResolvedValue({ content: '{"ok":true}', error: null });
+
+      const { value, error } = await AIGateway.requestJson({
+        system: 's',
+        user: 'u',
+        baseUrl: 'https://api.openai.com/v1',
+        model: 'gpt-4o-mini',
+      });
+
+      expect(error).toBeNull();
+      expect(value.ok).toBe(true);
+      const [command, args] = invokeMock.mock.calls[0];
+      expect(command).toBe('ai_complete');
+      expect(args).toMatchObject({
+        baseUrl: profile.baseUrl,
+        model: profile.model,
+        providerId: profile.id,
+      });
+      expect(args).not.toHaveProperty('apiKey');
+    });
+
+    it('routes generateCompletion to the active provider with its own model', async () => {
+      mockProviderState.current = profile;
+      invokeMock.mockResolvedValue({ content: 'done', error: null });
+
+      await AIGateway.generateCompletion('sys', 'user', {
+        baseUrl: 'https://api.openai.com/v1',
+        model: 'gpt-4o-mini',
+      });
+
+      const [command, args] = invokeMock.mock.calls[0];
+      expect(command).toBe('ai_complete');
+      expect(args).toMatchObject({
+        baseUrl: profile.baseUrl,
+        model: profile.model,
+        plain: true,
+        providerId: profile.id,
+      });
+      expect(args).not.toHaveProperty('apiKey');
+    });
+
+    it('routes listModels to the active provider id', async () => {
+      mockProviderState.current = profile;
+      invokeMock.mockResolvedValue(['custom-model']);
+
+      expect(await AIGateway.listModels('https://api.openai.com/v1')).toEqual(['custom-model']);
+      expect(invokeMock).toHaveBeenCalledWith('ai_list_models', {
+        baseUrl: profile.baseUrl,
+        providerId: profile.id,
+      });
+    });
+
+    it('never falls through to the legacy provider when the selected profile is stale', async () => {
+      mockProviderState.error = 'provider_not_found';
+
+      expect(await AIGateway.hasKey()).toBe(false);
+      expect(invokeMock).not.toHaveBeenCalled();
+
+      const result = await AIGateway.requestJson(request);
+      expect(result.error).toBe('provider_not_found');
+      expect(invokeMock).not.toHaveBeenCalled();
+
+      await expect(AIGateway.generateCompletion('s', 'u', request)).rejects.toThrow('provider_not_found');
+      expect(invokeMock).not.toHaveBeenCalled();
+
+      expect(await AIGateway.listModels()).toEqual([]);
+      expect(invokeMock).not.toHaveBeenCalled();
+    });
   });
 });

@@ -2,6 +2,7 @@ import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react'
 import { ArrowUpRight, Brain, MessageSquare, MessageSquarePlus, Trash2 } from 'lucide-react';
 import { applyAlarmDrafts } from '../services/alarmIntents';
 import { AIGateway } from '../services/aiGateway';
+import { useAIProvider, saveProvider, listProviderModels } from '../services/providers';
 import { recentConversation } from '../services/agentConversation';
 import type { LiveSessionRecord } from '../services/liveSessions';
 import type { AISettings, AlarmItem } from '../types';
@@ -386,12 +387,14 @@ export const AIChat: React.FC<AIChatProps> = ({
     },
     [currentSessionId, onSendMessage],
   );
-  const [activeModel, setActiveModel] = useState<string>(() =>
+  const customProvider = useAIProvider();
+  const customProviderId = customProvider?.id ?? '';
+  const [legacyModel, setLegacyModel] = useState<string>(() =>
     StoreService.getPreference<string>('tempo_ai_model', aiSettings.model || 'gpt-4o-mini'),
   );
   const [availableModels, setAvailableModels] = useState<string[]>(() => {
     const registry = StoreService.getPreference<string[]>('tempo_ai_models', []);
-    const current = activeModel;
+    const current = legacyModel;
     const set = new Set<string>();
     for (const m of registry) {
       if (typeof m === 'string' && m.trim()) set.add(m.trim());
@@ -399,7 +402,27 @@ export const AIChat: React.FC<AIChatProps> = ({
     if (current && current.trim()) set.add(current.trim());
     return Array.from(set);
   });
+  const [customModelsState, setCustomModelsState] = useState<{ providerId: string; models: string[] }>({
+    providerId: '',
+    models: [],
+  });
   const [fetchedModelsList, setFetchedModelsList] = useState<string[]>([]);
+  const activeModel = customProvider ? customProvider.model : legacyModel;
+  const customModelOptions = useMemo(() => {
+    if (!customProvider) return [];
+    const set = new Set<string>();
+    if (customProvider.model?.trim()) set.add(customProvider.model.trim());
+    if (customModelsState.providerId === customProvider.id) {
+      for (const m of customModelsState.models) {
+        if (typeof m === 'string' && m.trim()) set.add(m.trim());
+      }
+    }
+    return Array.from(set);
+  }, [customProvider, customModelsState]);
+  const modelOptions = customProvider ? customModelOptions : availableModels;
+  const hasFetchedModels = customProvider
+    ? customModelsState.providerId === customProvider.id && customModelsState.models.length > 0
+    : fetchedModelsList.length > 0;
   const [showModelMenu, setShowModelMenu] = useState(false);
   const [customModelInput, setCustomModelInput] = useState('');
   const { inputText, isCompiling, pendingAlarms, pendingConfirm, applying } = turns.get(currentSessionId) ?? emptyTurn;
@@ -427,6 +450,7 @@ export const AIChat: React.FC<AIChatProps> = ({
 
   // Load available models from provider
   useEffect(() => {
+    if (customProviderId) return;
     let active = true;
     void AIGateway.listModels(aiSettings.baseUrl).then((models) => {
       if (active && models && models.length > 0) {
@@ -437,11 +461,28 @@ export const AIChat: React.FC<AIChatProps> = ({
     return () => {
       active = false;
     };
-  }, [aiSettings.baseUrl]);
+  }, [aiSettings.baseUrl, customProviderId]);
+
+  useEffect(() => {
+    if (!customProviderId) return;
+    let active = true;
+    void listProviderModels(customProviderId)
+      .then((models) => {
+        if (!active) return;
+        setCustomModelsState({
+          providerId: customProviderId,
+          models: Array.isArray(models) ? models.filter((m) => typeof m === 'string' && m.trim()) : [],
+        });
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [customProviderId]);
 
   useEffect(() => subscribePrefs((key, value) => {
     if (key === 'tempo_ai_model' && typeof value === 'string' && value) {
-      setActiveModel(value);
+      setLegacyModel(value);
       setAvailableModels((prev) => prev.includes(value) ? prev : [...prev, value]);
     }
   }), []);
@@ -450,13 +491,14 @@ export const AIChat: React.FC<AIChatProps> = ({
     let active = true;
     void AIGateway.hasKey().then((has) => {
       if (active) {
-        setHasRemoteKey(Boolean(aiSettings.apiKey && aiSettings.apiKey.trim().length > 0) || has);
+        const legacyHas = !customProviderId && Boolean(aiSettings.apiKey && aiSettings.apiKey.trim().length > 0);
+        setHasRemoteKey(legacyHas || has);
       }
     });
     return () => {
       active = false;
     };
-  }, [aiSettings.apiKey]);
+  }, [aiSettings.apiKey, customProviderId]);
 
   const scrollToBottom = useCallback(() => {
     if (!followScrollRef.current) return;
@@ -552,10 +594,25 @@ export const AIChat: React.FC<AIChatProps> = ({
     setShowSessionsMenu(false);
   };
 
-  const handleSelectModel = (model: string) => {
+  const handleSelectModel = async (model: string) => {
     if (!model.trim()) return;
     const cleanModel = model.trim();
-    setActiveModel(cleanModel);
+    if (customProvider) {
+      try {
+        await saveProvider({ ...customProvider, model: cleanModel }, '');
+        setCustomModelsState((prev) =>
+          prev.providerId === customProvider.id
+            ? { providerId: prev.providerId, models: Array.from(new Set([...prev.models, cleanModel])) }
+            : prev,
+        );
+      } catch {
+        return;
+      }
+      setShowModelMenu(false);
+      setCustomModelInput('');
+      return;
+    }
+    setLegacyModel(cleanModel);
     StoreService.setPreference('tempo_ai_model', cleanModel);
 
     // 1. Persist model into tempo_ai_models registry (Set, persist)
@@ -666,7 +723,9 @@ export const AIChat: React.FC<AIChatProps> = ({
       }
 
       // 2. Query compiler with active model
-      const settings = { ...aiSettings, model: activeModel };
+      const settings = customProvider
+        ? { ...aiSettings, apiKey: '', baseUrl: customProvider.baseUrl, model: customProvider.model }
+        : { ...aiSettings, model: legacyModel };
       const history = includeHistory && conversation && recentConversation(conversation.turns).map((turn) => ({
         role: turn.role === 'model' ? 'assistant' as const : 'user' as const,
         content: turn.text,
@@ -902,7 +961,7 @@ export const AIChat: React.FC<AIChatProps> = ({
                 title="Выбрать модель ИИ"
               >
                 <Brain size={14} className="text-[var(--accent)]" />
-                <span className="max-w-[110px] truncate">{activeModel}</span>
+                <span className="max-w-[110px] truncate">{activeModel || t.chatModel}</span>
                 <svg className="w-2.5 h-2.5 text-[var(--text-muted)]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
                 </svg>
@@ -917,7 +976,7 @@ export const AIChat: React.FC<AIChatProps> = ({
                     {t.chatModel}
                   </div>
                   <div className="space-y-1 max-h-48 overflow-y-auto mb-2 pr-0.5">
-                    {availableModels.map((m) => {
+                    {modelOptions.map((m) => {
                       const isActive = m === activeModel;
                       return (
                         <button
@@ -938,8 +997,8 @@ export const AIChat: React.FC<AIChatProps> = ({
                       );
                     })}
                   </div>
-                  {availableModels.length <= 1 &&
-                    fetchedModelsList.length === 0 && (
+                  {modelOptions.length <= 1 &&
+                    !hasFetchedModels && (
                       <div
                         data-testid="chat-no-models-hint"
                         className="px-2 py-1 text-[10px] text-[var(--text-muted)] italic leading-tight"

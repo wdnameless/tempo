@@ -3,7 +3,22 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { AIChat, formatChatTimestamp } from '../AIChat';
 import { StoreService } from '../../services/store';
 import { AICompilerService, type AIActionPlan } from '../../services/aiCompiler';
+import { AIGateway } from '../../services/aiGateway';
 import type { ChatMessage, AISettings } from '../../types';
+
+const { mockProvider, mockSaveProvider, mockListProviderModels } = vi.hoisted(() => ({
+  mockProvider: {
+    current: undefined as { id: string; name: string; baseUrl: string; model: string } | undefined,
+  },
+  mockSaveProvider: vi.fn(),
+  mockListProviderModels: vi.fn(),
+}));
+
+vi.mock('../../services/providers', () => ({
+  useAIProvider: () => mockProvider.current,
+  saveProvider: (...args: unknown[]) => mockSaveProvider(...args),
+  listProviderModels: (id: string) => mockListProviderModels(id),
+}));
 
 vi.mock('../../services/sound', () => ({
   soundService: {
@@ -33,6 +48,13 @@ describe('AIChat & formatChatTimestamp', () => {
   beforeEach(() => {
     StoreService.resetCache();
     vi.clearAllMocks();
+    mockProvider.current = undefined;
+    mockSaveProvider.mockReset();
+    mockSaveProvider.mockImplementation(async (profile: unknown) => profile);
+    mockListProviderModels.mockReset();
+    mockListProviderModels.mockResolvedValue([]);
+    vi.mocked(AIGateway.hasKey).mockResolvedValue(false);
+    vi.mocked(AIGateway.listModels).mockResolvedValue(['gpt-4o-mini', 'gpt-4o', 'claude-3-5-sonnet', 'deepseek-chat']);
   });
 
   describe('1. Timestamp formatter', () => {
@@ -343,6 +365,101 @@ describe('AIChat & formatChatTimestamp', () => {
 
       const sendBtn = container.querySelector('button[type="submit"]');
       expect(sendBtn?.className).toContain('text-[var(--accent-fg)]');
+    });
+  });
+
+  describe('7. Custom provider model selection', () => {
+    const localProfile = {
+      id: 'p-local',
+      name: 'Local',
+      baseUrl: 'http://127.0.0.1:1234/v1',
+      model: 'qwen-local',
+    };
+    const secondProfile = {
+      id: 'p-second',
+      name: 'Second',
+      baseUrl: 'https://second.example/v1',
+      model: 'second-default',
+    };
+
+    it('saves the chosen model into the custom profile, never legacy settings', async () => {
+      mockProvider.current = localProfile;
+      mockListProviderModels.mockResolvedValue(['qwen-local', 'llama-local']);
+      const onUpdateAISettings = vi.fn();
+
+      render(
+        <AIChat
+          aiSettings={mockAiSettings}
+          onUpdateAISettings={onUpdateAISettings}
+          messages={[]}
+          onSendMessage={vi.fn()}
+        />,
+      );
+
+      await waitFor(() => expect(mockListProviderModels).toHaveBeenCalledWith('p-local'));
+      expect(screen.getByTestId('chat-model-picker-button').textContent).toContain('qwen-local');
+
+      fireEvent.click(screen.getByTestId('chat-model-picker-button'));
+      fireEvent.click(await screen.findByTestId('model-option-llama-local'));
+
+      await waitFor(() => {
+        expect(mockSaveProvider).toHaveBeenCalledWith({ ...localProfile, model: 'llama-local' }, '');
+      });
+      expect(onUpdateAISettings).not.toHaveBeenCalled();
+      expect(StoreService.getPreference('tempo_ai_model', '')).not.toBe('llama-local');
+      expect(StoreService.getPreference<string[]>('tempo_ai_models', [])).not.toContain('llama-local');
+      expect(vi.mocked(AIGateway.listModels)).not.toHaveBeenCalled();
+    });
+
+    it('clears previous provider models when switching providers', async () => {
+      mockProvider.current = localProfile;
+      mockListProviderModels.mockImplementation(async (id: string) =>
+        id === localProfile.id ? ['qwen-local'] : ['second-default', 'second-extra'],
+      );
+
+      const { rerender } = render(
+        <AIChat aiSettings={mockAiSettings} messages={[]} onSendMessage={vi.fn()} />,
+      );
+
+      fireEvent.click(screen.getByTestId('chat-model-picker-button'));
+      await screen.findByTestId('model-option-qwen-local');
+
+      mockProvider.current = secondProfile;
+      rerender(<AIChat aiSettings={mockAiSettings} messages={[]} onSendMessage={vi.fn()} />);
+
+      await screen.findByTestId('model-option-second-extra');
+      expect(screen.queryByTestId('model-option-qwen-local')).toBeNull();
+      expect(screen.queryByTestId('model-option-gpt-4o')).toBeNull();
+    });
+
+    it('sends custom provider model and no legacy key to the compiler', async () => {
+      mockProvider.current = localProfile;
+      vi.mocked(AIGateway.hasKey).mockResolvedValue(true);
+      const compileSpy = vi
+        .spyOn(AICompilerService, 'compileIntent')
+        .mockResolvedValue({ action: 'noop', confirmClass: 'safe', explanation: 'ok' } as AIActionPlan);
+      const executeSpy = vi
+        .spyOn(AICompilerService, 'executeAction')
+        .mockResolvedValue({ explanation: 'ok' } as never);
+
+      render(
+        <AIChat
+          aiSettings={{ ...mockAiSettings, apiKey: 'legacy-secret', model: 'gpt-4o' }}
+          messages={[]}
+          onSendMessage={vi.fn()}
+        />,
+      );
+
+      const input = screen.getByRole('textbox');
+      fireEvent.change(input, { target: { value: 'привет' } });
+      fireEvent.click(screen.getByRole('button', { name: /Отправить сообщение|Send message/i }));
+
+      await waitFor(() => expect(compileSpy).toHaveBeenCalled());
+      expect(compileSpy.mock.calls[0][1]).toEqual(
+        expect.objectContaining({ apiKey: '', model: 'qwen-local', baseUrl: localProfile.baseUrl }),
+      );
+      compileSpy.mockRestore();
+      executeSpy.mockRestore();
     });
   });
 });

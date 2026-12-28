@@ -205,6 +205,32 @@ vi.mock('../../services/aiGateway', async (importOriginal) => ({
   AIGateway: mockAIGateway,
 }));
 
+const { mockAIProviders, mockSetAIProvider } = vi.hoisted(() => ({
+  mockAIProviders: {
+    profiles: [] as Array<{ id: string; name: string; baseUrl: string; model: string }>,
+    active: undefined as { id: string; name: string; baseUrl: string; model: string } | undefined,
+    error: '',
+    loading: false,
+  },
+  mockSetAIProvider: vi.fn(),
+}));
+vi.mock('../../services/providers', () => ({
+  useProviders: () => ({
+    profiles: mockAIProviders.profiles,
+    error: mockAIProviders.error,
+    loading: mockAIProviders.loading,
+  }),
+  useAIProvider: () => mockAIProviders.active,
+  setAIProvider: (id: string) => mockSetAIProvider(id),
+  saveProvider: vi.fn(),
+  deleteProvider: vi.fn(),
+  listProviderModels: vi.fn().mockResolvedValue([]),
+  getAIProvider: () => mockAIProviders.active,
+}));
+vi.mock('../ProviderEditor', () => ({
+  ProviderEditor: () => <div data-testid="provider-editor" />,
+}));
+
 vi.mock('../../services/sound', () => ({
   soundService: {
     playCountdownTick: vi.fn(),
@@ -248,6 +274,11 @@ describe('SettingsView Component', () => {
   const t = I18nService.t();
   beforeEach(() => {
     vi.clearAllMocks();
+    mockAIProviders.profiles = [];
+    mockAIProviders.active = undefined;
+    mockAIProviders.error = '';
+    mockAIProviders.loading = false;
+    mockAIGateway.hasKey.mockResolvedValue(true);
   });
 
   it('renders all sections and each is reachable by its label', async () => {
@@ -505,6 +536,41 @@ describe('SettingsView Component', () => {
     expect(screen.queryByTestId('slider-alarm-volume')).toBeNull();
     expect(screen.queryByTestId('toggle-alarm-enabled')).toBeNull();
     expect(screen.queryByLabelText(t.settingsTimeZone)).toBeNull();
+  });
+
+  it('shows the native default option and switches provider through setAIProvider', async () => {
+    mockAIProviders.profiles = [
+      { id: 'p1', name: 'Local', baseUrl: 'http://127.0.0.1:1234/v1', model: 'qwen' },
+    ];
+    render(<SettingsView aiSettings={{ apiKey: '', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o' }} />);
+
+    fireEvent.click(screen.getByRole('tab', { name: t.settingsAiTab }));
+
+    const select = screen.getByTestId('ai-provider-select') as HTMLSelectElement;
+    expect(select.value).toBe('');
+    expect(Array.from(select.options).map((o) => o.value)).toEqual(['', 'p1']);
+    expect(screen.getByTestId('provider-editor')).toBeDefined();
+
+    fireEvent.change(select, { target: { value: 'p1' } });
+    expect(mockSetAIProvider).toHaveBeenCalledWith('p1');
+  });
+
+  it('hides legacy credentials and model controls for a custom provider without touching them', async () => {
+    const custom = { id: 'p1', name: 'Local', baseUrl: 'http://127.0.0.1:1234/v1', model: 'qwen' };
+    mockAIProviders.profiles = [custom];
+    mockAIProviders.active = custom;
+
+    render(<SettingsView aiSettings={{ apiKey: '', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o' }} />);
+    fireEvent.click(screen.getByRole('tab', { name: t.settingsAiTab }));
+
+    expect((screen.getByTestId('ai-provider-select') as HTMLSelectElement).value).toBe('p1');
+    expect(screen.getByTestId('provider-editor')).toBeDefined();
+    expect(screen.queryByLabelText(t.settingsApiKeyAria)).toBeNull();
+    expect(screen.queryByTestId('fetch-models-button')).toBeNull();
+    expect(screen.queryByTestId('ai-model-input')).toBeNull();
+    expect(screen.queryByTestId('ai-sync-to-live-executor-btn')).toBeNull();
+    expect(mockAIGateway.hasKey).not.toHaveBeenCalled();
+    expect(mockAIGateway.setKey).not.toHaveBeenCalled();
   });
 
   it('the AI tab fetches and lists models and updates selection', async () => {
