@@ -26,6 +26,11 @@ export function PracticeInterview({ lang }: { lang: 'ru' | 'en' }) {
   const [topic, setTopic] = useState('');
   const [language, setLanguage] = useState<string>(lang);
   const [model, setModel] = useState(() => localStorage.getItem(coachPreference) || freeRouter);
+  const updateModel = useCallback((nextModel: string) => {
+    setModel(nextModel);
+    if (nextModel) localStorage.setItem(coachPreference, nextModel);
+    else localStorage.removeItem(coachPreference);
+  }, []);
   const { profiles } = useProviders();
   const route = coachRoute(model);
   const provider = profiles.find((p) => p.id === route.providerId);
@@ -180,7 +185,7 @@ export function PracticeInterview({ lang }: { lang: 'ru' | 'en' }) {
                 <Select value={language} onChange={(e) => setLanguage(e.target.value)}><option value="ru">Русский</option><option value="en">English</option></Select>
               </label>
             </div>
-            <CoachSettings ru={ru} model={model} onChange={setModel} onReady={setReady} />
+            <CoachSettings ru={ru} model={model} onChange={updateModel} onReady={setReady} />
             <p className="text-meta leading-relaxed text-[var(--text-muted)]">
               {ru
                 ? `Микрофон → Gemini Live. Тема, вопрос и последний ответ текстом → ${provider?.name ?? 'OpenRouter'}. Тариф и обработка данных зависят от провайдера. При выходе тренировка остановится.`

@@ -21,7 +21,10 @@ beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(invoke).mockImplementation(async (name) => name === 'interview_coach_configured' ? true : 'Короткий ответ');
 });
-afterEach(cleanup);
+ afterEach(() => {
+   cleanup();
+   localStorage.removeItem(coachPreference);
+ });
 
 async function begin() {
   const view = render(<PracticeInterview lang="ru" />);
@@ -66,6 +69,16 @@ it('respects an explicitly selected Gemma route when starting practice', async (
   } finally {
     localStorage.removeItem(coachPreference);
   }
+});
+
+it('persists the selected interview model when practice is reopened', async () => {
+  const first = render(<PracticeInterview lang="ru" />);
+  const select = await screen.findByRole('combobox', { name: 'Модель подсказок' }) as HTMLSelectElement;
+  fireEvent.change(select, { target: { value: gemma } });
+  expect(localStorage.getItem(coachPreference)).toBe(gemma);
+  first.unmount();
+  render(<PracticeInterview lang="ru" />);
+  expect((await screen.findByRole('combobox', { name: 'Модель подсказок' }) as HTMLSelectElement).value).toBe(gemma);
 });
 
 it('shows incremental speech hints before completion and ignores stale deltas', async () => {
