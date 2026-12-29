@@ -96,28 +96,30 @@ export function InterviewFeed(props: InterviewFeedProps): React.ReactElement {
     >
       {turns.length === 0 && !streamingText && emptyState}
 
-      {turns.map((turn) => (
+      {turns.map((turn) => {
+        const isSubtitleTurn = turn.role === 'question' && turn.stream === 'them';
+        return (
         <div key={turn.id} className="relative group">
-          {turn.stream && (
+          {turn.stream && !isSubtitleTurn && (
             <div className={`flex mb-1 ${turn.role === 'question' ? 'justify-end' : 'justify-start'}`}>
               <span
                 data-testid={`${testIdPrefix}stream-tag-${turn.stream}`}
-                className={`font-mono uppercase py-0.2 rounded border ${
-                  isPill ? 'text-[9px] px-1' : 'text-[10px] px-1.5'
+                className={`font-medium py-0.5 rounded-md border ${
+                  isPill ? 'text-[9px] px-1.5' : 'text-[10px] px-1.5'
                 } ${
                   turn.stream === 'me'
-                    ? 'text-indigo-300 bg-indigo-500/10 border-indigo-500/30'
-                    : 'text-emerald-300 bg-emerald-500/10 border-emerald-500/30'
+                    ? 'text-indigo-300 bg-indigo-500/10 border-indigo-500/25'
+                    : 'text-emerald-300 bg-emerald-500/10 border-emerald-500/25'
                 }`}
               >
                 {turn.stream === 'me'
-                  ? (lang === 'ru' ? 'Я' : 'Me')
+                  ? (lang === 'ru' ? 'Вы' : 'Me')
                   : (lang === 'ru' ? 'Собеседник' : 'Interviewer')}
               </span>
             </div>
           )}
-          {turn.role === 'question' && turn.stream === 'them' ? (
-            <SubtitleRow text={turn.text} stream={turn.stream} lang={lang} />
+          {isSubtitleTurn ? (
+            <SubtitleRow text={turn.text} stream={turn.stream} lang={lang} testIdPrefix={testIdPrefix} />
           ) : turn.role === 'answer' && renderModeAnswer(turn.text) ? (
             renderModeAnswer(turn.text)
           ) : (
@@ -159,7 +161,8 @@ export function InterviewFeed(props: InterviewFeedProps): React.ReactElement {
             </div>
           )}
         </div>
-      ))}
+        );
+      })}
 
       {ruleCandidate && (
         <RuleBanner

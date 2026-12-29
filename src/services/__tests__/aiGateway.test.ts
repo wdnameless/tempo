@@ -45,18 +45,21 @@ describe('AIGateway', () => {
     mockProviderState.error = null;
   });
 
-  it('keeps earlier replies out of the system instruction and the current request', async () => {
-    invokeMock.mockResolvedValue({ content: '{}', error: null });
+  it('keeps earlier replies out of the system instruction and sends plain: true for legacy completions', async () => {
+    invokeMock.mockResolvedValue({ content: 'plain answer', error: null });
     await AIGateway.generateCompletion('rules', 'continue', request, [
       { role: 'user', content: 'first' },
       { role: 'assistant', content: 'voice reply' },
     ]);
-    expect(invokeMock.mock.calls[0][1].messages).toEqual([
-      { role: 'system', content: 'rules' },
-      { role: 'user', content: 'first' },
-      { role: 'assistant', content: 'voice reply' },
-      { role: 'user', content: 'continue' },
-    ]);
+    expect(invokeMock.mock.calls[0][1]).toMatchObject({
+      plain: true,
+      messages: [
+        { role: 'system', content: 'rules' },
+        { role: 'user', content: 'first' },
+        { role: 'assistant', content: 'voice reply' },
+        { role: 'user', content: 'continue' },
+      ],
+    });
   });
   it('parses the object the model returned', async () => {
     invokeMock.mockResolvedValue({ content: '{"alarms":[],"note":"ок"}', error: null });

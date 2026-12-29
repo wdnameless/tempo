@@ -17,6 +17,7 @@ import { StoreService, DEFAULT_AI_SETTINGS } from '../../services/store';
 import type { LengthPreset } from '../../services/interview/answers';
 import { CoachSettings } from './CoachSettings';
 import { coachPreference } from '../../services/interview/coach';
+import { useAutoTranslate } from '../../services/interview/translatePref';
 
 export function SetupPanel(): React.ReactElement {
   const t = I18nService.t();
@@ -38,6 +39,7 @@ export function SetupPanel(): React.ReactElement {
     if (typeof localStorage === 'undefined') return true;
     return localStorage.getItem('tempo_interview_autoscroll') !== 'false';
   });
+  const [autoTranslate, setAutoTranslate] = useAutoTranslate();
 
   // Provider / model badge state
   const [aiBaseUrl] = useState<string>(() =>
@@ -207,6 +209,36 @@ export function SetupPanel(): React.ReactElement {
             <span
               className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white transition-transform ${
                 autoScroll ? 'translate-x-5' : 'translate-x-0'
+              }`}
+            />
+          </button>
+        </div>
+
+        {/* Auto-translate interviewer speech toggle */}
+        <div className="flex items-center justify-between pt-2 border-t border-[var(--border)]/50">
+          <div>
+            <span className="text-xs font-medium text-[var(--text)] block">
+              {ru ? 'Автоперевод реплик собеседника' : 'Auto-translate interviewer speech'}
+            </span>
+            <span className="text-[11px] text-[var(--text-muted)]">
+              {ru
+                ? 'Показывать перевод только если собеседник говорит на другом языке'
+                : 'Show translation column only when the interviewer speaks a different language'}
+            </span>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={autoTranslate}
+            aria-label={ru ? 'Автоперевод реплик собеседника' : 'Auto-translate interviewer speech'}
+            onClick={() => setAutoTranslate(!autoTranslate)}
+            className={`w-10 h-5 rounded-full transition-colors relative cursor-pointer ${
+              autoTranslate ? 'bg-[var(--accent)]' : 'bg-[var(--surface)] border border-[var(--border)]'
+            }`}
+          >
+            <span
+              className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white transition-transform ${
+                autoTranslate ? 'translate-x-5' : 'translate-x-0'
               }`}
             />
           </button>

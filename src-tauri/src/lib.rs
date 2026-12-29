@@ -158,10 +158,7 @@ async fn ai_complete(
         providers::validate_model(&model)?;
         let (base_url, key) = providers::resolve(&id)?;
         let outcome = ai::send_chat_completion(&base_url, &key, &model, messages, !plain.unwrap_or(false)).await;
-        return match outcome.error {
-            Some(_) => Err("provider_request_failed".into()),
-            None => Ok(outcome),
-        };
+        return Ok(outcome);
     }
     let key = api_key.filter(|k| !k.trim().is_empty()).or_else(credentials::get).unwrap_or_default();
     if plain.unwrap_or(false) {
@@ -1581,6 +1578,44 @@ fn apply_saved_live_invoke_hotkey(app: &tauri::AppHandle) {
     }
 }
 
+static INTERVIEW_PILL_SHORTCUT: std::sync::Mutex<Option<tauri_plugin_global_shortcut::Shortcut>> =
+    std::sync::Mutex::new(None);
+
+fn unregister_interview_pill_hotkey(app: &tauri::AppHandle) {
+    use tauri_plugin_global_shortcut::GlobalShortcutExt;
+    if let Ok(mut guard) = INTERVIEW_PILL_SHORTCUT.lock() {
+        if let Some(prev) = guard.take() {
+            let _ = app.global_shortcut().unregister(prev);
+        }
+    }
+}
+
+fn apply_interview_pill_hotkey(app: &tauri::AppHandle) {
+    use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
+    unregister_interview_pill_hotkey(app);
+    if !global_hotkeys_enabled(app) {
+        return;
+    }
+    let shortcut = Shortcut::new(Some(Modifiers::CONTROL), Code::Backslash);
+    if app.global_shortcut().is_registered(shortcut) {
+        return;
+    }
+    match app.global_shortcut().on_shortcut(shortcut, move |app, scut, event| {
+        if *scut == shortcut && event.state() == ShortcutState::Pressed {
+            let _ = interview::pill::toggle_interview_pill(app, None);
+        }
+    }) {
+        Ok(()) => {
+            if let Ok(mut guard) = INTERVIEW_PILL_SHORTCUT.lock() {
+                *guard = Some(shortcut);
+            }
+        }
+        Err(e) => {
+            eprintln!("[interview] Failed to register global Ctrl+\\ pill boss-key: {e}");
+        }
+    }
+}
+
 #[tauri::command]
 async fn live_get_invoke_hotkey(app: tauri::AppHandle) -> Result<String, String> {
     Ok(read_saved_live_invoke_hotkey(&app))
@@ -1604,8 +1639,10 @@ async fn live_set_invoke_hotkey(app: tauri::AppHandle, hotkey: String) -> Result
 async fn register_shortcuts(app: tauri::AppHandle) -> Result<(), String> {
     if global_hotkeys_enabled(&app) {
         apply_saved_live_invoke_hotkey(&app);
+        apply_interview_pill_hotkey(&app);
     } else {
         unregister_live_invoke_hotkey(&app);
+        unregister_interview_pill_hotkey(&app);
     }
     Ok(())
 }
@@ -2194,9 +2231,13 @@ pub fn run() {
             interview::pill::pill_show,
             interview::pill::pill_hide,
             interview::pill::pill_toggle,
+            interview::pill::pill_popout,
+            interview::pill::pill_dock_back,
             interview::pill::pill_set_opacity,
             interview::pill::pill_set_pinned,
             interview::pill::pill_set_stealth,
+            interview::stealth::interview_set_stealth,
+            interview::stealth::interview_get_stealth,
             interview::coach::interview_coach_configured,
             interview::coach::interview_coach_set_key,
             interview::coach::interview_coach_hint,
@@ -2284,9 +2325,11 @@ pub fn run() {
                         if enabled {
                             stt::suspend_and_notify_shortcuts(app);
                             unregister_live_invoke_hotkey(app);
+                            unregister_interview_pill_hotkey(app);
                         } else {
                             stt::resume_and_ensure_shortcuts(app);
                             apply_saved_live_invoke_hotkey(app);
+                            apply_interview_pill_hotkey(app);
                         }
                     }
                     "quit" => {
@@ -2389,8 +2432,10 @@ pub fn run() {
             if !global_hotkeys_enabled(app.handle()) {
                 stt::shortcuts::suspend(app.handle());
                 unregister_live_invoke_hotkey(app.handle());
+                unregister_interview_pill_hotkey(app.handle());
             } else {
                 apply_saved_live_invoke_hotkey(app.handle());
+                apply_interview_pill_hotkey(app.handle());
             }
 
             Ok(())

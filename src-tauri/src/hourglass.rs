@@ -234,9 +234,11 @@ pub fn start_animation(app: &AppHandle) {
                 / flip_duration.as_millis() as f32;
             let angle = progress * PI;
 
-            if let Some(tray) = app_handle.tray_by_id(TRAY_ID) {
-                if let Ok(icon) = frame_image(angle) {
-                    let _ = tray.set_icon(Some(icon));
+            if !crate::interview::stealth::is_stealth_enabled() {
+                if let Some(tray) = app_handle.tray_by_id(TRAY_ID) {
+                    if let Ok(icon) = frame_image(angle) {
+                        let _ = tray.set_icon(Some(icon));
+                    }
                 }
             }
 
@@ -244,9 +246,11 @@ pub fn start_animation(app: &AppHandle) {
         }
 
         // Alarm stopped: restore to static 0° orientation
-        if let Some(tray) = app_handle.tray_by_id(TRAY_ID) {
-            if let Ok(icon) = frame_image(0.0) {
-                let _ = tray.set_icon(Some(icon));
+        if !crate::interview::stealth::is_stealth_enabled() {
+            if let Some(tray) = app_handle.tray_by_id(TRAY_ID) {
+                if let Ok(icon) = frame_image(0.0) {
+                    let _ = tray.set_icon(Some(icon));
+                }
             }
         }
     });
@@ -260,9 +264,11 @@ pub fn stop_animation(app: &AppHandle) {
         return;
     }
     stop();
-    if let Some(tray) = app.tray_by_id(TRAY_ID) {
-        if let Ok(icon) = frame_image(0.0) {
-            let _ = tray.set_icon(Some(icon));
+    if !crate::interview::stealth::is_stealth_enabled() {
+        if let Some(tray) = app.tray_by_id(TRAY_ID) {
+            if let Ok(icon) = frame_image(0.0) {
+                let _ = tray.set_icon(Some(icon));
+            }
         }
     }
 }

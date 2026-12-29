@@ -15,7 +15,45 @@
 use futures_util::stream::{self, StreamExt};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
+use std::sync::LazyLock;
 use std::time::{Duration, Instant};
+
+static OPENCODE_SESSION_ID: LazyLock<String> =
+    LazyLock::new(|| format!("tempo-{}", uuid::Uuid::new_v4()));
+
+/// True when the endpoint belongs to OpenCode's hosted inference gateway, which
+/// rejects requests without an `x-opencode-session` header (`400 MissingSessionID`).
+pub(crate) fn requires_opencode_session(url: &str) -> bool {
+    reqwest::Url::parse(url)
+        .ok()
+        .and_then(|parsed| parsed.host_str().map(str::to_ascii_lowercase))
+        .is_some_and(|host| host == "opencode.ai" || host.ends_with(".opencode.ai"))
+}
+
+/// Attaches provider-required routing headers (such as `x-opencode-session` for
+/// OpenCode Console/Go endpoints) without leaking them to unrelated hosts.
+pub(crate) fn apply_provider_headers(
+    request: reqwest::RequestBuilder,
+    url: &str,
+) -> reqwest::RequestBuilder {
+    if requires_opencode_session(url) {
+        request.header("x-opencode-session", OPENCODE_SESSION_ID.as_str())
+    } else {
+        request
+    }
+}
+
+fn extract_content_value(content: Option<&serde_json::Value>) -> String {
+    match content {
+        Some(serde_json::Value::String(text)) => text.clone(),
+        Some(serde_json::Value::Array(parts)) => parts
+            .iter()
+            .filter_map(|part| part.get("text").and_then(|t| t.as_str()))
+            .collect::<Vec<_>>()
+            .join(""),
+        _ => String::new(),
+    }
+}
 
 /// A chat message in OpenAI wire format.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -78,11 +116,12 @@ pub(crate) async fn send_chat_completion(
         body["response_format"] = serde_json::json!({ "type": "json_object" });
     }
 
-    let response = match client
+    let request = client
         .post(&url)
         .header("Content-Type", "application/json")
         .bearer_auth(key)
-        .json(&body)
+        .json(&body);
+    let response = match apply_provider_headers(request, &url)
         .send()
         .await
     {
@@ -135,11 +174,7 @@ pub(crate) async fn send_chat_completion(
         }
     };
 
-    let content = parsed
-        .pointer("/choices/0/message/content")
-        .and_then(|c| c.as_str())
-        .unwrap_or_default()
-        .to_string();
+    let content = extract_content_value(parsed.pointer("/choices/0/message/content"));
 
     if content.trim().is_empty() {
         return ChatOutcome {
@@ -198,7 +233,7 @@ pub async fn list_models(base_url: &str, api_key: &str) -> Result<Vec<String>, S
     let url = reqwest::Url::parse(&url).map_err(|e| format!("Некорректный адрес: {e}"))?;
     let native_gemini = url.host_str() == Some("generativelanguage.googleapis.com")
         && matches!(url.path(), "/v1/models" | "/v1beta/models");
-    let mut req = client.get(url);
+    let mut req = apply_provider_headers(client.get(url), &format!("{}/models", base_url.trim_end_matches('/')));
     if !key.is_empty() {
         req = if native_gemini {
             req.header("x-goog-api-key", key)
@@ -261,15 +296,18 @@ async fn probe_once(
     model: &str,
     stream_response: bool,
 ) -> Result<u64, String> {
-    let mut request = client
-        .post(url)
-        .header("Content-Type", "application/json")
-        .json(&serde_json::json!({
-            "model": model,
-            "messages": [{"role": "user", "content": "Reply with OK."}],
-            "max_tokens": 4,
-            "stream": stream_response,
-        }));
+    let mut request = apply_provider_headers(
+        client
+            .post(url)
+            .header("Content-Type", "application/json")
+            .json(&serde_json::json!({
+                "model": model,
+                "messages": [{"role": "user", "content": "Reply with OK."}],
+                "max_tokens": 4,
+                "stream": stream_response,
+            })),
+        url,
+    );
     if !key.trim().is_empty() {
         request = request.bearer_auth(key.trim());
     }
@@ -455,5 +493,31 @@ mod tests {
             .take(PROBE_MAX_MODELS)
             .collect();
         assert_eq!(bounded.len(), PROBE_MAX_MODELS);
+    }
+
+    #[test]
+    fn detects_opencode_hosts_for_session_header() {
+        assert!(requires_opencode_session("https://opencode.ai/zen/v1/chat/completions"));
+        assert!(requires_opencode_session("https://api.opencode.ai/v1/chat/completions"));
+        assert!(requires_opencode_session("https://OPENCODE.AI/go/v1/models"));
+        assert!(!requires_opencode_session("https://notopencode.ai/v1/chat/completions"));
+        assert!(!requires_opencode_session("https://api.openai.com/v1/chat/completions"));
+        assert!(!requires_opencode_session("not-a-url"));
+    }
+
+    #[test]
+    fn extracts_string_and_multipart_message_content() {
+        assert_eq!(
+            extract_content_value(Some(&serde_json::json!("hello"))),
+            "hello"
+        );
+        assert_eq!(
+            extract_content_value(Some(&serde_json::json!([
+                {"type": "text", "text": "part 1 "},
+                {"type": "text", "text": "part 2"}
+            ]))),
+            "part 1 part 2"
+        );
+        assert_eq!(extract_content_value(None), "");
     }
 }

@@ -187,6 +187,7 @@ export class AIGateway {
       : {
           baseUrl: settings.baseUrl || 'https://api.openai.com/v1',
           model: settings.model || 'gpt-4o-mini',
+          plain: true,
           messages,
         };
     const outcome = await invoke<{ content: string; error: string | null }>('ai_complete', payload);

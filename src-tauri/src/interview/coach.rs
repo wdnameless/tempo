@@ -490,10 +490,13 @@ async fn post_completion(
     let mut reasoning_fallback_used = false;
     loop {
         let body = build_request_body(input, stream, reasoning_none);
-        let mut request = client()?
-            .post(&target.url)
-            .header("Content-Type", "application/json")
-            .json(&body);
+        let mut request = crate::ai::apply_provider_headers(
+            client()?
+                .post(&target.url)
+                .header("Content-Type", "application/json")
+                .json(&body),
+            &target.url,
+        );
         let key = target.key.trim();
         if !key.is_empty() {
             request = request.bearer_auth(key);

@@ -1,9 +1,10 @@
 // src/components/interview/pill/PillRoot.tsx
-// Standalone root component for the interview-pill window.
-// Renders the 520x64 bar and docked resizable panel without App shell.
+// Standalone root component for the Echo-style floating interview window.
+// Renders the 620x56 bar and docked resizable panel without App shell.
 
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { getCurrentWindow, LogicalSize } from '@tauri-apps/api/window';
+import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { isTauri } from '../../../services/platform';
 import { onSttEvent } from '../../../services/sttEvents';
@@ -14,11 +15,14 @@ import {
   type PillMode,
 } from '../../../services/interview/pillMode';
 import { setAnswerMode } from '../../../services/interview/answerMode';
+import { useStealthMode } from '../../../services/interview/stealth';
+import { useAnswerMode } from '../useInterviewLive';
 import { PillBar, type PillStatus } from './PillBar';
 import { PillPanel } from './PillPanel';
 
-const BAR_HEIGHT = 64;
-const DEFAULT_PANEL_HEIGHT = 360;
+const PILL_WIDTH = 620;
+const BAR_HEIGHT = 56;
+const DEFAULT_PANEL_HEIGHT = 400;
 const GAP = 6;
 
 export const PillRoot: React.FC = () => {
@@ -28,6 +32,14 @@ export const PillRoot: React.FC = () => {
   const [isThemActive, setIsThemActive] = useState(false);
   const meTimerRef = useRef<number | undefined>(undefined);
   const themTimerRef = useRef<number | undefined>(undefined);
+
+  const [isPinned, setIsPinned] = useState(true);
+  const [isStealth, setStealth] = useStealthMode();
+  const activeAnswerMode = useAnswerMode();
+  const codeMode = activeAnswerMode === 'livecode';
+  const [opacity, setOpacity] = useState(0.95);
+  const [isExpanded, setIsExpanded] = useState(true);
+  const [panelHeight, setPanelHeight] = useState(DEFAULT_PANEL_HEIGHT);
 
   // Subscribe to pill mode changes (single source of truth with loopback)
   useEffect(() => {
@@ -73,20 +85,6 @@ export const PillRoot: React.FC = () => {
       if (unsub) unsub();
     };
   }, [triggerMeActive, triggerThemActive]);
-  const [isPinned, setIsPinned] = useState(true);
-  const [isStealth, setIsStealth] = useState(false);
-  const [codeMode, setCodeMode] = useState(false);
-  const [opacity, setOpacity] = useState(0.95);
-  const [isExpanded, setIsExpanded] = useState(false);
-  const [panelHeight, setPanelHeight] = useState(DEFAULT_PANEL_HEIGHT);
-
-  const isExpandedRef = useRef(isExpanded);
-  const panelHeightRef = useRef(panelHeight);
-
-  useEffect(() => {
-    isExpandedRef.current = isExpanded;
-    panelHeightRef.current = panelHeight;
-  });
 
   // Sync window size with expanded / collapsed state
   const syncWindowDimensions = useCallback(async (expanded: boolean, pHeight: number) => {
@@ -94,17 +92,19 @@ export const PillRoot: React.FC = () => {
     try {
       const targetHeight = expanded ? BAR_HEIGHT + pHeight + GAP : BAR_HEIGHT;
       const win = getCurrentWindow();
-      await win.setSize(new LogicalSize(520, targetHeight));
+      await win.setSize(new LogicalSize(PILL_WIDTH, targetHeight));
     } catch {
       // Ignored outside Tauri
     }
   }, []);
 
   const handleToggleExpand = useCallback(() => {
-    const next = !isExpanded;
-    setIsExpanded(next);
-    void syncWindowDimensions(next, panelHeight);
-  }, [isExpanded, panelHeight, syncWindowDimensions]);
+    setIsExpanded((prev) => {
+      const next = !prev;
+      void syncWindowDimensions(next, panelHeight);
+      return next;
+    });
+  }, [panelHeight, syncWindowDimensions]);
 
   const handlePanelHeightChange = useCallback(
     (newHeight: number) => {
@@ -113,13 +113,30 @@ export const PillRoot: React.FC = () => {
         void syncWindowDimensions(true, newHeight);
       }
     },
-    [isExpanded, syncWindowDimensions]
+    [isExpanded, syncWindowDimensions],
   );
 
-  // Sync window size on initial mount
+  // Sync window size on initial mount and expand automatically on popout
   useEffect(() => {
     void syncWindowDimensions(isExpanded, panelHeight);
   }, [isExpanded, panelHeight, syncWindowDimensions]);
+
+  useEffect(() => {
+    if (!isTauri()) return;
+    let cancelled = false;
+    let unsub: (() => void) | undefined;
+    void listen('pill://popout', () => {
+      if (cancelled) return;
+      setIsExpanded(true);
+    }).then((off) => {
+      if (cancelled) off();
+      else unsub = off;
+    }).catch(() => {});
+    return () => {
+      cancelled = true;
+      if (unsub) unsub();
+    };
+  }, []);
 
   // STT event listener for live speech updates
   useEffect(() => {
@@ -133,16 +150,29 @@ export const PillRoot: React.FC = () => {
     });
     return () => unsub();
   }, [triggerMeActive]);
+
   const handleToggleCodeMode = useCallback(() => {
-    setCodeMode((prev) => !prev);
     setAnswerMode(codeMode ? 'interview' : 'livecode');
   }, [codeMode]);
+
   const handleTogglePin = useCallback(() => setIsPinned((prev) => !prev), []);
-  const handleToggleStealth = useCallback(() => setIsStealth((prev) => !prev), []);
+  const handleToggleStealth = useCallback(() => {
+    void setStealth(!isStealth);
+  }, [isStealth, setStealth]);
   const handleOpacityChange = useCallback((val: number) => setOpacity(val), []);
+
   const handleModeChange = useCallback(async (next: PillMode) => {
     const switched = await switchMode(next, () => setStatus('error'), 'pill');
-    if (switched) setStatus(next === 'meeting' ? 'listening' : 'idle');
+    if (switched) {
+      setStatus(next === 'meeting' ? 'listening' : 'idle');
+      if (next === 'meeting') setIsExpanded(true);
+    }
+  }, []);
+
+  const handleDockBack = useCallback(() => {
+    if (isTauri()) {
+      void invoke('pill_dock_back').catch(console.error);
+    }
   }, []);
 
   useEffect(() => {
@@ -164,7 +194,7 @@ export const PillRoot: React.FC = () => {
   return (
     <div
       data-testid="pill-root"
-      className="w-[520px] select-none flex flex-col items-center justify-start p-0 m-0 overflow-hidden bg-transparent"
+      className="w-[620px] select-none flex flex-col items-center justify-start p-0 m-0 overflow-hidden bg-transparent"
     >
       <PillBar
         mode={mode}
@@ -180,6 +210,7 @@ export const PillRoot: React.FC = () => {
         onOpacityChange={handleOpacityChange}
         isExpanded={isExpanded}
         onToggleExpand={handleToggleExpand}
+        onDockBack={handleDockBack}
         isMicActive={status === 'listening' || isMeActive || mode === 'meeting'}
         isMeActive={isMeActive}
         isThemActive={isThemActive}
