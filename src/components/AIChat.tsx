@@ -3,7 +3,7 @@ import { ArrowUpRight, Brain, MessageSquare, MessageSquarePlus, Trash2 } from 'l
 import { applyAlarmDrafts } from '../services/alarmIntents';
 import { extractFirstUrl, fetchWebOrVideoContext } from '../services/alarmMedia';
 import { AIGateway } from '../services/aiGateway';
-import { useAIProvider, saveProvider, listProviderModels } from '../services/providers';
+import { useAIProvider, useProviders, setAIProvider, saveProvider, listProviderModels } from '../services/providers';
 import { recentConversation } from '../services/agentConversation';
 import type { LiveSessionRecord } from '../services/liveSessions';
 import type { AISettings, AlarmItem } from '../types';
@@ -389,7 +389,11 @@ export const AIChat: React.FC<AIChatProps> = ({
     [currentSessionId, onSendMessage],
   );
   const customProvider = useAIProvider();
+  const { profiles: savedProviders } = useProviders();
   const customProviderId = customProvider?.id ?? '';
+  const [modelPickerError, setModelPickerError] = useState<string | null>(null);
+  const [loadingModels, setLoadingModels] = useState(false);
+  const requestEpochRef = useRef(0);
   const [legacyModel, setLegacyModel] = useState<string>(() =>
     StoreService.getPreference<string>('tempo_ai_model', aiSettings.model || 'gpt-4o-mini'),
   );
@@ -595,9 +599,34 @@ export const AIChat: React.FC<AIChatProps> = ({
     setShowSessionsMenu(false);
   };
 
+  const refreshModelList = async () => {
+    setLoadingModels(true);
+    setModelPickerError(null);
+    try {
+      if (customProviderId) {
+        const models = await listProviderModels(customProviderId);
+        setCustomModelsState({
+          providerId: customProviderId,
+          models: Array.isArray(models) ? models.filter((m) => typeof m === 'string' && m.trim()) : [],
+        });
+      } else {
+        const models = await AIGateway.listModels(aiSettings.baseUrl);
+        if (models && models.length > 0) {
+          setFetchedModelsList(models);
+          setAvailableModels((prev) => Array.from(new Set([...prev, ...models])));
+        }
+      }
+    } catch {
+      setModelPickerError(lang === 'ru' ? 'Не удалось загрузить каталог моделей — введите ID вручную ниже.' : 'Could not fetch model catalog — enter model ID below.');
+    } finally {
+      setLoadingModels(false);
+    }
+  };
+
   const handleSelectModel = async (model: string) => {
     if (!model.trim()) return;
     const cleanModel = model.trim();
+    setModelPickerError(null);
     if (customProvider) {
       try {
         await saveProvider({ ...customProvider, model: cleanModel }, '');
@@ -606,7 +635,10 @@ export const AIChat: React.FC<AIChatProps> = ({
             ? { providerId: prev.providerId, models: Array.from(new Set([...prev.models, cleanModel])) }
             : prev,
         );
-      } catch {
+      } catch (err) {
+        setModelPickerError(
+          err instanceof Error && err.message ? err.message : (lang === 'ru' ? 'Не удалось переключить модель' : 'Failed to switch model'),
+        );
         return;
       }
       setShowModelMenu(false);
@@ -682,10 +714,16 @@ export const AIChat: React.FC<AIChatProps> = ({
   };
 
 
+  const handleCancelCompiling = () => {
+    requestEpochRef.current += 1;
+    updateTurn({ isCompiling: false });
+  };
+
   const handleSend = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     if (!inputText.trim() || isCompiling || applying) return;
 
+    const myEpoch = ++requestEpochRef.current;
     const textToSend = inputText.trim();
     updateTurn({ inputText: '', isCompiling: true });
 
@@ -723,11 +761,15 @@ export const AIChat: React.FC<AIChatProps> = ({
         onNavigateToModule('alarms');
       }
 
-      // 2. Enrich message with fetched YouTube/web content if the user shared a link
+      // 2. Enrich message with fetched YouTube/web content (bounded to 8s so links never hang chat)
       let compilerInput = textToSend;
       const sharedUrl = extractFirstUrl(textToSend);
       if (sharedUrl) {
-        const fetched = await fetchWebOrVideoContext(sharedUrl);
+        const fetched = await Promise.race([
+          fetchWebOrVideoContext(sharedUrl),
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), 8_000)),
+        ]);
+        if (myEpoch !== requestEpochRef.current) return;
         if (fetched?.text) {
           compilerInput = `${textToSend}\n\n[Содержимое по ссылке]\n${fetched.text}`;
         }
@@ -744,6 +786,7 @@ export const AIChat: React.FC<AIChatProps> = ({
       const actionPlan = history && history.length
         ? await AICompilerService.compileIntent(compilerInput, settings, new Date(), history)
         : await AICompilerService.compileIntent(compilerInput, settings);
+      if (myEpoch !== requestEpochRef.current) return;
 
       // 3. Alarms intent: proposal renders as preview card, nothing written before confirm
       if (actionPlan.action === 'create_alarms' && actionPlan.alarms && actionPlan.alarms.length > 0) {
@@ -788,16 +831,20 @@ export const AIChat: React.FC<AIChatProps> = ({
         return;
       }
 
+      if (myEpoch !== requestEpochRef.current) return;
       // 5. Execute against app services for other actions
       const outcome = await AICompilerService.executeAction(actionPlan);
-
+      if (myEpoch !== requestEpochRef.current) return;
 
       sendAssistantMsg(outcome.explanation);
     } catch (err: unknown) {
+      if (myEpoch !== requestEpochRef.current) return;
       const errorMsg = err instanceof Error ? err.message : 'Неизвестная ошибка';
       sendAssistantMsg(`Произошла ошибка при обработке запроса: ${errorMsg}. Чат остаётся доступен.`, 'err');
     } finally {
-      updateTurn({ isCompiling: false });
+      if (myEpoch === requestEpochRef.current) {
+        updateTurn({ isCompiling: false });
+      }
     }
   };
 
@@ -981,12 +1028,67 @@ export const AIChat: React.FC<AIChatProps> = ({
               {showModelMenu && (
                 <div
                   data-testid="chat-model-dropdown"
-                  className="absolute right-0 top-full mt-1 w-60 bg-[var(--surface)] border border-[var(--border)] rounded-xl shadow-2xl p-2 z-50 text-xs"
+                  className="absolute right-0 top-full mt-1.5 w-72 bg-[var(--surface)] border border-[var(--border)] rounded-xl shadow-xl p-2.5 z-50 text-xs space-y-2"
                 >
-                  <div className="text-[10px] uppercase font-bold text-[var(--text-muted)] tracking-wider mb-1.5 px-1">
-                    {t.chatModel}
+                  {/* Saved custom providers switcher */}
+                  {savedProviders.length > 0 && (
+                    <div className="space-y-1 pb-2 border-b border-[var(--border-subtle)]">
+                      <div className="text-[10px] uppercase font-semibold text-[var(--text-muted)] tracking-wider px-1">
+                        {lang === 'ru' ? 'Провайдеры' : 'Providers'}
+                      </div>
+                      <div className="flex flex-wrap gap-1">
+                        {savedProviders.map((p) => {
+                          const isSelected = customProviderId === p.id;
+                          return (
+                            <button
+                              key={p.id}
+                              type="button"
+                              onClick={() => {
+                                setModelPickerError(null);
+                                setAIProvider(p.id);
+                              }}
+                              className={`px-2 py-1 rounded-md text-[11px] font-medium border transition-colors cursor-pointer ${
+                                isSelected
+                                  ? 'bg-[var(--accent)] text-[var(--accent-fg)] border-transparent'
+                                  : 'bg-[var(--bg)] text-[var(--text-muted)] border-[var(--border)] hover:text-[var(--text)]'
+                              }`}
+                            >
+                              {p.name}
+                            </button>
+                          );
+                        })}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setModelPickerError(null);
+                            setAIProvider('');
+                          }}
+                          className={`px-2 py-1 rounded-md text-[11px] font-medium border transition-colors cursor-pointer ${
+                            !customProviderId
+                              ? 'bg-[var(--accent)] text-[var(--accent-fg)] border-transparent'
+                              : 'bg-[var(--bg)] text-[var(--text-muted)] border-[var(--border)] hover:text-[var(--text)]'
+                          }`}
+                        >
+                          {lang === 'ru' ? 'Базовый' : 'Default'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="flex items-center justify-between px-1">
+                    <span className="text-[10px] uppercase font-semibold text-[var(--text-muted)] tracking-wider">
+                      {t.chatModel}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={loadingModels}
+                      onClick={() => void refreshModelList()}
+                      className="text-[10px] text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer disabled:opacity-40"
+                    >
+                      {loadingModels ? (lang === 'ru' ? 'Загрузка…' : 'Loading…') : (lang === 'ru' ? 'Обновить' : 'Refresh')}
+                    </button>
                   </div>
-                  <div className="space-y-1 max-h-48 overflow-y-auto mb-2 pr-0.5">
+                  <div className="space-y-1 max-h-48 overflow-y-auto pr-0.5">
                     {modelOptions.map((m) => {
                       const isActive = m === activeModel;
                       return (
@@ -994,10 +1096,10 @@ export const AIChat: React.FC<AIChatProps> = ({
                           key={m}
                           type="button"
                           data-testid={`model-option-${m}`}
-                          onClick={() => handleSelectModel(m)}
-                          className={`w-full text-left px-2.5 py-1.5 rounded-lg flex items-center justify-between font-mono text-[11px] transition-colors ${
+                          onClick={() => void handleSelectModel(m)}
+                          className={`w-full text-left px-2.5 py-1.5 rounded-lg flex items-center justify-between font-mono text-[11px] transition-colors cursor-pointer ${
                             isActive
-                              ? 'bg-[var(--accent)] text-[var(--accent-fg)] font-bold'
+                              ? 'bg-[var(--accent)] text-[var(--accent-fg)] font-semibold'
                               : 'hover:bg-[var(--elevated)] text-[var(--text)]'
                           }`}
                           style={isActive ? { color: 'var(--accent-fg, #000)' } : undefined}
@@ -1008,15 +1110,19 @@ export const AIChat: React.FC<AIChatProps> = ({
                       );
                     })}
                   </div>
-                  {modelOptions.length <= 1 &&
-                    !hasFetchedModels && (
-                      <div
-                        data-testid="chat-no-models-hint"
-                        className="px-2 py-1 text-[10px] text-[var(--text-muted)] italic leading-tight"
-                      >
-                        {lang === 'ru' ? 'Укажите модель ниже или загрузите список в настройках ИИ.' : 'Enter a model below or fetch the list in AI settings.'}
-                      </div>
-                    )}
+                  {modelPickerError && (
+                    <div className="px-2 py-1 text-[10px] text-[var(--danger-text)] bg-[var(--danger-soft)] rounded-md">
+                      {modelPickerError}
+                    </div>
+                  )}
+                  {modelOptions.length <= 1 && !hasFetchedModels && !modelPickerError && (
+                    <div
+                      data-testid="chat-no-models-hint"
+                      className="px-2 py-1 text-[10px] text-[var(--text-muted)] leading-tight"
+                    >
+                      {lang === 'ru' ? 'Нажмите «Обновить» или введите ID модели ниже.' : 'Click Refresh or enter a model ID below.'}
+                    </div>
+                  )}
 
                   {/* Free-text model input */}
                   <div className="pt-2 border-t border-[var(--border)] flex items-center space-x-1.5">
@@ -1028,7 +1134,7 @@ export const AIChat: React.FC<AIChatProps> = ({
                       onKeyDown={(e) => {
                         if (e.key === 'Enter') {
                           e.preventDefault();
-                          handleSelectModel(customModelInput);
+                          void handleSelectModel(customModelInput);
                         }
                       }}
                       placeholder={t.chatCustomModel}
@@ -1038,8 +1144,8 @@ export const AIChat: React.FC<AIChatProps> = ({
                       type="button"
                       data-testid="chat-custom-model-apply"
                       disabled={!customModelInput.trim()}
-                      onClick={() => handleSelectModel(customModelInput)}
-                      className="px-2 py-1 bg-[var(--accent)] text-[var(--accent-fg)] text-[11px] font-medium rounded-lg disabled:opacity-40 hover:opacity-90 transition-opacity"
+                      onClick={() => void handleSelectModel(customModelInput)}
+                      className="px-2 py-1 bg-[var(--accent)] text-[var(--accent-fg)] text-[11px] font-medium rounded-lg disabled:opacity-40 hover:opacity-90 transition-opacity cursor-pointer"
                       style={{ color: 'var(--accent-fg, #000)' }}
                     >
                       OK
@@ -1198,11 +1304,19 @@ export const AIChat: React.FC<AIChatProps> = ({
         )}
 
         {isCompiling && (
-          <div className="flex items-center space-x-2 text-[var(--text-muted)] text-xs p-2">
-            <div className="w-2 h-2 rounded-full bg-[var(--accent)] animate-bounce" />
-            <div className="w-2 h-2 rounded-full bg-[var(--accent)] animate-bounce [animation-delay:0.2s]" />
-            <div className="w-2 h-2 rounded-full bg-[var(--accent)] animate-bounce [animation-delay:0.4s]" />
-            <span className="ml-2">{t.chatCompiling}</span>
+          <div className="flex items-center justify-between gap-3 text-[var(--text-muted)] text-xs px-3 py-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface)]/60">
+            <div className="flex items-center space-x-2">
+              <div className="w-1.5 h-1.5 rounded-full bg-[var(--accent)] animate-pulse" />
+              <span>{t.chatCompiling}</span>
+            </div>
+            <button
+              type="button"
+              data-testid="chat-cancel-btn"
+              onClick={handleCancelCompiling}
+              className="px-2 py-0.5 rounded-md text-[11px] text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--elevated)] border border-[var(--border)] transition-colors cursor-pointer"
+            >
+              {lang === 'ru' ? 'Стоп' : 'Stop'}
+            </button>
           </div>
         )}
         <div ref={messagesEndRef} />

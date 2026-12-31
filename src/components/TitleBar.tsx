@@ -146,7 +146,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
             onClick={handleUpdateClick}
             title={t.updateIdle}
             aria-label={t.updateIdle}
-            className="h-6 px-2 rounded-lg flex items-center space-x-1.5 bg-white/5 hover:bg-white/10 text-[var(--text-muted)] hover:text-[var(--text)] transition-colors text-[10px] font-medium"
+            className="h-7 px-2 rounded-lg flex items-center space-x-1.5 bg-transparent hover:bg-[var(--surface-hover)] text-[var(--text-muted)] hover:text-[var(--text)] transition-colors text-[11px] font-medium cursor-pointer"
           >
             <RefreshCw size={11} />
             <span>{t.updateIdle}</span>
@@ -257,12 +257,12 @@ export const TitleBar: React.FC<TitleBarProps> = ({
         }
         void WindowService.startDragging();
       }}
-      className="relative z-40 w-full flex items-center justify-between gap-4 px-4 py-2.5 select-none cursor-default bg-[var(--surface)] border-b border-[var(--border-subtle)] shrink-0"
+      className="relative z-40 w-full flex items-center justify-between gap-4 px-4 h-11 select-none cursor-default bg-[var(--bg)] border-b border-[var(--border-subtle)] shrink-0"
     >
       <div className="flex items-center space-x-1.5">
         {!isCompact && (
-          <div className="flex flex-col select-none pt-0.5">
-            <span className="text-sm font-black tracking-[0.25em] uppercase text-white font-sans leading-none">
+          <div className="flex flex-col select-none">
+            <span className="text-xs font-bold tracking-[0.22em] uppercase text-[var(--text)] font-sans leading-none">
               TEMPO
             </span>
           </div>
@@ -278,6 +278,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
               }}
               title={t.titleBarMaximize}
               aria-label={t.titleBarMaximize}
+              className="w-7 h-7 rounded-lg flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface-hover)] transition-colors cursor-pointer"
             >
               <Maximize2 size={12} />
             </button>
@@ -291,19 +292,19 @@ export const TitleBar: React.FC<TitleBarProps> = ({
           title={t.searchPlaceholder}
           aria-label={t.paletteDialogLabel}
           onClick={() => window.dispatchEvent(new CustomEvent('tempo:spotlight'))}
-          className="ml-auto hidden sm:flex h-8 w-[min(34vw,380px)] min-w-0 items-center gap-2 rounded-control border border-[var(--border)] bg-[var(--bg)] px-3 text-meta text-[var(--text-muted)] hover:text-[var(--text)] hover:border-[var(--border-strong)] xl:absolute xl:left-1/2 xl:-translate-x-1/2"
+          className="ml-auto hidden sm:flex h-7 w-[min(32vw,340px)] min-w-0 items-center gap-2 rounded-lg border border-[var(--border)] bg-[var(--surface)]/70 px-2.5 text-meta text-[var(--text-muted)] hover:text-[var(--text)] hover:border-[var(--border-strong)] transition-colors cursor-pointer xl:absolute xl:left-1/2 xl:-translate-x-1/2"
         >
-          <Search size={14} className="shrink-0" />
+          <Search size={13} className="shrink-0 opacity-70" />
           <span className="truncate max-lg:hidden">{t.searchPlaceholder}</span>
           <span className="lg:hidden">{t.searchGroupCommands}</span>
-          {searchKeys && <kbd className="ml-auto shrink-0 font-mono text-micro">{searchKeys}</kbd>}
+          {searchKeys && <kbd className="ml-auto shrink-0 font-mono text-[10px] opacity-60">{searchKeys}</kbd>}
         </button>
       )}
 
-      <div className="flex items-center space-x-2" data-no-drag>
+      <div className="flex items-center gap-0.5" data-no-drag>
         {displayVersion && (
-          <div className="h-7 flex items-center select-none leading-none opacity-60 hover:opacity-90 transition-opacity">
-            <span className="text-micro font-mono text-[var(--text-secondary)]">
+          <div className="h-7 px-1.5 flex items-center select-none leading-none opacity-50 hover:opacity-80 transition-opacity">
+            <span className="text-[11px] font-mono text-[var(--text-muted)]">
               {displayVersion}
             </span>
           </div>
@@ -314,13 +315,13 @@ export const TitleBar: React.FC<TitleBarProps> = ({
 
         {!isCompact && (
           <>
-            {/* Always on top toggle */}
+            <span className="w-px h-3.5 bg-[var(--border)] mx-1" aria-hidden="true" />
             {/* Screenshot button */}
             <button
               onClick={() => void openCapture()}
               title="Снимок экрана (PrintScreen)"
               aria-label="Снимок экрана"
-              className="w-7 h-7 rounded-lg flex items-center justify-center bg-white/5 hover:bg-white/10 transition-colors text-[var(--text-muted)] hover:text-[var(--text)]"
+              className="w-7 h-7 rounded-lg flex items-center justify-center bg-transparent hover:bg-[var(--surface-hover)] transition-colors text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer"
             >
               <Camera size={13} />
             </button>
@@ -329,8 +330,11 @@ export const TitleBar: React.FC<TitleBarProps> = ({
               onClick={onTogglePin}
               title={isPinned ? t.titleBarUnpin : t.titleBarPin}
               aria-label={isPinned ? t.titleBarUnpin : t.titleBarPin}
-              className="w-7 h-7 rounded-lg flex items-center justify-center bg-white/5 hover:bg-white/10 transition-colors text-[var(--text-muted)] hover:text-[var(--text)]"
-              style={{ color: isPinned ? 'var(--text)' : undefined }}
+              className={`w-7 h-7 rounded-lg flex items-center justify-center transition-colors cursor-pointer ${
+                isPinned
+                  ? 'bg-[var(--surface-active)] text-[var(--text)]'
+                  : 'bg-transparent hover:bg-[var(--surface-hover)] text-[var(--text-muted)] hover:text-[var(--text)]'
+              }`}
             >
               {isPinned ? <Pin size={13} /> : <PinOff size={13} />}
             </button>
@@ -340,42 +344,45 @@ export const TitleBar: React.FC<TitleBarProps> = ({
               onClick={onToggleCompact}
               title={t.titleBarCompact}
               aria-label={t.titleBarCompact}
-              className="w-7 h-7 rounded-lg flex items-center justify-center bg-white/5 hover:bg-white/10 transition-colors text-[var(--text-muted)] hover:text-[var(--text)]"
+              className="w-7 h-7 rounded-lg flex items-center justify-center bg-transparent hover:bg-[var(--surface-hover)] transition-colors text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer"
             >
               <Minimize2 size={13} />
             </button>
           </>
         )}
 
-        {/* Minimize (matches reference —) */}
+        <span className="w-px h-3.5 bg-[var(--border)] mx-1" aria-hidden="true" />
+
+        {/* Minimize */}
         <button
           onClick={() => WindowService.minimize()}
           title={t.titleBarMinimize}
           aria-label={t.titleBarMinimize}
-          className="w-7 h-7 rounded-lg flex items-center justify-center bg-white/5 hover:bg-white/15 active:scale-95 transition-all text-[var(--text-muted)] hover:text-[var(--text)]"
+          className="w-7 h-7 rounded-lg flex items-center justify-center bg-transparent hover:bg-[var(--surface-hover)] transition-colors text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer"
         >
-          <Minus size={15} strokeWidth={2.5} />
+          <Minus size={14} strokeWidth={2} />
         </button>
 
-        {/* Maximize / Restore to full screen */}
+        {/* Maximize / Restore */}
         <button
           onClick={() => WindowService.toggleMaximize()}
           title={t.titleBarMaximize}
           aria-label={t.titleBarMaximize}
-          className="w-7 h-7 rounded-lg flex items-center justify-center bg-white/5 hover:bg-white/15 active:scale-95 transition-all text-[var(--text-muted)] hover:text-[var(--text)]"
+          className="w-7 h-7 rounded-lg flex items-center justify-center bg-transparent hover:bg-[var(--surface-hover)] transition-colors text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer"
         >
-          <Maximize2 size={13} strokeWidth={2.2} />
+          <Maximize2 size={12} strokeWidth={2} />
         </button>
-        {/* Close (matches reference ✕) */}
+
+        {/* Close */}
         <button
           onClick={async () => {
             await WindowService.close();
           }}
           title={t.titleBarCloseToTray}
           aria-label={t.titleBarCloseToTray}
-          className="w-7 h-7 rounded-lg flex items-center justify-center bg-white/5 hover:bg-red-500/80 hover:text-white active:scale-95 transition-all text-[var(--text-muted)]"
+          className="w-7 h-7 rounded-lg flex items-center justify-center bg-transparent hover:bg-red-500/80 hover:text-white transition-colors text-[var(--text-muted)] cursor-pointer"
         >
-          <X size={15} strokeWidth={2.5} />
+          <X size={14} strokeWidth={2} />
         </button>
       </div>
     </div>

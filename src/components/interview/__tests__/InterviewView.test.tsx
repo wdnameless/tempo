@@ -73,6 +73,18 @@ describe('InterviewView redesigned controls, stealth & popout', () => {
     expect(localStorage.getItem(AUTO_TRANSLATE_STORAGE_KEY)).toBe('true');
     expect(toggle.getAttribute('aria-checked')).toBe('true');
   });
+
+  it('renders inline model picker and persists selected coach model', () => {
+    render(<InterviewView />);
+    const pickerBtn = screen.getByTestId('interview-model-picker-btn');
+    expect(screen.queryByTestId('interview-model-picker-menu')).toBeNull();
+
+    fireEvent.click(pickerBtn);
+    expect(screen.getByTestId('interview-model-picker-menu')).toBeTruthy();
+
+    fireEvent.click(screen.getByText('OpenRouter Free'));
+    expect(localStorage.getItem('tempo_interview_coach_model')).toBe('openrouter/free');
+  });
 });
 
 describe('SubtitleRow single-column default & opt-in translation', () => {

@@ -1,5 +1,5 @@
 // src/components/interview/pill/PillPanel.tsx
-// Docked resizable feed panel for the Echo-style floating interview window.
+// Docked resizable feed panel for the Pluely-style floating interview widget.
 
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
@@ -143,16 +143,16 @@ export const PillPanel: React.FC<PillPanelProps> = ({
 
   const emptyState = (
     <div className="flex flex-col items-center justify-center h-full min-h-[160px] text-center p-5">
-      <div className="w-9 h-9 rounded-xl bg-white/[0.04] border border-white/[0.08] flex items-center justify-center mb-2.5 text-neutral-400">
-        <Sparkles className="w-4 h-4" />
+      <div className="w-8 h-8 rounded-lg bg-white/[0.04] border border-white/[0.08] flex items-center justify-center mb-2 text-neutral-400">
+        <Sparkles className="w-3.5 h-3.5" />
       </div>
-      <p className="text-xs text-neutral-300 font-medium mb-1">
-        {ru ? 'Копилот интервью готов' : 'Interview copilot ready'}
+      <p className="text-xs text-neutral-200 font-medium mb-1">
+        {ru ? 'Готов к интервью' : 'Ready for interview'}
       </p>
       <p className="text-[11px] text-neutral-500 max-w-xs leading-relaxed">
         {ru
-          ? 'Слушаю собеседника и готовлю подсказки. Можно также ввести вопрос вручную ниже.'
-          : 'Listening to the interviewer for live hints. You can also type a question below.'}
+          ? 'Слушаю собеседника и готовлю подсказки. Вопрос можно ввести ниже.'
+          : 'Listening to the interviewer for live hints, or type a question below.'}
       </p>
     </div>
   );
@@ -163,7 +163,7 @@ export const PillPanel: React.FC<PillPanelProps> = ({
       className="w-[620px] select-none flex flex-col rounded-2xl border backdrop-blur-xl shadow-2xl transition-all duration-150 overflow-hidden mt-1.5"
       style={{
         height: `${height}px`,
-        backgroundColor: `rgba(11, 11, 15, ${opacity})`,
+        backgroundColor: `rgba(12, 12, 14, ${opacity})`,
         borderColor: 'var(--border)',
         color: 'var(--text)',
       }}
@@ -180,27 +180,27 @@ export const PillPanel: React.FC<PillPanelProps> = ({
               onChange={(e) => live.setDictationText(e.target.value)}
               placeholder={t.dictation_textarea_placeholder}
               aria-label={t.dictation_textarea_placeholder}
-              className="flex-1 w-full bg-white/[0.03] border border-white/10 rounded-xl p-3 text-sm text-neutral-100 placeholder-neutral-500 resize-none focus:outline-none focus:ring-1 focus:ring-white/30 font-sans leading-relaxed selection:bg-white/20"
+              className="flex-1 w-full bg-white/[0.03] border border-white/[0.08] rounded-xl p-3 text-sm text-neutral-100 placeholder-neutral-500 resize-none focus:outline-none focus:border-white/25 font-sans leading-relaxed selection:bg-white/20"
             />
           </div>
 
-          <div className="flex items-center justify-between shrink-0 pt-1">
+          <div className="flex items-center justify-between shrink-0 pt-0.5">
             <div
               data-testid="pill-dictation-lang-note"
-              className="flex items-center gap-1.5 text-[11px] text-neutral-400 font-mono bg-white/[0.04] px-2.5 py-1 rounded-lg border border-white/[0.08]"
+              className="flex items-center gap-1.5 text-[11px] text-neutral-400 font-mono"
             >
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
               <span>{t.dictation_lang_note}: {lang.toUpperCase()}</span>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5">
               <button
                 type="button"
                 data-testid="pill-dictation-clear-btn"
                 aria-label={t.dictation_clear_btn}
                 onClick={handleClearDictation}
                 disabled={!live.dictationText}
-                className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium text-neutral-400 hover:text-white hover:bg-white/5 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium text-neutral-400 hover:text-white hover:bg-white/[0.06] transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
               >
                 <Trash2 className="w-3.5 h-3.5" />
                 <span>{t.dictation_clear_btn}</span>
@@ -212,7 +212,7 @@ export const PillPanel: React.FC<PillPanelProps> = ({
                 aria-label={t.dictation_copy_btn}
                 onClick={() => void handleCopyDictation()}
                 disabled={!live.dictationText}
-                className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-white/[0.06] hover:bg-white/10 text-neutral-200 hover:text-white border border-white/10 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-white/[0.06] hover:bg-white/10 text-neutral-200 border border-white/[0.08] transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
               >
                 {copiedDictation ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
                 <span>{copiedDictation ? t.dictation_copied : t.dictation_copy_btn}</span>
@@ -224,9 +224,9 @@ export const PillPanel: React.FC<PillPanelProps> = ({
                 aria-label={t.dictation_insert_btn}
                 onClick={() => void handleInsertDictation()}
                 disabled={!live.dictationText}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/40 shadow-sm transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-white text-black hover:bg-neutral-200 transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
               >
-                {insertedFeedback ? <Check className="w-3.5 h-3.5 text-emerald-300" /> : <Send className="w-3.5 h-3.5" />}
+                {insertedFeedback ? <Check className="w-3.5 h-3.5" /> : <Send className="w-3.5 h-3.5" />}
                 <span>{insertedFeedback ? t.dictation_inserted : t.dictation_insert_btn}</span>
               </button>
             </div>
@@ -234,8 +234,8 @@ export const PillPanel: React.FC<PillPanelProps> = ({
         </div>
       ) : (
         <>
-          {/* Clean 1-row Echo-style toolbar */}
-          <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-white/[0.07] bg-white/[0.02] shrink-0">
+          {/* Whisper-quiet monochrome micro-toolbar */}
+          <div className="flex items-center justify-between gap-2 px-3 h-9 border-b border-white/[0.06] shrink-0">
             <div
               data-testid="mode-switch"
               role="radiogroup"
@@ -258,9 +258,9 @@ export const PillPanel: React.FC<PillPanelProps> = ({
                     aria-checked={active}
                     data-testid={`mode-switch-${m}`}
                     onClick={() => setAnswerMode(m)}
-                    className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer ${
+                    className={`px-2 py-0.5 rounded-md text-[11px] font-medium transition-colors cursor-pointer ${
                       active
-                        ? 'bg-white/15 text-white shadow-sm'
+                        ? 'bg-white text-black'
                         : 'text-neutral-400 hover:text-white'
                     }`}
                   >
@@ -270,7 +270,7 @@ export const PillPanel: React.FC<PillPanelProps> = ({
               })}
             </div>
 
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-1">
               <button
                 type="button"
                 data-testid="pill-auto-ask-btn"
@@ -278,10 +278,10 @@ export const PillPanel: React.FC<PillPanelProps> = ({
                 aria-label={t.interviewAutoAskAria || t.autoAsk_aria || 'Auto-answer'}
                 title={live.autoAsk ? (t.interviewAutoAskOn || t.autoAsk_on) : (t.interviewAutoAskOff || t.autoAsk_off)}
                 onClick={live.toggleAutoAsk}
-                className={`px-2 py-1 rounded-md text-[11px] font-medium border transition-colors cursor-pointer flex items-center gap-1 ${
+                className={`px-2 py-1 rounded-md text-[11px] font-medium transition-colors cursor-pointer flex items-center gap-1 ${
                   live.autoAsk
-                    ? 'bg-amber-500/15 text-amber-300 border-amber-500/35'
-                    : 'bg-white/[0.03] text-neutral-400 border-white/[0.08] hover:text-white'
+                    ? 'bg-white/15 text-white'
+                    : 'text-neutral-500 hover:text-neutral-200 hover:bg-white/[0.05]'
                 }`}
               >
                 <Zap className={`w-3 h-3 ${live.autoAsk ? 'fill-current' : ''}`} />
@@ -294,10 +294,10 @@ export const PillPanel: React.FC<PillPanelProps> = ({
                 aria-pressed={autoTranslate}
                 title={ru ? 'Автоперевод иностранных реплик собеседника' : 'Auto-translate foreign interviewer speech'}
                 onClick={() => setAutoTranslate(!autoTranslate)}
-                className={`p-1.5 rounded-md border transition-colors cursor-pointer ${
+                className={`p-1.5 rounded-md transition-colors cursor-pointer ${
                   autoTranslate
-                    ? 'bg-sky-500/15 text-sky-300 border-sky-500/35'
-                    : 'bg-white/[0.03] text-neutral-400 border-white/[0.08] hover:text-white'
+                    ? 'bg-white/15 text-white'
+                    : 'text-neutral-500 hover:text-neutral-200 hover:bg-white/[0.05]'
                 }`}
               >
                 <Languages className="w-3.5 h-3.5" />
@@ -310,7 +310,7 @@ export const PillPanel: React.FC<PillPanelProps> = ({
                   onClick={live.handleClearFeed}
                   title={t.interviewClear}
                   aria-label={t.interviewClear}
-                  className="p-1.5 rounded-md text-neutral-400 hover:text-rose-400 hover:bg-white/5 transition-colors cursor-pointer"
+                  className="p-1.5 rounded-md text-neutral-500 hover:text-rose-400 hover:bg-white/[0.05] transition-colors cursor-pointer"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
                 </button>
@@ -318,7 +318,6 @@ export const PillPanel: React.FC<PillPanelProps> = ({
             </div>
           </div>
 
-          {/* Error notification banner */}
           {live.errorMessage && (
             <div className="flex items-center justify-between gap-2 px-3 py-1.5 bg-rose-500/10 border-b border-rose-500/20 text-rose-300 text-xs shrink-0">
               <div className="flex items-center gap-1.5 min-w-0">
@@ -357,14 +356,14 @@ export const PillPanel: React.FC<PillPanelProps> = ({
         </>
       )}
 
-      {/* Resize handle at bottom */}
+      {/* Subtle resize grip */}
       <div
         data-testid="pill-resize-handle"
         onMouseDown={handleResizeStart}
         title={ru ? 'Потяните, чтобы изменить высоту' : 'Drag to resize panel'}
-        className="h-2.5 w-full flex items-center justify-center cursor-row-resize bg-transparent hover:bg-white/10 transition-colors shrink-0"
+        className="h-2.5 w-full flex items-center justify-center cursor-row-resize bg-transparent hover:bg-white/[0.06] transition-colors shrink-0"
       >
-        <GripHorizontal className="w-4 h-2.5 text-neutral-600" />
+        <GripHorizontal className="w-4 h-2.5 text-neutral-700" />
       </div>
     </div>
   );

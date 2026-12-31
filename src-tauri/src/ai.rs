@@ -73,7 +73,21 @@ pub struct ChatOutcome {
 
 /// Longest we wait for a model before giving up. Chat models can be slow, but
 /// an unbounded wait leaves the UI spinning forever on a dead endpoint.
-const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(45);
+const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
+
+fn strip_think_blocks(raw: &str) -> String {
+    let mut s = raw.to_string();
+    while let Some(start) = s.find("<think>") {
+        if let Some(end_rel) = s[start + 7..].find("</think>") {
+            let end = start + 7 + end_rel + 8;
+            s.replace_range(start..end, "");
+        } else {
+            break;
+        }
+    }
+    s.trim().to_string()
+}
 
 /// Asks an OpenAI-compatible endpoint for a completion.
 ///
@@ -97,7 +111,12 @@ pub(crate) async fn send_chat_completion(
         };
     }
 
-    let client = match reqwest::Client::builder().timeout(TIMEOUT).redirect(reqwest::redirect::Policy::none()).build() {
+    let client = match reqwest::Client::builder()
+        .timeout(TIMEOUT)
+        .connect_timeout(CONNECT_TIMEOUT)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+    {
         Ok(client) => client,
         Err(e) => {
             return ChatOutcome {
@@ -107,51 +126,70 @@ pub(crate) async fn send_chat_completion(
         }
     };
 
-    let mut body = serde_json::json!({
-        "model": model,
-        "messages": messages,
-        "temperature": 0.3,
-    });
-    if json_object {
-        body["response_format"] = serde_json::json!({ "type": "json_object" });
-    }
-
-    let request = client
-        .post(&url)
-        .header("Content-Type", "application/json")
-        .bearer_auth(key)
-        .json(&body);
-    let response = match apply_provider_headers(request, &url)
-        .send()
-        .await
-    {
-        Ok(response) => response,
-        Err(e) => {
-            return ChatOutcome {
-                content: String::new(),
-                error: Some(if e.is_timeout() {
-                    format!("timeout: Модель не ответила за {} с ({url}).", TIMEOUT.as_secs())
-                } else if e.is_connect() {
-                    format!("offline: Не удалось подключиться к {url}. Проверьте Base URL и сеть.")
-                } else {
-                    format!("offline: Ошибка сети: {e}")
-                }),
-            }
+    let mut use_json_format = json_object;
+    let mut retried_without_json = false;
+    let (status, text) = loop {
+        let mut body = serde_json::json!({
+            "model": model,
+            "messages": messages,
+            "temperature": 0.3,
+        });
+        if use_json_format {
+            body["response_format"] = serde_json::json!({ "type": "json_object" });
         }
+
+        let request = client
+            .post(&url)
+            .header("Content-Type", "application/json")
+            .bearer_auth(key)
+            .json(&body);
+        let response = match apply_provider_headers(request, &url).send().await {
+            Ok(response) => response,
+            Err(e) => {
+                return ChatOutcome {
+                    content: String::new(),
+                    error: Some(if e.is_timeout() {
+                        format!("timeout: Модель не ответила за {} с ({url}).", TIMEOUT.as_secs())
+                    } else if e.is_connect() {
+                        format!("offline: Не удалось подключиться к {url}. Проверьте Base URL и сеть.")
+                    } else {
+                        format!("offline: Ошибка сети: {e}")
+                    }),
+                }
+            }
+        };
+
+        let status = response.status();
+        let text = response.text().await.unwrap_or_default();
+
+        // Some OpenAI-compatible gateways/models reject `response_format: json_object`
+        // with HTTP 400/422; retry once cleanly without it instead of failing the chat turn.
+        if !status.is_success()
+            && use_json_format
+            && !retried_without_json
+            && matches!(status.as_u16(), 400 | 422)
+        {
+            use_json_format = false;
+            retried_without_json = true;
+            continue;
+        }
+        break (status, text);
     };
 
-    let status = response.status();
-    let text = response.text().await.unwrap_or_default();
-
     if !status.is_success() {
-        let detail = serde_json::from_str::<serde_json::Value>(&text)
-            .ok()
-            .and_then(|v| {
-                v.pointer("/error/message")
-                    .and_then(|m| m.as_str())
-                    .map(str::to_string)
-            })
-            .unwrap_or_else(|| text.chars().take(300).collect());
+        let lower = text.to_ascii_lowercase();
+        let detail = if lower.contains("<!doctype html") || lower.contains("<html") {
+            format!("Шлюз провайдера временно недоступен ({status})")
+        } else {
+            serde_json::from_str::<serde_json::Value>(&text)
+                .ok()
+                .and_then(|v| {
+                    v.pointer("/error/message")
+                        .and_then(|m| m.as_str())
+                        .map(str::to_string)
+                })
+                .unwrap_or_else(|| text.chars().take(300).collect())
+        };
 
         let prefix = if status.as_u16() == 401 || status.as_u16() == 403 {
             "auth"
@@ -174,7 +212,19 @@ pub(crate) async fn send_chat_completion(
         }
     };
 
-    let content = extract_content_value(parsed.pointer("/choices/0/message/content"));
+    let primary = extract_content_value(parsed.pointer("/choices/0/message/content"));
+    let cleaned = strip_think_blocks(&primary);
+    let content = if !cleaned.is_empty() {
+        cleaned
+    } else {
+        // Reasoning models (e.g. OpenCode free models) occasionally place text in reasoning_content
+        let fallback = extract_content_value(
+            parsed
+                .pointer("/choices/0/message/reasoning_content")
+                .or_else(|| parsed.pointer("/choices/0/message/reasoning")),
+        );
+        strip_think_blocks(&fallback)
+    };
 
     if content.trim().is_empty() {
         return ChatOutcome {

@@ -7,6 +7,7 @@
 import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { coachError, coachHint, coachPreference } from '../../services/interview/coach';
+import { getAIProvider } from '../../services/providers';
 import { listen } from '@tauri-apps/api/event';
 import { isTauri } from '../../services/platform';
 import { onSttEvent } from '../../services/sttEvents';
@@ -284,7 +285,19 @@ export function useInterviewLive(options: UseInterviewLiveOptions): InterviewLiv
     setFillerText(pickFiller(lang as FillerLang));
 
     try {
-      const model = localStorage.getItem(coachPreference);
+      const explicitCoach = localStorage.getItem(coachPreference);
+      let activeCustomChatRoute = '';
+      if (!explicitCoach && isTauri()) {
+        try {
+          const p = getAIProvider();
+          if (p?.id && p.model?.trim()) {
+            activeCustomChatRoute = `profile:${p.id}:${p.model.trim()}`;
+          }
+        } catch {
+          // ignore uninitialized provider
+        }
+      }
+      const model = explicitCoach || activeCustomChatRoute;
       const outputLangPref = localStorage.getItem('tempo_interview_output_lang');
       const targetLang = outputLangPref === 'ru' || outputLangPref === 'en' ? outputLangPref : lang;
       if (model && scenario === 'interview' && getAnswerMode() === 'interview') {

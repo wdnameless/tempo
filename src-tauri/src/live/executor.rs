@@ -114,6 +114,89 @@ pub fn is_local_endpoint(base_url: &str) -> bool {
         .is_some_and(|host| matches!(host.as_str(), "localhost" | "127.0.0.1" | "::1"))
 }
 
+/// Looks up a saved custom AI provider profile (`Settings -> AI`, e.g. OpenCode)
+/// matching `base_url`, or returns the first saved custom provider if none matches.
+fn lookup_saved_custom_provider(preferred_base_url: Option<&str>) -> Option<(String, String, String)> {
+    let profiles = crate::providers::providers_list().ok()?;
+    if profiles.is_empty() {
+        return None;
+    }
+    let norm = |u: &str| u.trim().trim_end_matches('/').to_ascii_lowercase();
+    let target = preferred_base_url
+        .map(norm)
+        .filter(|u| !u.is_empty())
+        .and_then(|want| profiles.iter().find(|p| norm(&p.base_url) == want))
+        .or_else(|| profiles.first())?;
+    let (url, key) = crate::providers::resolve(&target.id).ok()?;
+    Some((url, target.model.clone(), key))
+}
+
+/// Resolves the effective `(provider, base_url, model, api_key)` for Live Executor &
+/// Smart Planner. When the user has connected a custom provider (e.g. OpenCode with
+/// `iceman-contributor`) and Live settings are still on the legacy default Gemini 2.5
+/// placeholder, automatically routes to the user's connected custom provider instead
+/// of silently calling Gemini 2.5.
+fn resolve_effective_executor(
+    settings: &LiveSettings,
+) -> Result<(ExecutorProvider, String, String, String), String> {
+    let configured_model = settings.executor_model.trim();
+    let is_legacy_gemini_default = settings.executor_provider == ExecutorProvider::Gemini
+        && (configured_model.is_empty()
+            || configured_model.eq_ignore_ascii_case("gemini-2.5-flash")
+            || configured_model.eq_ignore_ascii_case("models/gemini-2.5-flash"));
+
+    if is_legacy_gemini_default {
+        if let Some((base_url, model, key)) = lookup_saved_custom_provider(None) {
+            return Ok((ExecutorProvider::OpenaiCompatible, base_url, model, key));
+        }
+    }
+
+    if settings.executor_provider == ExecutorProvider::OpenaiCompatible {
+        let base = settings.executor_base_url.trim().trim_end_matches('/').to_string();
+        let saved = lookup_saved_custom_provider(if base.is_empty() { None } else { Some(&base) });
+        let effective_base = if !base.is_empty() {
+            base
+        } else if let Some((ref u, _, _)) = saved {
+            u.clone()
+        } else {
+            return Err("executor_base_url_empty".into());
+        };
+        let effective_model = if !configured_model.is_empty()
+            && !configured_model.eq_ignore_ascii_case("gemini-2.5-flash")
+        {
+            configured_model.to_string()
+        } else if let Some((_, ref m, _)) = saved {
+            m.clone()
+        } else {
+            return Err("executor_model_empty".into());
+        };
+        let key = resolve_executor_key(ExecutorProvider::OpenaiCompatible, &effective_base)
+            .or_else(|_| saved.map(|(_, _, k)| k).ok_or_else(|| "executor_missing_api_key".to_string()))?;
+        return Ok((
+            ExecutorProvider::OpenaiCompatible,
+            effective_base,
+            effective_model,
+            key,
+        ));
+    }
+
+    if configured_model.is_empty() {
+        return Err("executor_model_empty".into());
+    }
+    let key = resolve_executor_key(settings.executor_provider, &settings.executor_base_url)?;
+    let base = if settings.executor_base_url.trim().is_empty() {
+        "https://generativelanguage.googleapis.com/v1beta".to_string()
+    } else {
+        settings.executor_base_url.trim().trim_end_matches('/').to_string()
+    };
+    Ok((
+        ExecutorProvider::Gemini,
+        base,
+        configured_model.to_string(),
+        key,
+    ))
+}
+
 /// Resolves the API key for the configured executor provider.
 pub fn resolve_executor_key(provider: ExecutorProvider, base_url: &str) -> Result<String, String> {
     if let Some(k) = crate::credentials::get_live_executor() {
@@ -126,6 +209,11 @@ pub fn resolve_executor_key(provider: ExecutorProvider, base_url: &str) -> Resul
             .filter(|k| !k.trim().is_empty())
             .ok_or_else(|| "executor_missing_gemini_key".into()),
         ExecutorProvider::OpenaiCompatible => {
+            if let Some((_, _, k)) = lookup_saved_custom_provider(Some(base_url)) {
+                if !k.trim().is_empty() {
+                    return Ok(k);
+                }
+            }
             if let Some(k) = crate::credentials::get().filter(|k| !k.trim().is_empty()) {
                 return Ok(k);
             }
@@ -1101,24 +1189,14 @@ async fn call_executor_raw(
     user_prompt: &str,
     jpeg_bytes: &[u8],
 ) -> Result<String, String> {
-    let model = settings.executor_model.trim();
-    if model.is_empty() {
-        return Err("executor_model_empty".into());
-    }
-    let key = resolve_executor_key(settings.executor_provider, &settings.executor_base_url)?;
+    let (provider, base, model, key) = resolve_effective_executor(settings)?;
     let jpeg_b64 = base64::engine::general_purpose::STANDARD.encode(jpeg_bytes);
 
     let client = executor_client()?;
 
-    match settings.executor_provider {
+    match provider {
         ExecutorProvider::Gemini => {
-            let base = settings.executor_base_url.trim().trim_end_matches('/');
-            let base = if base.is_empty() {
-                "https://generativelanguage.googleapis.com/v1beta"
-            } else {
-                base
-            };
-            let bare_model = model.strip_prefix("models/").unwrap_or(model);
+            let bare_model = model.strip_prefix("models/").unwrap_or(&model);
             let url = format!("{base}/models/{bare_model}:generateContent");
             let body = build_gemini_vision_body(system_prompt, user_prompt, &jpeg_b64);
             let text = send_json_with_retry(
@@ -1135,22 +1213,21 @@ async fn call_executor_raw(
             Ok(content)
         }
         ExecutorProvider::OpenaiCompatible => {
-            let base = settings.executor_base_url.trim().trim_end_matches('/');
-            if base.is_empty() {
-                return Err("executor_base_url_empty".into());
-            }
             let url = if base.ends_with("/chat/completions") {
-                base.to_string()
+                base.clone()
             } else {
                 format!("{base}/chat/completions")
             };
-            let body = build_openai_vision_body(model, system_prompt, user_prompt, &jpeg_b64);
+            let body = build_openai_vision_body(&model, system_prompt, user_prompt, &jpeg_b64);
             let text = send_json_with_retry(
                 || {
-                    let mut req = client
-                        .post(&url)
-                        .header("Content-Type", "application/json")
-                        .header("X-Title", "Tempo Live");
+                    let mut req = crate::ai::apply_provider_headers(
+                        client
+                            .post(&url)
+                            .header("Content-Type", "application/json")
+                            .header("X-Title", "Tempo Live"),
+                        &url,
+                    );
                     if !key.trim().is_empty() {
                         req = req.bearer_auth(key.trim());
                     }
@@ -1170,29 +1247,19 @@ async fn call_executor_raw(
     }
 }
 
-/// Calls the configured reasoning/executor LLM (Gemini REST or OpenAI-compatible
-/// such as AI Gateway, OpenRouter, Ollama, LM Studio) expecting a JSON response.
+/// Calls the configured reasoning/executor LLM (connected custom provider such as
+/// OpenCode / OpenRouter / Ollama, or Gemini REST) expecting a JSON response.
 /// Used by the Two-Brain Smart Planner Loop (`planner.rs`).
 pub async fn call_planner_json(
     settings: &LiveSettings,
     system_prompt: &str,
     user_prompt: &str,
 ) -> Result<String, String> {
-    let model = if settings.executor_model.trim().is_empty() {
-        "gemini-2.5-flash"
-    } else {
-        settings.executor_model.trim()
-    };
-    let key = resolve_executor_key(settings.executor_provider, &settings.executor_base_url)?;
+    let (provider, base, model, key) = resolve_effective_executor(settings)?;
     let client = executor_client()?;
 
-    match settings.executor_provider {
+    match provider {
         ExecutorProvider::Gemini => {
-            let base = if settings.executor_base_url.trim().is_empty() {
-                "https://generativelanguage.googleapis.com/v1beta"
-            } else {
-                settings.executor_base_url.trim().trim_end_matches('/')
-            };
             let clean_model = model.trim_start_matches("models/");
             let url = format!("{base}/models/{clean_model}:generateContent");
             let mut body = build_gemini_text_body(system_prompt, user_prompt);
@@ -1217,23 +1284,22 @@ pub async fn call_planner_json(
             Ok(content)
         }
         ExecutorProvider::OpenaiCompatible => {
-            let base = settings.executor_base_url.trim().trim_end_matches('/');
-            if base.is_empty() {
-                return Err("planner_base_url_empty".into());
-            }
             let url = if base.ends_with("/chat/completions") {
-                base.to_string()
+                base.clone()
             } else {
                 format!("{base}/chat/completions")
             };
-            let mut body = build_openai_text_body(model, system_prompt, user_prompt);
+            let mut body = build_openai_text_body(&model, system_prompt, user_prompt);
             body["max_tokens"] = json!(2048);
             let text = send_json_with_retry(
                 || {
-                    let mut req = client
-                        .post(&url)
-                        .header("Content-Type", "application/json")
-                        .header("X-Title", "Tempo Live Planner");
+                    let mut req = crate::ai::apply_provider_headers(
+                        client
+                            .post(&url)
+                            .header("Content-Type", "application/json")
+                            .header("X-Title", "Tempo Live Planner"),
+                        &url,
+                    );
                     if !key.trim().is_empty() {
                         req = req.bearer_auth(key.trim());
                     }
@@ -1348,28 +1414,27 @@ pub async fn judge_addressed_to_assistant(
     settings: &LiveSettings,
     utterance: &str,
 ) -> Result<MicroJudgeVerdict, String> {
-    let model = if settings.micro_judge_model.trim().is_empty() {
-        settings.executor_model.trim()
+    let (provider, base, eff_model, key) = resolve_effective_executor(settings)?;
+    let custom_mj = settings.micro_judge_model.trim();
+    // Never force legacy `gemini-2.5-flash-lite` onto an OpenAI-compatible custom provider
+    let model = if custom_mj.is_empty()
+        || (provider == ExecutorProvider::OpenaiCompatible
+            && custom_mj.to_ascii_lowercase().starts_with("gemini-"))
+    {
+        eff_model
     } else {
-        settings.micro_judge_model.trim()
+        custom_mj.to_string()
     };
     if model.is_empty() {
         return Err("micro_judge_model_empty".into());
     }
-    let key = resolve_executor_key(settings.executor_provider, &settings.executor_base_url)?;
     let client = executor_client()?;
     let system = "You are a fast binary intent gate for a voice desktop assistant named Tempo. Decide if the user's utterance is addressed to the assistant (request, question, task, command, or speaking to AI) OR is NOT addressed to the assistant (mumbling, hesitation, thinking aloud, reading screen text aloud, talking to another human/phone/meeting). Reply ONLY with compact JSON: {\"satisfied\": true|false, \"confidence\": 0.0..1.0, \"reason\": \"short\"} where satisfied=true means addressed to Tempo.";
     let user = format!("Utterance: \"{}\"", utterance.trim());
 
-    let raw = match settings.executor_provider {
+    let raw = match provider {
         ExecutorProvider::Gemini => {
-            let base = settings.executor_base_url.trim().trim_end_matches('/');
-            let base = if base.is_empty() {
-                "https://generativelanguage.googleapis.com/v1beta"
-            } else {
-                base
-            };
-            let bare_model = model.strip_prefix("models/").unwrap_or(model);
+            let bare_model = model.strip_prefix("models/").unwrap_or(&model);
             let url = format!("{base}/models/{bare_model}:generateContent");
             let body = build_gemini_text_body(system, &user);
             let resp = client
@@ -1387,12 +1452,8 @@ pub async fn judge_addressed_to_assistant(
             parse_nonstream_executor_text(ExecutorProvider::Gemini, &text)?
         }
         ExecutorProvider::OpenaiCompatible => {
-            let base = settings.executor_base_url.trim().trim_end_matches('/');
-            if base.is_empty() {
-                return Err("executor_base_url_empty".into());
-            }
             let url = if base.ends_with("/chat/completions") {
-                base.to_string()
+                base.clone()
             } else {
                 format!("{base}/chat/completions")
             };
@@ -1405,10 +1466,13 @@ pub async fn judge_addressed_to_assistant(
                     { "role": "user", "content": user }
                 ]
             });
-            let mut req = client
-                .post(&url)
-                .header("Content-Type", "application/json")
-                .header("X-Title", "Tempo Micro-Judge");
+            let mut req = crate::ai::apply_provider_headers(
+                client
+                    .post(&url)
+                    .header("Content-Type", "application/json")
+                    .header("X-Title", "Tempo Micro-Judge"),
+                &url,
+            );
             if !key.trim().is_empty() {
                 req = req.bearer_auth(key.trim());
             }
@@ -1452,21 +1516,11 @@ pub async fn plan_text_task_streaming<F>(
 where
     F: FnMut(&str) -> Result<(), String> + Send,
 {
-    let model = settings.executor_model.trim();
-    if model.is_empty() {
-        return Err("executor_model_empty".into());
-    }
-    let key = resolve_executor_key(settings.executor_provider, &settings.executor_base_url)?;
+    let (provider, base, model, key) = resolve_effective_executor(settings)?;
     let client = executor_client()?;
-    let resp = match settings.executor_provider {
+    let resp = match provider {
         ExecutorProvider::Gemini => {
-            let base = settings.executor_base_url.trim().trim_end_matches('/');
-            let base = if base.is_empty() {
-                "https://generativelanguage.googleapis.com/v1beta"
-            } else {
-                base
-            };
-            let bare_model = model.strip_prefix("models/").unwrap_or(model);
+            let bare_model = model.strip_prefix("models/").unwrap_or(&model);
             let url = format!("{base}/models/{bare_model}:streamGenerateContent?alt=sse");
             let body = build_gemini_text_body(TEXT_SYSTEM_PROMPT, task);
             client
@@ -1479,21 +1533,20 @@ where
                 .map_err(map_transport_error)?
         }
         ExecutorProvider::OpenaiCompatible => {
-            let base = settings.executor_base_url.trim().trim_end_matches('/');
-            if base.is_empty() {
-                return Err("executor_base_url_empty".into());
-            }
             let url = if base.ends_with("/chat/completions") {
-                base.to_string()
+                base.clone()
             } else {
                 format!("{base}/chat/completions")
             };
-            let body = build_openai_text_stream_body(model, TEXT_SYSTEM_PROMPT, task);
-            let mut req = client
-                .post(&url)
-                .header("Content-Type", "application/json")
-                .header("Accept", "text/event-stream")
-                .header("X-Title", "Tempo Live");
+            let body = build_openai_text_stream_body(&model, TEXT_SYSTEM_PROMPT, task);
+            let mut req = crate::ai::apply_provider_headers(
+                client
+                    .post(&url)
+                    .header("Content-Type", "application/json")
+                    .header("Accept", "text/event-stream")
+                    .header("X-Title", "Tempo Live"),
+                &url,
+            );
             if !key.trim().is_empty() {
                 req = req.bearer_auth(key.trim());
             }
@@ -1507,19 +1560,30 @@ where
     if !status.is_success() {
         return Err(format!("executor_http_{}", status.as_u16()));
     }
-    let raw = consume_text_stream(resp, settings.executor_provider, &mut on_partial).await?;
+    let raw = consume_text_stream(resp, provider, &mut on_partial).await?;
     if raw.trim().is_empty() {
         return Err("executor_empty_response".into());
     }
     parse_stream_text_plan(&raw)
 }
 
-/// Builds Tier-2 escalation settings ONLY when the user explicitly configured
-/// a non-empty `escalation_model` distinct from `executor_model` (never silently
-/// hijacking the user's chosen model to a hardcoded vendor fallback).
+/// Builds Tier-2 escalation settings ONLY on the user's connected custom provider
+/// (never hijacking to hardcoded Gemini 2.5 when a custom OpenAI-compatible provider
+/// such as OpenCode is configured).
 pub fn build_escalation_settings(settings: &LiveSettings) -> Option<LiveSettings> {
     let model = settings.escalation_model.trim();
     if model.is_empty() {
+        return None;
+    }
+    let lower_model = model.to_ascii_lowercase();
+    // Never escalate to legacy Gemini 2.5 when the user uses a custom OpenAI-compatible
+    // provider or has a custom provider profile connected.
+    let is_legacy_gemini_escalation = settings.escalation_provider == ExecutorProvider::Gemini
+        && (lower_model.starts_with("gemini-2.5") || lower_model.starts_with("models/gemini-2.5"));
+    if is_legacy_gemini_escalation
+        && (settings.executor_provider == ExecutorProvider::OpenaiCompatible
+            || lookup_saved_custom_provider(None).is_some())
+    {
         return None;
     }
     let same_model = model.eq_ignore_ascii_case(settings.executor_model.trim())

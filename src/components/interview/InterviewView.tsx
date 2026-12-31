@@ -1,6 +1,6 @@
 // src/components/interview/InterviewView.tsx
-// Main interview workspace: clean 2-row header, system-wide Invisible mode,
-// Echo-style pop-out window, unified answer mode controls, and live feed.
+// Flagship minimalist interview workspace: calm monochrome chrome, inline model
+// picker, system-wide Invisible mode, Pluely-style pop-out, and centered live feed.
 
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { invoke } from '@tauri-apps/api/core';
@@ -20,6 +20,7 @@ import {
   EyeOff,
   SlidersHorizontal,
   Languages,
+  ChevronDown,
 } from 'lucide-react';
 import { I18nService } from '../../services/i18n';
 import { isTauri } from '../../services/platform';
@@ -37,6 +38,7 @@ import { SetupPanel } from './SetupPanel';
 import { PracticeInterview } from './PracticeInterview';
 import { InterviewFeed } from './InterviewFeed';
 import { InterviewInputDock } from './InterviewInputDock';
+import { InterviewModelPicker } from './InterviewModelPicker';
 import { EmptyState } from '../ui/EmptyState';
 import {
   useInterviewLive,
@@ -46,6 +48,9 @@ import {
 
 export type InterviewStatus = 'idle' | 'listening' | 'answering' | 'error';
 export type InterviewTab = 'live' | 'practice' | 'history' | 'prompts' | 'context' | 'learn' | 'setup';
+
+const PRIMARY_TABS: readonly InterviewTab[] = ['live', 'practice', 'history', 'setup'];
+const SECONDARY_TABS: readonly InterviewTab[] = ['prompts', 'context', 'learn'];
 
 export function InterviewView({ practiceEntry = false }: { practiceEntry?: boolean }): React.ReactElement {
   const t = I18nService.t();
@@ -60,7 +65,9 @@ export function InterviewView({ practiceEntry = false }: { practiceEntry?: boole
   const [status, setStatus] = useState<InterviewStatus>('idle');
   const [scenario, setScenario] = useState<Scenario>('interview');
   const [showOptionsMenu, setShowOptionsMenu] = useState(false);
+  const [showMoreTabs, setShowMoreTabs] = useState(false);
   const optionsMenuRef = useRef<HTMLDivElement | null>(null);
+  const moreTabsRef = useRef<HTMLDivElement | null>(null);
   const activeSessionRef = useRef<string | null>(null);
   const feedEndRef = useRef<HTMLDivElement | null>(null);
 
@@ -81,15 +88,18 @@ export function InterviewView({ practiceEntry = false }: { practiceEntry?: boole
   useEffect(() => stopCapture, [stopCapture]);
 
   useEffect(() => {
-    if (!showOptionsMenu) return;
+    if (!showOptionsMenu && !showMoreTabs) return;
     const onOutside = (e: MouseEvent) => {
       if (optionsMenuRef.current && !optionsMenuRef.current.contains(e.target as Node)) {
         setShowOptionsMenu(false);
       }
+      if (moreTabsRef.current && !moreTabsRef.current.contains(e.target as Node)) {
+        setShowMoreTabs(false);
+      }
     };
     window.addEventListener('mousedown', onOutside);
     return () => window.removeEventListener('mousedown', onOutside);
-  }, [showOptionsMenu]);
+  }, [showOptionsMenu, showMoreTabs]);
 
   const getSessionId = useCallback(() => activeSessionRef.current, []);
 
@@ -124,7 +134,25 @@ export function InterviewView({ practiceEntry = false }: { practiceEntry?: boole
     autoAsk,
   } = live;
 
-  // Start / Stop session lifecycle
+  const tabLabel = (tab: InterviewTab): string => {
+    switch (tab) {
+      case 'live':
+        return t.interviewTabLive;
+      case 'practice':
+        return ru ? 'Тренировка' : 'Practice';
+      case 'history':
+        return t.interviewTabHistory;
+      case 'prompts':
+        return t.interviewTabPrompts;
+      case 'context':
+        return t.interviewTabContext;
+      case 'learn':
+        return t.interviewTabLearn;
+      case 'setup':
+        return t.interviewTabSetup || (ru ? 'Настройки' : 'Setup');
+    }
+  };
+
   const handleStartSession = async (withSystemAudio = false) => {
     if (isRunningRef.current) return;
     if (!isTauri()) {
@@ -169,7 +197,6 @@ export function InterviewView({ practiceEntry = false }: { practiceEntry?: boole
     live.stopAnswer();
   };
 
-  // Pop out into standalone Echo-style floating window cleanly (handing off capture if running)
   const handlePopout = async () => {
     if (!isTauri()) return;
     const wasRunning = isRunningRef.current;
@@ -214,10 +241,12 @@ export function InterviewView({ practiceEntry = false }: { practiceEntry?: boole
     };
   }, []);
 
+  const isSecondaryActive = SECONDARY_TABS.includes(activeTab);
+
   const emptyState = (
     <div className="flex items-center justify-center h-full min-h-[280px] p-6">
       <EmptyState
-        icon={<Sparkles size={22} />}
+        icon={<Sparkles size={20} />}
         title={ru ? 'Ассистент интервью' : t.navInterview}
         description={
           live.isLoopbackActive
@@ -225,8 +254,8 @@ export function InterviewView({ practiceEntry = false }: { practiceEntry?: boole
               ? 'Слушаю собеседника и готовлю подсказки. Ваша речь остаётся в ленте как заметки.'
               : 'Auto-answer follows the interviewer. Your speech appears as notes.')
             : (ru
-              ? 'Запустите сессию или вынесите модуль отдельным окном поверх созвона. Включите «Невидимку», чтобы скрыть окно от скриншотов, показа экрана и трея.'
-              : 'Start a session or pop out a floating overlay over your call. Enable Invisible mode to hide from screenshots, screen share, and tray.')
+              ? 'Запустите сессию или откройте компактный виджет поверх звонка. Выберите нужную модель в правом верхнем углу.'
+              : 'Start a session or pop out a floating widget over your call. Choose your model in the top right.')
         }
         action={
           !isRunning ? (
@@ -234,23 +263,23 @@ export function InterviewView({ practiceEntry = false }: { practiceEntry?: boole
               <button
                 type="button"
                 onClick={() => void handleStartSession(true)}
-                className="flex items-center gap-2 h-9 px-3.5 rounded-[var(--radius-control)] text-xs font-medium bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 transition-opacity cursor-pointer"
+                className="flex items-center gap-2 h-8 px-3.5 rounded-lg text-xs font-medium bg-[var(--text)] text-[var(--bg)] hover:opacity-90 transition-opacity cursor-pointer"
               >
-                <Play size={13} className="fill-current" />
+                <Play size={12} className="fill-current" />
                 <span>{ru ? 'Начать со звуком звонка' : 'Start with call audio'}</span>
               </button>
               <button
                 type="button"
                 onClick={() => void handlePopout()}
-                className="flex items-center gap-1.5 h-9 px-3 rounded-[var(--radius-control)] text-xs font-medium bg-[var(--surface)] border border-[var(--border)] text-[var(--text)] hover:bg-[var(--surface-hover)] transition-colors cursor-pointer"
+                className="flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-medium bg-transparent border border-[var(--border)] text-[var(--text-muted)] hover:text-[var(--text)] hover:border-[var(--border-strong)] transition-colors cursor-pointer"
               >
-                <ExternalLink size={13} />
-                <span>{ru ? 'Отдельным окном' : 'Pop out'}</span>
+                <ExternalLink size={12} />
+                <span>{ru ? 'Виджет' : 'Pop out'}</span>
               </button>
             </div>
           ) : undefined
         }
-        className="w-full max-w-lg bg-[var(--surface)]"
+        className="w-full max-w-md bg-transparent border-none shadow-none"
       />
     </div>
   );
@@ -260,28 +289,11 @@ export function InterviewView({ practiceEntry = false }: { practiceEntry?: boole
       data-testid="interview-view"
       className="flex flex-col h-full w-full overflow-hidden bg-[var(--bg)] text-[var(--text)] select-text"
     >
-      {/* Row 1: Calm Navigation Strip + Window Actions (Invisible + Pop-out) */}
+      {/* Row 1: Calm Flagship Navigation + Model Picker + Window Actions */}
       <header className="border-b border-[var(--border)] bg-[var(--bg)] shrink-0">
-        <div className="flex items-center justify-between gap-3 px-4 pt-2 pb-1.5 flex-wrap">
-          <nav
-            aria-label={t.navInterview}
-            className="flex items-center gap-0.5 overflow-x-auto"
-          >
-            {(['live', 'practice', 'history', 'prompts', 'context', 'learn', 'setup'] as const).map((tab) => {
-              const label =
-                tab === 'live'
-                  ? t.interviewTabLive
-                  : tab === 'practice'
-                  ? (ru ? 'Тренировка' : 'Practice')
-                  : tab === 'history'
-                  ? t.interviewTabHistory
-                  : tab === 'prompts'
-                  ? t.interviewTabPrompts
-                  : tab === 'context'
-                  ? t.interviewTabContext
-                  : tab === 'learn'
-                  ? t.interviewTabLearn
-                  : (t.interviewTabSetup || (ru ? 'Настройки' : 'Setup'));
+        <div className="flex items-center justify-between gap-3 px-4 h-11">
+          <nav aria-label={t.navInterview} className="flex items-center gap-1 min-w-0">
+            {PRIMARY_TABS.map((tab) => {
               const active = activeTab === tab;
               return (
                 <button
@@ -291,20 +303,63 @@ export function InterviewView({ practiceEntry = false }: { practiceEntry?: boole
                   title={tab === 'practice' && isRunning ? t.interviewStop : undefined}
                   onClick={() => setActiveTab(tab)}
                   aria-pressed={active}
-                  className={`relative h-8 px-2.5 rounded-lg text-xs font-medium transition-colors cursor-pointer disabled:opacity-40 whitespace-nowrap ${
+                  className={`h-7 px-2.5 rounded-lg text-xs font-medium transition-colors cursor-pointer disabled:opacity-40 whitespace-nowrap ${
                     active
                       ? 'bg-[var(--surface-active)] text-[var(--text)]'
                       : 'text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface)]'
                   }`}
                 >
-                  {label}
+                  {tabLabel(tab)}
                 </button>
               );
             })}
+
+            {/* Secondary sections tucked into a calm More menu */}
+            <div className="relative" ref={moreTabsRef}>
+              <button
+                type="button"
+                aria-expanded={showMoreTabs}
+                onClick={() => setShowMoreTabs((prev) => !prev)}
+                className={`flex items-center gap-1 h-7 px-2.5 rounded-lg text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                  isSecondaryActive || showMoreTabs
+                    ? 'bg-[var(--surface-active)] text-[var(--text)]'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface)]'
+                }`}
+              >
+                <span>{isSecondaryActive ? tabLabel(activeTab) : (ru ? 'Ещё' : 'More')}</span>
+                <ChevronDown size={11} className="opacity-70" />
+              </button>
+              {showMoreTabs && (
+                <div className="absolute left-0 top-full mt-1 w-40 p-1 rounded-xl border border-[var(--border)] bg-[var(--card)] shadow-xl z-40">
+                  {SECONDARY_TABS.map((tab) => {
+                    const active = activeTab === tab;
+                    return (
+                      <button
+                        key={tab}
+                        type="button"
+                        onClick={() => {
+                          setActiveTab(tab);
+                          setShowMoreTabs(false);
+                        }}
+                        className={`w-full text-left px-2.5 py-1.5 rounded-lg text-xs transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-[var(--surface-active)] text-[var(--text)] font-medium'
+                            : 'text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface)]'
+                        }`}
+                      >
+                        {tabLabel(tab)}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
           </nav>
 
-          {/* First-class window actions: Invisible mode + Detached floating window */}
+          {/* Right cluster: Model Picker + Invisible + Pop-out */}
           <div className="flex items-center gap-1.5 shrink-0">
+            <InterviewModelPicker ru={ru} />
+
             <button
               type="button"
               data-testid="interview-stealth-btn"
@@ -313,94 +368,94 @@ export function InterviewView({ practiceEntry = false }: { practiceEntry?: boole
               title={
                 isStealth
                   ? (ru
-                    ? 'Невидимка ВКЛ: скрыто от скриншотов, показа экрана, панели задач, Alt-Tab и трея. Ctrl+\\ — показать/скрыть.'
-                    : 'Invisible ON: hidden from screenshots, screen share, taskbar, Alt-Tab & tray. Ctrl+\\ to toggle.')
+                    ? 'Невидимка ВКЛ: скрыто от скриншотов, показа экрана, панели задач и трея. Ctrl+\\ — показать/скрыть.'
+                    : 'Invisible ON: hidden from screenshots, screen share, taskbar & tray. Ctrl+\\ to toggle.')
                   : (ru
                     ? 'Режим невидимки: скрыть от записи экрана, скриншотов, панели задач и трея'
                     : 'Invisible mode: hide from screen share, capture, taskbar & tray')
               }
-              className={`flex items-center gap-1.5 h-8 px-2.5 rounded-[var(--radius-control)] text-xs font-medium border transition-colors cursor-pointer ${
+              className={`flex items-center gap-1.5 h-8 px-2.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
                 isStealth
-                  ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40'
-                  : 'bg-[var(--surface)] text-[var(--text-muted)] border-[var(--border)] hover:text-[var(--text)] hover:border-[var(--border-strong)]'
+                  ? 'bg-[var(--surface-active)] text-[var(--text)] border-[var(--border-strong)]'
+                  : 'bg-transparent text-[var(--text-muted)] border-transparent hover:text-[var(--text)] hover:bg-[var(--surface)]'
               }`}
             >
-              {isStealth ? <EyeOff size={13} /> : <Eye size={13} />}
-              <span>{ru ? 'Невидимка' : 'Invisible'}</span>
+              {isStealth ? <EyeOff size={13} className="text-emerald-400" /> : <Eye size={13} />}
+              <span className="hidden md:inline">{ru ? 'Невидимка' : 'Invisible'}</span>
             </button>
 
             <button
               type="button"
               data-testid="open-pill-btn"
               onClick={() => void handlePopout()}
-              title={ru ? 'Вынести ассистент отдельным окном поверх созвона (Ctrl+\\)' : 'Pop out floating interview window (Ctrl+\\)'}
+              title={ru ? 'Открыть компактный виджет поверх созвона (Ctrl+\\)' : 'Pop out floating widget (Ctrl+\\)'}
               aria-label={t.interviewOpenPill}
-              className="flex items-center gap-1.5 h-8 px-2.5 rounded-[var(--radius-control)] text-xs font-medium bg-[var(--surface)] text-[var(--text-muted)] border border-[var(--border)] hover:text-[var(--text)] hover:border-[var(--border-strong)] transition-colors cursor-pointer"
+              className="flex items-center gap-1.5 h-8 px-2.5 rounded-lg text-xs font-medium bg-transparent text-[var(--text-muted)] border border-[var(--border)] hover:text-[var(--text)] hover:border-[var(--border-strong)] transition-colors cursor-pointer"
             >
-              <ExternalLink size={13} />
-              <span>{ru ? 'Отдельным окном' : 'Pop out'}</span>
+              <ExternalLink size={12} />
+              <span>{ru ? 'Виджет' : 'Pop out'}</span>
             </button>
           </div>
         </div>
 
-        {/* Row 2 (Live tab only): Single streamlined session toolbar */}
+        {/* Row 2 (Live tab only): Quiet monochrome session controls */}
         {activeTab === 'live' && (
-          <div className="flex items-center justify-between gap-2 px-4 py-2 border-t border-[var(--border-subtle)] bg-[var(--surface)]/30 flex-wrap">
-            {/* Left: Primary Start/Stop + Live status */}
+          <div className="flex items-center justify-between gap-2 px-4 h-10 border-t border-[var(--border-subtle)] bg-[var(--bg)] flex-wrap">
+            {/* Left: Start / Stop + minimal live status */}
             <div className="flex items-center gap-2.5">
               {isRunning ? (
                 <button
                   type="button"
                   onClick={handleStopSession}
-                  className="flex items-center gap-1.5 h-8 px-3 rounded-[var(--radius-control)] text-xs font-semibold border border-[var(--danger-border)] bg-[var(--danger-soft)] text-[var(--danger-text)] hover:border-[var(--danger)] transition-colors cursor-pointer"
+                  className="flex items-center gap-1.5 h-7 px-3 rounded-lg text-xs font-medium border border-[var(--danger-border)] bg-[var(--danger-soft)] text-[var(--danger-text)] hover:border-[var(--danger)] transition-colors cursor-pointer"
                 >
-                  <Square size={12} className="fill-current" />
+                  <Square size={10} className="fill-current" />
                   <span>{t.interviewStop}</span>
                 </button>
               ) : (
                 <button
                   type="button"
                   onClick={() => void handleStartSession(false)}
-                  className="flex items-center gap-1.5 h-8 px-3 rounded-[var(--radius-control)] text-xs font-medium bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 transition-opacity cursor-pointer"
+                  className="flex items-center gap-1.5 h-7 px-3 rounded-lg text-xs font-medium bg-[var(--text)] text-[var(--bg)] hover:opacity-90 transition-opacity cursor-pointer"
                 >
-                  <Play size={12} className="fill-current" />
+                  <Play size={10} className="fill-current" />
                   <span>{t.interviewStart}</span>
                 </button>
               )}
 
-              <div className="flex items-center gap-1.5 text-xs font-medium">
+              <div className="flex items-center gap-1.5 text-[11px] font-medium text-[var(--text-muted)]">
                 {status === 'listening' && (
-                  <span className="flex items-center gap-1.5 text-emerald-400">
-                    <span className="relative flex h-2 w-2">
+                  <span className="flex items-center gap-1.5 text-[var(--text)]">
+                    <span className="relative flex h-1.5 w-1.5">
                       <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
-                      <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500" />
+                      <span className="relative inline-flex rounded-full h-1.5 w-1.5 bg-emerald-400" />
                     </span>
                     <span>{t.interviewStatusListening}</span>
                   </span>
                 )}
                 {status === 'answering' && (
-                  <span className="flex items-center gap-1.5 text-[var(--accent)]">
-                    <Loader2 size={12} className="animate-spin" />
+                  <span className="flex items-center gap-1.5 text-[var(--text)]">
+                    <Loader2 size={11} className="animate-spin" />
                     <span>{t.interviewStatusAnswering}</span>
                   </span>
                 )}
                 {status === 'idle' && (
-                  <span className="flex items-center gap-1.5 text-[var(--text-muted)]">
+                  <span className="flex items-center gap-1.5">
                     <span className="inline-block h-1.5 w-1.5 rounded-full bg-[var(--text-faint)]" />
                     <span>{t.interviewStatusIdle}</span>
                   </span>
                 )}
                 {status === 'error' && (
                   <span className="flex items-center gap-1.5 text-[var(--danger-text)]">
-                    <AlertCircle size={12} />
+                    <AlertCircle size={11} />
                     <span>{t.interviewError}</span>
                   </span>
                 )}
               </div>
             </div>
 
-            {/* Right: Essential live controls (System Audio, Auto-answer, unified Answer Mode, Options popover, Clear) */}
-            <div className="flex items-center gap-1.5 flex-wrap">
+            {/* Right: Minimal monochrome toggles */}
+            <div className="flex items-center gap-1.5">
               <button
                 type="button"
                 data-testid="interview-loopback-btn"
@@ -413,13 +468,14 @@ export function InterviewView({ practiceEntry = false }: { practiceEntry?: boole
                 }
                 onClick={handleLoopbackClick}
                 disabled={!isTauri()}
-                className={`flex items-center gap-1.5 h-8 px-2.5 rounded-[var(--radius-control)] text-xs font-medium border transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                className={`flex items-center gap-1.5 h-7 px-2.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
                   live.isLoopbackActive
-                    ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35'
-                    : 'bg-[var(--surface)] text-[var(--text-muted)] border-[var(--border)] hover:text-[var(--text)]'
+                    ? 'bg-[var(--surface-active)] text-[var(--text)] border-[var(--border-strong)]'
+                    : 'bg-transparent text-[var(--text-muted)] border-transparent hover:text-[var(--text)] hover:bg-[var(--surface)]'
                 }`}
               >
-                <Volume2 size={13} />
+                {live.isLoopbackActive && <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />}
+                <Volume2 size={12} />
                 <span>{ru ? 'Звук звонка' : 'Call audio'}</span>
               </button>
 
@@ -430,22 +486,21 @@ export function InterviewView({ practiceEntry = false }: { practiceEntry?: boole
                 aria-label={t.interviewAutoAskAria || t.autoAsk_aria || (ru ? 'Автоответ' : 'Auto-answer')}
                 title={autoAsk ? (t.interviewAutoAskOn || t.autoAsk_on) : (t.interviewAutoAskOff || t.autoAsk_off)}
                 onClick={live.toggleAutoAsk}
-                className={`flex items-center gap-1.5 h-8 px-2.5 rounded-[var(--radius-control)] text-xs font-medium border transition-colors cursor-pointer ${
+                className={`flex items-center gap-1 h-7 px-2.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
                   autoAsk
-                    ? 'bg-[var(--accent-soft)] text-[var(--accent)] border-[var(--border-strong)]'
-                    : 'bg-[var(--surface)] text-[var(--text-muted)] border-[var(--border)] hover:text-[var(--text)]'
+                    ? 'bg-[var(--surface-active)] text-[var(--text)] border-[var(--border-strong)]'
+                    : 'bg-transparent text-[var(--text-muted)] border-transparent hover:text-[var(--text)] hover:bg-[var(--surface)]'
                 }`}
               >
-                <Zap size={12} className={autoAsk ? 'fill-current' : ''} />
-                <span>{ru ? 'Автоответ' : 'Auto-ask'}</span>
+                <Zap size={11} className={autoAsk ? 'fill-current' : ''} />
+                <span>{ru ? 'Авто' : 'Auto'}</span>
               </button>
 
-              {/* Unified Answer Mode (Answer / Thought / Code) */}
               <div
                 data-testid="mode-switch"
                 role="radiogroup"
                 aria-label={t.thought_toggle || (ru ? 'Режим ответа' : 'Answer mode')}
-                className="flex items-center p-0.5 rounded-[var(--radius-control)] bg-[var(--surface)] border border-[var(--border)]"
+                className="flex items-center p-0.5 rounded-lg bg-[var(--surface)] border border-[var(--border)]"
               >
                 {(['interview', 'thought', 'livecode'] as const).map((m) => {
                   const label =
@@ -463,9 +518,9 @@ export function InterviewView({ practiceEntry = false }: { practiceEntry?: boole
                       aria-checked={active}
                       data-testid={`mode-switch-${m}`}
                       onClick={() => setAnswerMode(m)}
-                      className={`h-7 px-2.5 rounded-[6px] text-xs font-medium transition-colors cursor-pointer ${
+                      className={`h-6 px-2 rounded-md text-[11px] font-medium transition-colors cursor-pointer ${
                         active
-                          ? 'bg-[var(--surface-active)] text-[var(--text)]'
+                          ? 'bg-[var(--text)] text-[var(--bg)]'
                           : 'text-[var(--text-muted)] hover:text-[var(--text)]'
                       }`}
                     >
@@ -475,18 +530,17 @@ export function InterviewView({ practiceEntry = false }: { practiceEntry?: boole
                 })}
               </div>
 
-              {/* Secondary Options Popover (Scenario + Auto-translate) */}
               <div className="relative" ref={optionsMenuRef}>
                 <button
                   type="button"
                   data-testid="interview-options-btn"
                   aria-expanded={showOptionsMenu}
                   onClick={() => setShowOptionsMenu((prev) => !prev)}
-                  title={ru ? 'Дополнительные параметры сессии' : 'More session options'}
-                  className={`inline-flex items-center justify-center w-8 h-8 rounded-[var(--radius-control)] border transition-colors cursor-pointer ${
+                  title={ru ? 'Параметры сессии' : 'Session options'}
+                  className={`inline-flex items-center justify-center w-7 h-7 rounded-lg transition-colors cursor-pointer ${
                     showOptionsMenu || autoTranslate || scenario !== 'interview'
-                      ? 'bg-[var(--surface-active)] text-[var(--text)] border-[var(--border-strong)]'
-                      : 'bg-[var(--surface)] text-[var(--text-muted)] border-[var(--border)] hover:text-[var(--text)]'
+                      ? 'bg-[var(--surface-active)] text-[var(--text)]'
+                      : 'text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface)]'
                   }`}
                 >
                   <SlidersHorizontal size={13} />
@@ -518,7 +572,7 @@ export function InterviewView({ practiceEntry = false }: { practiceEntry?: boole
                               aria-pressed={active}
                               className={`h-7 rounded-md text-[11px] font-medium transition-colors cursor-pointer ${
                                 active
-                                  ? 'bg-[var(--surface-active)] text-[var(--text)]'
+                                  ? 'bg-[var(--text)] text-[var(--bg)]'
                                   : 'text-[var(--text-muted)] hover:text-[var(--text)]'
                               }`}
                             >
@@ -531,7 +585,7 @@ export function InterviewView({ practiceEntry = false }: { practiceEntry?: boole
 
                     <div className="flex items-center justify-between gap-2 pt-2 border-t border-[var(--border-subtle)]">
                       <div className="flex items-center gap-1.5 text-xs text-[var(--text)]">
-                        <Languages size={13} className="text-amber-400" />
+                        <Languages size={13} className="text-[var(--text-muted)]" />
                         <span>{ru ? 'Автоперевод' : 'Auto-translate'}</span>
                       </div>
                       <button
@@ -540,13 +594,13 @@ export function InterviewView({ practiceEntry = false }: { practiceEntry?: boole
                         aria-checked={autoTranslate}
                         data-testid="interview-autotranslate-switch"
                         onClick={() => setAutoTranslate(!autoTranslate)}
-                        className={`w-9 h-5 rounded-full transition-colors relative cursor-pointer ${
-                          autoTranslate ? 'bg-[var(--accent)]' : 'bg-[var(--surface)] border border-[var(--border)]'
+                        className={`w-8 h-4.5 rounded-full transition-colors relative cursor-pointer ${
+                          autoTranslate ? 'bg-[var(--text)]' : 'bg-[var(--surface)] border border-[var(--border)]'
                         }`}
                       >
                         <span
-                          className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white transition-transform ${
-                            autoTranslate ? 'translate-x-4' : 'translate-x-0'
+                          className={`absolute top-0.5 left-0.5 w-3.5 h-3.5 rounded-full transition-transform ${
+                            autoTranslate ? 'translate-x-3.5 bg-[var(--bg)]' : 'translate-x-0 bg-[var(--text-muted)]'
                           }`}
                         />
                       </button>
@@ -561,9 +615,9 @@ export function InterviewView({ practiceEntry = false }: { practiceEntry?: boole
                   onClick={live.handleClearFeed}
                   title={t.interviewClear}
                   aria-label={t.interviewClear}
-                  className="inline-flex items-center justify-center w-8 h-8 rounded-[var(--radius-control)] text-[var(--text-muted)] hover:text-[var(--danger-text)] hover:bg-[var(--surface-hover)] transition-colors cursor-pointer"
+                  className="inline-flex items-center justify-center w-7 h-7 rounded-lg text-[var(--text-muted)] hover:text-[var(--danger-text)] hover:bg-[var(--surface)] transition-colors cursor-pointer"
                 >
-                  <Trash2 size={14} />
+                  <Trash2 size={13} />
                 </button>
               )}
             </div>
@@ -571,24 +625,24 @@ export function InterviewView({ practiceEntry = false }: { practiceEntry?: boole
         )}
       </header>
 
-      {/* Subtle status strip when Invisible mode is active */}
+      {/* Subtle monochrome status strip when Invisible mode is active */}
       {isStealth && (
         <div
           data-testid="stealth-active-banner"
-          className="flex items-center justify-between gap-3 px-4 py-1.5 bg-emerald-500/10 border-b border-emerald-500/25 text-emerald-300 text-[11px] shrink-0"
+          className="flex items-center justify-between gap-3 px-4 py-1.5 bg-[var(--surface)] border-b border-[var(--border)] text-[var(--text-muted)] text-[11px] shrink-0"
         >
           <div className="flex items-center gap-2 min-w-0">
-            <EyeOff size={12} className="shrink-0" />
+            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />
             <span className="truncate">
               {ru
-                ? 'Невидимка активна: скрыто от скриншотов, показа экрана, панели задач и трея · Ctrl+\\ — показать/скрыть окно'
-                : 'Invisible active: hidden from screenshots, screen share, taskbar & tray · Ctrl+\\ toggles floating window'}
+                ? 'Невидимка активна: скрыто от скриншотов, показа экрана, панели задач и трея · Ctrl+\\ — переключить'
+                : 'Invisible active: hidden from screenshots, screen share, taskbar & tray · Ctrl+\\ toggles widget'}
             </span>
           </div>
           <button
             type="button"
             onClick={() => void setStealth(false)}
-            className="text-[11px] font-medium px-2 py-0.5 rounded bg-emerald-500/15 hover:bg-emerald-500/25 transition-colors cursor-pointer shrink-0"
+            className="text-[11px] font-medium text-[var(--text)] hover:underline cursor-pointer shrink-0"
           >
             {ru ? 'Выключить' : 'Turn off'}
           </button>
@@ -604,43 +658,44 @@ export function InterviewView({ practiceEntry = false }: { practiceEntry?: boole
 
       {activeTab === 'live' && (
         <>
-          {/* Clean actionable error banner */}
           {errorMessage && (
             <div
               role="alert"
               className="flex items-center justify-between gap-3 px-4 py-2 bg-[var(--danger-soft)] border-b border-[var(--danger-border)] text-[var(--danger-text)] text-xs shrink-0"
             >
               <div className="flex items-center gap-2 min-w-0">
-                <AlertCircle size={14} className="shrink-0" />
+                <AlertCircle size={13} className="shrink-0" />
                 <span className="truncate" title={errorMessage}>{errorMessage}</span>
               </div>
               <div className="flex items-center gap-1.5 shrink-0">
                 <button
                   type="button"
                   onClick={() => setActiveTab('setup')}
-                  className="px-2 py-0.5 rounded-md text-[11px] font-medium bg-[var(--surface)]/70 hover:bg-[var(--surface)] text-[var(--text)] border border-[var(--border)] transition-colors cursor-pointer"
+                  className="px-2 py-0.5 rounded-md text-[11px] font-medium bg-[var(--surface)] text-[var(--text)] border border-[var(--border)] transition-colors cursor-pointer"
                 >
-                  {ru ? 'Настройки AI' : 'AI setup'}
+                  {ru ? 'Настройки' : 'Setup'}
                 </button>
                 <button
                   type="button"
                   onClick={() => setErrorMessage(null)}
                   aria-label={t.overlayClose || (ru ? 'Закрыть' : 'Close')}
-                  className="p-1 rounded-[6px] hover:bg-[var(--danger-soft)] transition-colors cursor-pointer"
+                  className="p-1 rounded-md hover:bg-[var(--danger-soft)] transition-colors cursor-pointer"
                 >
-                  <X size={13} />
+                  <X size={12} />
                 </button>
               </div>
             </div>
           )}
 
-          <InterviewFeed
-            live={live}
-            lang={ru ? 'ru' : 'en'}
-            variant="main"
-            feedEndRef={feedEndRef}
-            emptyState={emptyState}
-          />
+          <div className="flex-1 flex flex-col min-h-0 w-full max-w-3xl mx-auto">
+            <InterviewFeed
+              live={live}
+              lang={ru ? 'ru' : 'en'}
+              variant="main"
+              feedEndRef={feedEndRef}
+              emptyState={emptyState}
+            />
+          </div>
 
           <InterviewInputDock
             variant="main"

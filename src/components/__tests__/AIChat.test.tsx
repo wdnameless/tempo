@@ -16,6 +16,11 @@ const { mockProvider, mockSaveProvider, mockListProviderModels } = vi.hoisted(()
 
 vi.mock('../../services/providers', () => ({
   useAIProvider: () => mockProvider.current,
+  useProviders: () => ({
+    profiles: mockProvider.current ? [mockProvider.current] : [],
+    loading: false,
+  }),
+  setAIProvider: vi.fn(),
   saveProvider: (...args: unknown[]) => mockSaveProvider(...args),
   listProviderModels: (id: string) => mockListProviderModels(id),
 }));

@@ -21,7 +21,7 @@ import { PillBar, type PillStatus } from './PillBar';
 import { PillPanel } from './PillPanel';
 
 const PILL_WIDTH = 620;
-const BAR_HEIGHT = 56;
+const BAR_HEIGHT = 52;
 const DEFAULT_PANEL_HEIGHT = 400;
 const GAP = 6;
 
@@ -194,7 +194,7 @@ export const PillRoot: React.FC = () => {
   return (
     <div
       data-testid="pill-root"
-      className="w-[620px] select-none flex flex-col items-center justify-start p-0 m-0 overflow-hidden bg-transparent"
+      className="w-[620px] select-none flex flex-col items-center justify-start p-0 m-0 overflow-visible bg-transparent"
     >
       <PillBar
         mode={mode}

@@ -1,13 +1,12 @@
 // src/components/interview/pill/PillBar.tsx
-// Floating 620x56 Echo-style transparent overlay bar for TEMPO interview mode.
+// Pluely-style floating monochrome capsule bar for TEMPO interview & dictation mode.
 
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useEffect, useRef } from 'react';
 import {
   Pin,
   Eye,
   EyeOff,
-  Code,
-  Sliders,
+  CodeXml,
   ChevronDown,
   ChevronUp,
   Mic,
@@ -22,6 +21,7 @@ import { listen } from '@tauri-apps/api/event';
 import { isTauri } from '../../../services/platform';
 import { I18nService } from '../../../services/i18n';
 import { clampOpacity, formatOpacityPercent } from './helpers';
+import { InterviewModelPicker } from '../InterviewModelPicker';
 
 export { type PillMode } from '../../../services/interview/pillMode';
 import type { PillMode } from '../../../services/interview/pillMode';
@@ -70,8 +70,6 @@ export const PillBar: React.FC<PillBarProps> = ({
 }) => {
   const t = I18nService.t();
   const ru = I18nService.getLang() === 'ru';
-  const [showOpacityPopover, setShowOpacityPopover] = useState(false);
-  const popoverRef = useRef<HTMLDivElement | null>(null);
   const modeRef = useRef(mode);
   useEffect(() => {
     modeRef.current = mode;
@@ -103,18 +101,6 @@ export const PillBar: React.FC<PillBarProps> = ({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
-
-  // Close opacity popover on outside click
-  useEffect(() => {
-    if (!showOpacityPopover) return;
-    const handleOutside = (e: MouseEvent) => {
-      if (popoverRef.current && !popoverRef.current.contains(e.target as Node)) {
-        setShowOpacityPopover(false);
-      }
-    };
-    window.addEventListener('mousedown', handleOutside);
-    return () => window.removeEventListener('mousedown', handleOutside);
-  }, [showOpacityPopover]);
 
   // Listen to pill:// events
   useEffect(() => {
@@ -193,7 +179,7 @@ export const PillBar: React.FC<PillBarProps> = ({
 
   const handleMouseDown = (e: React.MouseEvent) => {
     if (e.button !== 0) return;
-    if ((e.target as HTMLElement).closest('button, input, [data-no-drag="true"]')) {
+    if ((e.target as HTMLElement).closest('button, input, textarea, select, [data-no-drag="true"]')) {
       return;
     }
     try {
@@ -222,10 +208,6 @@ export const PillBar: React.FC<PillBarProps> = ({
     }
   };
 
-  const handleStealthClick = () => {
-    onToggleStealth();
-  };
-
   const handleHideClick = () => {
     if (isTauri()) {
       void invoke('pill_hide').catch(console.error);
@@ -236,29 +218,29 @@ export const PillBar: React.FC<PillBarProps> = ({
 
   const stealthTitle = isStealth
     ? (ru
-        ? 'Невидимка ВКЛ: скрыто от скриншотов, показа экрана, панели задач, Alt-Tab и трея (Ctrl+\\ — скрыть/показать)'
-        : 'Invisible ON: hidden from screenshots, screen share, taskbar, Alt-Tab & tray (Ctrl+\\ to toggle)')
+        ? 'Невидимка ВКЛ: скрыто от скриншотов, записи экрана и трея (Ctrl+\\ — скрыть/показать)'
+        : 'Invisible ON: hidden from screenshots, screen share & tray (Ctrl+\\ to toggle)')
     : (ru
-        ? 'Включить режим невидимки (скрыть от записи, показа экрана, панели задач и трея)'
-        : 'Enable Invisible mode (hide from screen share, capture, taskbar & tray)');
+        ? 'Включить режим невидимки (скрыть от записи, показа экрана и трея)'
+        : 'Enable Invisible mode (hide from screen share, capture & tray)');
 
   return (
     <div
       data-testid="pill-bar"
       data-tauri-drag-region="true"
       onMouseDown={handleMouseDown}
-      className="relative w-[620px] h-[56px] select-none flex items-center justify-between gap-2 px-3 rounded-2xl border backdrop-blur-xl shadow-2xl transition-all duration-200 cursor-move shrink-0"
+      className="relative w-[620px] h-[52px] select-none flex items-center justify-between gap-2 px-2.5 rounded-2xl border backdrop-blur-xl shadow-2xl transition-colors duration-150 cursor-move shrink-0"
       style={{
-        backgroundColor: `rgba(11, 11, 15, ${opacity})`,
-        borderColor: isStealth ? 'rgba(16, 185, 129, 0.35)' : 'var(--border)',
+        backgroundColor: `rgba(12, 12, 14, ${opacity})`,
+        borderColor: 'var(--border)',
         color: 'var(--text)',
       }}
     >
-      {/* LEFT: Two-mode segmented control (Dictation / Meeting) */}
+      {/* LEFT: Pluely-style tight segmented mode switch */}
       <div
         data-no-drag="true"
         onMouseDown={(e) => e.stopPropagation()}
-        className="flex items-center p-0.5 rounded-xl bg-white/[0.04] border border-white/[0.08] shrink-0"
+        className="flex items-center rounded-lg border border-white/[0.08] bg-white/[0.03] overflow-hidden shrink-0"
       >
         <button
           type="button"
@@ -266,13 +248,13 @@ export const PillBar: React.FC<PillBarProps> = ({
           onClick={() => onModeChange('dictation')}
           title={t.pillModeDictation}
           aria-pressed={mode === 'dictation'}
-          className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-all cursor-pointer ${
+          className={`flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium transition-colors cursor-pointer ${
             mode === 'dictation'
-              ? 'bg-white/15 text-white shadow-sm'
-              : 'text-neutral-400 hover:text-white hover:bg-white/5'
+              ? 'bg-white text-black'
+              : 'text-neutral-400 hover:text-white hover:bg-white/[0.05]'
           }`}
         >
-          <Mic className="w-3.5 h-3.5" />
+          <Mic className="w-3 h-3" />
           <span>{t.pillModeDictation}</span>
         </button>
 
@@ -282,45 +264,42 @@ export const PillBar: React.FC<PillBarProps> = ({
           onClick={() => onModeChange('meeting')}
           title={t.pillModeMeeting}
           aria-pressed={mode === 'meeting'}
-          className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-all cursor-pointer ${
+          className={`flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium transition-colors cursor-pointer ${
             mode === 'meeting'
-              ? 'bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-500/35 shadow-sm'
-              : 'text-neutral-400 hover:text-white hover:bg-white/5'
+              ? 'bg-white/15 text-white'
+              : 'text-neutral-400 hover:text-white hover:bg-white/[0.05]'
           }`}
         >
-          <Headphones className="w-3.5 h-3.5" />
+          <Headphones className="w-3 h-3" />
           <span>{t.pillModeMeeting}</span>
+          {mode === 'meeting' && (
+            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 ml-0.5" />
+          )}
         </button>
       </div>
 
-      {/* CENTER: Live status indicators + drag affordance */}
+      {/* CENTER: Minimal live activity / audio bars (Pluely ergonomics) */}
       <div className="flex-1 flex items-center justify-center gap-2 min-w-0 px-1">
         {mode === 'dictation' ? (
           <div
             data-no-drag="true"
             onMouseDown={(e) => e.stopPropagation()}
-            className="flex items-center gap-2 min-w-0"
+            className="flex items-center gap-1.5 min-w-0 text-[11px] text-neutral-400"
           >
-            <div
+            <span
               data-testid="pill-mic-badge"
               title={isMicActive ? t.pillMicActive : t.pillMicMuted}
-              className={`flex items-center gap-1 text-[11px] font-mono px-1.5 py-0.5 rounded ${
-                isMicActive ? 'text-emerald-400 bg-emerald-500/10' : 'text-zinc-500 bg-white/5'
+              className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                isMicActive ? 'bg-emerald-400' : 'bg-neutral-600'
               }`}
-            >
-              <Mic className="w-3 h-3" />
-            </div>
-
-            <div
+            />
+            <span
               data-testid="pill-insert-target-hint"
               title={insertTargetHint || t.pillMode_dictation_hint}
-              className="flex items-center gap-1.5 text-[11px] text-zinc-400 bg-white/[0.04] px-2 py-0.5 rounded-md border border-white/[0.08] font-sans min-w-0"
+              className="truncate max-w-[130px]"
             >
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400/80 shrink-0" />
-              <span className="truncate max-w-[150px]">
-                {insertTargetHint || t.pillMode_dictation_hint}
-              </span>
-            </div>
+              {insertTargetHint || t.pillMode_dictation_hint}
+            </span>
           </div>
         ) : (
           <div
@@ -328,26 +307,21 @@ export const PillBar: React.FC<PillBarProps> = ({
             onMouseDown={(e) => e.stopPropagation()}
             className="flex items-center gap-2"
           >
-            <div
-              data-testid="pill-dual-dots"
-              className="flex items-center gap-1.5 px-2 py-1 rounded-lg bg-white/[0.04] border border-white/[0.08]"
-            >
+            <div data-testid="pill-dual-dots" className="flex items-center gap-1">
               <span
                 data-testid="pill-dot-me"
                 title={t.pillMode_meeting_dual_me}
-                className={`w-2 h-2 rounded-full transition-colors ${
+                className={`w-1.5 h-1.5 rounded-full transition-colors ${
                   isMeActive || (status === 'listening' && !isThemActive)
-                    ? 'bg-emerald-400 ring-2 ring-emerald-400/30'
-                    : 'bg-zinc-600'
+                    ? 'bg-white'
+                    : 'bg-neutral-700'
                 }`}
               />
               <span
                 data-testid="pill-dot-them"
                 title={t.pillMode_meeting_dual_them}
-                className={`w-2 h-2 rounded-full transition-colors ${
-                  isThemActive
-                    ? 'bg-sky-400 ring-2 ring-sky-400/30'
-                    : 'bg-zinc-600'
+                className={`w-1.5 h-1.5 rounded-full transition-colors ${
+                  isThemActive ? 'bg-emerald-400' : 'bg-neutral-700'
                 }`}
               />
             </div>
@@ -355,29 +329,26 @@ export const PillBar: React.FC<PillBarProps> = ({
             {(isMeActive || isThemActive || status === 'listening') && (
               <div
                 data-testid="pill-waveform"
-                className="flex items-center gap-0.5 h-5 px-1.5 rounded-md bg-emerald-500/10 text-emerald-400"
+                className="flex items-center gap-0.5 h-4 text-neutral-300"
                 title={t.pillListening}
               >
-                <div className="w-0.5 h-2 bg-emerald-400 rounded-full animate-pulse" />
-                <div className="w-0.5 h-3.5 bg-emerald-400 rounded-full animate-bounce" style={{ animationDelay: '100ms' }} />
-                <div className="w-0.5 h-4 bg-emerald-400 rounded-full animate-pulse" style={{ animationDelay: '200ms' }} />
-                <div className="w-0.5 h-2.5 bg-emerald-400 rounded-full animate-bounce" style={{ animationDelay: '300ms' }} />
+                <div className="w-0.5 h-1.5 bg-current rounded-full animate-pulse" />
+                <div className="w-0.5 h-3 bg-current rounded-full animate-bounce" style={{ animationDelay: '100ms' }} />
+                <div className="w-0.5 h-3.5 bg-current rounded-full animate-pulse" style={{ animationDelay: '200ms' }} />
+                <div className="w-0.5 h-2 bg-current rounded-full animate-bounce" style={{ animationDelay: '300ms' }} />
               </div>
             )}
 
             {status === 'answering' ? (
-              <div
+              <Loader2
                 data-testid="pill-ai-spinner"
-                title={t.pillAnswering}
-                className="flex items-center gap-1 text-xs text-amber-300 font-medium"
-              >
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              </div>
+                className="w-3.5 h-3.5 animate-spin text-neutral-200"
+              />
             ) : !(isMeActive || isThemActive || status === 'listening') && (
-              <div
+              <span
                 data-testid="pill-status-dot"
-                className={`w-2 h-2 rounded-full transition-colors ${
-                  status === 'error' ? 'bg-rose-500' : 'bg-zinc-600'
+                className={`w-1.5 h-1.5 rounded-full ${
+                  status === 'error' ? 'bg-rose-400' : 'bg-neutral-600'
                 }`}
                 title={status === 'error' ? 'Error' : t.pillIdle}
               />
@@ -386,108 +357,77 @@ export const PillBar: React.FC<PillBarProps> = ({
         )}
       </div>
 
-      {/* RIGHT: Compact Echo-style Action Cluster */}
+      {/* RIGHT: Model Picker + Pluely Icon Controls + Inline Opacity Slider */}
       <div
         data-no-drag="true"
         onMouseDown={(e) => e.stopPropagation()}
-        className="relative flex items-center gap-1 shrink-0"
+        className="flex items-center gap-0.5 shrink-0"
       >
-        {/* Invisible / Stealth mode button */}
-        <button
-          type="button"
-          data-testid="pill-stealth-btn"
-          onClick={handleStealthClick}
-          title={stealthTitle}
-          aria-pressed={isStealth}
-          className={`flex items-center gap-1 px-2 py-1.5 rounded-lg text-[11px] font-medium transition-colors cursor-pointer ${
-            isStealth
-              ? 'bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-500/40'
-              : 'text-neutral-400 hover:text-white hover:bg-white/5'
-          }`}
-        >
-          {isStealth ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-          {isStealth && <span>{ru ? 'Скрыт' : 'Hidden'}</span>}
-        </button>
+        <div className="mr-1">
+          <InterviewModelPicker ru={ru} compact />
+        </div>
 
-        {/* Pin button */}
         <button
           type="button"
           data-testid="pill-pin-btn"
           onClick={handlePinClick}
           title={isPinned ? t.pillPinned : t.pillPin}
           aria-pressed={isPinned}
-          className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
+          className={`w-7 h-7 rounded-lg flex items-center justify-center transition-colors cursor-pointer ${
             isPinned
-              ? 'bg-white/15 text-white'
-              : 'text-neutral-400 hover:text-white hover:bg-white/5'
+              ? 'text-white bg-white/10'
+              : 'text-neutral-500 hover:text-neutral-200 hover:bg-white/[0.06]'
           }`}
         >
           <Pin className="w-3.5 h-3.5" />
         </button>
 
-        {/* Code mode button */}
+        <button
+          type="button"
+          data-testid="pill-stealth-btn"
+          onClick={onToggleStealth}
+          title={stealthTitle}
+          aria-pressed={isStealth}
+          className={`w-7 h-7 rounded-lg flex items-center justify-center transition-colors cursor-pointer ${
+            isStealth
+              ? 'text-emerald-400 bg-white/10'
+              : 'text-neutral-500 hover:text-neutral-200 hover:bg-white/[0.06]'
+          }`}
+        >
+          {isStealth ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+        </button>
+
         <button
           type="button"
           data-testid="pill-code-mode-btn"
           onClick={onToggleCodeMode}
           title={codeMode ? t.pillCodeModeOn : t.pillCodeMode}
           aria-pressed={codeMode}
-          className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
+          className={`w-7 h-7 rounded-lg flex items-center justify-center transition-colors cursor-pointer ${
             codeMode
-              ? 'bg-indigo-500/20 text-indigo-300 ring-1 ring-indigo-500/40'
-              : 'text-neutral-400 hover:text-white hover:bg-white/5'
+              ? 'text-white bg-white/15'
+              : 'text-neutral-500 hover:text-neutral-200 hover:bg-white/[0.06]'
           }`}
         >
-          <Code className="w-3.5 h-3.5" />
+          <CodeXml className="w-3.5 h-3.5" />
         </button>
 
-        {/* Opacity slider popover button */}
-        <div className="relative" ref={popoverRef}>
-          <button
-            type="button"
-            data-testid="pill-opacity-btn"
-            onClick={() => setShowOpacityPopover(!showOpacityPopover)}
-            title={`${t.pillOpacity} (${formatOpacityPercent(opacity)})`}
-            aria-expanded={showOpacityPopover}
-            className={`flex items-center gap-1 px-1.5 py-1.5 rounded-lg text-xs font-mono transition-colors cursor-pointer ${
-              showOpacityPopover
-                ? 'bg-white/15 text-white'
-                : 'text-neutral-400 hover:text-white hover:bg-white/5'
-            }`}
-          >
-            <Sliders className="w-3.5 h-3.5" />
-          </button>
+        {/* Pluely-style inline compact opacity slider */}
+        <input
+          type="range"
+          data-testid="pill-opacity-slider"
+          min="20"
+          max="100"
+          step="5"
+          value={Math.round(opacity * 100)}
+          onChange={handleSliderChange}
+          title={`${t.pillOpacity}: ${formatOpacityPercent(opacity)}`}
+          aria-label={t.pillOpacity}
+          className="w-12 h-1 mx-1 cursor-pointer shrink-0 accent-white bg-white/15 rounded-full appearance-none"
+        />
 
-          {showOpacityPopover && (
-            <div
-              data-testid="pill-opacity-popover"
-              className="absolute right-0 top-full mt-2 w-48 p-3 rounded-xl border border-white/10 bg-[#111116]/95 backdrop-blur-xl shadow-2xl z-50 flex flex-col gap-2"
-            >
-              <div className="flex items-center justify-between text-xs">
-                <span className="text-neutral-400">{t.pillOpacity}</span>
-                <span className="font-mono font-medium text-white">
-                  {formatOpacityPercent(opacity)}
-                </span>
-              </div>
-              <input
-                type="range"
-                data-testid="pill-opacity-slider"
-                min="20"
-                max="100"
-                step="5"
-                value={Math.round(opacity * 100)}
-                onChange={handleSliderChange}
-                className="w-full accent-white cursor-pointer h-1.5 bg-white/10 rounded-lg appearance-none"
-              />
-              <div className="flex justify-between text-[10px] text-neutral-500 font-mono">
-                <span>20%</span>
-                <span>100%</span>
-              </div>
-            </div>
-          )}
-        </div>
+        <span className="w-px h-3.5 bg-white/10 mx-0.5" aria-hidden="true" />
 
-        {/* Dock back into main Tempo window */}
         {onDockBack && (
           <button
             type="button"
@@ -495,32 +435,30 @@ export const PillBar: React.FC<PillBarProps> = ({
             onClick={onDockBack}
             title={ru ? 'Вернуться в основное окно Tempo' : 'Dock back into Tempo'}
             aria-label={ru ? 'Вернуться в основное окно Tempo' : 'Dock back into Tempo'}
-            className="p-1.5 rounded-lg text-neutral-400 hover:text-white hover:bg-white/5 transition-colors cursor-pointer"
+            className="w-7 h-7 rounded-lg flex items-center justify-center text-neutral-500 hover:text-neutral-200 hover:bg-white/[0.06] transition-colors cursor-pointer"
           >
             <AppWindow className="w-3.5 h-3.5" />
           </button>
         )}
 
-        {/* Collapse / Expand docked panel button */}
         <button
           type="button"
           data-testid="pill-toggle-panel-btn"
           onClick={onToggleExpand}
           title={isExpanded ? t.pillCollapse : t.pillExpand}
           aria-expanded={isExpanded}
-          className="p-1.5 rounded-lg text-neutral-400 hover:text-white hover:bg-white/5 transition-colors cursor-pointer"
+          className="w-7 h-7 rounded-lg flex items-center justify-center text-neutral-500 hover:text-neutral-200 hover:bg-white/[0.06] transition-colors cursor-pointer"
         >
-          {isExpanded ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+          {isExpanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
         </button>
 
-        {/* Hide floating window */}
         <button
           type="button"
           data-testid="pill-hide-btn"
           onClick={handleHideClick}
           title={ru ? 'Скрыть окно (Esc или Ctrl+\\)' : 'Hide window (Esc or Ctrl+\\)'}
           aria-label={ru ? 'Скрыть окно' : 'Hide window'}
-          className="p-1.5 rounded-lg text-neutral-400 hover:text-rose-300 hover:bg-white/5 transition-colors cursor-pointer"
+          className="w-7 h-7 rounded-lg flex items-center justify-center text-neutral-500 hover:text-white hover:bg-white/[0.06] transition-colors cursor-pointer"
         >
           <X className="w-3.5 h-3.5" />
         </button>

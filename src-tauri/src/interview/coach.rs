@@ -18,8 +18,8 @@ const MAX_MODEL_CHARS: usize = 200;
 const MAX_SSE_LINE_BYTES: usize = 64 * 1024;
 const MAX_HINT_BYTES: usize = 32 * 1024;
 const MAX_ERROR_BODY_BYTES: usize = 4096;
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(6);
 
 static COACH_CLIENT: LazyLock<Result<reqwest::Client, String>> = LazyLock::new(|| {
     reqwest::Client::builder()
@@ -211,6 +211,23 @@ fn content_to_text(content: Option<&Value>) -> String {
     }
 }
 
+fn strip_think_tags(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find("<think>") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + "<think>".len()..];
+        if let Some(end) = after.find("</think>") {
+            rest = &after[end + "</think>".len()..];
+        } else {
+            rest = "";
+            break;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 fn extract_message_content(value: &Value) -> Result<String, String> {
     if value.get("error").is_some() && value.pointer("/choices/0").is_none() {
         return Err("coach_upstream_error: the provider returned an error".to_string());
@@ -218,12 +235,23 @@ fn extract_message_content(value: &Value) -> Result<String, String> {
     let message = value
         .pointer("/choices/0/message")
         .ok_or_else(|| "coach_invalid_response: missing completion choices".to_string())?;
-    let text = content_to_text(message.get("content"));
-    let trimmed = text.trim();
-    if trimmed.is_empty() {
-        return Err("coach_empty_response: model returned an empty hint".to_string());
+    let raw = content_to_text(message.get("content"));
+    let stripped = strip_think_tags(&raw);
+    let trimmed = stripped.trim();
+    if !trimmed.is_empty() {
+        return Ok(trimmed.to_string());
     }
-    Ok(trimmed.to_string())
+    let reasoning = content_to_text(
+        message
+            .get("reasoning_content")
+            .or_else(|| message.get("reasoning")),
+    );
+    let r_trimmed = strip_think_tags(&reasoning);
+    let r_trimmed = r_trimmed.trim();
+    if !r_trimmed.is_empty() {
+        return Ok(r_trimmed.to_string());
+    }
+    Err("coach_empty_response: model returned an empty hint".to_string())
 }
 
 fn parse_response(body: &str) -> Result<String, String> {
@@ -251,9 +279,28 @@ fn extract_stream_delta(value: &Value) -> Result<Option<String>, String> {
     }
 }
 
+fn extract_stream_reasoning(value: &Value) -> Option<String> {
+    let choice = value.pointer("/choices/0")?;
+    let reasoning = choice
+        .get("delta")
+        .and_then(|d| d.get("reasoning_content").or_else(|| d.get("reasoning")))
+        .or_else(|| {
+            choice
+                .get("message")
+                .and_then(|m| m.get("reasoning_content").or_else(|| m.get("reasoning")))
+        });
+    let text = content_to_text(reasoning);
+    if text.is_empty() {
+        None
+    } else {
+        Some(text)
+    }
+}
+
 struct SseDecoder {
     line: Vec<u8>,
     assembled: String,
+    reasoning_fallback: String,
     done: bool,
 }
 
@@ -262,6 +309,7 @@ impl SseDecoder {
         Self {
             line: Vec::new(),
             assembled: String::new(),
+            reasoning_fallback: String::new(),
             done: false,
         }
     }
@@ -294,11 +342,18 @@ impl SseDecoder {
         if !self.done && !self.line.is_empty() {
             self.process_line(send)?;
         }
-        let trimmed = self.assembled.trim();
-        if trimmed.is_empty() {
-            return Err("coach_empty_response: model returned an empty hint".to_string());
+        let cleaned = strip_think_tags(&self.assembled);
+        let trimmed = cleaned.trim();
+        if !trimmed.is_empty() {
+            return Ok(trimmed.to_string());
         }
-        Ok(trimmed.to_string())
+        let fallback_clean = strip_think_tags(&self.reasoning_fallback);
+        let fallback = fallback_clean.trim();
+        if !fallback.is_empty() {
+            send(fallback)?;
+            return Ok(fallback.to_string());
+        }
+        Err("coach_empty_response: model returned an empty hint".to_string())
     }
 
     fn process_line(
@@ -333,6 +388,12 @@ impl SseDecoder {
             }
             self.assembled.push_str(&delta);
             send(&delta)?;
+        } else if self.assembled.is_empty() {
+            if let Some(r_delta) = extract_stream_reasoning(&value) {
+                if self.reasoning_fallback.len() + r_delta.len() <= MAX_HINT_BYTES {
+                    self.reasoning_fallback.push_str(&r_delta);
+                }
+            }
         }
         Ok(())
     }
@@ -521,7 +582,20 @@ async fn post_completion(
             }
             return Err(map_status_for(status, target.custom));
         }
-        return consume_success(response, on_delta).await;
+        match consume_success(response, on_delta).await {
+            Ok(text) => return Ok(text),
+            Err(err)
+                if target.custom
+                    && reasoning_none
+                    && !reasoning_fallback_used
+                    && err.starts_with("coach_empty_response") =>
+            {
+                reasoning_none = false;
+                reasoning_fallback_used = true;
+                continue;
+            }
+            Err(err) => return Err(err),
+        }
     }
 }
 
@@ -952,5 +1026,19 @@ mod tests {
         .await
         .unwrap_err();
         assert!(custom_auto.starts_with("coach_invalid_model"));
+    }
+
+    #[test]
+    fn reasoning_fallback_and_think_stripping_recover_hints() {
+        let with_think = r#"{"choices":[{"message":{"content":"<think>internal</think>Use indexes."}}]}"#;
+        assert_eq!(parse_response(with_think).unwrap(), "Use indexes.");
+
+        let reasoning_only = r#"{"choices":[{"message":{"content":"","reasoning_content":"Direct reasoning hint."}}]}"#;
+        assert_eq!(parse_response(reasoning_only).unwrap(), "Direct reasoning hint.");
+
+        let sse = b"data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"Streamed reasoning\"}}]}\n\ndata: [DONE]\n\n";
+        let (deltas, final_res) = decode_sse_chunks(&[sse]);
+        assert_eq!(final_res.unwrap(), "Streamed reasoning");
+        assert_eq!(deltas, vec!["Streamed reasoning"]);
     }
 }

@@ -1,6 +1,5 @@
 // src/components/interview/InterviewInputDock.tsx
-// Shared manual-input dock (note toggle + text input + send) for the main
-// interview view and the pill panel.
+// Minimalist unified composer dock for the main interview view and the pill panel.
 
 import React from 'react';
 import { Send, StickyNote } from 'lucide-react';
@@ -23,8 +22,14 @@ export function InterviewInputDock(props: InterviewInputDockProps): React.ReactE
   const isPill = variant === 'pill';
   const placeholder = isNoteMode ? t.interviewNotePlaceholder : t.interviewPlaceholder;
 
-  const dock = (
-    <>
+  const composer = (
+    <div
+      className={
+        isPill
+          ? 'flex items-center gap-1.5 w-full rounded-xl border border-white/[0.08] bg-white/[0.03] px-1.5 py-1 focus-within:border-white/25 transition-colors'
+          : 'flex items-center gap-1.5 w-full max-w-3xl mx-auto rounded-xl border border-[var(--border)] bg-[var(--surface)] px-2 py-1.5 focus-within:border-[var(--border-strong)] transition-colors'
+      }
+    >
       <button
         type="button"
         data-testid={isPill ? 'pill-note-btn' : undefined}
@@ -34,19 +39,19 @@ export function InterviewInputDock(props: InterviewInputDockProps): React.ReactE
         aria-pressed={isNoteMode}
         className={
           isPill
-            ? `p-2 rounded-xl text-xs font-medium border transition-colors cursor-pointer ${
+            ? `w-7 h-7 rounded-lg flex items-center justify-center transition-colors cursor-pointer shrink-0 ${
                 isNoteMode
-                  ? 'bg-amber-500/20 text-amber-300 border-amber-500/40 shadow-sm'
-                  : 'bg-white/[0.04] text-neutral-400 border-white/[0.08] hover:text-white'
+                  ? 'bg-white/15 text-white'
+                  : 'text-neutral-500 hover:text-neutral-200 hover:bg-white/[0.06]'
               }`
-            : `inline-flex items-center justify-center h-9 w-9 rounded-[var(--radius-control)] text-xs font-medium border transition-colors cursor-pointer shrink-0 ${
+            : `inline-flex items-center justify-center h-8 w-8 rounded-lg transition-colors cursor-pointer shrink-0 ${
                 isNoteMode
-                  ? 'bg-[var(--accent-soft)] text-[var(--accent)] border-[var(--border-strong)]'
-                  : 'bg-[var(--surface)] text-[var(--text-muted)] border-[var(--border)] hover:text-[var(--text)] hover:border-[var(--border-strong)]'
+                  ? 'bg-[var(--surface-active)] text-[var(--text)]'
+                  : 'text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface-hover)]'
               }`
         }
       >
-        <StickyNote size={isPill ? 14 : 16} className={isPill ? 'w-3.5 h-3.5' : undefined} />
+        <StickyNote size={isPill ? 13 : 15} />
       </button>
 
       <input
@@ -65,8 +70,8 @@ export function InterviewInputDock(props: InterviewInputDockProps): React.ReactE
         aria-label={placeholder}
         className={
           isPill
-            ? 'flex-1 bg-white/[0.04] text-xs text-white placeholder-neutral-500 px-3 py-2 rounded-xl border border-white/[0.08] focus:outline-none focus:ring-1 focus:ring-white/30'
-            : 'flex-1 h-9 bg-[var(--surface)] text-xs text-[var(--text)] placeholder-[var(--text-faint)] px-3.5 rounded-[var(--radius-control)] border border-[var(--border)] focus:outline-none focus:border-[var(--accent)] focus:ring-1 focus:ring-[var(--accent)]'
+            ? 'flex-1 min-w-0 bg-transparent text-xs text-white placeholder-neutral-500 px-1.5 py-1 focus:outline-none'
+            : 'flex-1 min-w-0 h-8 bg-transparent text-xs text-[var(--text)] placeholder-[var(--text-faint)] px-2 focus:outline-none'
         }
       />
 
@@ -76,26 +81,26 @@ export function InterviewInputDock(props: InterviewInputDockProps): React.ReactE
         onClick={onManualAction}
         className={
           isPill
-            ? 'flex items-center gap-1 px-3 py-2 rounded-xl text-xs font-semibold bg-white text-black hover:bg-neutral-200 transition-colors cursor-pointer shrink-0 shadow-sm'
-            : 'flex items-center gap-1.5 h-9 px-3.5 rounded-[var(--radius-control)] text-xs font-medium bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 transition-opacity cursor-pointer shrink-0'
+            ? 'flex items-center gap-1 h-7 px-2.5 rounded-lg text-[11px] font-medium bg-white text-black hover:bg-neutral-200 transition-colors cursor-pointer shrink-0'
+            : 'flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs font-medium bg-[var(--text)] text-[var(--bg)] hover:opacity-90 transition-opacity cursor-pointer shrink-0'
         }
       >
-        <Send size={13} className={isPill ? 'w-3.5 h-3.5' : undefined} />
+        <Send size={12} />
         <span>{isNoteMode ? t.interviewNote : t.interviewAnswer}</span>
       </button>
-    </>
+    </div>
   );
 
   if (isPill) {
     return (
-      <div className="p-2.5 border-t border-white/[0.08] bg-white/[0.02] shrink-0 flex items-center gap-1.5">
-        {dock}
+      <div className="px-2.5 py-2 border-t border-white/[0.06] shrink-0">
+        {composer}
       </div>
     );
   }
   return (
-    <footer className="px-4 py-3 border-t border-[var(--border)] bg-[var(--bg)] shrink-0">
-      <div className="flex items-center gap-2">{dock}</div>
+    <footer className="px-4 py-3 border-t border-[var(--border-subtle)] bg-[var(--bg)] shrink-0">
+      {composer}
     </footer>
   );
 }
