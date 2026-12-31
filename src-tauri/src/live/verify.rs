@@ -357,6 +357,16 @@ fn decide_type_text_with_before(
     let Some(val) = info.value_preview.as_deref() else {
         return Verdict::unknown("editable_focused_no_value_pattern");
     };
+    // Freefall `readback.py::judge_text`: catch doubled typing in single-line Edit
+    // controls ("foo" -> "foofoo") instead of falsely confirming `.contains("foo")`.
+    let is_single_line_edit = info.control_type.eq_ignore_ascii_case("edit") && !needle.contains('\n');
+    if is_single_line_edit && needle.chars().count() >= 3 {
+        let doubled = format!("{needle}{needle}");
+        let already_doubled = before_value.is_some_and(|b| b.contains(&doubled));
+        if !already_doubled && val.contains(&doubled) {
+            return Verdict::failed("typed_text_doubled");
+        }
+    }
     // Match either full trimmed text or its last 32 chars (handles long multiline inputs).
     let tail: String = needle.chars().rev().take(32).collect::<String>().chars().rev().collect();
     if val.contains(needle) || (!tail.is_empty() && val.contains(&tail)) {

@@ -797,6 +797,21 @@ export class LiveVoice {
   }
 
   /** Slice D: switch the vision target monitor; null restores cursor-following. */
+  static async getEgressDisclosure(): Promise<{
+    recipients: Array<{ vendor: string; host?: string | null; jobs: string[]; local: boolean }>;
+    hidePasswordManagers: boolean;
+    summary: string;
+  }> {
+    if (!isTauri()) {
+      return {
+        recipients: [],
+        hidePasswordManagers: true,
+        summary: 'All active voice, screen, and memory pipelines run locally.',
+      };
+    }
+    return invoke('live_get_egress_disclosure');
+  }
+
   static async setVisionTarget(monitorId: number | null): Promise<void> {
     if (!isTauri()) return;
     await invoke('live_set_vision_target', { monitorId });

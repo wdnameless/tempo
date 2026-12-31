@@ -59,6 +59,18 @@ pub enum ActCmd {
     Wait {
         ms: u64,
     },
+    /// Freefall v0.6.0 semantic wait: polls UIA controls (skipping password fields)
+    /// until `text` appears (up to `ms`, max 5000ms); halts trailing lines on timeout.
+    WaitFor {
+        text: String,
+        ms: u64,
+    },
+    /// Freefall v0.6.0 semantic wait: polls UIA controls (skipping password fields)
+    /// until `text` disappears (up to `ms`, max 5000ms); halts trailing lines on timeout.
+    WaitGone {
+        text: String,
+        ms: u64,
+    },
     /// High-resolution native close-up crop (`x y w h` in 0..1000, 10<=w,h<=500).
     /// Opensky `zoom.js` parity: read-only, runs alone, returns JPEG q=92 crop.
     Zoom {
@@ -292,6 +304,9 @@ pub fn resolve_open_alias(raw: &str) -> (String, Vec<String>) {
         "spotify" => ("spotify:".into(), Vec::new()),
         "telegram" | "телеграм" => ("tg://".into(), Vec::new()),
         _ => {
+            if let Some(site_url) = super::open_links::lookup_curated_site(trimmed) {
+                return (site_url.to_string(), Vec::new());
+            }
             let path = std::path::Path::new(trimmed);
             if path.is_dir() {
                 return (
@@ -514,6 +529,64 @@ pub fn parse_act_line(raw: &str) -> Result<ActCmd, String> {
                 .map_err(|_| "invalid_wait_ms".to_string())?
                 .clamp(50, 5000);
             Ok(ActCmd::Wait { ms })
+        }
+        "wait_for" | "waitfor" => {
+            let (text, tail) = if let Some((q, t)) = extract_quoted(rest) {
+                (q, t.trim())
+            } else {
+                let mut parts = rest.rsplitn(2, char::is_whitespace);
+                let last = parts.next().unwrap_or("").trim();
+                if let Ok(ms_val) = last.parse::<u64>() {
+                    let head = parts.next().unwrap_or("").trim();
+                    if head.is_empty() {
+                        return Err("empty_wait_for_text".into());
+                    }
+                    return Ok(ActCmd::WaitFor {
+                        text: head.to_string(),
+                        ms: ms_val.clamp(100, 5000),
+                    });
+                }
+                (rest.trim().to_string(), "")
+            };
+            if text.trim().is_empty() {
+                return Err("empty_wait_for_text".into());
+            }
+            let ms = tail
+                .split_whitespace()
+                .next()
+                .and_then(|s| s.parse::<u64>().ok())
+                .unwrap_or(2500)
+                .clamp(100, 5000);
+            Ok(ActCmd::WaitFor { text: text.trim().to_string(), ms })
+        }
+        "wait_gone" | "waitgone" => {
+            let (text, tail) = if let Some((q, t)) = extract_quoted(rest) {
+                (q, t.trim())
+            } else {
+                let mut parts = rest.rsplitn(2, char::is_whitespace);
+                let last = parts.next().unwrap_or("").trim();
+                if let Ok(ms_val) = last.parse::<u64>() {
+                    let head = parts.next().unwrap_or("").trim();
+                    if head.is_empty() {
+                        return Err("empty_wait_gone_text".into());
+                    }
+                    return Ok(ActCmd::WaitGone {
+                        text: head.to_string(),
+                        ms: ms_val.clamp(100, 5000),
+                    });
+                }
+                (rest.trim().to_string(), "")
+            };
+            if text.trim().is_empty() {
+                return Err("empty_wait_gone_text".into());
+            }
+            let ms = tail
+                .split_whitespace()
+                .next()
+                .and_then(|s| s.parse::<u64>().ok())
+                .unwrap_or(2500)
+                .clamp(100, 5000);
+            Ok(ActCmd::WaitGone { text: text.trim().to_string(), ms })
         }
         "zoom" | "closeup" => {
             let nums: Vec<i32> = rest
@@ -976,6 +1049,9 @@ pub async fn execute_desktop_act(
         None
     };
     let before_raw = raw_cache.clone();
+    let before_layout = tokio::task::spawn_blocking(super::layout_guard::capture_layout_now)
+        .await
+        .ok();
     let before_fg = os::get_foreground_window_info();
     if let Some(ref br) = before_raw {
         *mgr.last_monitor.write().unwrap() = Some(br.monitor);
@@ -1141,6 +1217,35 @@ pub async fn execute_desktop_act(
                             .or_else(|| *mgr.last_monitor.read().unwrap())
                             .ok_or_else(|| "vision_required".to_string())?;
                         let (px, py) = os::grid_to_physical_pixel(*x, *y, &mon);
+                        // Freefall zero-stall pre-click layout freshness guard (`stale_target`):
+                        // verify no popup/toast/dialog appeared under (px, py) since baseline capture.
+                        if let Some(ref then_layout) = before_layout {
+                            if let Ok(now_layout) =
+                                tokio::task::spawn_blocking(super::layout_guard::capture_layout_now)
+                                    .await
+                            {
+                                if super::layout_guard::same_under_points(
+                                    then_layout,
+                                    &now_layout,
+                                    &[(px, py)],
+                                )
+                                .is_err()
+                                {
+                                    return Ok((
+                                        json!({
+                                            "ok": false,
+                                            "verified": false,
+                                            "error": super::layout_guard::STALE_TARGET,
+                                            "hint": "Window or popup under the click point changed since the last screenshot. Re-inspect the screen before clicking.",
+                                            "completedSteps": idx,
+                                            "totalSteps": cmds.len(),
+                                            "stepResults": step_results,
+                                        }),
+                                        None,
+                                    ));
+                                }
+                            }
+                        }
                         (
                             ResolvedTarget {
                                 phys_x: px,
@@ -1440,10 +1545,78 @@ pub async fn execute_desktop_act(
                 None,
             ),
             ActCmd::Open { target } => {
+                if let Err(reason) = super::open_links::validate_open_target(target) {
+                    return Ok((
+                        json!({
+                            "ok": false,
+                            "verified": false,
+                            "error": reason,
+                            "completedSteps": idx,
+                            "totalSteps": cmds.len(),
+                            "stepResults": step_results,
+                        }),
+                        None,
+                    ));
+                }
                 let (prog, args) = resolve_open_alias(target);
                 (Some(OsAction::LaunchApp { name: prog, args }), "alias", None, None)
             }
             ActCmd::Wait { ms } => (Some(OsAction::Wait { ms: *ms }), "direct", None, None),
+            ActCmd::WaitFor { text, ms } | ActCmd::WaitGone { text, ms } => {
+                let want_present = matches!(cmd, ActCmd::WaitFor { .. });
+                let needle = text.trim().to_lowercase();
+                let deadline = std::time::Instant::now() + Duration::from_millis(*ms);
+                let mon_hint = *mgr.last_monitor.read().unwrap();
+                let mut satisfied = false;
+                loop {
+                    mgr.check_desktop(epoch).map_err(|e| e.to_string())?;
+                    let snap_opt = tokio::task::spawn_blocking(move || {
+                        uia::inspect_foreground_uia(mon_hint, Some(400)).ok()
+                    })
+                    .await
+                    .ok()
+                    .flatten();
+                    let found = snap_opt.as_ref().is_some_and(|s| {
+                        s.window_title.to_lowercase().contains(&needle)
+                            || s.controls.iter().any(|c| {
+                                !c.is_password
+                                    && (c.name.to_lowercase().contains(&needle)
+                                        || c.labeled_by.to_lowercase().contains(&needle)
+                                        || c.help_text.to_lowercase().contains(&needle)
+                                        || c.value
+                                            .as_deref()
+                                            .is_some_and(|v| v.to_lowercase().contains(&needle)))
+                            })
+                    });
+                    if found == want_present {
+                        satisfied = true;
+                        break;
+                    }
+                    if std::time::Instant::now() >= deadline {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+                if !satisfied {
+                    let visible = uia::inspect_target_uia_summary(mon_hint, 48).await;
+                    let mut payload = json!({
+                        "ok": false,
+                        "verified": false,
+                        "error": "wait_timeout",
+                        "waitedFor": text,
+                        "wantPresent": want_present,
+                        "completedSteps": idx,
+                        "totalSteps": cmds.len(),
+                        "stepResults": step_results,
+                    });
+                    if let Some((win_title, table)) = visible {
+                        payload["activeWindow"] = json!(win_title);
+                        payload["visibleControls"] = json!(table);
+                    }
+                    return Ok((payload, None));
+                }
+                (None, if want_present { "wait_for" } else { "wait_gone" }, None, None)
+            }
             ActCmd::Zoom { .. } => (None, "zoom", None, None),
         };
 
@@ -1476,6 +1649,14 @@ pub async fn execute_desktop_act(
             let fg_now = os::get_foreground_window_info();
             let mut risk_ctx = super::safety::RiskContext::from_foreground(fg_now.as_ref());
             risk_ctx.label = semantic_ctx_label.map(str::to_string);
+            if matches!(action, OsAction::TypeText { .. } | OsAction::PressKeys { .. }) {
+                if let Ok(Some(focused)) =
+                    tokio::task::spawn_blocking(uia::inspect_focused_control).await
+                {
+                    risk_ctx.focused_is_password = focused.is_password;
+                    risk_ctx.focused_is_editable = Some(focused.is_editable);
+                }
+            }
             let verdict = super::safety::assess_os_action(&action, settings.risk_policy, &risk_ctx);
             if verdict.decision == super::safety::Decision::Block {
                 return Ok((
@@ -1492,9 +1673,11 @@ pub async fn execute_desktop_act(
                     None,
                 ));
             }
+            // Freefall `always_ask` floor: `verdict.force_confirm` cannot be bypassed by auto_approve / Full
             if verdict.decision == super::safety::Decision::Confirm
-                && settings.access_level != super::types::AccessLevel::Full
-                && !settings.auto_approve
+                && (verdict.force_confirm
+                    || (settings.access_level != super::types::AccessLevel::Full
+                        && !settings.auto_approve))
             {
                 return Ok((
                     json!({
@@ -1503,6 +1686,7 @@ pub async fn execute_desktop_act(
                         "error": "confirmation_required",
                         "category": verdict.category,
                         "reason": verdict.reason,
+                        "forceConfirm": verdict.force_confirm,
                         "completedSteps": idx,
                         "totalSteps": cmds.len(),
                         "stepResults": step_results,
@@ -1511,23 +1695,79 @@ pub async fn execute_desktop_act(
                 ));
             }
 
-            let mon = *mgr.last_monitor.read().unwrap();
-            let app_bg = mgr.app.clone();
-            let res = tokio::task::spawn_blocking(move || {
-                os::execute_with_options(action, &app_bg, mon.as_ref(), &opts)
-            })
-            .await
-            .map_err(|_| "desktop_act_panicked".to_string())?
-            .map_err(|e| format!("step_{idx}: {}", e.message))?;
+            // Freefall Windows true Background Mode (when `background_first` is enabled):
+            // try zero-focus-steal message posting + UIA readback / EM_REPLACESEL before foreground SendInput.
+            let mut bg_done: Option<(bool, Option<String>, Option<bool>, Value)> = None;
+            if settings.background_first {
+                if let Some(bg_hwnd) = preferred_hwnd {
+                    let bg_pid = os::window_pid(bg_hwnd);
+                    if let Some(binding) = bg_pid.and_then(super::privacy::bind_process) {
+                        let bg_outcome = match &action {
+                            OsAction::ClickPhysical { px, py, button, count, .. } => {
+                                let (px, py, button, count) = (*px, *py, *button, *count);
+                                tokio::task::spawn_blocking(move || {
+                                    super::background::click_background(px, py, button, count, binding)
+                                })
+                                .await
+                                .ok()
+                            }
+                            OsAction::TypeText { text } => {
+                                let t = text.clone();
+                                tokio::task::spawn_blocking(move || {
+                                    super::background::type_background(bg_hwnd, &t, binding)
+                                })
+                                .await
+                                .ok()
+                            }
+                            OsAction::Scroll { dx, dy } => {
+                                let (dx, dy) = (*dx, *dy);
+                                let (sx, sy) = last_scroll
+                                    .map(|(x, y, _)| (x, y))
+                                    .unwrap_or_else(super::takeover::current_cursor_pos);
+                                tokio::task::spawn_blocking(move || {
+                                    super::background::scroll_background(sx, sy, dx, dy, binding)
+                                })
+                                .await
+                                .ok()
+                            }
+                            _ => None,
+                        };
+                        match bg_outcome {
+                            Some(super::background::BackgroundOutcome::Delivered { via: bg_via, verified }) => {
+                                bg_done = Some((true, None, Some(verified), json!(bg_via)));
+                            }
+                            Some(super::background::BackgroundOutcome::Refused { reason }) => {
+                                bg_done = Some((false, Some(reason.to_string()), Some(false), json!("failed")));
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
 
-            let ok = res.get("ok").and_then(Value::as_bool).unwrap_or(true);
-            let err = res.get("error").and_then(Value::as_str).map(str::to_string);
-            step_verified = res.get("verified").and_then(Value::as_bool);
-            step_verification = res.get("verification").cloned().unwrap_or(Value::Null);
-            step_requested_path = res.get("requestedPath").cloned().unwrap_or(Value::Null);
-            step_matched_window = res.get("matchedWindow").cloned().unwrap_or(Value::Null);
-            step_request_kind = res.get("requestKind").cloned().unwrap_or(Value::Null);
-            (ok, err)
+            if let Some((ok, err, v, ver_val)) = bg_done {
+                step_verified = v;
+                step_verification = ver_val;
+                (ok, err)
+            } else {
+                let mon = *mgr.last_monitor.read().unwrap();
+                let app_bg = mgr.app.clone();
+                let res = tokio::task::spawn_blocking(move || {
+                    os::execute_with_options(action, &app_bg, mon.as_ref(), &opts)
+                })
+                .await
+                .map_err(|_| "desktop_act_panicked".to_string())?
+                .map_err(|e| format!("step_{idx}: {}", e.message))?;
+
+                let ok = res.get("ok").and_then(Value::as_bool).unwrap_or(true);
+                let err = res.get("error").and_then(Value::as_str).map(str::to_string);
+                step_verified = res.get("verified").and_then(Value::as_bool);
+                step_verification = res.get("verification").cloned().unwrap_or(Value::Null);
+                step_requested_path = res.get("requestedPath").cloned().unwrap_or(Value::Null);
+                step_matched_window = res.get("matchedWindow").cloned().unwrap_or(Value::Null);
+                step_request_kind = res.get("requestKind").cloned().unwrap_or(Value::Null);
+                (ok, err)
+            }
         } else {
             (true, None)
         };
@@ -1650,27 +1890,50 @@ pub async fn execute_desktop_act(
         (fg_changed, screen_ch, patch_ch)
     };
 
-    // Short settle only when visual diff verification is actually needed (avoid dead
-    // latency on pure keyboard/open batches that already verified via UIA/Shell).
+    // Event-driven UI settle (Freefall `settle.py` + `observation::UiSettleTracker`):
+    // exits immediately once 2 consecutive post-action frames stabilize, capped at 550ms.
     let needs_visual_settle = has_click || before_raw.is_some();
-    if needs_visual_settle {
-        tokio::time::sleep(Duration::from_millis(65)).await;
-    }
     if let Some((h, _)) = uia::resolve_target_desktop_hwnd() {
         preferred_hwnd = Some(h);
     }
-    let mut after_fg = os::get_foreground_window_info();
-    let mut after_raw: Option<vision::RawCapture> = if vision_on || before_raw.is_some() {
+    let mut after_raw: Option<vision::RawCapture> = None;
+    if needs_visual_settle && (vision_on || before_raw.is_some()) {
+        let settle_start = std::time::Instant::now();
+        let mut tracker = super::observation::UiSettleTracker::new(settle_start, 2, 16);
+        let deadline = settle_start + Duration::from_millis(550);
+        tokio::time::sleep(Duration::from_millis(45)).await;
+        loop {
+            let hwnd_after = preferred_hwnd;
+            let shot = tokio::task::spawn_blocking(move || {
+                vision::capture_raw_monitor_fresh(target_mon, hwnd_after)
+            })
+            .await
+            .ok()
+            .and_then(Result::ok);
+            if let Some(raw) = shot {
+                let fp = vision::FrameFingerprint::from_rgba(&raw.rgba);
+                let state = tracker.observe(&fp, std::time::Instant::now());
+                after_raw = Some(raw);
+                if matches!(state, super::observation::SettleState::Settled { .. })
+                    || std::time::Instant::now() >= deadline
+                {
+                    break;
+                }
+            } else {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(70)).await;
+        }
+    } else if vision_on || before_raw.is_some() {
         let hwnd_after = preferred_hwnd;
-        tokio::task::spawn_blocking(move || {
+        after_raw = tokio::task::spawn_blocking(move || {
             vision::capture_raw_monitor_fresh(target_mon, hwnd_after)
         })
         .await
         .ok()
-        .and_then(Result::ok)
-    } else {
-        None
-    };
+        .and_then(Result::ok);
+    }
+    let mut after_fg = os::get_foreground_window_info();
 
     let (mut foreground_changed, mut screen_changed, mut patch_changed) = verify_against(
         before_raw.as_ref(),

@@ -333,6 +333,8 @@ mod tests {
             has_keyboard_focus: false,
             activated_via_uia: false,
             control_state: None,
+            dialog_context: None,
+            in_modal_or_menu: false,
         }
     }
 

@@ -144,6 +144,31 @@ impl FrameFingerprint {
         Self { samples }
     }
 
+    pub fn from_rgba(img: &image::RgbaImage) -> Self {
+        const GW: usize = 16;
+        const GH: usize = 9;
+        let mut samples = [0u8; GW * GH];
+        let (width, height) = img.dimensions();
+        let raw = img.as_raw();
+        if width == 0 || height == 0 || raw.len() < (width as usize) * (height as usize) * 4 {
+            return Self { samples };
+        }
+        let w = width as usize;
+        let h = height as usize;
+        for gy in 0..GH {
+            let py = ((gy * 2 + 1) * h) / (GH * 2);
+            for gx in 0..GW {
+                let px = ((gx * 2 + 1) * w) / (GW * 2);
+                let idx = (py.min(h - 1) * w + px.min(w - 1)) * 4;
+                let r = raw[idx] as u32;
+                let g = raw[idx + 1] as u32;
+                let b = raw[idx + 2] as u32;
+                samples[gy * GW + gx] = ((r * 77 + g * 150 + b * 29) >> 8) as u8;
+            }
+        }
+        Self { samples }
+    }
+
     /// Mean absolute luma difference (0..255) against another frame fingerprint.
     pub fn mean_abs_diff(&self, other: &Self) -> f32 {
         let sum: u32 = self
@@ -859,27 +884,63 @@ mod wgc_slot {
     }
 }
 
+static HIDE_PASSWORD_MANAGERS: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(true);
+
+pub fn set_hide_password_managers(enabled: bool) {
+    HIDE_PASSWORD_MANAGERS.store(enabled, std::sync::atomic::Ordering::SeqCst);
+}
+
+pub fn hide_password_managers_enabled() -> bool {
+    HIDE_PASSWORD_MANAGERS.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Applies before-and-after occlusion-aware password-manager pixel blackout
+/// onto `rgba` before JPEG encoding or OCR (Freefall privacy parity).
+fn apply_privacy_blackout(
+    rgba: &mut image::RgbaImage,
+    mon: &MonitorRect,
+    vaults_before: &[[i32; 4]],
+) {
+    if !hide_password_managers_enabled() {
+        return;
+    }
+    let vaults_after = super::privacy::probe_visible_vault_rects();
+    let merged = super::privacy::merge_vault_rects(vaults_before, &vaults_after);
+    if !merged.is_empty() {
+        let _ = super::privacy::black_out_rgba(rgba, mon, &merged);
+    }
+}
+
 /// Captures a full-resolution raw RGBA frame for `monitor_id` (or the display
 /// hosting `preferred_hwnd`). Uses the Dexter-style WGC in-memory frame slot
 /// (< 1 ms) when warm, seamlessly falling back to `xcap` on cold start.
+/// Blacks out visible password manager / credential windows before returning.
 pub fn capture_raw_monitor(
     monitor_id: Option<u32>,
     preferred_hwnd: Option<isize>,
 ) -> Result<RawCapture, LiveError> {
     let (monitor, monitor_rect) = select_monitor_for_hwnd(monitor_id, preferred_hwnd)?;
+    let vaults_before = if hide_password_managers_enabled() {
+        super::privacy::probe_visible_vault_rects()
+    } else {
+        Vec::new()
+    };
     #[cfg(windows)]
     {
         let dev_name = monitor.name().ok();
         if let Some(rgba) =
             wgc_slot::try_latest(&monitor_rect, dev_name.as_deref(), Duration::from_millis(240))
         {
+            let mut img = (*rgba).clone();
+            apply_privacy_blackout(&mut img, &monitor_rect, &vaults_before);
             return Ok(RawCapture {
-                rgba: (*rgba).clone(),
+                rgba: img,
                 monitor: monitor_rect,
             });
         }
     }
-    let raw_img = monitor.capture_image().map_err(|e| LiveError {
+    let mut raw_img = monitor.capture_image().map_err(|e| LiveError {
         code: LiveErrorCode::Unknown,
         message: format!("Failed to capture monitor: {e}"),
     })?;
@@ -889,6 +950,7 @@ pub fn capture_raw_monitor(
             message: "Captured frame has zero dimensions".into(),
         });
     }
+    apply_privacy_blackout(&mut raw_img, &monitor_rect, &vaults_before);
     Ok(RawCapture {
         rgba: raw_img,
         monitor: monitor_rect,
@@ -897,11 +959,17 @@ pub fn capture_raw_monitor(
 
 /// Captures a guaranteed-fresh post-action raw RGBA frame (waits briefly for a
 /// new WGC frame arriving after `Instant::now()`, else grabs immediately via `xcap`).
+/// Blacks out visible password manager / credential windows before returning.
 pub fn capture_raw_monitor_fresh(
     monitor_id: Option<u32>,
     preferred_hwnd: Option<isize>,
 ) -> Result<RawCapture, LiveError> {
     let (monitor, monitor_rect) = select_monitor_for_hwnd(monitor_id, preferred_hwnd)?;
+    let vaults_before = if hide_password_managers_enabled() {
+        super::privacy::probe_visible_vault_rects()
+    } else {
+        Vec::new()
+    };
     #[cfg(windows)]
     {
         let dev_name = monitor.name().ok();
@@ -911,13 +979,15 @@ pub fn capture_raw_monitor_fresh(
             Instant::now(),
             Duration::from_millis(140),
         ) {
+            let mut img = (*rgba).clone();
+            apply_privacy_blackout(&mut img, &monitor_rect, &vaults_before);
             return Ok(RawCapture {
-                rgba: (*rgba).clone(),
+                rgba: img,
                 monitor: monitor_rect,
             });
         }
     }
-    let raw_img = monitor.capture_image().map_err(|e| LiveError {
+    let mut raw_img = monitor.capture_image().map_err(|e| LiveError {
         code: LiveErrorCode::Unknown,
         message: format!("Failed to capture monitor: {e}"),
     })?;
@@ -927,6 +997,7 @@ pub fn capture_raw_monitor_fresh(
             message: "Captured frame has zero dimensions".into(),
         });
     }
+    apply_privacy_blackout(&mut raw_img, &monitor_rect, &vaults_before);
     Ok(RawCapture {
         rgba: raw_img,
         monitor: monitor_rect,
@@ -1105,11 +1176,22 @@ pub fn patch_pixel_diff(
     let mut changed = 0u32;
     let mut max_delta = 0u8;
 
+    // Freefall `redraw.py` POINTER_BOX = (-8, -8, 32, 32): exclude cursor shadow/arrow
+    // around (cx, cy) so mouse arrival never masquerades as UI click feedback.
+    let ptr_x0 = cx - 8;
+    let ptr_y0 = cy - 8;
+    let ptr_x1 = cx + 32;
+    let ptr_y1 = cy + 32;
+
     let mut y = y0;
     while y <= y1 {
         let row = (y as usize) * stride_w;
         let mut x = x0;
         while x <= x1 {
+            if x >= ptr_x0 && x <= ptr_x1 && y >= ptr_y0 && y <= ptr_y1 {
+                x += 2;
+                continue;
+            }
             let idx = (row + x as usize) * 4;
             let dr = b_raw[idx].abs_diff(a_raw[idx]);
             let dg = b_raw[idx + 1].abs_diff(a_raw[idx + 1]);

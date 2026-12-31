@@ -2443,6 +2443,14 @@ pub fn live_settings_get(manager: State<'_, LiveManager>) -> LiveSettings {
 }
 
 #[tauri::command]
+pub async fn live_get_egress_disclosure(
+    manager: State<'_, LiveManager>,
+) -> Result<super::disclosure::EgressDisclosure, String> {
+    let settings = manager.settings.read().unwrap().clone();
+    Ok(super::disclosure::disclosure_for(&settings))
+}
+
+#[tauri::command]
 pub async fn live_settings_set(
     patch: serde_json::Value,
     manager: State<'_, LiveManager>,
@@ -2767,6 +2775,13 @@ fn update_settings(manager: &LiveManager, patch: &serde_json::Value, access: Opt
     }
     if let Some(b) = read_bool("privateMode", "private_mode") {
         current.private_mode = b;
+    }
+    if let Some(b) = read_bool("hidePasswordManagers", "hide_password_managers") {
+        current.hide_password_managers = b;
+        super::vision::set_hide_password_managers(b);
+    }
+    if let Some(b) = read_bool("backgroundFirst", "background_first") {
+        current.background_first = b;
     }
     if let Some(b) = read_bool("microJudgeEnabled", "micro_judge_enabled") {
         current.micro_judge_enabled = b;

@@ -171,10 +171,40 @@ pub(super) fn action_target_is_fresh(
     }
 }
 
-/// Attempts to parse a short user text command into a direct `OsAction`.
-/// Returns `None` for any natural-language or ambiguous prompt so it flows
-/// normally to the LLM.
+/// Returns true if `process_name` is a known desktop web browser (used to gate
+/// browser-only fast chords so `Ctrl+T` / `Alt+Left` / `Ctrl+R` never misfire in IDEs).
+pub fn is_browser_process(process_name: &str) -> bool {
+    let stem = process_name
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or(process_name)
+        .trim()
+        .to_ascii_lowercase();
+    let stem = stem.strip_suffix(".exe").unwrap_or(&stem);
+    matches!(
+        stem,
+        "chrome"
+            | "msedge"
+            | "firefox"
+            | "brave"
+            | "opera"
+            | "vivaldi"
+            | "arc"
+            | "browser"
+            | "yandex"
+            | "zen"
+            | "thorium"
+            | "chromium"
+    )
+}
+
+/// Attempts to parse a short user text command into a direct `OsAction`,
+/// optionally gating browser-only chords on `active_process` (Freefall `instant.py` parity).
 pub fn parse_fast_command(raw: &str) -> Option<OsAction> {
+    parse_fast_command_for_process(raw, None)
+}
+
+pub fn parse_fast_command_for_process(raw: &str, active_process: Option<&str>) -> Option<OsAction> {
     let text = raw.trim().trim_end_matches(['.', '!']).trim();
     if text.is_empty() || text.len() > 400 || text.ends_with('?') {
         return None;
@@ -186,6 +216,55 @@ pub fn parse_fast_command(raw: &str) -> Option<OsAction> {
     }
     if lower.starts_with("открой папку ") || lower.starts_with("open folder ") {
         return None;
+    }
+
+    // 0. Direct zero-LLM search URLs (EN + RU: "search youtube for ...", "найди на ютубе ...")
+    for (prefix, engine) in [
+        ("search youtube for ", "youtube"),
+        ("search google for ", "google"),
+        ("search github for ", "github"),
+        ("search wikipedia for ", "wikipedia"),
+        ("найди на ютубе ", "youtube"),
+        ("поищи на ютубе ", "youtube"),
+        ("найди в гугле ", "google"),
+        ("поищи в гугле ", "google"),
+        ("найди на гитхабе ", "github"),
+        ("найди в википедии ", "wikipedia"),
+        ("найди в яндексе ", "yandex"),
+    ] {
+        if let Some(q) = lower.strip_prefix(prefix) {
+            // Preserve original casing from `text`
+            let orig_q = text.chars().skip(prefix.chars().count()).collect::<String>();
+            if let Some(url) = super::open_links::build_search_url(engine, &orig_q) {
+                return Some(OsAction::LaunchApp {
+                    name: url,
+                    args: Vec::new(),
+                });
+            }
+            let _ = q;
+        }
+    }
+
+    // 0b. Page-proportional scroll (Freefall `instant.py` parity)
+    for (phrase, dir, notches) in [
+        ("scroll down half a page", -1, 4),
+        ("scroll up half a page", 1, 4),
+        ("полстраницы вниз", -1, 4),
+        ("полстраницы вверх", 1, 4),
+        ("scroll down a page", -1, 8),
+        ("scroll up a page", 1, 8),
+        ("scroll down 2 pages", -1, 16),
+        ("scroll up 2 pages", 1, 16),
+        ("2 страницы вниз", -1, 16),
+        ("2 страницы вверх", 1, 16),
+    ] {
+        if lower == phrase {
+            record_scroll_dir(dir);
+            return Some(OsAction::Scroll {
+                dx: 0,
+                dy: dir * notches,
+            });
+        }
     }
 
     // 1. Scroll up / down (EN + RU) + small increments + 15s stateful follow-up
@@ -257,8 +336,8 @@ pub fn parse_fast_command(raw: &str) -> Option<OsAction> {
         }
     }
 
-    // 1b. Zero-LLM browser, navigation & text shortcuts (Opensky `shortcuts.js` parity)
-    let nav_chord: Option<&[&str]> = match lower.as_str() {
+    // 1b. Zero-LLM browser, navigation & text shortcuts (browser-only chords gated on active process)
+    let browser_chord: Option<&[&str]> = match lower.as_str() {
         "new tab" | "open a new tab" | "новая вкладка" | "открой новую вкладку" => Some(&["CTRL", "T"]),
         "close tab" | "закрой вкладку" => Some(&["CTRL", "W"]),
         "reopen closed tab" | "верни вкладку" | "открой закрытую вкладку" => Some(&["CTRL", "SHIFT", "T"]),
@@ -268,6 +347,20 @@ pub fn parse_fast_command(raw: &str) -> Option<OsAction> {
         "go forward" | "вперёд" | "вперед" => Some(&["ALT", "RIGHT"]),
         "address bar" | "адресная строка" => Some(&["CTRL", "L"]),
         "find on page" | "поиск на странице" => Some(&["CTRL", "F"]),
+        "reload" | "reload page" | "обнови страницу" => Some(&["CTRL", "R"]),
+        _ => None,
+    };
+    if let Some(keys) = browser_chord {
+        // When active_process is known and NOT a browser, let the planner decide instead of misfiring in IDEs
+        if active_process.is_none_or(is_browser_process) {
+            return Some(OsAction::PressKeys {
+                keys: keys.iter().map(|s| (*s).to_string()).collect(),
+            });
+        }
+        return None;
+    }
+
+    let nav_chord: Option<&[&str]> = match lower.as_str() {
         "zoom in" | "приблизь" | "увеличь масштаб" => Some(&["CTRL", "PLUS"]),
         "zoom out" | "отдали" | "уменьши масштаб" => Some(&["CTRL", "MINUS"]),
         "reset zoom" | "сбрось масштаб" => Some(&["CTRL", "0"]),
@@ -317,6 +410,12 @@ pub fn parse_fast_command(raw: &str) -> Option<OsAction> {
             // Avoid intercepting multi-clause sentences like "open chrome and search for cats"
             let word_count = app.split_whitespace().count();
             if !app.is_empty() && word_count <= 2 && !app.contains(',') {
+                if let Some(site_url) = super::open_links::lookup_curated_site(app) {
+                    return Some(OsAction::LaunchApp {
+                        name: site_url.to_string(),
+                        args: Vec::new(),
+                    });
+                }
                 let normalized = normalize_ru_app_alias(app);
                 return Some(OsAction::LaunchApp {
                     name: normalized,

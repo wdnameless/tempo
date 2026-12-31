@@ -114,44 +114,12 @@ fn is_binary_blob_key(key: &str) -> bool {
         || k == "pcm"
 }
 
-/// Redacts secrets (query keys, Bearer tokens, common provider key prefixes)
-/// and bounds string length safely on UTF-8 character boundaries.
+/// Redacts secrets (query keys, multi-occurrence auth headers, vendor keys,
+/// JWTs, URL credentials, Luhn cards, high-entropy tokens, remembered password
+/// inputs) and bounds string length safely on UTF-8 character boundaries.
 pub fn sanitize_str(raw: &str) -> String {
-    let mut s = super::session::redact_secret(raw);
-
-    // Redact Bearer <token> anywhere in the string
-    let lower = s.to_ascii_lowercase();
-    if let Some(pos) = lower.find("bearer ") {
-        let rest = &s[pos + 7..];
-        let end = rest
-            .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ',' | '}'))
-            .unwrap_or(rest.len());
-        let mut rebuilt = String::with_capacity(s.len());
-        rebuilt.push_str(&s[..pos + 7]);
-        rebuilt.push_str("[REDACTED]");
-        rebuilt.push_str(&rest[end..]);
-        s = rebuilt;
-    }
-
-    // Redact common API key prefixes (Google AIza..., OpenAI sk-..., GitHub ghp_/github_pat_...)
-    for prefix in ["AIza", "sk-", "ghp_", "github_pat_", "xoxb-", "xoxp-"] {
-        while let Some(idx) = s.find(prefix) {
-            let after = &s[idx + prefix.len()..];
-            let token_len = after
-                .bytes()
-                .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-                .count();
-            if token_len < 12 {
-                break;
-            }
-            let mut rebuilt = String::with_capacity(s.len());
-            rebuilt.push_str(&s[..idx]);
-            rebuilt.push_str(prefix);
-            rebuilt.push_str("[REDACTED]");
-            rebuilt.push_str(&after[token_len..]);
-            s = rebuilt;
-        }
-    }
+    let s = super::session::redact_secret(raw);
+    let s = super::redact::scrub_secrets(&s);
 
     if s.chars().count() > MAX_STRING_CHARS {
         let mut out: String = s.chars().take(MAX_STRING_CHARS).collect();

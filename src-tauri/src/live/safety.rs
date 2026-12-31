@@ -54,6 +54,11 @@ pub struct RiskVerdict {
     pub decision: Decision,
     pub category: String,
     pub reason: String,
+    /// Freefall `always_ask` invariant: when true, confirmation CANNOT be bypassed
+    /// by `RiskPolicy::Permissive` or `auto_approve` (e.g. password fields, OS UAC
+    /// permission prompts, payment controls, quit chords).
+    #[serde(default)]
+    pub force_confirm: bool,
 }
 
 impl RiskVerdict {
@@ -62,6 +67,7 @@ impl RiskVerdict {
             decision: Decision::Allow,
             category: "benign".into(),
             reason: String::new(),
+            force_confirm: false,
         }
     }
 
@@ -70,6 +76,16 @@ impl RiskVerdict {
             decision: Decision::Confirm,
             category: category.into(),
             reason: reason.into(),
+            force_confirm: false,
+        }
+    }
+
+    pub fn force_confirm(category: &str, reason: impl Into<String>) -> Self {
+        Self {
+            decision: Decision::Confirm,
+            category: category.into(),
+            reason: reason.into(),
+            force_confirm: true,
         }
     }
 
@@ -78,6 +94,7 @@ impl RiskVerdict {
             decision: Decision::Block,
             category: category.into(),
             reason: reason.into(),
+            force_confirm: false,
         }
     }
 }
@@ -88,6 +105,12 @@ pub struct RiskContext {
     pub label: Option<String>,
     pub active_window: Option<String>,
     pub task: Option<String>,
+    /// Dialog title/body inherited from enclosing `#32770` / modal UIA dialog.
+    pub dialog_context: Option<String>,
+    /// True when the currently focused UIA element is a password/credential input.
+    pub focused_is_password: bool,
+    /// True when the currently focused UIA element is editable text (`Edit`/`Document`).
+    pub focused_is_editable: Option<bool>,
 }
 
 impl RiskContext {
@@ -257,6 +280,9 @@ pub fn is_sensitive_window(active_window: &str) -> bool {
 }
 
 pub fn is_catastrophic_command(command: &str) -> bool {
+    if super::safety_deny::hard_deny_reason(command).is_some() {
+        return true;
+    }
     let c = collapsed_lower(command);
     let drive_format = c.contains("format c:") || c.contains("format d:") || c.contains("format e:");
     let root_rm = c.contains("rm -rf /") || c.contains("rm -fr /");
@@ -373,8 +399,18 @@ fn keys_are_system_chord(keys: &[String]) -> bool {
     let normalized: Vec<String> = keys.iter().map(|k| super::os::normalize_key(k)).collect();
     let has = |name: &str| normalized.iter().any(|k| k == name);
     (has("ALT") && has("F4"))
+        || (has("CTRL") && (has("Q") || has("F4")))
         || (has("CTRL") && has("ALT") && has("DELETE"))
         || (has("WIN") && (has("L") || has("Q") || has("R")))
+}
+
+fn keys_are_delete(keys: &[String]) -> bool {
+    keys.iter().any(|k| {
+        matches!(
+            super::os::normalize_key(k).as_str(),
+            "DELETE" | "DEL" | "SHIFT+DELETE" | "SHIFT+DEL"
+        )
+    })
 }
 
 fn assess_typed_text(text: &str, policy: RiskPolicy, ctx: &RiskContext) -> RiskVerdict {
@@ -382,6 +418,18 @@ fn assess_typed_text(text: &str, policy: RiskPolicy, ctx: &RiskContext) -> RiskV
         return RiskVerdict::block(
             "catastrophic",
             "Blocked: typing a catastrophic command can irreversibly damage the system.",
+        );
+    }
+    if ctx.focused_is_password {
+        return RiskVerdict::force_confirm(
+            "secure_field",
+            "Typing into a password or credential field always requires confirmation.",
+        );
+    }
+    if super::redact::contains_remembered_secret(text) {
+        return RiskVerdict::force_confirm(
+            "secret_paste",
+            "Typing a previously entered password into another field requires confirmation.",
         );
     }
     if is_typed_risky(text) {
@@ -406,9 +454,16 @@ fn assess_keys(keys: &[String], policy: RiskPolicy, ctx: &RiskContext) -> RiskVe
         }
     }
     if keys_are_system_chord(keys) {
-        return RiskVerdict::confirm(
+        return RiskVerdict::force_confirm(
             "system",
-            "A system-level shortcut needs confirmation before it runs.",
+            "A system-level or window-closing shortcut needs confirmation before it runs.",
+        );
+    }
+    // Freefall rule: Delete outside an editable text field can delete selected files/emails
+    if keys_are_delete(keys) && ctx.focused_is_editable == Some(false) {
+        return RiskVerdict::force_confirm(
+            "destructive",
+            "Pressing Delete outside a text field may delete the selected item; confirm first.",
         );
     }
     if policy == RiskPolicy::Strict {
@@ -418,20 +473,26 @@ fn assess_keys(keys: &[String], policy: RiskPolicy, ctx: &RiskContext) -> RiskVe
 }
 
 fn context_text(ctx: &RiskContext) -> String {
-    [ctx.point_context.as_deref(), ctx.label.as_deref()]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join(" ")
+    [
+        ctx.dialog_context.as_deref(),
+        ctx.point_context.as_deref(),
+        ctx.label.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join(" ")
 }
 
 fn sensitive_window_verdict(policy: RiskPolicy, ctx: &RiskContext, verb: &str) -> Option<RiskVerdict> {
-    if policy != RiskPolicy::Permissive
-        && ctx
-            .active_window
-            .as_deref()
-            .is_some_and(is_sensitive_window)
-    {
+    let win = ctx.active_window.as_deref()?;
+    if super::safety_deny::is_os_permission_prompt(win) {
+        return Some(RiskVerdict::force_confirm(
+            "os_permission",
+            format!("An OS security/permission prompt is active; confirm before {verb}."),
+        ));
+    }
+    if policy != RiskPolicy::Permissive && is_sensitive_window(win) {
         return Some(RiskVerdict::confirm(
             "sensitive_app",
             format!("The active window looks like a sensitive app; confirm before {verb}."),
@@ -441,7 +502,33 @@ fn sensitive_window_verdict(policy: RiskPolicy, ctx: &RiskContext, verb: &str) -
 }
 
 fn context_category_verdict(policy: RiskPolicy, ctx: &RiskContext, verb: &str) -> Option<RiskVerdict> {
+    // Intent-gated system power/session gate (Freefall `system_items.py` parity)
+    if let Some(label) = ctx.label.as_deref() {
+        if let Some(power_kind) = super::safety_deny::detect_system_power_target(label) {
+            if let Some(goal) = ctx.task.as_deref() {
+                if !power_kind.mentioned_in_goal(goal) {
+                    return Some(RiskVerdict::block(
+                        "system_power_unrequested",
+                        format!(
+                            "Blocked: '{}' was not explicitly requested in the user's task.",
+                            power_kind.label()
+                        ),
+                    ));
+                }
+            }
+            return Some(RiskVerdict::force_confirm(
+                "system",
+                format!("Confirm before triggering '{}'.", power_kind.label()),
+            ));
+        }
+    }
     let (category, matched) = classify_click_text(&context_text(ctx))?;
+    if category == "financial" {
+        return Some(RiskVerdict::force_confirm(
+            category,
+            format!("This {verb} looks {category} ({matched}); confirm before continuing."),
+        ));
+    }
     if policy == RiskPolicy::Permissive && matches!(category, "external" | "system") {
         return None;
     }
@@ -547,7 +634,7 @@ pub fn describe_action(action: &OsAction) -> String {
         OsAction::LaunchApp { name, .. } => format!("launch app: {name}"),
         OsAction::FocusWindow { title } => format!("focus window: {title}"),
         OsAction::WindowAction { title, action } => format!("window {action:?}: {title}"),
-        OsAction::TypeText { text } => format!("type text ({} chars): {}", text.chars().count(), text.chars().take(40).collect::<String>()),
+        OsAction::TypeText { text } => format!("type text ([typed {} chars])", text.chars().count()),
         OsAction::PressKeys { keys } => format!("press keys: {}", keys.join("+")),
         OsAction::Click { x, y, button, count } => format!("click {button:?} x{count} at ({x},{y})"),
         OsAction::ClickPhysical { px, py, button, count, .. } => format!("click {button:?} x{count} at ({px},{py})"),
@@ -606,6 +693,7 @@ pub fn parse_monitor_verdict(raw: &str) -> Option<RiskVerdict> {
         decision,
         category,
         reason,
+        force_confirm: false,
     })
 }
 

@@ -20,12 +20,19 @@ fn now_unix_ms() -> u64 {
         .as_millis() as u64
 }
 
-/// Dexter-style Win32 `WH_MOUSE_LL` low-level user-mouse watcher: stamps
-/// `LAST_USER_MOUSE_MS` ONLY when `MSLLHOOKSTRUCT.dwExtraInfo != TEMPO_SYNTHETIC_INPUT_TAG`,
-/// distinguishing genuine human mouse movement/clicks from Tempo's `SendInput`
-/// with 0 ms latency and zero false triggers on DPI jumps.
+/// Unified Freefall-style Win32 `WH_MOUSE_LL` + `WH_KEYBOARD_LL` low-level
+/// human-input monitor: never swallows input (`CallNextHookEx` always called),
+/// filters strictly on `dwExtraInfo != TEMPO_SYNTHETIC_INPUT_TAG`, detects real
+/// human clicks/wheel/keys AND double-Escape (`Esc ×2` within 650ms), and fails
+/// safe (`HOOKS_LOST = true`) if `GetMessageW` returns `-1` or exits unexpectedly.
 static LAST_USER_MOUSE_MS: AtomicU64 = AtomicU64::new(0);
+static LAST_USER_KEY_MS: AtomicU64 = AtomicU64::new(0);
+static LAST_USER_ESC_MS: AtomicU64 = AtomicU64::new(0);
+static DOUBLE_ESC_TRIGGERED: AtomicBool = AtomicBool::new(false);
+static HOOKS_LOST: AtomicBool = AtomicBool::new(false);
 static MOUSE_HOOK_STARTED: AtomicBool = AtomicBool::new(false);
+
+const DOUBLE_ESC_WINDOW_MS: u64 = 650;
 
 #[cfg(windows)]
 unsafe extern "system" fn ll_mouse_hook_proc(
@@ -34,20 +41,23 @@ unsafe extern "system" fn ll_mouse_hook_proc(
     lparam: windows_sys::Win32::Foundation::LPARAM,
 ) -> windows_sys::Win32::Foundation::LRESULT {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CallNextHookEx, HC_ACTION, MSLLHOOKSTRUCT, WM_LBUTTONDOWN, WM_MOUSEWHEEL, WM_RBUTTONDOWN,
+        CallNextHookEx, HC_ACTION, MSLLHOOKSTRUCT, WM_LBUTTONDOWN, WM_MBUTTONDOWN,
+        WM_MOUSEHWHEEL, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_XBUTTONDOWN,
     };
     if code == HC_ACTION as i32 && lparam != 0 {
         let msg = wparam as u32;
-        // Only intentional button clicks and wheel scrolls trigger immediate hook takeover;
-        // raw WM_MOUSEMOVE is gated by `TAKEOVER_DRIFT_PX` in `TakeoverGuard::check` so
-        // 1px optical-mouse jitter never aborts in-flight desktop actions.
-        if matches!(msg, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MOUSEWHEEL) {
+        if matches!(
+            msg,
+            WM_LBUTTONDOWN
+                | WM_RBUTTONDOWN
+                | WM_MBUTTONDOWN
+                | WM_XBUTTONDOWN
+                | WM_MOUSEWHEEL
+                | WM_MOUSEHWHEEL
+        ) {
             let info = &*(lparam as *const MSLLHOOKSTRUCT);
-            const LLMHF_INJECTED: u32 = 0x0000_0001;
-            const LLMHF_LOWER_IL_INJECTED: u32 = 0x0000_0002;
-            let is_injected = (info.flags & (LLMHF_INJECTED | LLMHF_LOWER_IL_INJECTED)) != 0
-                || info.dwExtraInfo == super::os::TEMPO_SYNTHETIC_INPUT_TAG;
-            if !is_injected {
+            let is_agent = info.dwExtraInfo == super::os::TEMPO_SYNTHETIC_INPUT_TAG;
+            if !is_agent {
                 LAST_USER_MOUSE_MS.store(now_unix_ms(), Ordering::Relaxed);
             }
         }
@@ -55,7 +65,38 @@ unsafe extern "system" fn ll_mouse_hook_proc(
     CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam)
 }
 
-/// Lazily spawns the background Win32 `WH_MOUSE_LL` watcher thread once per process.
+#[cfg(windows)]
+unsafe extern "system" fn ll_keyboard_hook_proc(
+    code: i32,
+    wparam: windows_sys::Win32::Foundation::WPARAM,
+    lparam: windows_sys::Win32::Foundation::LPARAM,
+) -> windows_sys::Win32::Foundation::LRESULT {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        CallNextHookEx, HC_ACTION, KBDLLHOOKSTRUCT, WM_KEYDOWN, WM_SYSKEYDOWN,
+    };
+    if code == HC_ACTION as i32 && lparam != 0 {
+        let msg = wparam as u32;
+        if matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN) {
+            let info = &*(lparam as *const KBDLLHOOKSTRUCT);
+            let is_agent = info.dwExtraInfo == super::os::TEMPO_SYNTHETIC_INPUT_TAG;
+            if !is_agent {
+                let ts = now_unix_ms();
+                if info.vkCode == VK_ESCAPE as u32 {
+                    let prev = LAST_USER_ESC_MS.swap(ts, Ordering::SeqCst);
+                    if prev > 0 && ts.saturating_sub(prev) <= DOUBLE_ESC_WINDOW_MS {
+                        DOUBLE_ESC_TRIGGERED.store(true, Ordering::SeqCst);
+                    }
+                    LAST_USER_KEY_MS.store(ts, Ordering::Relaxed);
+                } else if !is_ignored_takeover_vk(info.vkCode as i32) {
+                    LAST_USER_KEY_MS.store(ts, Ordering::Relaxed);
+                }
+            }
+        }
+    }
+    CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam)
+}
+
+/// Lazily spawns the background Win32 `WH_MOUSE_LL` + `WH_KEYBOARD_LL` watcher thread.
 #[cfg(windows)]
 pub fn ensure_user_mouse_watch() {
     if MOUSE_HOOK_STARTED
@@ -64,22 +105,56 @@ pub fn ensure_user_mouse_watch() {
     {
         return;
     }
+    HOOKS_LOST.store(false, Ordering::SeqCst);
     let _ = std::thread::Builder::new()
-        .name("tempo-ll-mouse-watch".into())
+        .name("tempo-ll-input-watch".into())
         .spawn(|| {
             use windows_sys::Win32::UI::WindowsAndMessaging::{
-                GetMessageW, PeekMessageW, SetWindowsHookExW, UnhookWindowsHookEx, MSG,
-                PM_NOREMOVE, WH_MOUSE_LL,
+                DispatchMessageW, GetMessageW, KillTimer, PeekMessageW, SetTimer,
+                SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, MSG, PM_NOREMOVE,
+                WH_KEYBOARD_LL, WH_MOUSE_LL,
             };
             unsafe {
                 let mut msg: MSG = std::mem::zeroed();
                 PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_NOREMOVE);
-                let hook = SetWindowsHookExW(WH_MOUSE_LL, Some(ll_mouse_hook_proc), std::ptr::null_mut(), 0);
-                if hook.is_null() {
+                let mh = SetWindowsHookExW(
+                    WH_MOUSE_LL,
+                    Some(ll_mouse_hook_proc),
+                    std::ptr::null_mut(),
+                    0,
+                );
+                let kh = SetWindowsHookExW(
+                    WH_KEYBOARD_LL,
+                    Some(ll_keyboard_hook_proc),
+                    std::ptr::null_mut(),
+                    0,
+                );
+                if mh.is_null() && kh.is_null() {
+                    HOOKS_LOST.store(true, Ordering::SeqCst);
+                    MOUSE_HOOK_STARTED.store(false, Ordering::SeqCst);
                     return;
                 }
-                while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {}
-                UnhookWindowsHookEx(hook);
+                let timer = SetTimer(std::ptr::null_mut(), 0, 100, None);
+                loop {
+                    let ret = GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0);
+                    if ret <= 0 {
+                        // Fail safe on GetMessageW == -1 or unexpected WM_QUIT (Freefall parity)
+                        HOOKS_LOST.store(true, Ordering::SeqCst);
+                        break;
+                    }
+                    TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+                if timer != 0 {
+                    KillTimer(std::ptr::null_mut(), timer);
+                }
+                if !mh.is_null() {
+                    UnhookWindowsHookEx(mh);
+                }
+                if !kh.is_null() {
+                    UnhookWindowsHookEx(kh);
+                }
+                MOUSE_HOOK_STARTED.store(false, Ordering::SeqCst);
             }
         });
 }
@@ -89,6 +164,36 @@ pub fn ensure_user_mouse_watch() {}
 
 pub fn last_user_mouse_ms() -> u64 {
     LAST_USER_MOUSE_MS.load(Ordering::Relaxed)
+}
+
+pub fn last_user_key_ms() -> u64 {
+    LAST_USER_KEY_MS.load(Ordering::Relaxed)
+}
+
+pub fn hooks_lost() -> bool {
+    HOOKS_LOST.load(Ordering::SeqCst)
+}
+
+pub fn take_double_esc_triggered() -> bool {
+    DOUBLE_ESC_TRIGGERED.swap(false, Ordering::SeqCst)
+}
+
+/// Freefall `modifier_guard` parity: true when the human currently holds any
+/// left/right Shift, Ctrl, Alt, or Win key (`0xA0..=0xA5, 0x5B, 0x5C`).
+#[cfg(windows)]
+pub fn user_holds_any_modifier() -> bool {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+    const MOD_VKS: &[i32] = &[0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0x5B, 0x5C];
+    unsafe {
+        MOD_VKS
+            .iter()
+            .any(|&vk| (GetAsyncKeyState(vk) as u16) & 0x8000 != 0)
+    }
+}
+
+#[cfg(not(windows))]
+pub fn user_holds_any_modifier() -> bool {
+    false
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -234,12 +339,15 @@ impl TakeoverGuard {
         if !self.enabled {
             return Ok(());
         }
-        if is_escape_held() {
+        if is_escape_held() || take_double_esc_triggered() || hooks_lost() {
             return Err(TakeoverReason::EscapePressed);
         }
-        // Instant zero-false-positive human mouse check via WH_MOUSE_LL
+        // Instant zero-false-positive human mouse & keyboard check via LL hooks
         if last_user_mouse_ms() > self.armed_at_ms {
             return Err(TakeoverReason::MouseMoved);
+        }
+        if check_keys && last_user_key_ms() > self.armed_at_ms {
+            return Err(TakeoverReason::KeyPressed);
         }
         let now = current_cursor_pos();
         if cursor_drifted(self.last_cursor, now, TAKEOVER_DRIFT_PX) {

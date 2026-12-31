@@ -1710,6 +1710,9 @@ pub(crate) async fn handle_incoming_tool_calls(
                             h: mark.h.max(20),
                             text: format!("[{}] {}", mark.id, mark.name),
                             ttl_ms: 6000,
+                            tag_id: None,
+                            color: None,
+                            step_num: None,
                         },
                     );
                     respond_tool(
@@ -2183,6 +2186,9 @@ pub(crate) async fn handle_incoming_tool_calls(
                                     h: 0,
                                     text: target_label.clone(),
                                     ttl_ms: 7000,
+                                    tag_id: None,
+                                    color: None,
+                                    step_num: None,
                                 },
                             );
                         }
@@ -2297,6 +2303,9 @@ pub(crate) async fn handle_incoming_tool_calls(
                                         h: 0,
                                         text: target_label.clone(),
                                         ttl_ms: 7000,
+                                        tag_id: None,
+                                        color: None,
+                                        step_num: None,
                                     },
                                 );
                             }
@@ -2378,6 +2387,9 @@ pub(crate) async fn handle_incoming_tool_calls(
                                             h: 0,
                                             text: target_label.clone(),
                                             ttl_ms: 7000,
+                                            tag_id: None,
+                                            color: None,
+                                            step_num: None,
                                         },
                                     );
                                 }
@@ -3375,6 +3387,9 @@ pub(crate) async fn handle_incoming_tool_calls(
                                 h: 0,
                                 text: "Нажать здесь".into(),
                                 ttl_ms: 5000,
+                                tag_id: None,
+                                color: None,
+                                step_num: None,
                             },
                         );
                         respond_tool(

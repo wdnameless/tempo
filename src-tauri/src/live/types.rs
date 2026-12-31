@@ -467,6 +467,14 @@ pub struct LiveSettings {
     /// always uses the user's selected `executor_model` without switching to Gemini 2.5).
     #[serde(default)]
     pub escalation_model: String,
+    /// Automatically black out visible password manager and Windows Credential Manager
+    /// windows before JPEG encoding and OCR (Freefall privacy parity, default `true`).
+    #[serde(default = "default_true")]
+    pub hide_password_managers: bool,
+    /// Prefer true non-focus-stealing Windows background mode (UIA patterns + posted
+    /// window messages + EM_REPLACESEL fallback) before escalating to foreground SendInput.
+    #[serde(default)]
+    pub background_first: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -655,6 +663,8 @@ impl Default for LiveSettings {
             escalation_provider: ExecutorProvider::Gemini,
             escalation_base_url: default_executor_base_url(),
             escalation_model: String::new(),
+            hide_password_managers: true,
+            background_first: false,
         }
     }
 }

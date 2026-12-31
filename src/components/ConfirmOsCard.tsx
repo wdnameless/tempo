@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Terminal, XSquare, Trash2, ShieldAlert, Code2 } from 'lucide-react';
 import { LiveConfirmRequest, LiveVoice } from '../services/liveVoice';
 import { I18nService } from '../services/i18n';
@@ -18,10 +18,20 @@ export const ConfirmOsCard: React.FC<ConfirmOsCardProps> = ({
 }) => {
   const t = I18nService.t();
   const declinedRef = useRef(false);
+  // Freefall `terminal.py` typeahead guard: block keyboard Enter/Space on Approve
+  // for 350ms after mount so stray in-flight keystrokes cannot auto-approve a prompt,
+  // while explicit mouse clicks remain instant.
+  const [kbdArmedForId, setKbdArmedForId] = useState<string | null>(null);
+  const kbdArmed = kbdArmedForId === request.id;
   // Same staleness trap as LiveConfirmCard: the 120 s timer and the session
   // subscription outlive the render that created them, so they reach the
   // callbacks through a ref refreshed in an effect.
   const declineRef = useRef<() => void>(() => {});
+
+  useEffect(() => {
+    const armTimer = setTimeout(() => setKbdArmedForId(request.id), 350);
+    return () => clearTimeout(armTimer);
+  }, [request.id]);
 
   const handleDecline = () => {
     if (declinedRef.current) return;
@@ -32,6 +42,13 @@ export const ConfirmOsCard: React.FC<ConfirmOsCardProps> = ({
   const handleApprove = () => {
     if (declinedRef.current) return;
     onApprove();
+  };
+
+  const handleApproveKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>) => {
+    if (!kbdArmed && (e.key === 'Enter' || e.key === ' ')) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
   };
 
   useEffect(() => {
@@ -178,6 +195,7 @@ export const ConfirmOsCard: React.FC<ConfirmOsCardProps> = ({
           type="button"
           data-testid="confirm-os-approve-btn"
           onClick={handleApprove}
+          onKeyDown={handleApproveKeyDown}
           className={`flex-1 py-1.5 px-3 rounded-xl text-xs font-medium transition-all cursor-pointer hover:opacity-90 ${
             details.isDestructive
               ? 'bg-[var(--danger)] text-white'

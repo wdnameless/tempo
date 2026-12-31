@@ -2147,6 +2147,7 @@ pub fn run() {
             live::live_confirm,
             live::live_settings_get,
             live::live_settings_set,
+            live::live_get_egress_disclosure,
             live::live_set_key,
             live::live_check_key,
             live::models::live_list_models,

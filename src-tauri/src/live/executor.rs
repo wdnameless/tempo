@@ -1514,11 +1514,27 @@ where
     parse_stream_text_plan(&raw)
 }
 
-/// Strict 2-model routing (Voice Model + User-Selected Executor Model):
-/// never silently hijack the user's chosen `executor_model` to a hardcoded
-/// `gemini-2.5-flash` fallback.
-pub fn build_escalation_settings(_settings: &LiveSettings) -> Option<LiveSettings> {
-    None
+/// Builds Tier-2 escalation settings ONLY when the user explicitly configured
+/// a non-empty `escalation_model` distinct from `executor_model` (never silently
+/// hijacking the user's chosen model to a hardcoded vendor fallback).
+pub fn build_escalation_settings(settings: &LiveSettings) -> Option<LiveSettings> {
+    let model = settings.escalation_model.trim();
+    if model.is_empty() {
+        return None;
+    }
+    let same_model = model.eq_ignore_ascii_case(settings.executor_model.trim())
+        && settings.escalation_provider == settings.executor_provider;
+    if same_model {
+        return None;
+    }
+    let mut esc = settings.clone();
+    esc.executor_provider = settings.escalation_provider;
+    esc.executor_model = model.to_string();
+    let base = settings.escalation_base_url.trim();
+    if !base.is_empty() {
+        esc.executor_base_url = base.to_string();
+    }
+    Some(esc)
 }
 
 /// Asks the configured Executor Vision model to locate one UI control on the screen.

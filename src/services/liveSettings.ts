@@ -263,6 +263,10 @@ export interface LiveSettings {
   escalationBaseUrl: string;
   /** Tier 2 Vision / CUA escalation model ID. */
   escalationModel: string;
+  /** Automatically black out visible password managers and Windows Credential Manager before JPEG/OCR (default true). */
+  hidePasswordManagers: boolean;
+  /** Prefer zero-focus-steal Windows background mode before escalating to foreground SendInput. */
+  backgroundFirst: boolean;
 }
 
 export const DEFAULT_LIVE_SETTINGS: LiveSettings = {
@@ -333,6 +337,8 @@ export const DEFAULT_LIVE_SETTINGS: LiveSettings = {
   escalationProvider: 'gemini',
   escalationBaseUrl: 'https://generativelanguage.googleapis.com/v1beta',
   escalationModel: '',
+  hidePasswordManagers: true,
+  backgroundFirst: false,
 };
 
 const FIELD_TO_PREF: Record<keyof LiveSettings, string> = {
@@ -403,6 +409,8 @@ const FIELD_TO_PREF: Record<keyof LiveSettings, string> = {
   escalationProvider: 'tempo_live_escalation_provider',
   escalationBaseUrl: 'tempo_live_escalation_base_url',
   escalationModel: 'tempo_live_escalation_model',
+  hidePasswordManagers: 'tempo_live_hide_password_managers',
+  backgroundFirst: 'tempo_live_background_first',
 };
 
 /** Full prebuilt voice library for Gemini 2.5/3.x Live models (30 voices).
@@ -837,6 +845,14 @@ export function loadLiveSettings(): LiveSettings {
       getPref(FIELD_TO_PREF.escalationModel, DEFAULT_LIVE_SETTINGS.escalationModel),
       DEFAULT_LIVE_SETTINGS.escalationModel,
     ),
+    hidePasswordManagers: parseBoolean(
+      getPref(FIELD_TO_PREF.hidePasswordManagers, DEFAULT_LIVE_SETTINGS.hidePasswordManagers),
+      DEFAULT_LIVE_SETTINGS.hidePasswordManagers,
+    ),
+    backgroundFirst: parseBoolean(
+      getPref(FIELD_TO_PREF.backgroundFirst, DEFAULT_LIVE_SETTINGS.backgroundFirst),
+      DEFAULT_LIVE_SETTINGS.backgroundFirst,
+    ),
   };
 }
 
@@ -1098,6 +1114,14 @@ export async function saveLiveSettings(patch: Partial<LiveSettings>): Promise<Li
       patch.escalationModel !== undefined
         ? parseString(patch.escalationModel, current.escalationModel)
         : current.escalationModel,
+    hidePasswordManagers:
+      patch.hidePasswordManagers !== undefined
+        ? parseBoolean(patch.hidePasswordManagers, current.hidePasswordManagers)
+        : current.hidePasswordManagers,
+    backgroundFirst:
+      patch.backgroundFirst !== undefined
+        ? parseBoolean(patch.backgroundFirst, current.backgroundFirst)
+        : current.backgroundFirst,
   };
 
   // Backend owns `volume` (not `agentVolume`) and rejects `mcpServers` while
@@ -1168,6 +1192,8 @@ export async function saveLiveSettings(patch: Partial<LiveSettings>): Promise<Li
   if (patch.escalationProvider !== undefined) backendPatch.escalationProvider = merged.escalationProvider;
   if (patch.escalationBaseUrl !== undefined) backendPatch.escalationBaseUrl = merged.escalationBaseUrl;
   if (patch.escalationModel !== undefined) backendPatch.escalationModel = merged.escalationModel;
+  if (patch.hidePasswordManagers !== undefined) backendPatch.hidePasswordManagers = merged.hidePasswordManagers;
+  if (patch.backgroundFirst !== undefined) backendPatch.backgroundFirst = merged.backgroundFirst;
 
   let result = merged;
   let invokeFailed = false;
@@ -1250,6 +1276,8 @@ export async function saveLiveSettings(patch: Partial<LiveSettings>): Promise<Li
           escalationProvider: parseExecutorProvider(back.escalationProvider, merged.escalationProvider),
           escalationBaseUrl: parseString(back.escalationBaseUrl, merged.escalationBaseUrl),
           escalationModel: parseString(back.escalationModel, merged.escalationModel),
+          hidePasswordManagers: parseBoolean(back.hidePasswordManagers, merged.hidePasswordManagers),
+          backgroundFirst: parseBoolean(back.backgroundFirst, merged.backgroundFirst),
         };
       }
     } catch (err) {
@@ -1327,6 +1355,8 @@ export async function saveLiveSettings(patch: Partial<LiveSettings>): Promise<Li
       setPref(FIELD_TO_PREF.escalationProvider, result.escalationProvider),
       setPref(FIELD_TO_PREF.escalationBaseUrl, result.escalationBaseUrl),
       setPref(FIELD_TO_PREF.escalationModel, result.escalationModel),
+      setPref(FIELD_TO_PREF.hidePasswordManagers, result.hidePasswordManagers),
+      setPref(FIELD_TO_PREF.backgroundFirst, result.backgroundFirst),
     ]);
   }
 
@@ -1492,6 +1522,14 @@ export async function applyBackendLiveSettingsSnapshot(back: Record<string, unkn
       back.escalationModel ?? back.escalation_model,
       current.escalationModel,
     ),
+    hidePasswordManagers: parseBoolean(
+      back.hidePasswordManagers ?? back.hide_password_managers,
+      current.hidePasswordManagers,
+    ),
+    backgroundFirst: parseBoolean(
+      back.backgroundFirst ?? back.background_first,
+      current.backgroundFirst,
+    ),
   };
 
   await Promise.all([
@@ -1557,6 +1595,8 @@ export async function applyBackendLiveSettingsSnapshot(back: Record<string, unkn
     setPref(FIELD_TO_PREF.escalationProvider, next.escalationProvider),
     setPref(FIELD_TO_PREF.escalationBaseUrl, next.escalationBaseUrl),
     setPref(FIELD_TO_PREF.escalationModel, next.escalationModel),
+    setPref(FIELD_TO_PREF.hidePasswordManagers, next.hidePasswordManagers),
+    setPref(FIELD_TO_PREF.backgroundFirst, next.backgroundFirst),
   ]);
 
   return next;

@@ -15,7 +15,8 @@ use super::types::{bound_text, emit_job, LiveJobEvent, LiveJobKind, LiveJobStatu
 use super::vision::{self, VisionMode};
 use super::{desktop_act, executor, fs_tools, mcp, obsidian, uia, LiveManager};
 
-const MAX_PLANNER_STEPS: usize = 8;
+const MAX_PLANNER_STEPS: usize = 12;
+const MAX_DONE_SEND_BACKS: usize = 2;
 const MAX_BATCH_SUBSTEPS: usize = 4;
 const MAX_DESKTOP_BUSY_ATTEMPTS: usize = 2;
 
@@ -35,7 +36,7 @@ Allowed actions:
 9. {\"action\": \"stop_server\", \"port\": 3000} (stop ONLY the server tracked on that port)
 10. {\"action\": \"status\", \"port\": 3000} (check whether the server/port is listening and its tracked pid)
 11. {\"action\": \"mcp_call\", \"server\": \"obsidian\", \"tool\": \"...\", \"arguments\": {...}}
-12. {\"action\": \"desktop_act\", \"lines\": [\"open \\\"obsidian\\\"\", \"click @\\\"New note\\\"\", \"hover @\\\"Menu\\\"\", \"drag @\\\"Card\\\" @\\\"Done\\\"\", \"scroll until @\\\"Settings\\\" down\", \"type \\\"...\\\"\"]} (to show an interactive PowerShell window use `open \\\"powershell.exe\\\"`)
+12. {\"action\": \"desktop_act\", \"lines\": [\"open \\\"obsidian\\\"\", \"wait_for \\\"Settings\\\" 2500\", \"wait_gone \\\"Loading\\\" 2500\", \"click @\\\"New note\\\"\", \"hover @\\\"Menu\\\"\", \"drag @\\\"Card\\\" @\\\"Done\\\"\", \"scroll until @\\\"Settings\\\" down\", \"type \\\"...\\\"\"]} (to show an interactive PowerShell window use `open \\\"powershell.exe\\\"`)
 13. {\"action\": \"zoom\", \"x\": 300, \"y\": 200, \"w\": 200, \"h\": 150} (read-only high-res native close-up of a small button/area, 10<=w,h<=500, x+w<=1000, y+h<=1000; next step receives the crisp cropped image)
 14. {\"action\": \"list_windows\"} (list all open desktop windows with titles and process names)
 15. {\"action\": \"focus_window\", \"title\": \"<window title substring>\"} (bring an existing open window to foreground)
@@ -813,6 +814,11 @@ pub async fn run_smart_agent(
 
     let mut executed_steps: Vec<Value> = Vec::new();
     let mut outcomes: Vec<PlannerStepOutcome> = Vec::new();
+    let mut action_records: Vec<super::done_proof::ActionRecord> = Vec::new();
+    let mut recover_state = super::recover::RecoverState::default();
+    let mut esc_state = super::escalation::EscalationState::default();
+    let mut done_send_backs: usize = 0;
+    let mut last_done_veto: Option<super::done_proof::DoneVeto> = None;
     let mut desktop_busy_count: usize = 0;
     let vision_on = *mgr.vision_mode.read().unwrap() == VisionMode::Continuous;
     let target_mon = *mgr.vision_target.read().unwrap();
@@ -820,6 +826,13 @@ pub async fn run_smart_agent(
     let mut escalated_to_tier2 = false;
     let mut escalation_reason: Option<&'static str> = None;
     let mut consecutive_failures: usize = 0;
+    let mut uia_anchor: Option<(String, String, usize)> = None;
+    let initial_uia_snapshot = tokio::task::spawn_blocking(move || {
+        uia::inspect_foreground_uia(None, Some(200)).ok()
+    })
+    .await
+    .ok()
+    .flatten();
 
     let low_goal = goal_trimmed.to_lowercase();
     let explicit_gui_goal = [
@@ -895,10 +908,27 @@ pub async fn run_smart_agent(
             };
             if let Some((win_title, table)) = uia::inspect_target_uia_summary(mon_for_uia, 48).await
             {
-                ui_context_block = format!(
-                    "\n[Active Window: \"{win_title}\"]\n[Visible UI Controls]\n{}\n",
-                    bound_text(&table, 2800)
-                );
+                // Freefall AX-tree compact diffing: send `+#N`/`~#N`/`-#N` diff when window
+                // matches anchor, <6 turns since anchor, and <65% of lines changed.
+                let use_diff = uia_anchor.as_ref().and_then(|(a_title, a_table, a_step)| {
+                    if *a_title == win_title && step_idx.saturating_sub(*a_step) < 6 {
+                        uia::diff_element_tables(a_table, &table)
+                    } else {
+                        None
+                    }
+                });
+                if let Some(diff) = use_diff {
+                    ui_context_block = format!(
+                        "\n[Active Window: \"{win_title}\"]\n[UI Controls Diff]\n{}\n",
+                        bound_text(&diff, 2000)
+                    );
+                } else {
+                    uia_anchor = Some((win_title.clone(), table.clone(), step_idx));
+                    ui_context_block = format!(
+                        "\n[Active Window: \"{win_title}\"]\n[Visible UI Controls]\n{}\n",
+                        bound_text(&table, 2800)
+                    );
+                }
             }
         }
 
@@ -1055,6 +1085,55 @@ pub async fn run_smart_agent(
         }
 
         if step.action == "done" {
+            let (claimed_ok, _) = done_claim(&step.payload);
+            let claimed_summary = step
+                .payload
+                .get("summary")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if claimed_ok && !action_records.is_empty() {
+                let mon_hint = *mgr.last_monitor.read().unwrap();
+                let after_uia = tokio::task::spawn_blocking(move || {
+                    uia::inspect_foreground_uia(mon_hint, Some(200)).ok()
+                })
+                .await
+                .ok()
+                .flatten();
+                if let Some(veto) = super::done_proof::check_done_contradictions(
+                    goal_trimmed,
+                    &action_records,
+                    initial_uia_snapshot.as_ref(),
+                    after_uia.as_ref(),
+                    claimed_summary,
+                ) {
+                    last_done_veto = Some(veto.clone());
+                    if done_send_backs < MAX_DONE_SEND_BACKS && step_idx < MAX_PLANNER_STEPS {
+                        done_send_backs += 1;
+                        need_screen_context = true;
+                        transcript.push_str(&format!(
+                            "\nStep {step_idx} DONE VETOED ({}): {} Fix: {}",
+                            veto.code, veto.reason, veto.fix_hint
+                        ));
+                        continue;
+                    }
+                    let mut honest_payload = step.payload.clone();
+                    honest_payload["ok"] = json!(false);
+                    honest_payload["summary"] = json!(super::done_proof::honest_not_done_summary(&veto));
+                    return Ok(finish_with_done(
+                        mgr,
+                        job_id,
+                        &label,
+                        goal_trimmed,
+                        &honest_payload,
+                        &outcomes,
+                        &executed_steps,
+                        tier_label,
+                        &active_settings.executor_model,
+                        escalated_to_tier2,
+                        escalation_reason,
+                    ));
+                }
+            }
             return Ok(finish_with_done(
                 mgr,
                 job_id,
@@ -1128,13 +1207,168 @@ pub async fn run_smart_agent(
                 },
             );
 
+            // Freefall `recover.py` pre-execution dead-action & intra-turn burst guard
+            let raw_action_keys: Vec<String> = if sub.action == "desktop_act" {
+                sub.payload
+                    .get("lines")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_string)
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            } else {
+                vec![format!("{}:{}", sub.action, bound_text(&sub.payload.to_string(), 160))]
+            };
+            if let Some(burst_key) = super::recover::RecoverState::has_intra_turn_burst(&raw_action_keys) {
+                transcript.push_str(&format!(
+                    "\nStep {step_idx} blocked intra-turn burst of identical line `{burst_key}`. Plan a clean single action."
+                ));
+                continue;
+            }
+            let all_dead = !raw_action_keys.is_empty()
+                && raw_action_keys
+                    .iter()
+                    .all(|k| recover_state.blocks(&super::recover::canonical_action_key(k)));
+            if all_dead {
+                let sig = recover_state.record_turn(&raw_action_keys, false, false, true);
+                if let super::recover::RecoverySignal::AbortStuck { reason, why_text } = sig {
+                    let verdict = CompletionVerdict {
+                        ok: false,
+                        verified: false,
+                        reason: Some(reason.into()),
+                    };
+                    emit_job(
+                        &mgr.app,
+                        &LiveJobEvent {
+                            id: job_id.to_string(),
+                            kind: LiveJobKind::Hermes,
+                            label: label.clone(),
+                            status: LiveJobStatus::Failed,
+                            message: Some(bound_text(&why_text, 220)),
+                        },
+                    );
+                    return Ok(build_completion_result(
+                        false,
+                        &why_text,
+                        &verdict,
+                        &outcomes,
+                        &executed_steps,
+                        tier_label,
+                        &active_settings.executor_model,
+                        escalated_to_tier2,
+                        escalation_reason,
+                    ));
+                }
+                transcript.push_str(&format!(
+                    "\nStep {step_idx} skipped dead-blocked action (previously caused zero UI change). Choose a genuinely different control or tool."
+                ));
+                need_screen_context = true;
+                continue;
+            }
+
             let exec_started = std::time::Instant::now();
             let result = execute_planner_action(mgr, &sub, epoch, job_id).await;
             let exec_ms = exec_started.elapsed().as_millis() as u64;
             if sub.action == "desktop_act" {
                 need_screen_context = true;
+                // Record structured desktop_act lines into done_proof ActionRecord ledger
+                if let Some(arr) = sub.payload.get("lines").and_then(Value::as_array) {
+                    let ok_flag = result_ok(&result);
+                    let ver_flag = result.get("verified").and_then(Value::as_bool).unwrap_or(ok_flag);
+                    for l in arr.iter().filter_map(Value::as_str) {
+                        if let Ok(cmd) = desktop_act::parse_act_line(l) {
+                            let (verb, target, typed_text, keys) = match cmd {
+                                desktop_act::ActCmd::Click { target: desktop_act::ActTarget::Semantic(s), .. } => {
+                                    ("click".into(), Some(s), None, vec![])
+                                }
+                                desktop_act::ActCmd::Click { .. } => ("click".into(), None, None, vec![]),
+                                desktop_act::ActCmd::Type { text } => ("type".into(), None, Some(text), vec![]),
+                                desktop_act::ActCmd::Press { keys } => ("press".into(), None, None, keys),
+                                desktop_act::ActCmd::Open { target } => ("open".into(), Some(target), None, vec![]),
+                                _ => ("other".into(), None, None, vec![]),
+                            };
+                            action_records.push(super::done_proof::ActionRecord {
+                                step_idx,
+                                verb,
+                                target,
+                                typed_text,
+                                keys,
+                                ok: ok_flag,
+                                verified: ver_flag,
+                            });
+                        }
+                    }
+                }
             }
             let outcome = classify_step_outcome(&sub.action, &sub.payload, &result);
+            let turn_changed = result.get("screenChanged").and_then(Value::as_bool).unwrap_or(false)
+                || result.get("foregroundChanged").and_then(Value::as_bool).unwrap_or(false)
+                || result.get("patchChanged").and_then(Value::as_bool).unwrap_or(false)
+                || (sub.action != "desktop_act" && outcome.success);
+            let turn_refused = result_error_text(&result).as_deref().is_some_and(|e| {
+                e.contains("blocked_by_safety") || e.contains("confirmation_required") || e.contains("scope_")
+            });
+            match recover_state.record_turn(&raw_action_keys, turn_changed, turn_refused, false) {
+                super::recover::RecoverySignal::Hint { reason, why_text } => {
+                    transcript.push_str(&format!("\n[Recovery hint ({reason})]: {why_text}"));
+                    need_screen_context = true;
+                }
+                super::recover::RecoverySignal::AbortStuck { reason, why_text } => {
+                    let verdict = CompletionVerdict {
+                        ok: false,
+                        verified: false,
+                        reason: Some(reason.into()),
+                    };
+                    emit_job(
+                        &mgr.app,
+                        &LiveJobEvent {
+                            id: job_id.to_string(),
+                            kind: LiveJobKind::Hermes,
+                            label: label.clone(),
+                            status: LiveJobStatus::Failed,
+                            message: Some(bound_text(&why_text, 220)),
+                        },
+                    );
+                    return Ok(build_completion_result(
+                        false,
+                        &why_text,
+                        &verdict,
+                        &outcomes,
+                        &executed_steps,
+                        tier_label,
+                        &active_settings.executor_model,
+                        escalated_to_tier2,
+                        escalation_reason,
+                    ));
+                }
+                super::recover::RecoverySignal::Continue => {}
+            }
+            // Reversible bounded Tier-2 escalation check (Freefall `escalation.py` parity)
+            if escalated_to_tier2 {
+                esc_state.note_tier2_call();
+            }
+            let visual_miss = should_escalate_result(&sub.action, &result, consecutive_failures).is_some();
+            if escalation_settings.is_some() {
+                if let Some(reason) = esc_state.observe_turn(
+                    step_idx,
+                    turn_changed,
+                    turn_refused,
+                    recover_state.dead_count() > 0,
+                    visual_miss,
+                ) {
+                    if !escalated_to_tier2 && esc_state.active {
+                        escalated_to_tier2 = true;
+                        escalation_reason = Some(reason);
+                        need_screen_context = true;
+                    }
+                } else if escalated_to_tier2 && !esc_state.active {
+                    // Automatically stepped back down to Tier 1 after MAX_CONSECUTIVE turns
+                    escalated_to_tier2 = false;
+                }
+            }
             if outcome.success {
                 consecutive_failures = 0;
             } else {
@@ -1287,13 +1521,17 @@ pub async fn run_smart_agent(
 
     let verified_steps = outcomes.iter().filter(|o| o.success).count();
     let last_error = outcomes.iter().rev().find_map(|o| o.error.clone());
-    let summary = match last_error {
-        Some(err) => format!(
-            "Достигнут лимит шагов планировщика ({MAX_PLANNER_STEPS}); подтверждено шагов: {verified_steps}; последняя ошибка: {err}. Проверь выполненные шаги или уточни задачу."
-        ),
-        None => format!(
-            "Достигнут лимит шагов планировщика ({MAX_PLANNER_STEPS}); подтверждено шагов: {verified_steps}. Задача не подтверждена."
-        ),
+    let summary = if let Some(ref veto) = last_done_veto {
+        super::done_proof::honest_not_done_summary(veto)
+    } else {
+        match last_error {
+            Some(err) => format!(
+                "Достигнут лимит шагов планировщика ({MAX_PLANNER_STEPS}); подтверждено шагов: {verified_steps}; последняя ошибка: {err}. Проверь выполненные шаги или уточни задачу."
+            ),
+            None => format!(
+                "Достигнут лимит шагов планировщика ({MAX_PLANNER_STEPS}); подтверждено шагов: {verified_steps}. Задача не подтверждена."
+            ),
+        }
     };
     let verdict = CompletionVerdict {
         ok: false,

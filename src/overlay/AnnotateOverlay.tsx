@@ -4,13 +4,16 @@ import { getCurrentWindow } from '@tauri-apps/api/window';
 
 export interface AnnotateMarker {
   id: number;
-  kind: 'label' | 'box' | 'line';
+  tagId?: string;
+  kind: 'label' | 'box' | 'line' | 'circle' | 'arrow' | 'step' | 'card';
   x: number;
   y: number;
   w: number;
   h: number;
   text: string;
   ttlMs: number;
+  color?: string;
+  stepNum?: number;
 }
 
 export interface CursorPulse {
@@ -65,6 +68,7 @@ export const AnnotateOverlay: React.FC = () => {
       const ttl = Math.max(1000, Math.min(30000, Number(ev.payload.ttlMs) || 7000));
       const next: AnnotateMarker = {
         id: ++seqRef.current,
+        tagId: ev.payload.tagId,
         kind: ev.payload.kind,
         x: ev.payload.x,
         y: ev.payload.y,
@@ -72,8 +76,13 @@ export const AnnotateOverlay: React.FC = () => {
         h: ev.payload.h || 0,
         text: ev.payload.text || '',
         ttlMs: ttl,
+        color: ev.payload.color,
+        stepNum: ev.payload.stepNum,
       };
-      setMarkers((prev) => [...prev.slice(-7), next]);
+      setMarkers((prev) => {
+        const filtered = next.tagId ? prev.filter((m) => m.tagId !== next.tagId) : prev;
+        return [...filtered.slice(-7), next];
+      });
       if (timerRef.current !== null) window.clearTimeout(timerRef.current);
       timerRef.current = window.setTimeout(clearAll, ttl);
     }).then((u) => {
@@ -289,6 +298,133 @@ export const AnnotateOverlay: React.FC = () => {
           );
         }
 
+        if (m.kind === 'circle') {
+          const accent = m.color || '#3b82f6';
+          return (
+            <div
+              key={m.id}
+              style={{
+                position: 'fixed',
+                left: `${m.x / 10}vw`,
+                top: `${m.y / 10}vh`,
+                width: `${m.w / 10}vw`,
+                height: `${m.h / 10}vh`,
+                border: `3px solid ${accent}`,
+                borderRadius: '9999px',
+                background: 'rgba(59, 130, 246, 0.10)',
+                boxShadow: '0 0 0 1px rgba(255,255,255,0.4), 0 8px 24px rgba(37,99,235,0.35)',
+              }}
+            >
+              {m.text && (
+                <span
+                  style={{
+                    position: 'absolute',
+                    left: '50%',
+                    transform: 'translateX(-50%)',
+                    top: -30,
+                    padding: '3px 9px',
+                    borderRadius: 8,
+                    background: 'rgba(15, 23, 42, 0.92)',
+                    color: '#f8fafc',
+                    fontFamily: 'Inter, system-ui, sans-serif',
+                    fontSize: 12,
+                    fontWeight: 600,
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  {m.text}
+                </span>
+              )}
+            </div>
+          );
+        }
+
+        if (m.kind === 'step') {
+          const cx = (m.x * vw) / 1000;
+          const cy = (m.y * vh) / 1000;
+          const accent = m.color || '#2563eb';
+          const num = m.stepNum ?? (parseInt(m.text, 10) || 1);
+          return (
+            <React.Fragment key={m.id}>
+              <div
+                style={{
+                  position: 'fixed',
+                  left: cx - 15,
+                  top: cy - 15,
+                  width: 30,
+                  height: 30,
+                  borderRadius: '9999px',
+                  background: accent,
+                  border: '2.5px solid #ffffff',
+                  color: '#ffffff',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  fontFamily: 'Inter, system-ui, sans-serif',
+                  fontSize: 14,
+                  fontWeight: 700,
+                  boxShadow: '0 4px 16px rgba(0,0,0,0.45)',
+                }}
+              >
+                {num}
+              </div>
+              {m.text && Number.isNaN(Number(m.text.trim())) && (
+                <div
+                  style={{
+                    position: 'fixed',
+                    left: Math.min(vw - 240, Math.max(8, cx + 20)),
+                    top: Math.max(8, cy - 15),
+                    maxWidth: 230,
+                    padding: '5px 10px',
+                    borderRadius: 9,
+                    background: 'rgba(15, 23, 42, 0.92)',
+                    border: `1px solid ${accent}`,
+                    color: '#f8fafc',
+                    fontFamily: 'Inter, system-ui, sans-serif',
+                    fontSize: 12,
+                    fontWeight: 600,
+                    boxShadow: '0 8px 20px rgba(0,0,0,0.45)',
+                  }}
+                >
+                  {m.text}
+                </div>
+              )}
+            </React.Fragment>
+          );
+        }
+
+        if (m.kind === 'card') {
+          const cx = (m.x * vw) / 1000;
+          const cy = (m.y * vh) / 1000;
+          const accent = m.color || 'rgba(59, 130, 246, 0.85)';
+          return (
+            <div
+              key={m.id}
+              style={{
+                position: 'fixed',
+                left: Math.min(vw - 340, Math.max(12, cx)),
+                top: Math.min(vh - 140, Math.max(12, cy)),
+                maxWidth: 320,
+                padding: '10px 14px',
+                borderRadius: 14,
+                background: 'rgba(15, 23, 42, 0.94)',
+                border: `1px solid ${accent}`,
+                color: '#f8fafc',
+                fontFamily: 'Inter, system-ui, sans-serif',
+                fontSize: 13,
+                lineHeight: 1.45,
+                whiteSpace: 'pre-wrap',
+                boxShadow: '0 12px 32px rgba(0,0,0,0.55)',
+              }}
+            >
+              {m.text}
+            </div>
+          );
+        }
+
+        const isArrow = m.kind === 'arrow';
+        const strokeColor = m.color || '#3b82f6';
+        const markerId = `tempo-arrowhead-${m.id}`;
         return (
           <div
             key={m.id}
@@ -301,14 +437,29 @@ export const AnnotateOverlay: React.FC = () => {
             }}
           >
             <svg width="100%" height="100%" style={{ overflow: 'visible' }}>
+              {isArrow && (
+                <defs>
+                  <marker
+                    id={markerId}
+                    markerWidth="10"
+                    markerHeight="7"
+                    refX="9"
+                    refY="3.5"
+                    orient="auto"
+                  >
+                    <polygon points="0 0, 10 3.5, 0 7" fill={strokeColor} />
+                  </marker>
+                </defs>
+              )}
               <line
                 x1="0"
                 y1="0"
                 x2="100%"
                 y2="100%"
-                stroke="#3b82f6"
+                stroke={strokeColor}
                 strokeWidth="4"
                 strokeLinecap="round"
+                markerEnd={isArrow ? `url(#${markerId})` : undefined}
               />
             </svg>
             {m.text && (

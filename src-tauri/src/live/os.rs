@@ -646,8 +646,51 @@ pub fn is_chord_denylisted(keys: &[String]) -> bool {
     false
 }
 
-/// Maps key name to Windows Virtual-Key code.
+/// Resolves a single ASCII punctuation key on the foreground thread's active
+/// Windows keyboard layout (`VkKeyScanExW`). Refuses keys whose shift state
+/// requires Shift or AltGr (`shift & 0x07 != 0`) so chords never inject unintended
+/// extra modifiers (Freefall `keys.rs` + `win/input.rs` parity).
+#[cfg(windows)]
+fn punctuation_vk_from_layout(ch: char) -> Result<u16, String> {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyboardLayout, VkKeyScanExW};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetForegroundWindow, GetWindowThreadProcessId,
+    };
+    let mut buf = [0u16; 2];
+    let units = ch.encode_utf16(&mut buf);
+    if units.len() != 1 {
+        return Err("unknown_key".into());
+    }
+    unsafe {
+        let fg = GetForegroundWindow();
+        let tid = if fg.is_null() {
+            0
+        } else {
+            GetWindowThreadProcessId(fg, std::ptr::null_mut())
+        };
+        let hkl = GetKeyboardLayout(tid);
+        let res = VkKeyScanExW(units[0], hkl);
+        if res == -1 {
+            return Err("unknown_key".into());
+        }
+        let vk = (res & 0xFF) as u16;
+        let shift = ((res >> 8) & 0xFF) as u8;
+        if vk == 0 || (shift & 0x07) != 0 {
+            return Err("key_requires_layout_shift".into());
+        }
+        Ok(vk)
+    }
+}
+
+#[cfg(not(windows))]
+fn punctuation_vk_from_layout(_ch: char) -> Result<u16, String> {
+    Err("unknown_key".into())
+}
+
+/// Maps key name to Windows Virtual-Key code (supports side-specific modifiers
+/// and dynamic foreground-layout punctuation via `VkKeyScanExW`).
 pub fn map_key_to_vk(key: &str) -> Result<u16, String> {
+    let raw_trimmed = key.trim();
     let upper = normalize_key(key);
     match upper.as_str() {
         "ENTER" | "RETURN" => Ok(VK_RETURN),
@@ -666,9 +709,16 @@ pub fn map_key_to_vk(key: &str) -> Result<u16, String> {
         "LEFT" => Ok(37),
         "RIGHT" => Ok(39),
         "CTRL" => Ok(17),
-        "ALT" | "LALT" | "RALT" => Ok(18),
-        "SHIFT" | "LSHIFT" | "RSHIFT" => Ok(16),
-        "WIN" | "LWIN" | "RWIN" | "SUPER" | "META" => Ok(91),
+        "LCTRL" | "LEFTCTRL" | "LEFTCONTROL" => Ok(0xA2),
+        "RCTRL" | "RIGHTCTRL" | "RIGHTCONTROL" => Ok(0xA3),
+        "ALT" => Ok(18),
+        "LALT" | "LEFTALT" => Ok(0xA4),
+        "RALT" | "RIGHTALT" => Ok(0xA5),
+        "SHIFT" => Ok(16),
+        "LSHIFT" | "LEFTSHIFT" => Ok(0xA0),
+        "RSHIFT" | "RIGHTSHIFT" => Ok(0xA1),
+        "WIN" | "LWIN" | "SUPER" | "META" => Ok(91),
+        "RWIN" => Ok(92),
         "VOLUME_UP" => Ok(VK_VOLUME_UP),
         "VOLUME_DOWN" => Ok(VK_VOLUME_DOWN),
         "VOLUME_MUTE" => Ok(VK_VOLUME_MUTE),
@@ -686,12 +736,24 @@ pub fn map_key_to_vk(key: &str) -> Result<u16, String> {
         "F12" => Ok(123),
         "PLUS" | "EQUAL" | "=" | "+" => Ok(0xBB),
         "MINUS" | "-" => Ok(0xBD),
+        "COMMA" | "," => Ok(0xBC),
+        "PERIOD" | "DOT" | "." => Ok(0xBE),
+        "SLASH" | "/" => punctuation_vk_from_layout('/').or(Ok(0xBF)),
+        "BACKSLASH" | "\\" => punctuation_vk_from_layout('\\').or(Ok(0xDC)),
+        "SEMICOLON" | ";" => punctuation_vk_from_layout(';').or(Ok(0xBA)),
+        "QUOTE" | "APOSTROPHE" | "'" => punctuation_vk_from_layout('\'').or(Ok(0xDE)),
+        "BACKTICK" | "GRAVE" | "`" => punctuation_vk_from_layout('`').or(Ok(0xC0)),
+        "LBRACKET" | "LEFTBRACKET" | "[" => punctuation_vk_from_layout('[').or(Ok(0xDB)),
+        "RBRACKET" | "RIGHTBRACKET" | "]" => punctuation_vk_from_layout(']').or(Ok(0xDD)),
         _ => {
-            // `len()` is byte length, so a single non-ASCII character falls through
-            // to the error rather than producing a bogus virtual-key code.
             if let Some(ch) = upper.chars().next().filter(|_| upper.len() == 1) {
                 if ch.is_ascii_alphanumeric() {
                     return Ok(ch as u16);
+                }
+            }
+            if let Some(ch) = raw_trimmed.chars().next().filter(|_| raw_trimmed.len() == 1) {
+                if ch.is_ascii_punctuation() {
+                    return punctuation_vk_from_layout(ch);
                 }
             }
             Err("unknown_key".into())
@@ -1039,6 +1101,27 @@ pub fn cli_anything_discover(app_query: Option<&str>) -> serde_json::Value {
     })
 }
 
+/// Returns the owning PID of a Win32 HWND (used for PID+start_time process binding).
+#[cfg(windows)]
+pub fn window_pid(hwnd: isize) -> Option<u32> {
+    if hwnd == 0 {
+        return None;
+    }
+    let mut pid = 0u32;
+    unsafe {
+        windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(
+            hwnd as *mut core::ffi::c_void,
+            &mut pid,
+        );
+    }
+    (pid != 0).then_some(pid)
+}
+
+#[cfg(not(windows))]
+pub fn window_pid(_hwnd: isize) -> Option<u32> {
+    None
+}
+
 /// Allow-listed safe URI schemes that Windows Explorer can open directly
 /// (matching built-in `desktop_act::resolve_open_alias` targets).
 pub(crate) fn is_safe_app_uri(query: &str) -> bool {
@@ -1060,6 +1143,7 @@ pub(crate) fn is_safe_app_uri(query: &str) -> bool {
         "slack://",
     ];
     ALLOWED_PREFIXES.iter().any(|p| lower.starts_with(p))
+        && super::open_links::validate_open_target(query).is_ok()
 }
 
 /// Resolves an arbitrary executable or URL when the user opted into Full PC
@@ -1692,6 +1776,9 @@ pub(super) fn move_mouse_physical(
     if let Err(reason) = guard.check(true) {
         return Err(user_took_control_value(reason));
     }
+    if super::takeover::user_holds_any_modifier() {
+        return Err(serde_json::json!({ "ok": false, "error": "user_holding_modifier" }));
+    }
     guard.record_agent_cursor();
     Ok(())
 }
@@ -2169,6 +2256,9 @@ fn try_clipboard_paste(
     if let Err(reason) = guard.check(true) {
         return Err(user_took_control_value(reason));
     }
+    if super::takeover::user_holds_any_modifier() {
+        return Err(serde_json::json!({ "ok": false, "error": "user_holding_modifier" }));
+    }
     let current_fg =
         unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
     if current_fg != initial_fg || !check_target() {
@@ -2253,10 +2343,16 @@ pub(super) fn type_text_chunked(
         return Ok(());
     }
 
-    // Opensky `typeWindowsText` parity: normalize CRLF -> LF, send one Unicode
-    // code point at a time (keeping surrogate pairs intact), translate `\n` to
-    // `Shift+Enter` inside browsers/chats so forms aren't submitted early, and
-    // verify foreground + takeover before every character.
+    // Freefall `modifier_guard`: refuse to inject text while the human physically holds Ctrl/Shift/Alt/Win
+    if super::takeover::user_holds_any_modifier() {
+        return Err(serde_json::json!({ "ok": false, "error": "user_holding_modifier" }));
+    }
+
+    // Opensky + Freefall Windows `typeWindowsText` parity: normalize CRLF -> LF,
+    // send one Unicode code point at a time (keeping surrogate pairs intact),
+    // translate `\t` -> VK_TAB and `\n` -> Shift+Enter in browsers/chats, pace
+    // Win11 Notepad / RichEdit at 15ms (prevents char loss/duplication), and
+    // verify foreground + takeover + held modifiers before every character.
     let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
     let browser_newlines = is_browser_newline_target(initial_fg);
     let pace_ms: u64 = if is_notepad_hwnd(initial_fg) { 15 } else { 4 };
@@ -2265,6 +2361,9 @@ pub(super) fn type_text_chunked(
     for (idx, ch) in chars.into_iter().enumerate() {
         if let Err(reason) = guard.check(idx == 0) {
             return Err(user_took_control_value(reason));
+        }
+        if idx > 0 && super::takeover::user_holds_any_modifier() {
+            return Err(serde_json::json!({ "ok": false, "error": "user_holding_modifier" }));
         }
         let current_fg =
             unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
@@ -2282,6 +2381,8 @@ pub(super) fn type_text_chunked(
             } else {
                 vec![KeyAction::KeyDown(VK_RETURN), KeyAction::KeyUp(VK_RETURN)]
             }
+        } else if ch == '\t' {
+            vec![KeyAction::KeyDown(9), KeyAction::KeyUp(9)]
         } else {
             let mut buf = [0u16; 2];
             let units = ch.encode_utf16(&mut buf);
@@ -2314,6 +2415,9 @@ pub(super) fn press_keys_native(
     if let Err(reason) = guard.check(true) {
         return Err(user_took_control_value(reason));
     }
+    if super::takeover::user_holds_any_modifier() {
+        return Err(serde_json::json!({ "ok": false, "error": "user_holding_modifier" }));
+    }
     let initial_fg =
         unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
     if initial_fg.is_null() {
@@ -2339,6 +2443,9 @@ pub(super) fn press_keys_native(
     }
     if let Err(reason) = guard.check(true) {
         return Err(user_took_control_value(reason));
+    }
+    if super::takeover::user_holds_any_modifier() {
+        return Err(serde_json::json!({ "ok": false, "error": "user_holding_modifier" }));
     }
 
     let downs: Vec<KeyAction> = vk_codes.iter().copied().map(KeyAction::KeyDown).collect();
@@ -2470,6 +2577,19 @@ fn launch_process(path: &str, args: &[String], stem: &str) -> std::io::Result<st
     use windows_sys::Win32::System::Threading::{CREATE_NEW_CONSOLE, CREATE_NO_WINDOW};
     let mut cmd = std::process::Command::new(path);
     cmd.args(args);
+    // Freefall launch hygiene: never leak model/provider API keys into spawned desktop apps
+    for secret_var in [
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "GEMINI_API_KEY",
+        "GOOGLE_API_KEY",
+        "OPENROUTER_API_KEY",
+        "DEEPSEEK_API_KEY",
+        "GROQ_API_KEY",
+        "XAI_API_KEY",
+    ] {
+        cmd.env_remove(secret_var);
+    }
     if interactive_terminal(stem) {
         cmd.creation_flags(CREATE_NEW_CONSOLE);
         if args.is_empty() && matches!(stem, "powershell" | "pwsh") {
@@ -3194,6 +3314,9 @@ fn execute_inner(
                 h,
                 text,
                 ttl_ms: 7000,
+                tag_id: None,
+                color: None,
+                step_num: None,
             };
             match crate::live::annotate::show_annotation(app, last_monitor, payload) {
                 Ok(()) => Ok(serde_json::json!({ "ok": true })),
@@ -3581,6 +3704,9 @@ fn execute_inner(
                                 h: 0,
                                 text,
                                 ttl_ms: 7000,
+                                tag_id: None,
+                                color: None,
+                                step_num: None,
                             },
                         );
                     }
@@ -3596,6 +3722,9 @@ fn execute_inner(
                                 h,
                                 text,
                                 ttl_ms: 7000,
+                                tag_id: None,
+                                color: None,
+                                step_num: None,
                             },
                         );
                     }
@@ -3611,6 +3740,9 @@ fn execute_inner(
                                 h,
                                 text,
                                 ttl_ms: 7000,
+                                tag_id: None,
+                                color: None,
+                                step_num: None,
                             },
                         );
                     }

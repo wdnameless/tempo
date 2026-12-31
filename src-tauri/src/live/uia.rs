@@ -127,6 +127,12 @@ pub struct UiaControlNode {
     /// or ExpandCollapsePattern (MenuItem). Never defaults missing patterns to false.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub control_state: Option<bool>,
+    /// Modal/dialog title or prompt text inherited from an enclosing `#32770` / modal dialog.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dialog_context: Option<String>,
+    /// True when this control lives inside an open modal dialog, popup, or menu layer.
+    #[serde(default)]
+    pub in_modal_or_menu: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -717,10 +723,56 @@ pub fn format_element_table(snap: &UiaTreeSnapshot, limit: usize) -> String {
         if !c.is_enabled {
             line.push_str(" (disabled)");
         }
+        if c.has_keyboard_focus {
+            line.push_str(" (keyboard focus)");
+        }
+        if c.in_modal_or_menu {
+            line.push_str(" (in modal/menu)");
+        }
         line.push_str(&format!(" @{},{} ({}x{})", c.x, c.y, c.w, c.h));
         lines.push(line);
     }
     lines.join("\n")
+}
+
+/// Computes a compact Freefall-style AX tree diff (`+#N`, `~#N`, `-#N`) between
+/// an anchor element table and the current table. Returns `None` (caller should
+/// send the full table and re-anchor) when `>= 65%` of lines changed or empty.
+pub fn diff_element_tables(anchor: &str, current: &str) -> Option<String> {
+    let a_lines: Vec<&str> = anchor.lines().filter(|l| !l.trim().is_empty()).collect();
+    let c_lines: Vec<&str> = current.lines().filter(|l| !l.trim().is_empty()).collect();
+    if a_lines.is_empty() || c_lines.is_empty() {
+        return None;
+    }
+    let max_len = a_lines.len().max(c_lines.len());
+    let mut diffs = Vec::new();
+    let mut changed = 0usize;
+    for i in 0..max_len {
+        match (a_lines.get(i), c_lines.get(i)) {
+            (Some(a), Some(c)) if a == c => {}
+            (Some(_), Some(c)) => {
+                changed += 1;
+                diffs.push(format!("~{c}"));
+            }
+            (None, Some(c)) => {
+                changed += 1;
+                diffs.push(format!("+{c}"));
+            }
+            (Some(a), None) => {
+                changed += 1;
+                let tag = a.split_whitespace().next().unwrap_or("#?");
+                diffs.push(format!("-{tag}"));
+            }
+            (None, None) => {}
+        }
+    }
+    if changed == 0 {
+        return Some("(UI controls unchanged since last anchor)".into());
+    }
+    if changed * 100 >= max_len * 65 {
+        return None;
+    }
+    Some(diffs.join("\n"))
 }
 
 /// Resolves the exact physical monitor containing `hwnd` via Win32
@@ -891,8 +943,50 @@ fn hwnd_visible_rect(hwnd: windows_sys::Win32::Foundation::HWND) -> Option<(i32,
     Some((l, t, r, b))
 }
 
+/// Pins process-wide COM MTA usage once (`CoIncrementMTAUsage`) so short-lived
+/// worker threads calling `CoUninitialize` never tear down WinRT factory caches
+/// (`OcrEngine`, WGC) on other threads (Freefall Windows `win/mod.rs` parity).
+#[cfg(windows)]
+fn ensure_mta_alive() {
+    use std::sync::OnceLock;
+    static MTA_PIN: OnceLock<usize> = OnceLock::new();
+    let _ = MTA_PIN.get_or_init(|| unsafe {
+        windows::Win32::System::Com::CoIncrementMTAUsage()
+            .map(|c| c.0 as usize)
+            .unwrap_or(0)
+    });
+}
+
+/// For a UWP/Store `ApplicationFrameWindow`, returns its child `Windows.UI.Core.CoreWindow`
+/// HWND if present so UIA walks the real Store app content instead of an empty frame host.
+#[cfg(windows)]
+fn resolve_uwp_core_window(
+    hwnd: windows_sys::Win32::Foundation::HWND,
+) -> Option<windows_sys::Win32::Foundation::HWND> {
+    use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{EnumChildWindows, GetClassNameW};
+
+    unsafe extern "system" fn find_core(h: HWND, lparam: LPARAM) -> BOOL {
+        let mut cls = [0u16; 128];
+        let len = GetClassNameW(h, cls.as_mut_ptr(), cls.len() as i32);
+        let name = String::from_utf16_lossy(&cls[..len.max(0) as usize]);
+        if name == "Windows.UI.Core.CoreWindow" {
+            *(lparam as *mut HWND) = h;
+            return 0;
+        }
+        1
+    }
+
+    let mut found: HWND = std::ptr::null_mut();
+    unsafe {
+        EnumChildWindows(hwnd, Some(find_core), (&mut found as *mut HWND) as LPARAM);
+    }
+    (!found.is_null()).then_some(found)
+}
+
 /// Walks top-level desktop windows in Z-order and returns the topmost visible,
 /// non-minimized external application window (skipping Tempo itself and shell chrome).
+/// Supports UWP/Store apps (`ApplicationFrameWindow`) when they host a visible `CoreWindow`.
 #[cfg(windows)]
 pub fn topmost_external_desktop_hwnd() -> Option<(isize, (i32, i32, i32, i32))> {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -912,14 +1006,18 @@ pub fn topmost_external_desktop_hwnd() -> Option<(isize, (i32, i32, i32, i32))> 
                         let mut cls = [0u16; 128];
                         let len = GetClassNameW(hwnd, cls.as_mut_ptr(), cls.len() as i32);
                         let class_name = String::from_utf16_lossy(&cls[..len.max(0) as usize]);
-                        if !matches!(
+                        if class_name == "ApplicationFrameWindow" {
+                            // Only accept Store frames that actively host a CoreWindow (Calculator, Settings, Win11 Notepad, Photos)
+                            if resolve_uwp_core_window(hwnd).is_some() {
+                                return Some((hwnd as isize, rect));
+                            }
+                        } else if !matches!(
                             class_name.as_str(),
                             "Progman"
                                 | "WorkerW"
                                 | "Shell_TrayWnd"
                                 | "Shell_SecondaryTrayWnd"
                                 | "Windows.UI.Core.CoreWindow"
-                                | "ApplicationFrameWindow"
                         ) {
                             return Some((hwnd as isize, rect));
                         }
@@ -975,27 +1073,52 @@ fn collect_uia_snapshot_for_hwnd(
     max_nodes: Option<usize>,
     target_action: Option<(&str, UiaTargetAction<'_>)>,
 ) -> Result<(UiaTreeSnapshot, Option<UiaControlNode>), String> {
+    use windows::core::Interface;
     use windows::Win32::Foundation::{HWND, POINT};
     use windows::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
         COINIT_MULTITHREADED,
     };
     use windows::Win32::UI::Accessibility::{
-        CUIAutomation, ExpandCollapseState_Collapsed, ExpandCollapseState_Expanded, IUIAutomation,
-        IUIAutomationElement, IUIAutomationExpandCollapsePattern, IUIAutomationInvokePattern,
+        CUIAutomation, CUIAutomation8, ExpandCollapseState_Collapsed, ExpandCollapseState_Expanded,
+        IUIAutomation, IUIAutomation2, IUIAutomationElement, IUIAutomationExpandCollapsePattern,
+        IUIAutomationInvokePattern, IUIAutomationLegacyIAccessiblePattern,
         IUIAutomationSelectionItemPattern, IUIAutomationTogglePattern, IUIAutomationValuePattern,
         ToggleState_Off, ToggleState_On, TreeScope_Subtree, UIA_AriaRolePropertyId,
-        UIA_AutomationIdPropertyId, UIA_BoundingRectanglePropertyId, UIA_ControlTypePropertyId,
-        UIA_ExpandCollapsePatternId, UIA_HasKeyboardFocusPropertyId, UIA_HelpTextPropertyId,
-        UIA_InvokePatternId, UIA_IsEnabledPropertyId, UIA_IsKeyboardFocusablePropertyId,
-        UIA_IsOffscreenPropertyId, UIA_IsPasswordPropertyId, UIA_LabeledByPropertyId,
+        UIA_AutomationIdPropertyId, UIA_BoundingRectanglePropertyId, UIA_ClassNamePropertyId,
+        UIA_ControlTypePropertyId, UIA_ExpandCollapsePatternId, UIA_HasKeyboardFocusPropertyId,
+        UIA_HelpTextPropertyId, UIA_InvokePatternId, UIA_IsDialogPropertyId,
+        UIA_IsEnabledPropertyId, UIA_IsKeyboardFocusablePropertyId, UIA_IsOffscreenPropertyId,
+        UIA_IsPasswordPropertyId, UIA_LabeledByPropertyId, UIA_LegacyIAccessiblePatternId,
         UIA_NamePropertyId, UIA_SelectionItemPatternId, UIA_TogglePatternId, UIA_ValuePatternId,
+        UIA_WindowIsModalPropertyId,
     };
 
     let started = Instant::now();
     if fg_raw.is_null() {
         return Err("no_foreground_window".into());
     }
+    // Never stall COM for 20s on an unresponsive/hung window
+    if unsafe { windows::Win32::UI::WindowsAndMessaging::IsHungAppWindow(HWND(fg_raw)).as_bool() } {
+        return Err("target_window_hung".into());
+    }
+    // For Store/UWP frames (`ApplicationFrameWindow`), walk from the hosted `CoreWindow` if present
+    let uia_root_hwnd = {
+        let mut cls = [0u16; 128];
+        let len = unsafe {
+            windows_sys::Win32::UI::WindowsAndMessaging::GetClassNameW(
+                fg_raw,
+                cls.as_mut_ptr(),
+                cls.len() as i32,
+            )
+        };
+        let cls_name = String::from_utf16_lossy(&cls[..len.max(0) as usize]);
+        if cls_name == "ApplicationFrameWindow" {
+            resolve_uwp_core_window(fg_raw).unwrap_or(fg_raw)
+        } else {
+            fg_raw
+        }
+    };
     let mon = monitor_for_hwnd_or_primary(fg_raw, mon_override);
     let mon_bounds = (
         mon.x,
@@ -1009,14 +1132,28 @@ fn collect_uia_snapshot_for_hwnd(
     let limit = max_nodes.unwrap_or(MAX_UIA_NODES).clamp(1, MAX_UIA_NODES);
     let filling = matches!(target_action, Some((_, UiaTargetAction::FocusForFill(..))));
 
+    ensure_mta_alive();
     unsafe {
         let hr_init = CoInitializeEx(None, COINIT_MULTITHREADED);
         let should_uninit = hr_init.is_ok();
 
         let result = (|| -> Result<(UiaTreeSnapshot, Option<UiaControlNode>), String> {
-            let automation: IUIAutomation =
-                CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)
-                    .map_err(|e| format!("uia_create_failed: {e}"))?;
+            // Prefer CUIAutomation8 (IUIAutomation2) with 2s connection/transaction timeouts
+            // so a stalled Chromium/Electron renderer never blocks the operator for 20s.
+            let automation: IUIAutomation = match CoCreateInstance::<_, IUIAutomation2>(
+                &CUIAutomation8,
+                None,
+                CLSCTX_INPROC_SERVER,
+            ) {
+                Ok(u2) => {
+                    let _ = u2.SetConnectionTimeout(2_000);
+                    let _ = u2.SetTransactionTimeout(2_000);
+                    u2.cast::<IUIAutomation>()
+                        .map_err(|e| format!("uia2_cast_failed: {e}"))?
+                }
+                Err(_) => CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)
+                    .map_err(|e| format!("uia_create_failed: {e}"))?,
+            };
 
             // Freefall-style single-roundtrip subtree CacheRequest: fetches all key
             // properties across deeply nested Chromium/Electron/WebView2 DOM trees
@@ -1037,21 +1174,25 @@ fn collect_uia_snapshot_for_hwnd(
                 UIA_LabeledByPropertyId,
                 UIA_IsKeyboardFocusablePropertyId,
                 UIA_AriaRolePropertyId,
+                UIA_ClassNamePropertyId,
+                UIA_WindowIsModalPropertyId,
             ] {
                 let _ = cache_req.AddProperty(prop);
             }
+            // Best-effort for pre-1809 Windows builds
+            let _ = cache_req.AddProperty(UIA_IsDialogPropertyId);
             let _ = cache_req.SetTreeScope(TreeScope_Subtree);
             if let Ok(cond) = automation.RawViewCondition() {
                 let _ = cache_req.SetTreeFilter(&cond);
             }
 
             let (root, use_cached) = match automation
-                .ElementFromHandleBuildCache(HWND(fg_raw), &cache_req)
+                .ElementFromHandleBuildCache(HWND(uia_root_hwnd), &cache_req)
             {
                 Ok(r) => (r, true),
                 Err(_) => (
                     automation
-                        .ElementFromHandle(HWND(fg_raw))
+                        .ElementFromHandle(HWND(uia_root_hwnd))
                         .map_err(|e| format!("uia_element_from_handle: {e}"))?,
                     false,
                 ),
@@ -1073,48 +1214,94 @@ fn collect_uia_snapshot_for_hwnd(
             let mut live_handles: Vec<IUIAutomationElement> = Vec::new();
             let mut labels: Vec<UiaLabelNode> = Vec::new();
             let mut truncated = false;
-            let mut stack: Vec<(IUIAutomationElement, usize, bool)> = vec![(root, 0, false)];
+            let mut seen_nodes: usize = 0;
+            // Stack entry: (elem, depth, under_password, inherited_dialog_ctx, in_modal_or_menu)
+            let mut stack: Vec<(IUIAutomationElement, usize, bool, Option<String>, bool)> =
+                vec![(root, 0, false, None, false)];
 
-            while let Some((elem, depth, under_password)) = stack.pop() {
-                if controls.len() >= MAX_UIA_NODES || walk_started.elapsed() >= UIA_BUDGET {
+            while let Some((elem, depth, under_password, mut dialog_ctx, mut in_modal_or_menu)) =
+                stack.pop()
+            {
+                seen_nodes += 1;
+                if controls.len() >= MAX_UIA_NODES
+                    || seen_nodes > 40_000
+                    || walk_started.elapsed() >= UIA_BUDGET
+                {
                     truncated = true;
                     break;
                 }
 
+                // Fail-closed password detection (Freefall parity): unreadable IsPassword -> true
                 let is_password = if use_cached {
-                    elem.CachedIsPassword().map(|b| b.as_bool()).unwrap_or(false)
+                    elem.CachedIsPassword().map(|b| b.as_bool()).unwrap_or(true)
                 } else {
-                    elem.CurrentIsPassword().map(|b| b.as_bool()).unwrap_or(false)
+                    elem.CurrentIsPassword().map(|b| b.as_bool()).unwrap_or(true)
                 };
                 let secret_branch = under_password || is_password;
 
                 if !under_password {
+                    let ct = if use_cached {
+                        elem.CachedControlType().map(|c| c.0).unwrap_or(0)
+                    } else {
+                        elem.CurrentControlType().map(|c| c.0).unwrap_or(0)
+                    };
+                    let name = if use_cached {
+                        elem.CachedName().map(|b| b.to_string()).unwrap_or_default()
+                    } else {
+                        elem.CurrentName().map(|b| b.to_string()).unwrap_or_default()
+                    };
+                    let name_trimmed = name.trim();
+                    let cls_name = if use_cached {
+                        elem.CachedClassName().map(|b| b.to_string()).unwrap_or_default()
+                    } else {
+                        elem.CurrentClassName().map(|b| b.to_string()).unwrap_or_default()
+                    };
+                    // Detect modal/dialog/menu layers (`#32770`, Menu=50009, Window=50032/Pane=50033 with modal/dialog)
+                    let is_menu_ct = matches!(ct, 50009 | 50010);
+                    let is_dialog_node = cls_name == "#32770"
+                        || (depth > 0 && matches!(ct, 50032 | 50033) && {
+                            let modal = if use_cached {
+                                elem.GetCachedPropertyValue(UIA_WindowIsModalPropertyId)
+                            } else {
+                                elem.GetCurrentPropertyValue(UIA_WindowIsModalPropertyId)
+                            }
+                            .ok()
+                            .is_some_and(|v| v.to_string().eq_ignore_ascii_case("true"));
+                            let dlg = if use_cached {
+                                elem.GetCachedPropertyValue(UIA_IsDialogPropertyId)
+                            } else {
+                                elem.GetCurrentPropertyValue(UIA_IsDialogPropertyId)
+                            }
+                            .ok()
+                            .is_some_and(|v| v.to_string().eq_ignore_ascii_case("true"));
+                            modal || dlg
+                        });
+                    if is_menu_ct || is_dialog_node {
+                        in_modal_or_menu = true;
+                        if !name_trimmed.is_empty() && !secret_branch {
+                            dialog_ctx = Some(name_trimmed.chars().take(120).collect());
+                        }
+                    }
+
                     let offscreen = if use_cached {
                         elem.CachedIsOffscreen().map(|b| b.as_bool()).unwrap_or(false)
                     } else {
                         elem.CurrentIsOffscreen().map(|b| b.as_bool()).unwrap_or(false)
                     };
-                    if !offscreen || filling {
-                        let ct = if use_cached {
-                            elem.CachedControlType().map(|c| c.0).unwrap_or(0)
-                        } else {
-                            elem.CurrentControlType().map(|c| c.0).unwrap_or(0)
-                        };
-                        let name = if use_cached {
-                            elem.CachedName().map(|b| b.to_string()).unwrap_or_default()
-                        } else {
-                            elem.CurrentName().map(|b| b.to_string()).unwrap_or_default()
-                        };
-                        let name_trimmed = name.trim();
-                        let rect_res = if use_cached {
-                            elem.CachedBoundingRectangle()
-                        } else {
-                            elem.CurrentBoundingRectangle()
-                        };
-
-                        if let Ok(rect) = rect_res {
-                            let raw_rect = (rect.left, rect.top, rect.right, rect.bottom);
-                            let clipped = clip_rect_to_bounds(raw_rect, visible_clip).filter(|_| !offscreen);
+                    let rect_res = if use_cached {
+                        elem.CachedBoundingRectangle()
+                    } else {
+                        elem.CurrentBoundingRectangle()
+                    };
+                    // Freefall viewport rule: even if Chromium flags a checkbox/switch offscreen,
+                    // keep it if its bounding rect intersects the visible viewport (or if filling/focused).
+                    let raw_rect_opt = rect_res.ok().map(|rect| (rect.left, rect.top, rect.right, rect.bottom));
+                    let rect_in_view = raw_rect_opt
+                        .and_then(|rr| clip_rect_to_bounds(rr, visible_clip))
+                        .is_some();
+                    if !offscreen || rect_in_view || filling {
+                        if let Some(raw_rect) = raw_rect_opt {
+                            let clipped = clip_rect_to_bounds(raw_rect, visible_clip);
                             let focusable = if use_cached {
                                 elem.CachedIsKeyboardFocusable()
                             } else {
@@ -1281,6 +1468,8 @@ fn collect_uia_snapshot_for_hwnd(
                                             has_keyboard_focus,
                                             activated_via_uia: false,
                                             control_state,
+                                            dialog_context: dialog_ctx.clone(),
+                                            in_modal_or_menu,
                                         });
                                         live_handles.push(elem.clone());
                                     }
@@ -1304,7 +1493,13 @@ fn collect_uia_snapshot_for_hwnd(
                             truncated |= total > len;
                             for idx in (0..len).rev() {
                                 if let Ok(child) = children.GetElement(idx) {
-                                    stack.push((child, depth + 1, secret_branch));
+                                    stack.push((
+                                        child,
+                                        depth + 1,
+                                        secret_branch,
+                                        dialog_ctx.clone(),
+                                        in_modal_or_menu,
+                                    ));
                                 }
                             }
                         }
@@ -1325,7 +1520,13 @@ fn collect_uia_snapshot_for_hwnd(
                                 }
                             }
                             for s in siblings.into_iter().rev() {
-                                stack.push((s, depth + 1, secret_branch));
+                                stack.push((
+                                    s,
+                                    depth + 1,
+                                    secret_branch,
+                                    dialog_ctx.clone(),
+                                    in_modal_or_menu,
+                                ));
                             }
                         }
                     }
@@ -1451,6 +1652,25 @@ fn collect_uia_snapshot_for_hwnd(
                                             )
                                         {
                                             if pat.Invoke().is_ok() {
+                                                out.activated_via_uia = true;
+                                            }
+                                        }
+                                    }
+                                    // Freefall fallback: LegacyIAccessible::DoDefaultAction for classic Win32/MFC controls
+                                    if live_enabled
+                                        && point_unoccluded
+                                        && *try_invoke_pattern
+                                        && !uia_cancel_requested()
+                                        && !out.activated_via_uia
+                                        && matches!(
+                                            out.control_type.as_str(),
+                                            "Button" | "Hyperlink" | "MenuItem" | "ListItem"
+                                        )
+                                    {
+                                        if let Ok(pat) = live.GetCurrentPatternAs::<IUIAutomationLegacyIAccessiblePattern>(
+                                            UIA_LegacyIAccessiblePatternId,
+                                        ) {
+                                            if pat.DoDefaultAction().is_ok() {
                                                 out.activated_via_uia = true;
                                             }
                                         }
@@ -1871,6 +2091,8 @@ mod tests {
             has_keyboard_focus: false,
             activated_via_uia: false,
             control_state: None,
+            dialog_context: None,
+            in_modal_or_menu: false,
         }
     }
 
@@ -1972,6 +2194,8 @@ mod tests {
                 has_keyboard_focus: false,
                 activated_via_uia: false,
                 control_state: None,
+                dialog_context: None,
+                in_modal_or_menu: false,
             },
             UiaControlNode {
                 name: String::new(),
@@ -1996,6 +2220,8 @@ mod tests {
                 has_keyboard_focus: false,
                 activated_via_uia: false,
                 control_state: None,
+                dialog_context: None,
+                in_modal_or_menu: false,
             },
         ];
         let labels = vec![
@@ -2170,6 +2396,8 @@ mod tests {
             has_keyboard_focus: false,
             activated_via_uia: false,
             control_state: None,
+            dialog_context: None,
+            in_modal_or_menu: false,
         }
     }
 
