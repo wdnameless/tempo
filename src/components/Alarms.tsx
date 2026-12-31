@@ -8,6 +8,7 @@ import {
   ChevronDown,
   Sparkles,
   Loader2,
+  Volume2,
 } from 'lucide-react';
 import type { ThemeColors, AlarmItem, AISettings, DynamicUIConfig } from '../types';
 import { I18nService, type Translations } from '../services/i18n';
@@ -44,8 +45,11 @@ import { AlarmEditorSheet } from './AlarmEditorSheet';
 import { WinterCanvas } from './WinterCanvas';
 import {
   generateAiAlarmSchedule,
+  getAlarmMedia,
+  resolveAlarmMediaSrc,
   type GeneratedAlarmDraft,
 } from '../services/alarmMedia';
+import { applyAlarmDrafts } from '../services/alarmIntents';
 
 /** Short weekday labels, indexed 0 = Sunday to match stored format */
 export const WEEKDAY_LABELS = ['Вс', 'Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб'] as const;
@@ -155,9 +159,11 @@ export const Alarms: React.FC<AlarmsProps> = ({
 }) => {
   const t = I18nService.t();
   const [isAllExpanded, setIsAllExpanded] = useState(false);
+  const [showSoundDrawer, setShowSoundDrawer] = useState(false);
   const [showAiScheduler, setShowAiScheduler] = useState(false);
   const [aiPrompt, setAiPrompt] = useState('');
   const [aiGenerating, setAiGenerating] = useState(false);
+  const [aiApplying, setAiApplying] = useState(false);
   const [aiDrafts, setAiDrafts] = useState<GeneratedAlarmDraft[]>([]);
 
   // Internal alarms state
@@ -219,32 +225,30 @@ export const Alarms: React.FC<AlarmsProps> = ({
   };
 
   const handleApplyAiDrafts = async () => {
-    if (aiDrafts.length === 0) return;
-    const created: Alarm[] = aiDrafts.map((d, idx) => ({
-      id: `alarm_ai_${Date.now()}_${idx}`,
-      label: d.label,
-      time: d.time,
-      repeat: d.repeat,
-      days: d.days,
-      date: null,
-      intervalMinutes: null,
-      windowStart: null,
-      windowEnd: null,
-      enabled: true,
-      sound: 'default',
-      voicePrompt: null,
-      note: d.note,
-    }));
-    const merged = [...effectiveAlarms, ...created];
-    setLocalAlarms(merged);
-    onUpdateAlarms?.(merged.map(toAlarmItem));
-    for (const item of created) {
-      await saveAlarm(item);
+    if (aiDrafts.length === 0 || aiApplying) return;
+    setAiApplying(true);
+    try {
+      const created = await applyAlarmDrafts(
+        aiDrafts.map((d) => ({
+          label: d.label,
+          time: d.time,
+          repeat: d.repeat,
+          days: d.days,
+          note: d.note,
+          imagePrompt: d.imagePrompt,
+          mediaUrl: d.mediaUrl,
+        })),
+      );
+      const merged = [...effectiveAlarms, ...created];
+      setLocalAlarms(merged);
+      onUpdateAlarms?.(merged.map(toAlarmItem));
+      void fetchPreviews(merged);
+      setAiDrafts([]);
+      setAiPrompt('');
+      setShowAiScheduler(false);
+    } finally {
+      setAiApplying(false);
     }
-    void fetchPreviews(merged);
-    setAiDrafts([]);
-    setAiPrompt('');
-    setShowAiScheduler(false);
   };
 
   // Initial load
@@ -398,55 +402,64 @@ export const Alarms: React.FC<AlarmsProps> = ({
         showHourglass={false}
       />
 
-      {/* Floating Canvas UI Container */}
-      <div className="relative z-10 flex flex-col h-full max-w-4xl w-full mx-auto p-4 sm:p-6 gap-3 sm:gap-4 overflow-hidden">
-        {/* 1. Header Bar: Compact floating bar */}
-        <header className="shrink-0 flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-[var(--radius-card)] border border-[var(--border)] bg-[var(--surface)] transition-colors">
+      {/* Minimalist Canvas UI Container */}
+      <div className="relative z-10 flex flex-col h-full max-w-3xl w-full mx-auto px-5 py-5 gap-4 overflow-hidden">
+        {/* 1. Minimalist Header */}
+        <header className="shrink-0 flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[var(--border-subtle)]">
           <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-xl bg-[var(--surface-hover)] border border-[var(--border)] flex items-center justify-center text-[var(--accent)] shrink-0">
-              <Bell size={16} />
-            </div>
-            <div className="flex items-center gap-2">
-              <h2 className="text-sm font-semibold tracking-tight text-[var(--text)]">
-                {t.alarmsTitle}
-              </h2>
-              <span className="text-[11px] px-2 py-0.5 rounded-full font-mono font-medium bg-[var(--surface-active)] border border-[var(--border)] text-[var(--text-secondary)]">
-                {effectiveAlarms.length}
-              </span>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2.5">
+            <h2 className="text-base font-semibold tracking-tight text-[var(--text)]">
+              {t.alarmsTitle}
+            </h2>
+            <span className="text-xs font-mono text-[var(--text-faint)]">
+              {effectiveAlarms.length}
+            </span>
             {dynamicUi?.layout?.showCurrentTimeBadge !== false && (
-              <div
-                className="flex h-9 items-center gap-1.5 px-3 rounded-[var(--radius-control)] text-xs font-mono font-medium border border-[var(--border)] bg-[var(--surface-hover)] text-[var(--text-secondary)]"
+              <span
+                className="text-xs font-mono text-[var(--text-muted)] pl-2 border-l border-[var(--border-subtle)] tabular-nums"
                 title="Текущее время"
               >
-                <Clock size={13} className="text-[var(--text-muted)]" />
-                <span>{currentTime || '--:--'}</span>
-              </div>
+                {currentTime || '--:--'}
+              </span>
             )}
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setShowSoundDrawer((v) => !v)}
+              data-testid="alarms-sound-toggle-btn"
+              aria-expanded={showSoundDrawer}
+              title={t.alarmsSound}
+              className={`inline-flex h-8 items-center gap-1.5 px-2.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
+                showSoundDrawer
+                  ? 'border-[var(--border-strong)] bg-[var(--surface-active)] text-[var(--text)]'
+                  : 'border-transparent text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface)]'
+              }`}
+            >
+              <Volume2 size={13} />
+              <span className="hidden sm:inline">{t.alarmsSound}</span>
+            </button>
 
             <button
               type="button"
               onClick={() => setShowAiScheduler((v) => !v)}
               data-testid="alarms-ai-schedule-btn"
               aria-expanded={showAiScheduler}
-              className={`inline-flex h-9 items-center gap-1.5 px-3 rounded-[var(--radius-control)] text-xs font-medium border transition-colors cursor-pointer ${
+              className={`inline-flex h-8 items-center gap-1.5 px-2.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
                 showAiScheduler
-                  ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--text)]'
-                  : 'border-[var(--border)] bg-[var(--surface)] text-[var(--text-secondary)] hover:text-[var(--text)] hover:bg-[var(--surface-hover)] hover:border-[var(--border-strong)]'
+                  ? 'border-[var(--accent)]/50 bg-[var(--accent-soft)] text-[var(--accent)]'
+                  : 'border-[var(--border)] bg-[var(--surface)] text-[var(--text-secondary)] hover:text-[var(--text)] hover:border-[var(--border-strong)]'
               }`}
             >
-              <Sparkles size={13} className="text-[var(--accent)]" />
-              <span>ИИ-расписание</span>
+              <Sparkles size={12} />
+              <span>ИИ-план</span>
             </button>
 
             <button
               type="button"
               onClick={handleOpenCreate}
               data-testid="new-alarm-btn"
-              className="inline-flex h-9 items-center gap-1.5 px-3.5 rounded-[var(--radius-control)] text-xs font-semibold bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 active:scale-95 transition-all cursor-pointer select-none"
+              className="inline-flex h-8 items-center gap-1.5 px-3 rounded-lg text-xs font-semibold bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 active:scale-95 transition-all cursor-pointer select-none"
               style={{
                 backgroundColor: 'var(--accent)',
                 color: 'var(--accent-fg)',
@@ -460,51 +473,52 @@ export const Alarms: React.FC<AlarmsProps> = ({
           </div>
         </header>
 
-        {/* AI Schedule Generator Panel */}
+        {/* Collapsible Default Sound Settings */}
+        {showSoundDrawer && (
+          <div className="shrink-0">
+            <AlarmAudio />
+          </div>
+        )}
+
+        {/* AI Schedule Generator Panel (supports tasks + YouTube/video URLs + auto images) */}
         {showAiScheduler && (
           <div
             data-testid="alarms-ai-schedule-panel"
-            className="shrink-0 p-4 rounded-[var(--radius-card)] border border-[var(--border)] bg-[var(--surface)] space-y-3"
+            className="shrink-0 p-4 rounded-2xl border border-[var(--border)] bg-[var(--surface)] space-y-3"
           >
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-xs font-semibold text-[var(--text)]">
-                <Sparkles size={14} className="text-[var(--accent)]" />
-                <span>Создать расписание будильников по описанию задач</span>
-              </div>
-            </div>
             <textarea
               data-testid="alarms-ai-prompt-input"
               rows={2}
               value={aiPrompt}
               onChange={(e) => setAiPrompt(e.target.value)}
-              placeholder="Например: 08:00 зарядка каждый день, 10:30 стендап по будням, 14:00 проверка PR, 18:00 подведение итогов..."
-              className="w-full rounded-[var(--radius-control)] border border-[var(--border)] bg-[var(--surface-hover)] px-3 py-2 text-xs text-[var(--text)] placeholder-[var(--text-faint)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] resize-none"
+              placeholder="Опишите задачи или вставьте ссылку на YouTube-видео тренировки — ИИ составит программу, заведёт будильники и сгенерирует картинки…"
+              className="w-full rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-xs text-[var(--text)] placeholder-[var(--text-faint)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] resize-none"
             />
             <div className="flex items-center justify-between gap-2">
               <span className="text-[11px] text-[var(--text-muted)]">
-                Нейросеть разобьёт задачи на будильники с временем и пошаговыми инструкциями.
+                Поддерживает обычный текст и ссылки на видео (YouTube).
               </span>
               <button
                 type="button"
                 data-testid="alarms-ai-generate-btn"
                 disabled={!aiPrompt.trim() || aiGenerating}
                 onClick={() => void handleGenerateAiSchedule()}
-                className="inline-flex h-9 items-center gap-1.5 px-3.5 rounded-[var(--radius-control)] text-xs font-semibold bg-[var(--accent)] text-[var(--accent-fg)] disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer shrink-0"
+                className="inline-flex h-8 items-center gap-1.5 px-3 rounded-lg text-xs font-semibold bg-[var(--accent)] text-[var(--accent-fg)] disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer shrink-0"
               >
-                {aiGenerating ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />}
+                {aiGenerating ? <Loader2 size={12} className="animate-spin" /> : <Sparkles size={12} />}
                 <span>Сгенерировать</span>
               </button>
             </div>
             {aiDrafts.length > 0 && (
-              <div className="space-y-2 pt-2 border-t border-[var(--border)]">
-                <div className="space-y-1.5 max-h-40 overflow-y-auto">
+              <div className="space-y-2 pt-2 border-t border-[var(--border-subtle)]">
+                <div className="space-y-1.5 max-h-44 overflow-y-auto">
                   {aiDrafts.map((d, idx) => (
                     <div
                       key={`${d.time}-${idx}`}
-                      className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[var(--surface-hover)] border border-[var(--border)] text-xs"
+                      className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-xs"
                     >
                       <div className="flex items-center gap-2.5 min-w-0">
-                        <span className="font-mono font-bold text-[var(--accent)]">{d.time}</span>
+                        <span className="font-mono font-semibold text-[var(--accent)]">{d.time}</span>
                         <span className="font-medium text-[var(--text)] truncate">{d.label}</span>
                       </div>
                       <span className="text-[10px] text-[var(--text-muted)] font-mono shrink-0">{d.repeat}</span>
@@ -515,11 +529,12 @@ export const Alarms: React.FC<AlarmsProps> = ({
                   <button
                     type="button"
                     data-testid="alarms-ai-apply-btn"
+                    disabled={aiApplying}
                     onClick={() => void handleApplyAiDrafts()}
-                    className="inline-flex h-9 items-center gap-1.5 px-4 rounded-[var(--radius-control)] text-xs font-semibold bg-[var(--success)] text-[var(--text)] hover:opacity-90 cursor-pointer"
+                    className="inline-flex h-8 items-center gap-1.5 px-3.5 rounded-lg text-xs font-semibold bg-[var(--success)] text-[var(--text)] hover:opacity-90 disabled:opacity-50 cursor-pointer"
                   >
-                    <Plus size={13} />
-                    <span>Добавить все ({aiDrafts.length})</span>
+                    {aiApplying ? <Loader2 size={12} className="animate-spin" /> : <Plus size={13} />}
+                    <span>{aiApplying ? 'Создаю и генерирую картинки…' : `Добавить все (${aiDrafts.length})`}</span>
                   </button>
                 </div>
               </div>
@@ -527,43 +542,35 @@ export const Alarms: React.FC<AlarmsProps> = ({
           </div>
         )}
 
-        {/* 2. Utility Row: Quick Presets + Sound */}
-        <div className="shrink-0 flex flex-col gap-2">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            {/* Quick Presets (chips) */}
-            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
-              <button
-                type="button"
-                onClick={handleQuickIn30}
-                className="flex h-9 items-center gap-1.5 px-3 rounded-[var(--radius-control)] text-xs font-medium bg-[var(--surface)] hover:bg-[var(--surface-hover)] border border-[var(--border)] hover:border-[var(--border-strong)] text-[var(--text-secondary)] hover:text-[var(--text)] transition-colors cursor-pointer"
-                data-testid="quick-alarm-in-30"
-              >
-                <Clock size={12} className="text-[var(--accent)]" />
-                <span>{t.alarmsQuickIn30}</span>
-              </button>
-              <button
-                type="button"
-                onClick={handleQuickTomorrow8}
-                className="flex h-9 items-center gap-1.5 px-3 rounded-[var(--radius-control)] text-xs font-medium bg-[var(--surface)] hover:bg-[var(--surface-hover)] border border-[var(--border)] hover:border-[var(--border-strong)] text-[var(--text-secondary)] hover:text-[var(--text)] transition-colors cursor-pointer"
-                data-testid="quick-alarm-tomorrow-8"
-              >
-                <Bell size={12} className="text-[var(--accent)]" />
-                <span>{t.alarmsQuickTomorrow8}</span>
-              </button>
-              <button
-                type="button"
-                onClick={handleQuickDaily730}
-                className="flex h-9 items-center gap-1.5 px-3 rounded-[var(--radius-control)] text-xs font-medium bg-[var(--surface)] hover:bg-[var(--surface-hover)] border border-[var(--border)] hover:border-[var(--border-strong)] text-[var(--text-secondary)] hover:text-[var(--text)] transition-colors cursor-pointer"
-                data-testid="quick-alarm-daily-730"
-              >
-                <Plus size={12} className="text-[var(--accent)]" />
-                <span>{t.alarmsQuickDaily730}</span>
-              </button>
-            </div>
-          </div>
-
-          {/* Sound settings row: compact */}
-          <AlarmAudio />
+        {/* 2. Quiet Quick Presets */}
+        <div className="shrink-0 flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={handleQuickIn30}
+            className="inline-flex h-7 items-center gap-1.5 px-2.5 rounded-lg text-[11px] font-medium bg-[var(--surface)]/70 hover:bg-[var(--surface-hover)] border border-[var(--border-subtle)] hover:border-[var(--border)] text-[var(--text-muted)] hover:text-[var(--text)] transition-colors cursor-pointer"
+            data-testid="quick-alarm-in-30"
+          >
+            <Clock size={11} className="text-[var(--accent)]" />
+            <span>{t.alarmsQuickIn30}</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleQuickTomorrow8}
+            className="inline-flex h-7 items-center gap-1.5 px-2.5 rounded-lg text-[11px] font-medium bg-[var(--surface)]/70 hover:bg-[var(--surface-hover)] border border-[var(--border-subtle)] hover:border-[var(--border)] text-[var(--text-muted)] hover:text-[var(--text)] transition-colors cursor-pointer"
+            data-testid="quick-alarm-tomorrow-8"
+          >
+            <Bell size={11} className="text-[var(--accent)]" />
+            <span>{t.alarmsQuickTomorrow8}</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleQuickDaily730}
+            className="inline-flex h-7 items-center gap-1.5 px-2.5 rounded-lg text-[11px] font-medium bg-[var(--surface)]/70 hover:bg-[var(--surface-hover)] border border-[var(--border-subtle)] hover:border-[var(--border)] text-[var(--text-muted)] hover:text-[var(--text)] transition-colors cursor-pointer"
+            data-testid="quick-alarm-daily-730"
+          >
+            <Plus size={11} className="text-[var(--accent)]" />
+            <span>{t.alarmsQuickDaily730}</span>
+          </button>
         </div>
 
         {/* 3. Alarm List: HERO SURFACE with generous vertical rhythm, scrolls independently */}
@@ -635,40 +642,50 @@ export const Alarms: React.FC<AlarmsProps> = ({
                   }
                 }
 
+                const alarmMedia = getAlarmMedia(alarm.id);
+
                 return (
                   <div
                     key={alarm.id}
-                    className={`group relative rounded-[var(--radius-card)] border border-[var(--border)] bg-[var(--surface)] p-4 sm:p-5 flex items-center justify-between gap-4 transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--surface-elevated)] ${
-                      alarm.enabled ? 'opacity-100' : 'opacity-50'
+                    className={`group relative rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface)]/80 px-4 py-3.5 flex items-center justify-between gap-4 transition-colors hover:border-[var(--border)] hover:bg-[var(--surface)] ${
+                      alarm.enabled ? 'opacity-100' : 'opacity-45'
                     }`}
                     data-testid={`alarm-row-${alarm.id}`}
                   >
-                    {/* Left: Big prominent hero time + label + repeat + countdown */}
+                    {/* Left: Big prominent hero time + optional thumbnail + label + note */}
                     <button
                       type="button"
                       disabled={derived}
                       aria-label={`Редактировать будильник ${alarm.label}, ${alarm.time}`}
-                        className={`flex flex-col sm:flex-row sm:items-baseline gap-2 sm:gap-6 min-w-0 flex-1 text-left bg-transparent border-0 p-0 rounded-[var(--radius-control)] ${
-                          !derived ? 'cursor-pointer focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]' : 'cursor-default'
-                        }`}
+                      className={`flex items-center gap-4 min-w-0 flex-1 text-left bg-transparent border-0 p-0 rounded-lg ${
+                        !derived ? 'cursor-pointer focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]' : 'cursor-default'
+                      }`}
                       onClick={() => !derived && handleOpenEdit(alarm)}
                     >
-                      <div className="flex items-center gap-2.5 shrink-0">
+                      <div className="flex items-center gap-2 shrink-0">
                         <span
-                          className="font-mono text-3xl sm:text-4xl font-bold tracking-tight text-[var(--text)] tabular-nums"
+                          className="font-mono text-2xl sm:text-3xl font-semibold tracking-tight text-[var(--text)] tabular-nums"
                           aria-label={`Время будильника ${alarm.label}`}
                         >
                           {heroTime}
                         </span>
                         {derived && (
                           <span
-                            className="text-[10px] px-2 py-0.5 rounded-full border border-[var(--border)] bg-[var(--surface-hover)] text-[var(--text-muted)] shrink-0 font-medium"
+                            className="text-[10px] px-1.5 py-0.5 rounded-full border border-[var(--border)] bg-[var(--surface-hover)] text-[var(--text-muted)] shrink-0 font-medium"
                             title="Из программы"
                           >
                             Программа
                           </span>
                         )}
                       </div>
+
+                      {alarmMedia && alarmMedia.kind !== 'video' && (
+                        <img
+                          src={resolveAlarmMediaSrc(alarmMedia.src)}
+                          alt={alarm.label}
+                          className="w-10 h-10 rounded-lg object-cover border border-[var(--border)] shrink-0 bg-black/30"
+                        />
+                      )}
 
                       <div className="flex flex-col min-w-0 justify-center">
                         <span

@@ -24,6 +24,11 @@ import {
   type AlarmRepeat,
 } from './alarms';
 import { applyAlarmDrafts } from './alarmIntents';
+import {
+  generateAlarmImage,
+  saveAlarmMediaFromUrl,
+  setAlarmMedia,
+} from './alarmMedia';
 import { TimerService, MIN_MINUTES, MAX_MINUTES, type TimerMode } from './timer';
 import { listRecordings, getRecording } from './recordings';
 import { listSessions } from './sessionStore';
@@ -430,14 +435,79 @@ export async function executeDirectTempoTool(
     }
     const timeArg = time && time.padStart(5, '0');
     const labelArg = asTrimmedString(args.label);
+    const noteArg = typeof args.note === 'string' ? args.note.trim() : undefined;
+    const imagePromptArg = asTrimmedString(args.imagePrompt);
+    const mediaUrlArg = asTrimmedString(args.mediaUrl);
     const allFlag = args.all === true;
     const now = new Date();
+
+    if (action === 'create_batch') {
+      const rawItems = Array.isArray(args.alarms) ? args.alarms : [];
+      if (rawItems.length === 0) {
+        return { ok: false, error: 'empty_batch', explanation: 'Передайте список будильников в параметре alarms.' };
+      }
+      const drafts: Array<{
+        time: string;
+        label: string;
+        note?: string;
+        imagePrompt?: string;
+        mediaUrl?: string;
+        repeat: AlarmRepeat;
+        days: number[];
+        date?: string | null;
+        intervalMinutes?: number | null;
+      }> = [];
+      for (const raw of rawItems.slice(0, 20)) {
+        if (!raw || typeof raw !== 'object') continue;
+        const rec = raw as Record<string, unknown>;
+        const itemTime = asTrimmedString(rec.time);
+        if (!/^(?:[01]?\d|2[0-3]):[0-5]\d$/.test(itemTime)) continue;
+        const schedule = alarmSchedule(rec);
+        if (!schedule) continue;
+        const itemLabel = asTrimmedString(rec.label) || 'Будильник';
+        const itemNote = typeof rec.note === 'string' && rec.note.trim() ? rec.note.trim() : undefined;
+        const itemImagePrompt = asTrimmedString(rec.imagePrompt) || undefined;
+        const itemMediaUrl = asTrimmedString(rec.mediaUrl) || undefined;
+        drafts.push({
+          time: itemTime.padStart(5, '0'),
+          label: itemLabel,
+          ...(itemNote ? { note: itemNote } : {}),
+          ...(itemImagePrompt ? { imagePrompt: itemImagePrompt } : {}),
+          ...(itemMediaUrl ? { mediaUrl: itemMediaUrl } : {}),
+          ...schedule,
+        });
+      }
+      if (drafts.length === 0) {
+        return { ok: false, error: 'invalid_batch', explanation: 'Ни один будильник в списке не прошёл проверку времени/расписания.' };
+      }
+      const created = await applyAlarmDrafts(drafts);
+      const stored = await listAlarms();
+      const verified = created
+        .map((c) => stored.find((a) => a.id === c.id))
+        .filter((a): a is Alarm => Boolean(a));
+      if (verified.length === 0) {
+        return { ok: false, error: 'alarm_create_failed', explanation: 'Не удалось создать будильники.' };
+      }
+      const summaries = verified.map((a) => formatAlarmSummary(a, now));
+      return {
+        ok: true,
+        result: { count: summaries.length, alarms: summaries },
+        explanation: `Создано будильников: ${summaries.length} (${summaries.map((s) => `${s.time} ${s.label}`).join(', ')}).`,
+      };
+    }
 
     if (action === 'create') {
       const schedule = alarmSchedule(args);
       if (!schedule) return { ok: false, error: 'invalid_schedule', explanation: 'Проверьте повторение, дни, интервал или дату будильника.' };
       const created = await applyAlarmDrafts([
-        { time: timeArg, label: labelArg || 'Будильник', ...schedule },
+        {
+          time: timeArg,
+          label: labelArg || 'Будильник',
+          ...(noteArg ? { note: noteArg } : {}),
+          ...(imagePromptArg ? { imagePrompt: imagePromptArg } : {}),
+          ...(mediaUrlArg ? { mediaUrl: mediaUrlArg } : {}),
+          ...schedule,
+        },
       ]);
       const first = created[0] && (await listAlarms()).find((alarm) => alarm.id === created[0].id);
       if (!first || first.time !== timeArg || first.repeat !== schedule.repeat) {
@@ -566,10 +636,26 @@ export async function executeDirectTempoTool(
         ...target,
         time: nextTime,
         ...(labelArg ? { label: labelArg } : {}),
+        ...(noteArg !== undefined ? { note: noteArg || null } : {}),
         ...(typeof args.enabled === 'boolean' ? { enabled: args.enabled } : {}),
         ...schedule,
       };
       await saveAlarm(nextAlarm);
+      if (imagePromptArg) {
+        try {
+          const generated = await generateAlarmImage(imagePromptArg, nextAlarm.label);
+          await setAlarmMedia(target.id, generated);
+        } catch {
+          // media generation failure must not revert alarm update
+        }
+      } else if (mediaUrlArg) {
+        try {
+          const saved = await saveAlarmMediaFromUrl(mediaUrlArg, nextAlarm.label);
+          await setAlarmMedia(target.id, saved);
+        } catch {
+          // ignore
+        }
+      }
       const after = (await listAlarms()).find((a) => a.id === target.id);
       return {
         ok: Boolean(after && after.time === nextTime && after.label === nextAlarm.label &&

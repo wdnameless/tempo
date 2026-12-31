@@ -740,7 +740,227 @@ pub fn html_to_plain_text(html: &str) -> String {
     out.trim().to_string()
 }
 
+/// Extracts an 11-character YouTube video ID from standard watch, short, mobile,
+/// shorts, or embed URLs. Pure so tests cover it offline.
+pub fn extract_youtube_video_id(url: &str) -> Option<String> {
+    let parsed = reqwest::Url::parse(url.trim()).ok()?;
+    let host = parsed.host_str()?.to_ascii_lowercase();
+    let candidate = if host == "youtu.be" || host.ends_with(".youtu.be") {
+        parsed.path_segments()?.next()?.to_string()
+    } else if host == "youtube.com" || host.ends_with(".youtube.com") {
+        let segs: Vec<&str> = parsed.path_segments()?.filter(|s| !s.is_empty()).collect();
+        if segs.first().copied() == Some("watch") {
+            parsed
+                .query_pairs()
+                .find(|(k, _)| k == "v")
+                .map(|(_, v)| v.into_owned())?
+        } else if matches!(segs.first().copied(), Some("shorts" | "embed" | "live")) {
+            segs.get(1)?.to_string()
+        } else {
+            return None;
+        }
+    } else {
+        return None;
+    };
+    let clean = candidate.trim();
+    if clean.len() == 11
+        && clean
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+    {
+        Some(clean.to_string())
+    } else {
+        None
+    }
+}
+
+/// Unescapes a JSON string literal slice starting right after the opening `"`.
+fn read_json_string_after_quote(slice: &str) -> Option<String> {
+    let mut raw = String::from("\"");
+    let mut escaped = false;
+    for ch in slice.chars() {
+        raw.push(ch);
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if ch == '\\' {
+            escaped = true;
+            continue;
+        }
+        if ch == '"' {
+            return serde_json::from_str::<String>(&raw).ok();
+        }
+    }
+    None
+}
+
+/// Extracts `(title, short_description, caption_url)` from a YouTube watch page HTML.
+pub fn extract_youtube_player_fields(html: &str) -> (Option<String>, Option<String>, Option<String>) {
+    let description = html
+        .find("\"shortDescription\":\"")
+        .and_then(|idx| read_json_string_after_quote(&html[idx + "\"shortDescription\":\"".len()..]));
+
+    let title = html
+        .find("\"videoDetails\":{\"videoId\"")
+        .and_then(|start| {
+            let sub = &html[start..(start + 4000).min(html.len())];
+            sub.find("\"title\":\"")
+                .and_then(|i| read_json_string_after_quote(&sub[i + "\"title\":\"".len()..]))
+        });
+
+    let mut preferred_caption: Option<(u8, String)> = None;
+    if let Some(cap_start) = html.find("\"captionTracks\":[") {
+        let cap_slice = &html[cap_start..(cap_start + 16_000).min(html.len())];
+        let mut cursor = 0usize;
+        while let Some(rel) = cap_slice[cursor..].find("\"baseUrl\":\"") {
+            let abs = cursor + rel + "\"baseUrl\":\"".len();
+            if let Some(url) = read_json_string_after_quote(&cap_slice[abs..]) {
+                let obj_end = cap_slice[abs..]
+                    .find('}')
+                    .map(|i| abs + i)
+                    .unwrap_or_else(|| (abs + 400).min(cap_slice.len()));
+                let tail = &cap_slice[abs..obj_end];
+                let priority = if tail.contains("\"languageCode\":\"ru\"") {
+                    3
+                } else if tail.contains("\"languageCode\":\"en\"") {
+                    2
+                } else {
+                    1
+                };
+                if preferred_caption
+                    .as_ref()
+                    .is_none_or(|(best, _)| priority > *best)
+                {
+                    preferred_caption = Some((priority, url));
+                }
+            }
+            cursor = abs;
+        }
+    }
+
+    (title, description, preferred_caption.map(|(_, u)| u))
+}
+
+/// Extracts readable transcript lines from YouTube timedtext XML.
+pub fn parse_youtube_captions_xml(xml: &str) -> String {
+    let mut parts = Vec::new();
+    for seg in xml.split("<text").skip(1) {
+        let Some((_, body)) = seg.split_once('>') else {
+            continue;
+        };
+        let Some(inner) = body.split("</text>").next() else {
+            continue;
+        };
+        let decoded = decode_html_entities(inner)
+            .replace('\n', " ")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        if !decoded.is_empty() {
+            parts.push(decoded);
+        }
+    }
+    bound_text(&parts.join(" "), 4500)
+}
+
+async fn fetch_youtube_video(
+    client: &reqwest::Client,
+    video_id: &str,
+    original_url: &str,
+) -> Result<serde_json::Value, String> {
+    let watch_url = format!("https://www.youtube.com/watch?v={video_id}");
+    let thumbnail_url = format!("https://i.ytimg.com/vi/{video_id}/hqdefault.jpg");
+
+    let mut title = String::new();
+    let mut author = String::new();
+    let oembed_url = format!(
+        "https://www.youtube.com/oembed?url={}&format=json",
+        percent_encoding::utf8_percent_encode(&watch_url, percent_encoding::NON_ALPHANUMERIC)
+    );
+    if let Ok(resp) = client.get(&oembed_url).send().await {
+        if resp.status().is_success() {
+            if let Ok(meta) = resp.json::<Value>().await {
+                if let Some(t) = meta.get("title").and_then(Value::as_str) {
+                    title = t.trim().to_string();
+                }
+                if let Some(a) = meta.get("author_name").and_then(Value::as_str) {
+                    author = a.trim().to_string();
+                }
+            }
+        }
+    }
+
+    let mut description = String::new();
+    let mut transcript = String::new();
+
+    if let Ok(resp) = client
+        .get(&watch_url)
+        .header("Accept-Language", "ru-RU,ru;q=0.9,en;q=0.8")
+        .send()
+        .await
+    {
+        if resp.status().is_success() {
+            if let Ok(bytes) = resp.bytes().await {
+                let cap = bytes.len().min(2 * 1024 * 1024);
+                let html = String::from_utf8_lossy(&bytes[..cap]);
+                let (html_title, desc_opt, cap_url_opt) = extract_youtube_player_fields(&html);
+                if title.is_empty() {
+                    if let Some(ht) = html_title {
+                        title = ht;
+                    }
+                }
+                if let Some(d) = desc_opt {
+                    description = bound_text(&d, 3500);
+                }
+                if let Some(cap_url) = cap_url_opt {
+                    if let Ok(cap_resp) = client.get(&cap_url).send().await {
+                        if cap_resp.status().is_success() {
+                            if let Ok(xml) = cap_resp.text().await {
+                                transcript = parse_youtube_captions_xml(&xml);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut combined = String::new();
+    if !title.is_empty() {
+        combined.push_str(&format!("Видео: {title}\n"));
+    }
+    if !author.is_empty() {
+        combined.push_str(&format!("Канал: {author}\n"));
+    }
+    combined.push_str(&format!("Ссылка: {watch_url}\nОбложка: {thumbnail_url}\n"));
+    if !description.is_empty() {
+        combined.push_str("\nОписание видео:\n");
+        combined.push_str(&description);
+        combined.push('\n');
+    }
+    if !transcript.is_empty() {
+        combined.push_str("\nСубтитры / расшифровка:\n");
+        combined.push_str(&transcript);
+    }
+
+    Ok(serde_json::json!({
+        "ok": !title.is_empty() || !description.is_empty() || !transcript.is_empty(),
+        "kind": "youtube_video",
+        "status": 200,
+        "videoId": video_id,
+        "url": original_url,
+        "title": title,
+        "author": author,
+        "thumbnailUrl": thumbnail_url,
+        "description": description,
+        "transcript": transcript,
+        "text": bound_text(&combined, MAX_TEXT_CHARS),
+    }))
+}
+
 /// Fetches a public `http://` or `https://` URL and returns readable text.
+/// Automatically extracts title, description, thumbnail, and captions for YouTube videos.
 pub async fn fetch_url(url: &str) -> Result<serde_json::Value, String> {
     let trimmed = url.trim();
     if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
@@ -748,9 +968,13 @@ pub async fn fetch_url(url: &str) -> Result<serde_json::Value, String> {
     }
     let client = reqwest::Client::builder()
         .timeout(REQUEST_TIMEOUT)
-        .user_agent("Tempo-Live-Assistant/1.0")
+        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) Tempo-Assistant/1.0")
         .build()
         .map_err(|_| "client_build_failed".to_string())?;
+
+    if let Some(video_id) = extract_youtube_video_id(trimmed) {
+        return fetch_youtube_video(&client, &video_id, trimmed).await;
+    }
 
     let resp = client
         .get(trimmed)
@@ -943,5 +1167,37 @@ mod tests {
         let sres = parse_github_search_json(&search_json).expect("should parse search");
         assert_eq!(sres.provider, "github_api");
         assert_eq!(sres.sources[0].title, "getpaseo/paseo");
+    }
+
+    #[test]
+    fn extracts_youtube_video_ids_across_url_variants() {
+        assert_eq!(
+            extract_youtube_video_id("https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=10"),
+            Some("dQw4w9WgXcQ".into())
+        );
+        assert_eq!(
+            extract_youtube_video_id("https://youtu.be/dQw4w9WgXcQ"),
+            Some("dQw4w9WgXcQ".into())
+        );
+        assert_eq!(
+            extract_youtube_video_id("https://youtube.com/shorts/abcDEF123_-"),
+            Some("abcDEF123_-".into())
+        );
+        assert_eq!(extract_youtube_video_id("https://example.com/watch?v=dQw4w9WgXcQ"), None);
+    }
+
+    #[test]
+    fn parses_youtube_player_fields_and_captions_xml() {
+        let html = r#"..."videoDetails":{"videoId":"abc12345678","title":"Full Body Workout"},"shortDescription":"1. Push-ups 3x15\n2. Squats 3x20","captionTracks":[{"baseUrl":"https://yt.example/en","languageCode":"en"},{"baseUrl":"https://yt.example/ru","languageCode":"ru"}]..."#;
+        let (title, desc, cap) = extract_youtube_player_fields(html);
+        assert_eq!(title.as_deref(), Some("Full Body Workout"));
+        assert_eq!(desc.as_deref(), Some("1. Push-ups 3x15\n2. Squats 3x20"));
+        assert_eq!(cap.as_deref(), Some("https://yt.example/ru"));
+
+        let xml = r#"<transcript><text start="0">Начинаем с разминки &amp; приседаний</text><text start="5">Три подхода по 15</text></transcript>"#;
+        assert_eq!(
+            parse_youtube_captions_xml(xml),
+            "Начинаем с разминки & приседаний Три подхода по 15"
+        );
     }
 }

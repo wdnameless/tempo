@@ -240,27 +240,6 @@ pub fn default_tool_declarations() -> Vec<serde_json::Value> {
             }
         },
         {
-            "name": "tempo_alarms_manage",
-            "description": "Управление будильниками TEMPO: create, update, toggle, reschedule, snooze, delete (массовые изменения и удаление требуют подтверждения).",
-            "parameters": {
-                "type": "OBJECT",
-                "properties": {
-                    "action": { "type": "STRING", "description": "create | update | toggle | reschedule | snooze | delete" },
-                    "id": { "type": "STRING", "description": "ID будильника" },
-                    "time": { "type": "STRING", "description": "Локальное время ЧЧ:ММ" },
-                    "label": { "type": "STRING", "description": "Подпись будильника" },
-                    "repeat": { "type": "STRING", "description": "once | daily | days | date | interval" },
-                    "intervalMinutes": { "type": "INTEGER", "description": "Шаг в минутах для repeat=interval" },
-                    "days": { "type": "ARRAY", "items": { "type": "INTEGER" }, "description": "Дни недели (0=Вс..6=Сб)" },
-                    "date": { "type": "STRING", "description": "Дата YYYY-MM-DD для repeat=date" },
-                    "enabled": { "type": "BOOLEAN", "description": "Включить/выключить" },
-                    "snoozeMinutes": { "type": "INTEGER", "description": "Отложить на N минут" },
-                    "all": { "type": "BOOLEAN", "description": "Применить ко всем будильникам (потребует подтверждения)" }
-                },
-                "required": ["action"]
-            }
-        },
-        {
             "name": "tempo_timer",
             "description": "Таймер TEMPO: pomodoro для фокус-сессий, stopwatch для отслеживания времени. skip_phase пропускает текущую фазу Pomodoro.",
             "parameters": {
@@ -364,7 +343,7 @@ pub fn default_tool_declarations() -> Vec<serde_json::Value> {
         },
         {
             "name": "web_fetch",
-            "description": "Загрузить и прочитать текстовое содержимое публичной веб-страницы (http/https), например README на GitHub или документацию.",
+            "description": "Загрузить и прочитать содержимое публичной веб-страницы или видео (YouTube: автоматически извлекает название, описание с таймкодами/упражнениями, субтитры и обложку; а также README, статьи и документацию).",
             "parameters": {
                 "type": "OBJECT",
                 "properties": {
@@ -381,6 +360,48 @@ pub fn default_tool_declarations() -> Vec<serde_json::Value> {
     .cloned()
     .unwrap_or_default();
 
+    tools.push(serde_json::json!({
+        "name": "tempo_alarms_manage",
+        "description": "Управление будильниками TEMPO: create, create_batch (создать сразу серию будильников по программе/расписанию), update, toggle, reschedule, snooze, delete. Поддерживает подробное описание (note — например, план тренировки или чеклист), автогенерацию картинки (imagePrompt) и прикрепление изображения/медиа (mediaUrl).",
+        "parameters": {
+            "type": "OBJECT",
+            "properties": {
+                "action": { "type": "STRING", "description": "create | create_batch | update | toggle | reschedule | snooze | delete" },
+                "id": { "type": "STRING", "description": "ID будильника" },
+                "time": { "type": "STRING", "description": "Локальное время ЧЧ:ММ" },
+                "label": { "type": "STRING", "description": "Короткое название будильника" },
+                "note": { "type": "STRING", "description": "Подробное описание, программа тренировки или пошаговая инструкция при срабатывании" },
+                "imagePrompt": { "type": "STRING", "description": "Описание картинки, которую нужно автоматически сгенерировать и прикрепить к будильнику (например, 'чистый автомобиль на автомойке' или 'силовая тренировка в зале')" },
+                "mediaUrl": { "type": "STRING", "description": "URL изображения/обложки/GIF для прикрепления к будильнику" },
+                "repeat": { "type": "STRING", "description": "once | daily | days | date | interval" },
+                "intervalMinutes": { "type": "INTEGER", "description": "Шаг в минутах для repeat=interval" },
+                "days": { "type": "ARRAY", "items": { "type": "INTEGER" }, "description": "Дни недели (0=Вс..6=Сб)" },
+                "date": { "type": "STRING", "description": "Дата YYYY-MM-DD для repeat=date" },
+                "enabled": { "type": "BOOLEAN", "description": "Включить/выключить" },
+                "snoozeMinutes": { "type": "INTEGER", "description": "Отложить на N минут" },
+                "all": { "type": "BOOLEAN", "description": "Применить ко всем будильникам (потребует подтверждения)" },
+                "alarms": {
+                    "type": "ARRAY",
+                    "description": "Список будильников для action=create_batch",
+                    "items": {
+                        "type": "OBJECT",
+                        "properties": {
+                            "time": { "type": "STRING" },
+                            "label": { "type": "STRING" },
+                            "note": { "type": "STRING" },
+                            "repeat": { "type": "STRING" },
+                            "days": { "type": "ARRAY", "items": { "type": "INTEGER" } },
+                            "date": { "type": "STRING" },
+                            "imagePrompt": { "type": "STRING" },
+                            "mediaUrl": { "type": "STRING" }
+                        },
+                        "required": ["time", "label"]
+                    }
+                }
+            },
+            "required": ["action"]
+        }
+    }));
     tools.extend(fs_and_git_tool_declarations());
     tools.extend(os_and_dev_tool_declarations());
     tools.extend(os_gui_pro_tool_declarations());

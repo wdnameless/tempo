@@ -171,9 +171,10 @@ pub fn build_setup_payload_with_thinking(
             "automaticActivityDetection": {
                 "silenceDurationMs": silence_ms,
                 "prefixPaddingMs": 300,
-                "startOfSpeechSensitivity": "START_SENSITIVITY_LOW",
+                "startOfSpeechSensitivity": "START_SENSITIVITY_HIGH",
                 "endOfSpeechSensitivity": end_sensitivity
-            }
+            },
+            "activityHandling": "START_OF_ACTIVITY_INTERRUPTS"
         },
         "contextWindowCompression": {
             "triggerTokens": 96000,

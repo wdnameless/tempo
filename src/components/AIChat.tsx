@@ -1,6 +1,7 @@
 import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import { ArrowUpRight, Brain, MessageSquare, MessageSquarePlus, Trash2 } from 'lucide-react';
 import { applyAlarmDrafts } from '../services/alarmIntents';
+import { extractFirstUrl, fetchWebOrVideoContext } from '../services/alarmMedia';
 import { AIGateway } from '../services/aiGateway';
 import { useAIProvider, saveProvider, listProviderModels } from '../services/providers';
 import { recentConversation } from '../services/agentConversation';
@@ -722,7 +723,17 @@ export const AIChat: React.FC<AIChatProps> = ({
         onNavigateToModule('alarms');
       }
 
-      // 2. Query compiler with active model
+      // 2. Enrich message with fetched YouTube/web content if the user shared a link
+      let compilerInput = textToSend;
+      const sharedUrl = extractFirstUrl(textToSend);
+      if (sharedUrl) {
+        const fetched = await fetchWebOrVideoContext(sharedUrl);
+        if (fetched?.text) {
+          compilerInput = `${textToSend}\n\n[Содержимое по ссылке]\n${fetched.text}`;
+        }
+      }
+
+      // 3. Query compiler with active model
       const settings = customProvider
         ? { ...aiSettings, apiKey: '', baseUrl: customProvider.baseUrl, model: customProvider.model }
         : { ...aiSettings, model: legacyModel };
@@ -731,8 +742,8 @@ export const AIChat: React.FC<AIChatProps> = ({
         content: turn.text,
       }));
       const actionPlan = history && history.length
-        ? await AICompilerService.compileIntent(textToSend, settings, new Date(), history)
-        : await AICompilerService.compileIntent(textToSend, settings);
+        ? await AICompilerService.compileIntent(compilerInput, settings, new Date(), history)
+        : await AICompilerService.compileIntent(compilerInput, settings);
 
       // 3. Alarms intent: proposal renders as preview card, nothing written before confirm
       if (actionPlan.action === 'create_alarms' && actionPlan.alarms && actionPlan.alarms.length > 0) {
@@ -1144,6 +1155,11 @@ export const AIChat: React.FC<AIChatProps> = ({
                       className="text-[11px] text-[var(--text-muted)] mt-0.5 text-left whitespace-pre-wrap break-words"
                     >
                       {alarm.note}
+                    </div>
+                  ) : null}
+                  {(alarm.imagePrompt || alarm.mediaUrl) ? (
+                    <div className="text-[10px] text-[var(--accent)] mt-1">
+                      {alarm.imagePrompt ? 'Картинка будет сгенерирована автоматически' : 'Изображение будет прикреплено'}
                     </div>
                   ) : null}
                 </div>

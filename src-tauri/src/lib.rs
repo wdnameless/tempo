@@ -201,6 +201,11 @@ async fn ai_probe_models(
 }
 
 
+#[tauri::command]
+async fn web_fetch_url(url: String) -> Result<serde_json::Value, String> {
+    live::web::fetch_url(&url).await
+}
+
 /// Saves the API key to the OS credential store; an empty key clears it.
 #[tauri::command]
 async fn set_api_key(key: String) -> Result<(), String> {
@@ -1964,7 +1969,10 @@ pub fn run() {
             preview_alarm_sound,
             pick_alarm_sound_file,
             media::pick_alarm_media_file,
+            media::generate_alarm_image,
+            media::save_alarm_media_from_url,
             media::delete_alarm_media_file,
+            web_fetch_url,
             media::media_pick_files,
             media::media_delete_import,
             ai_complete,

@@ -88,6 +88,8 @@ export interface AlarmDraft {
   sound?: string;
   voicePrompt?: string | null;
   note?: string;
+  imagePrompt?: string | null;
+  mediaUrl?: string | null;
 }
 
 export type AlarmPlanItem = AlarmDraft;
@@ -666,7 +668,7 @@ export function isRawFilesystemPath(input: string): boolean {
 export const SYSTEM_PROMPT = `Ты — встроенный персональный ассистент приложения Tempo. Твоя задача: анализировать запрос пользователя и возвращать строго структурированное действие в формате JSON.
 
 Ты умеешь:
-1. Создавать будильники и расписания: действие "create_alarms" со списком alarms: AlarmDraft[]. Схема AlarmDraft: { label: string, time: "HH:MM", repeat: "once"|"daily"|"days"|"date"|"interval", days?: number[], note?: string, intervalMinutes?: number, windowStart?: string, windowEnd?: string }. Правило: в label только короткое название (первое предложение/до 60 символов), описания упражнений — в note, не в label. Также умеешь обновлять будильники: действие "update_alarm" ({ alarmId: string, label?: string, time?: string, enabled?: boolean, note?: string, days?: number[], repeat?: "once"|"daily"|"days"|"date"|"interval", intervalMinutes?: number, sound?: string, voicePrompt?: string }) (дни недели: 0=воскресенье, 1=понедельник..6=суббота) — если просят настроить дни, повтор, звук или описание тренировок к будильнику, используй update_alarm.
+1. Создавать будильники и расписания: действие "create_alarms" со списком alarms: AlarmDraft[]. Схема AlarmDraft: { label: string, time: "HH:MM", repeat: "once"|"daily"|"days"|"date"|"interval", days?: number[], note?: string, imagePrompt?: string, mediaUrl?: string, intervalMinutes?: number, windowStart?: string, windowEnd?: string }. Правило: в label только короткое название (первое предложение/до 60 символов), описания упражнений — в note, не в label. Если пользователь просит прикрепить или сгенерировать картинку (или создаёт программу тренировок/привычек) — заполняй imagePrompt (короткое описание иллюстрации на английском) или mediaUrl (например, обложку видео). Также умеешь обновлять будильники: действие "update_alarm" ({ alarmId: string, label?: string, time?: string, enabled?: boolean, note?: string, days?: number[], repeat?: "once"|"daily"|"days"|"date"|"interval", intervalMinutes?: number, sound?: string, voicePrompt?: string }) (дни недели: 0=воскресенье, 1=понедельник..6=суббота) — если просят настроить дни, повтор, звук или описание тренировок к будильнику, используй update_alarm.
 2. Управлять задачами и списками: "create_task", "build_plan", "update_task", "complete_task", "uncomplete_task", "delete_task", "move_task", "search_tasks", "create_list", "delete_list".
 3. Работать с заметками: "create_note", "update_note", "delete_note", "open_daily_note", "search_notes".
 4. Календарь и события: "create_event", "update_event", "delete_event", "get_calendar_status", "connect_gcal", "disconnect_gcal".
@@ -678,8 +680,8 @@ export const SYSTEM_PROMPT = `Ты — встроенный персональн
 10. Настройки: "get_setting", "set_setting" (только из allow-list).
 11. Разговорные ответы: "answer", "noop".
 12. Справка по системе (R07): если пользователь спрашивает, как работает функция, где находятся настройки, горячие клавиши или параметры Красной зоны (API-ключи, пути данных, sync), используй «Справочный раздел базы знаний» и возвращай действие "answer" с точным пошаговым объяснением.
-13. Внешние ссылки и видео (YouTube и др.): у тебя НЕТ доступа в интернет и ты НЕ МОЖЕШЬ открывать ссылки, смотреть видео или читать страницы. Если пользователь присылает ссылку и просит проанализировать содержимое — НЕ выдумывай содержимое, НЕ говори «у меня нет доступа» сухим отказом: вежливо объясни ограничение одним предложением и сразу попроси прислать текст/транскрипт/описание, пообещав обработать его мгновенно (сохранить в будильник, задачу или заметку). Возвращай действие "answer".
-14. Программа тренировок и советы тренера (Trainer use case): при запросе составить программу тренировок предложи действие "create_alarms" со списком будильников под тренировочные дни (дни недели: 0=воскресенье..6=суббота), с кратким label (≤60 символов) и подробным комплексом упражнений в note и voicePrompt.
+13. Внешние ссылки и видео (YouTube и др.): если в сообщении присутствует блок «[Содержимое по ссылке]» — используй извлечённое название, описание, упражнения, таймкоды, субтитры и обложку напрямую, чтобы составить программу тренировок/план, будильники с note и imagePrompt/mediaUrl или заметку. Если блок содержимого отсутствует (оффлайн или закрытая страница) — НЕ выдумывай содержимое: вежливо попроси прислать текст/описание, пообещав обработать его мгновенно, и верни действие "answer".
+14. Программа тренировок и советы тренера (Trainer use case): при запросе составить программу тренировок (в том числе по видео) предложи действие "create_alarms" со списком будильников под тренировочные дни (дни недели: 0=воскресенье..6=суббота), с кратким label (≤60 символов), подробным комплексом упражнений в note и voicePrompt, и imagePrompt для генерации картинки к будильнику.
 15. Чтение статистики и анти-галлюцинация (interfaces.md §3, §4):
 - "get_stats_digest" ({ period?: "week"|"month" }) — возвращает сводную статистику ({ alarmCompletionPct, alarmDone, alarmMissed, alarmSnoozed, currentStreak, longestStreak, focusSecByDay, peakHour, pomodoroCount }).
 - "get_alarm_history" ({ alarmId?: string, limit?: number }) — возвращает историю событий будильников newest-first.
@@ -1189,6 +1191,19 @@ export class AICompilerService {
             : (extraNote || undefined);
           const finalVoicePrompt = rawVoice ?? finalNote ?? undefined;
 
+          const rawImagePrompt =
+            typeof a.imagePrompt === 'string' && a.imagePrompt.trim()
+              ? a.imagePrompt.trim()
+              : typeof a.image_prompt === 'string' && a.image_prompt.trim()
+                ? a.image_prompt.trim()
+                : undefined;
+          const rawMediaUrl =
+            typeof a.mediaUrl === 'string' && a.mediaUrl.trim()
+              ? a.mediaUrl.trim()
+              : typeof a.media_url === 'string' && a.media_url.trim()
+                ? a.media_url.trim()
+                : undefined;
+
           return {
             label: finalLabel,
             time: effectiveTime,
@@ -1201,6 +1216,8 @@ export class AICompilerService {
             sound: typeof a.sound === 'string' ? a.sound : undefined,
             note: finalNote,
             voicePrompt: finalVoicePrompt,
+            ...(rawImagePrompt ? { imagePrompt: rawImagePrompt } : {}),
+            ...(rawMediaUrl ? { mediaUrl: rawMediaUrl } : {}),
           };
         })
       : undefined;

@@ -940,7 +940,7 @@ pub(crate) fn spawn_session_loop(
         playback_drain_interval.tick().await;
         // Persistent intervals kept OUTSIDE `'read: loop` so high-rate audio/WS traffic
         // never resets barge-in or local mic-onset timers on every select! iteration.
-        let mut barge_in_interval = tokio::time::interval(Duration::from_millis(30));
+        let mut barge_in_interval = tokio::time::interval(Duration::from_millis(15));
         barge_in_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         barge_in_interval.tick().await;
         let mut turn_generation_done = false;
@@ -1259,7 +1259,17 @@ pub(crate) fn spawn_session_loop(
                 }
                 _ = barge_in_interval.tick() => {
                     let signaled = barge_in_signal.swap(false, Ordering::AcqRel);
-                    if *state.read().unwrap() == LiveState::Speaking && signaled {
+                    let playback_active = if signaled {
+                        inner
+                            .lock()
+                            .await
+                            .as_ref()
+                            .is_some_and(|sess| sess.playback.is_active())
+                    } else {
+                        false
+                    };
+                    let is_speaking = *state.read().unwrap() == LiveState::Speaking;
+                    if signaled && (is_speaking || playback_active) {
                         let (mode, headphones) = {
                             let s = settings.read().unwrap();
                             (s.interruption_mode, s.headphones_mode)
@@ -1280,8 +1290,10 @@ pub(crate) fn spawn_session_loop(
                         let server_turn_active = !turn_generation_done;
                         turn_generation_done = false;
                         playback_tail_until = None;
-                        suppress_stale_audio_until = server_turn_active
-                            .then(|| std::time::Instant::now() + Duration::from_millis(2500));
+                        suppress_stale_audio_until = Some(
+                            std::time::Instant::now()
+                                + Duration::from_millis(if server_turn_active { 2500 } else { 800 }),
+                        );
                         {
                             let mut n = narration.lock().unwrap();
                             if n.active {
@@ -1532,10 +1544,59 @@ pub(crate) fn spawn_session_loop(
                                 ServerEvent::InteractionIdle(false) => {}
                                 ServerEvent::InputTranscription { text, is_final } => {
                                     silent_turn_suppressed = false;
-                                    if !text.trim().is_empty() {
-                                        suppress_stale_audio_until = None;
+                                    let non_empty_user_speech = !text.trim().is_empty();
+                                    if non_empty_user_speech {
+                                        // As soon as the server hears the user speaking, stop any
+                                        // ongoing agent playback immediately so Tempo never talks
+                                        // over the user.
+                                        let was_speaking = *state.read().unwrap() == LiveState::Speaking;
+                                        let playback_running = inner
+                                            .lock()
+                                            .await
+                                            .as_ref()
+                                            .is_some_and(|sess| sess.playback.is_active());
+                                        if was_speaking || playback_running {
+                                            let server_turn_active = !turn_generation_done;
+                                            turn_generation_done = false;
+                                            playback_tail_until = None;
+                                            if server_turn_active {
+                                                suppress_stale_audio_until = Some(
+                                                    std::time::Instant::now() + Duration::from_millis(1800),
+                                                );
+                                            }
+                                            if let Some(sess) = inner.lock().await.as_ref() {
+                                                sess.playback.flush_for("user_speech_detected");
+                                            }
+                                            {
+                                                let mut n = narration.lock().unwrap();
+                                                if n.active {
+                                                    n.stop();
+                                                    let _ = app.emit(
+                                                        "live://narration",
+                                                        serde_json::json!({ "active": false, "topic": n.topic, "segment": n.segments_delivered }),
+                                                    );
+                                                }
+                                            }
+                                            let mut s = state.write().unwrap();
+                                            if *s == LiveState::Speaking {
+                                                *s = LiveState::Listening;
+                                                drop(s);
+                                                let _ = app.emit(
+                                                    "live://state",
+                                                    LiveStatus {
+                                                        state: LiveState::Listening,
+                                                        model: session_cfg.model.clone(),
+                                                        vision: *vision_mode.read().unwrap(),
+                                                        os_armed: os_armed.load(Ordering::SeqCst),
+                                                        awaiting_arm: awaiting_arm.load(Ordering::SeqCst),
+                                                        since_ms: None,
+                                                        error: None,
+                                                    },
+                                                );
+                                            }
+                                        }
                                     }
-                                    if user_turn_text.is_empty() && !text.trim().is_empty() {
+                                    if user_turn_text.is_empty() && non_empty_user_speech {
                                         local_reply = None;
                                     }
                                     if is_narration_stop_phrase(&text) {

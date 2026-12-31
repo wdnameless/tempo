@@ -2,7 +2,9 @@
 //! serve via the `tempo-media` scheme (see media_protocol.rs).
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
+use base64::Engine as _;
 use serde::Serialize;
 use tauri_plugin_dialog::DialogExt;
 
@@ -10,6 +12,7 @@ use crate::storage::assets::verify_path_inside_assets;
 
 const PLAYER_DIR: &str = "player";
 const ALARMS_DIR: &str = "alarms";
+const MAX_GENERATED_IMAGE_BYTES: usize = 12 * 1024 * 1024;
 
 const AUDIO_EXTS: &[&str] = &["mp3", "wav", "flac", "ogg", "m4a", "aac", "opus", "wma"];
 const VIDEO_EXTS: &[&str] = &["mp4", "webm", "mkv", "mov", "avi", "m4v"];
@@ -202,6 +205,313 @@ fn delete_alarm_media_file_in_dir(alarms_dir: &Path, raw_path: &str) -> Result<b
     Ok(true)
 }
 
+/// Detects real image file format from leading magic bytes so HTML error pages
+/// are never persisted as corrupt image files.
+pub fn detect_image_ext_from_bytes(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.len() >= 8 && &bytes[0..8] == b"\x89PNG\r\n\x1a\n" {
+        return Some("png");
+    }
+    if bytes.len() >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF {
+        return Some("jpg");
+    }
+    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return Some("webp");
+    }
+    if bytes.len() >= 6 && (&bytes[0..6] == b"GIF87a" || &bytes[0..6] == b"GIF89a") {
+        return Some("gif");
+    }
+    None
+}
+
+fn slugify_media_stem(raw: &str) -> String {
+    let mut out = String::with_capacity(32);
+    let mut last_dash = false;
+    for ch in raw.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+            last_dash = false;
+        } else if !last_dash && !out.is_empty() {
+            out.push('-');
+            last_dash = true;
+        }
+        if out.len() >= 32 {
+            break;
+        }
+    }
+    let trimmed = out.trim_matches('-');
+    if trimmed.is_empty() {
+        "alarm".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+pub fn save_alarm_image_bytes(
+    alarms_dir: &Path,
+    title_or_prompt: &str,
+    bytes: &[u8],
+) -> Result<MediaItem, String> {
+    if bytes.is_empty() {
+        return Err("empty_image_response".into());
+    }
+    if bytes.len() > MAX_GENERATED_IMAGE_BYTES {
+        return Err("image_too_large".into());
+    }
+    let ext = detect_image_ext_from_bytes(bytes).ok_or_else(|| "invalid_image_data".to_string())?;
+    std::fs::create_dir_all(alarms_dir).map_err(|e| format!("mkdir: {e}"))?;
+    let stem = slugify_media_stem(title_or_prompt);
+    let ts = chrono::Utc::now().timestamp_millis();
+    let name = format!("gen-{stem}-{ts}.{ext}");
+    let dest = unique_dest(alarms_dir, &name);
+    verify_path_inside_assets(alarms_dir, &dest).map_err(|e| format!("path: {e}"))?;
+    std::fs::write(&dest, bytes).map_err(|e| format!("write: {e}"))?;
+    Ok(MediaItem {
+        name,
+        path: dest.to_string_lossy().to_string(),
+        mime: mime_for_ext(ext).to_string(),
+        bytes: bytes.len() as u64,
+    })
+}
+
+async fn try_gemini_image_gen(
+    client: &reqwest::Client,
+    api_key: &str,
+    styled_prompt: &str,
+) -> Option<Vec<u8>> {
+    let key = api_key.trim();
+    if key.is_empty() {
+        return None;
+    }
+    for model in ["gemini-2.5-flash-image", "gemini-2.0-flash-exp-image-generation"] {
+        let url = format!(
+            "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+        );
+        let payload = serde_json::json!({
+            "contents": [{
+                "role": "user",
+                "parts": [{ "text": styled_prompt }]
+            }],
+            "generationConfig": {
+                "responseModalities": ["IMAGE"]
+            }
+        });
+        let Ok(resp) = client
+            .post(&url)
+            .header("x-goog-api-key", key)
+            .json(&payload)
+            .send()
+            .await
+        else {
+            continue;
+        };
+        if !resp.status().is_success() {
+            continue;
+        }
+        let Ok(body) = resp.json::<serde_json::Value>().await else {
+            continue;
+        };
+        let Some(parts) = body
+            .pointer("/candidates/0/content/parts")
+            .and_then(|v| v.as_array())
+        else {
+            continue;
+        };
+        for part in parts {
+            let inline = part.get("inlineData").or_else(|| part.get("inline_data"));
+            if let Some(b64) = inline.and_then(|d| d.get("data")).and_then(|v| v.as_str()) {
+                if let Ok(decoded) = base64::engine::general_purpose::STANDARD.decode(b64.trim()) {
+                    if detect_image_ext_from_bytes(&decoded).is_some() {
+                        return Some(decoded);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+async fn try_openai_image_gen(
+    client: &reqwest::Client,
+    base_url: &str,
+    api_key: &str,
+    styled_prompt: &str,
+) -> Option<Vec<u8>> {
+    let base = base_url.trim().trim_end_matches('/');
+    let key = api_key.trim();
+    if base.is_empty() || key.is_empty() || base.contains("generativelanguage.googleapis.com") {
+        return None;
+    }
+    let url = format!("{base}/images/generations");
+    for model in ["gpt-image-1", "dall-e-3"] {
+        let payload = serde_json::json!({
+            "model": model,
+            "prompt": styled_prompt,
+            "n": 1,
+            "size": "1024x1024",
+            "response_format": "b64_json"
+        });
+        let req = crate::ai::apply_provider_headers(
+            client.post(&url).bearer_auth(key).json(&payload),
+            &url,
+        );
+        let Ok(resp) = req.send().await else {
+            continue;
+        };
+        if !resp.status().is_success() {
+            continue;
+        }
+        let Ok(body) = resp.json::<serde_json::Value>().await else {
+            continue;
+        };
+        if let Some(b64) = body.pointer("/data/0/b64_json").and_then(|v| v.as_str()) {
+            if let Ok(decoded) = base64::engine::general_purpose::STANDARD.decode(b64.trim()) {
+                if detect_image_ext_from_bytes(&decoded).is_some() {
+                    return Some(decoded);
+                }
+            }
+        }
+        if let Some(img_url) = body.pointer("/data/0/url").and_then(|v| v.as_str()) {
+            if let Ok(r) = client.get(img_url).send().await {
+                if r.status().is_success() {
+                    if let Ok(bytes) = r.bytes().await {
+                        if detect_image_ext_from_bytes(&bytes).is_some() {
+                            return Some(bytes.to_vec());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+async fn try_pollinations_image_gen(
+    client: &reqwest::Client,
+    styled_prompt: &str,
+) -> Result<Vec<u8>, String> {
+    let encoded =
+        percent_encoding::utf8_percent_encode(styled_prompt, percent_encoding::NON_ALPHANUMERIC);
+    let seed = (chrono::Utc::now().timestamp_millis() % 999_999).abs();
+    let url = format!(
+        "https://image.pollinations.ai/prompt/{encoded}?width=768&height=512&nologo=true&seed={seed}"
+    );
+    let resp = client
+        .get(&url)
+        .send()
+        .await
+        .map_err(|e| format!("image_network_error: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("image_http_{}", resp.status().as_u16()));
+    }
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| format!("image_read_error: {e}"))?;
+    if detect_image_ext_from_bytes(&bytes).is_none() {
+        return Err("image_invalid_payload".into());
+    }
+    Ok(bytes.to_vec())
+}
+
+/// Generates a clean alarm illustration and persists it inside `<data>/assets/alarms/`.
+/// Tries Gemini native image generation, then OpenAI-compatible `/images/generations`,
+/// then a zero-config public fallback so the user gets an image in one click.
+#[tauri::command]
+pub async fn generate_alarm_image(
+    app: tauri::AppHandle,
+    prompt: String,
+    title: Option<String>,
+    provider_id: Option<String>,
+    base_url: Option<String>,
+) -> Result<MediaItem, String> {
+    let clean_prompt = prompt.trim();
+    if clean_prompt.is_empty() {
+        return Err("empty_prompt: укажите описание или название будильника".into());
+    }
+    let styled_prompt = format!(
+        "Minimalist modern editorial illustration, clean composition, crisp lighting, no text or watermarks: {clean_prompt}"
+    );
+
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(35))
+        .connect_timeout(Duration::from_secs(8))
+        .user_agent("Tempo-Desktop/1.0")
+        .build()
+        .map_err(|e| format!("http_client_error: {e}"))?;
+
+    let mut image_bytes: Option<Vec<u8>> = None;
+
+    // 1. Gemini native image generation if Live/Google key is available
+    if let Some(gemini_key) = crate::credentials::get_live().filter(|k| !k.trim().is_empty()) {
+        image_bytes = try_gemini_image_gen(&client, &gemini_key, &styled_prompt).await;
+    }
+
+    // 2. OpenAI-compatible /images/generations using active profile or legacy AI key
+    if image_bytes.is_none() {
+        if let Some(id) = provider_id.as_deref().filter(|s| !s.trim().is_empty()) {
+            if let Ok((url, key)) = crate::providers::resolve(id) {
+                image_bytes = try_openai_image_gen(&client, &url, &key, &styled_prompt).await;
+            }
+        } else if let Some(key) = crate::credentials::get().filter(|k| !k.trim().is_empty()) {
+            let url = base_url
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or("https://api.openai.com/v1");
+            image_bytes = try_openai_image_gen(&client, url, &key, &styled_prompt).await;
+        }
+    }
+
+    // 3. Zero-config public fallback
+    let final_bytes = match image_bytes {
+        Some(bytes) => bytes,
+        None => try_pollinations_image_gen(&client, &styled_prompt).await?,
+    };
+
+    let assets = crate::storage::assets_path(&app)?;
+    let alarms_dir = assets.join(ALARMS_DIR);
+    let label = title
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(clean_prompt);
+    save_alarm_image_bytes(&alarms_dir, label, &final_bytes)
+}
+
+/// Downloads a remote image/GIF URL into `<data>/assets/alarms/` so attached media
+/// works offline when the alarm fires.
+#[tauri::command]
+pub async fn save_alarm_media_from_url(
+    app: tauri::AppHandle,
+    url: String,
+    title: Option<String>,
+) -> Result<MediaItem, String> {
+    let trimmed = url.trim();
+    if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
+        return Err("invalid_url_scheme".into());
+    }
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(20))
+        .connect_timeout(Duration::from_secs(8))
+        .user_agent("Tempo-Desktop/1.0")
+        .build()
+        .map_err(|e| format!("http_client_error: {e}"))?;
+
+    let resp = client
+        .get(trimmed)
+        .send()
+        .await
+        .map_err(|e| format!("download_error: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("download_http_{}", resp.status().as_u16()));
+    }
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| format!("download_read_error: {e}"))?;
+    let assets = crate::storage::assets_path(&app)?;
+    let alarms_dir = assets.join(ALARMS_DIR);
+    save_alarm_image_bytes(&alarms_dir, title.as_deref().unwrap_or("alarm"), &bytes)
+}
+
 #[tauri::command]
 pub async fn delete_alarm_media_file(app: tauri::AppHandle, path: String) -> Result<bool, String> {
     let assets = crate::storage::assets_path(&app)?;
@@ -315,6 +625,32 @@ mod tests {
         assert!(delete_alarm_media_file_in_dir(&alarms_dir, old.to_str().unwrap()).unwrap());
         assert!(!old.exists());
         assert!(kept.exists() && draft.exists() && other.exists());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn detects_image_magic_and_rejects_html() {
+        assert_eq!(detect_image_ext_from_bytes(b"\x89PNG\r\n\x1a\nxxxx"), Some("png"));
+        assert_eq!(detect_image_ext_from_bytes(&[0xFF, 0xD8, 0xFF, 0xE0]), Some("jpg"));
+        assert_eq!(detect_image_ext_from_bytes(b"RIFF1234WEBP"), Some("webp"));
+        assert_eq!(detect_image_ext_from_bytes(b"GIF89a1234"), Some("gif"));
+        assert_eq!(detect_image_ext_from_bytes(b"<!DOCTYPE html>"), None);
+        assert_eq!(detect_image_ext_from_bytes(b""), None);
+    }
+
+    #[test]
+    fn save_alarm_image_bytes_persists_valid_png_inside_alarms_dir() {
+        let root = tmp_dir("alarm-gen-save");
+        let alarms_dir = root.join("alarms");
+        let fake_png = b"\x89PNG\r\n\x1a\n0123456789";
+
+        let item = save_alarm_image_bytes(&alarms_dir, "Car Wash", fake_png).unwrap();
+        assert_eq!(item.mime, "image/png");
+        assert!(item.name.starts_with("gen-car-wash-"));
+        assert!(Path::new(&item.path).exists());
+
+        assert!(save_alarm_image_bytes(&alarms_dir, "bad", b"<html>nope</html>").is_err());
 
         let _ = std::fs::remove_dir_all(&root);
     }

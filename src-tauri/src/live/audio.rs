@@ -133,6 +133,7 @@ impl Default for AudioOutboundQueue {
 pub(crate) struct EchoGateState {
     loud_streak: u8,
     loud_samples: usize,
+    dip_samples: usize,
     barge_in_hangover_samples: usize,
     /// Estimated speaker-to-mic bleed ratio (mic_rms / speaker_rms).
     bleed_ratio: f32,
@@ -143,8 +144,9 @@ impl Default for EchoGateState {
         Self {
             loud_streak: 0,
             loud_samples: 0,
+            dip_samples: 0,
             barge_in_hangover_samples: 0,
-            bleed_ratio: 0.18,
+            bleed_ratio: 0.14,
         }
     }
 }
@@ -155,17 +157,22 @@ pub(crate) struct EchoGateDecision {
     pub barge_in: bool,
 }
 
-/// Floor threshold during speaker playback without headphones (blocks speaker echo).
-const ECHO_GATE_MIN_BARGE_IN_RMS: f32 = 0.055;
+/// Floor threshold during speaker playback without headphones (blocks residual post-AEC echo
+/// while allowing normal conversational close-mic speech to interrupt promptly).
+const ECHO_GATE_MIN_BARGE_IN_RMS: f32 = 0.028;
 /// Ceiling threshold during loud speaker playback so loud speakers don't self-interrupt,
-/// while deliberate close-mic user speech still breaks through.
-const ECHO_GATE_MAX_BARGE_IN_RMS: f32 = 0.18;
-/// Mute speaker bleed completely (0.0) while agent speaks without headphones so
+/// while normal close-mic user speech breaks through effortlessly.
+const ECHO_GATE_MAX_BARGE_IN_RMS: f32 = 0.11;
+/// Mute quiet speaker bleed completely (0.0) while agent speaks without headphones so
 /// Gemini Live's server-side AGC/VAD never hears its own voice and self-interrupts.
 const ECHO_GATE_ATTENUATION: f32 = 0.0;
-/// Keep mic wide open for 1.2s after barge-in onset so the full interrupting phrase reaches Gemini.
-const ECHO_GATE_HANGOVER_SAMPLES: usize = 16_000 * 1200 / 1000;
-const ECHO_GATE_BARGE_IN_SAMPLES: usize = 16_000 * 360 / 1000;
+/// Keep mic wide open for 2.2s after barge-in onset so the full interrupting phrase reaches Gemini.
+const ECHO_GATE_HANGOVER_SAMPLES: usize = 16_000 * 2200 / 1000;
+/// Sustained speech duration (140 ms) required to confirm intentional barge-in without waiting
+/// through long syllables.
+const ECHO_GATE_BARGE_IN_SAMPLES: usize = 16_000 * 140 / 1000;
+/// Brief consonant/syllable dip grace (60 ms) so natural speech cadence does not reset onset.
+const ECHO_GATE_DIP_GRACE_SAMPLES: usize = 16_000 * 60 / 1000;
 
 pub(crate) fn compute_echo_gate_decision(
     pcm16k_mono: &[f32],
@@ -177,6 +184,7 @@ pub(crate) fn compute_echo_gate_decision(
     if !agent_playing {
         state.loud_streak = 0;
         state.loud_samples = 0;
+        state.dip_samples = 0;
         state.barge_in_hangover_samples = 0;
         return EchoGateDecision {
             gain: 1.0,
@@ -192,10 +200,11 @@ pub(crate) fn compute_echo_gate_decision(
     let sum: f64 = pcm16k_mono.iter().map(|&s| f64::from(s) * f64::from(s)).sum();
     let rms = (sum / pcm16k_mono.len() as f64).sqrt() as f32;
 
-    // Headphones mode: zero attenuation, instant barge-in on normal voice onset.
+    // Headphones mode: zero attenuation, fast barge-in on normal voice onset.
     if headphones_mode {
         state.loud_samples = 0;
-        let barge_in = if rms >= 0.024 {
+        state.dip_samples = 0;
+        let barge_in = if rms >= 0.018 {
             state.loud_streak = state.loud_streak.saturating_add(1);
             state.loud_streak >= 2
         } else {
@@ -208,12 +217,13 @@ pub(crate) fn compute_echo_gate_decision(
         };
     }
 
-    // Dynamic threshold scales with real-time speaker RMS so loud speaker bleed
-    // stays muted (gain=0.0) while deliberate close-mic speech breaks through.
-    let dynamic_threshold = (speaker_rms * state.bleed_ratio * 2.6)
+    // Dynamic threshold scales with real-time speaker RMS (after NLMS AEC) so speaker bleed
+    // stays muted while natural close-mic user speech breaks through quickly.
+    let dynamic_threshold = (speaker_rms * state.bleed_ratio * 2.1)
         .clamp(ECHO_GATE_MIN_BARGE_IN_RMS, ECHO_GATE_MAX_BARGE_IN_RMS);
 
     if rms >= dynamic_threshold {
+        state.dip_samples = 0;
         state.loud_samples = state.loud_samples.saturating_add(pcm16k_mono.len());
         if state.loud_samples >= ECHO_GATE_BARGE_IN_SAMPLES {
             state.barge_in_hangover_samples = ECHO_GATE_HANGOVER_SAMPLES;
@@ -222,11 +232,25 @@ pub(crate) fn compute_echo_gate_decision(
                 barge_in: true,
             };
         }
+        // Single transient loud click (< 60ms) stays muted; once speech onset builds past
+        // 60ms, open gain immediately so the first syllables reach Gemini Live intact.
+        if state.loud_samples >= ECHO_GATE_DIP_GRACE_SAMPLES {
+            return EchoGateDecision {
+                gain: 1.0,
+                barge_in: false,
+            };
+        }
     } else {
-        state.loud_samples = 0;
+        if state.loud_samples > 0 {
+            state.dip_samples = state.dip_samples.saturating_add(pcm16k_mono.len());
+            if state.dip_samples > ECHO_GATE_DIP_GRACE_SAMPLES {
+                state.loud_samples = 0;
+                state.dip_samples = 0;
+            }
+        }
         // Slowly adapt bleed estimate while speaker is clearly active and mic is quiet.
-        if speaker_rms > 0.05 && state.barge_in_hangover_samples == 0 {
-            let observed_ratio = (rms / speaker_rms).clamp(0.05, 0.55);
+        if speaker_rms > 0.05 && state.barge_in_hangover_samples == 0 && state.loud_samples == 0 {
+            let observed_ratio = (rms / speaker_rms).clamp(0.05, 0.45);
             state.bleed_ratio = state.bleed_ratio * 0.92 + observed_ratio * 0.08;
         }
     }
@@ -811,9 +835,13 @@ mod tests {
         assert!((d2.gain - ECHO_GATE_ATTENUATION).abs() < 1e-6);
         assert!(!d2.barge_in);
 
-        // Sustained deliberate user speech (>=360ms) -> opens full gain + raises barge_in
-        let sustained_voice = vec![0.14f32; ECHO_GATE_BARGE_IN_SAMPLES];
-        let d3 = compute_echo_gate_decision(&sustained_voice, true, 0.22, false, &mut gate);
+        // Sustained user speech (>=140ms) with brief consonant dip -> opens full gain + raises barge_in
+        let part1 = vec![0.14f32; ECHO_GATE_BARGE_IN_SAMPLES / 2];
+        let dip = vec![0.005f32; 320]; // 20ms syllable dip within 60ms grace
+        let part2 = vec![0.14f32; ECHO_GATE_BARGE_IN_SAMPLES / 2];
+        let _ = compute_echo_gate_decision(&part1, true, 0.22, false, &mut gate);
+        let _ = compute_echo_gate_decision(&dip, true, 0.22, false, &mut gate);
+        let d3 = compute_echo_gate_decision(&part2, true, 0.22, false, &mut gate);
         assert!((d3.gain - 1.0).abs() < 1e-6);
         assert!(d3.barge_in);
         let hangover = compute_echo_gate_decision(&bleed, true, 0.22, false, &mut gate);
@@ -824,7 +852,7 @@ mod tests {
     fn echo_gate_blocks_loud_speaker_echo_and_allows_deliberate_barge_in() {
         let mut gate = EchoGateState::default();
         let speaker_echo = vec![0.045f32; ECHO_GATE_BARGE_IN_SAMPLES];
-        let deliberate_voice = vec![0.20f32; ECHO_GATE_BARGE_IN_SAMPLES];
+        let deliberate_voice = vec![0.14f32; ECHO_GATE_BARGE_IN_SAMPLES];
         // Speaker echo at 0.045 RMS during loud playback must stay muted (0.0) and never self-interrupt
         let muted = compute_echo_gate_decision(&speaker_echo, true, 0.35, false, &mut gate);
         assert_eq!(muted.gain, 0.0);

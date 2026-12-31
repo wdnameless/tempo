@@ -1,10 +1,16 @@
 // src/services/alarmIntents.ts
-// Converts AI alarm drafts into persistent Alarm rows and synchronizes with scheduler.
+// Converts AI alarm drafts into persistent Alarm rows, attaches optional
+// generated/remote media, and synchronizes with the scheduler.
 
 import { applyAlarms, type Alarm } from './alarms';
+import {
+  generateAlarmImage,
+  saveAlarmMediaFromUrl,
+  setAlarmMedia,
+} from './alarmMedia';
 import type { AlarmDraft } from './aiCompiler';
 
-/** AlarmDraft → Alarm[] → SQLite + scheduler. Single write path for alarms from plans. */
+/** AlarmDraft → Alarm[] → SQLite + optional media + scheduler. Single write path for alarms from plans. */
 export async function applyAlarmDrafts(drafts: AlarmDraft[]): Promise<Alarm[]> {
   if (!drafts || drafts.length === 0) {
     return [];
@@ -33,5 +39,39 @@ export async function applyAlarmDrafts(drafts: AlarmDraft[]): Promise<Alarm[]> {
     };
   });
 
-  return applyAlarms(alarmsToCreate);
+  const persisted = await applyAlarms(alarmsToCreate);
+
+  // Attach generated or remote media when requested (never fails alarm creation).
+  const mediaTasks: Promise<unknown>[] = [];
+  for (let i = 0; i < persisted.length; i++) {
+    const alarm = persisted[i];
+    const draft = drafts[i];
+    if (!alarm || !draft) continue;
+    const imagePrompt = draft.imagePrompt?.trim();
+    const mediaUrl = draft.mediaUrl?.trim();
+    if (imagePrompt) {
+      mediaTasks.push(
+        generateAlarmImage(imagePrompt, alarm.label)
+          .then((att) => setAlarmMedia(alarm.id, att))
+          .catch(() => {
+            if (mediaUrl) {
+              return saveAlarmMediaFromUrl(mediaUrl, alarm.label)
+                .then((att) => setAlarmMedia(alarm.id, att))
+                .catch(() => {});
+            }
+          }),
+      );
+    } else if (mediaUrl) {
+      mediaTasks.push(
+        saveAlarmMediaFromUrl(mediaUrl, alarm.label)
+          .then((att) => setAlarmMedia(alarm.id, att))
+          .catch(() => {}),
+      );
+    }
+  }
+  if (mediaTasks.length > 0) {
+    await Promise.allSettled(mediaTasks);
+  }
+
+  return persisted;
 }
