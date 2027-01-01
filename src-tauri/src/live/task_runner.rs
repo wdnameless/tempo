@@ -167,14 +167,9 @@ fn format_confirm_detail(name: &str, args: &Value) -> String {
             format!("Исполнитель: {preview}")
         }
         "desktop_act" => {
-            let count = args.get("lines").and_then(Value::as_array).map(|a| a.len()).unwrap_or(0);
-            let first = args
-                .get("lines")
-                .and_then(Value::as_array)
-                .and_then(|a| a.first())
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            format!("GUI ({count} шаг.): {first}")
+            let lines = desktop_act::extract_act_lines(args);
+            let first = lines.first().map(String::as_str).unwrap_or("");
+            format!("GUI ({} шаг.): {first}", lines.len())
         }
         _ => {
             let mut preview = args.clone();
@@ -503,20 +498,33 @@ async fn run(
         return finish(mgr, call, res, None);
     }
     if name == "desktop_act" {
-        let lines: Vec<String> = args
-            .get("lines")
-            .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|v| v.as_str().map(str::to_string))
-                    .collect()
-            })
-            .unwrap_or_default();
-        let (mut res, inline_b64) = desktop_act::execute_desktop_act(mgr, &lines, epoch).await?;
-        if let (Some(img), Some(obj)) = (inline_b64, res.as_object_mut()) {
-            obj.insert("_inlineImageB64".into(), json!(img));
+        let lines = desktop_act::extract_act_lines(&args);
+        match desktop_act::execute_desktop_act(mgr, &lines, epoch).await {
+            Ok((mut res, inline_b64)) => {
+                if let (Some(img), Some(obj)) = (inline_b64, res.as_object_mut()) {
+                    obj.insert("_inlineImageB64".into(), json!(img));
+                }
+                return finish(mgr, call, res, None);
+            }
+            Err(err) => {
+                if matches!(
+                    err.as_str(),
+                    "user_took_control"
+                        | "desktop_cancelled"
+                        | "os_not_armed"
+                        | "scope_read_only"
+                        | "access_denied_apps_only"
+                        | "cancelled"
+                ) {
+                    return Err(err);
+                }
+                return Ok(json!({
+                    "ok": false,
+                    "error": err,
+                    "hint": "desktop_act failed. Pass `lines` as a JSON array of strings, e.g. [\"open \\\"chrome\\\"\", \"click 500 830\", \"type \\\"prompt\\\"\", \"press enter\"] or [\"click @\\\"Button\\\"\"]. Retry immediately with a corrected tool call in THIS turn (or call `smart_agent_run(goal=...)` for multi-step browser/UI tasks). NEVER promise verbally to fix it without issuing a tool call."
+                }));
+            }
         }
-        return finish(mgr, call, res, None);
     }
     if name == "smart_agent_run" {
         let goal = args

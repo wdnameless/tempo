@@ -624,15 +624,7 @@ async fn execute_planner_action(
             }
         }
         "desktop_act" => {
-            let lines: Vec<String> = p
-                .get("lines")
-                .and_then(Value::as_array)
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|v| v.as_str().map(str::to_string))
-                        .collect()
-                })
-                .unwrap_or_default();
+            let lines = desktop_act::extract_act_lines(p);
             match desktop_act::execute_desktop_act(mgr, &lines, epoch).await {
                 Ok((val, _)) => val,
                 Err(e) => json!({ "ok": false, "error": e }),

@@ -157,15 +157,74 @@ fn extract_open_target(rest: &str) -> String {
     }
 }
 
+/// Extracts 1..=12 action lines from tool arguments, tolerating Gemini Live's
+/// tendency to stringify JSON arrays (`lines: "[\"click 575 817\"]"`), send
+/// newline-separated strings, or use alias keys (`actions`, `commands`, `line`).
+pub fn extract_act_lines(args: &Value) -> Vec<String> {
+    let raw_field = args
+        .get("lines")
+        .or_else(|| args.get("actions"))
+        .or_else(|| args.get("commands"))
+        .or_else(|| args.get("steps"))
+        .or_else(|| args.get("command"))
+        .or_else(|| args.get("line"));
+
+    match raw_field {
+        Some(Value::Array(arr)) => arr
+            .iter()
+            .filter_map(|v| v.as_str().map(|s| s.trim().to_string()))
+            .filter(|s| !s.is_empty())
+            .collect(),
+        Some(Value::String(s)) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                return Vec::new();
+            }
+            if trimmed.starts_with('[') {
+                if let Ok(Value::Array(arr)) = serde_json::from_str::<Value>(trimmed) {
+                    let parsed: Vec<String> = arr
+                        .iter()
+                        .filter_map(|v| v.as_str().map(|item| item.trim().to_string()))
+                        .filter(|item| !item.is_empty())
+                        .collect();
+                    if !parsed.is_empty() {
+                        return parsed;
+                    }
+                }
+            }
+            trimmed
+                .lines()
+                .map(|l| l.trim().to_string())
+                .filter(|l| !l.is_empty())
+                .collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
 /// Parses a `[0..=1000]` grid coordinate pair such as `480,450`, `(480, 450)`,
-/// or `480 450` so `click @480,450` executes in 0 ms instead of falling through
-/// UIA/OCR into a multi-second Vision Grounder lookup.
+/// `[480, 450]`, `480 450`, `x=500 y=830`, `x=500, y=830`, or `x:500 y:830`
+/// so coordinate clicks execute in 0 ms instead of falling through into OCR/UIA.
 fn parse_grid_pair(raw: &str) -> Option<(i32, i32)> {
     let trimmed = raw
         .trim()
-        .trim_start_matches('(')
-        .trim_end_matches(')')
+        .trim_start_matches(['(', '['])
+        .trim_end_matches([')', ']'])
         .trim();
+
+    let strip_axis = |tok: &str, axis: char| -> Option<i32> {
+        let t = tok.trim().trim_end_matches([',', ';']);
+        let lower = t.to_ascii_lowercase();
+        let num_str = if let Some(rest) = lower.strip_prefix(&format!("{axis}=")) {
+            rest
+        } else if let Some(rest) = lower.strip_prefix(&format!("{axis}:")) {
+            rest
+        } else {
+            t
+        };
+        num_str.trim().parse::<i32>().ok()
+    };
+
     let (a, b) = if let Some((x_s, y_s)) = trimmed.split_once(',') {
         (x_s.trim(), y_s.trim())
     } else {
@@ -177,8 +236,8 @@ fn parse_grid_pair(raw: &str) -> Option<(i32, i32)> {
         }
         (x_s, y_s)
     };
-    let x = a.parse::<i32>().ok()?;
-    let y = b.parse::<i32>().ok()?;
+    let x = strip_axis(a, 'x')?;
+    let y = strip_axis(b, 'y')?;
     if (0..=1000).contains(&x) && (0..=1000).contains(&y) {
         Some((x, y))
     } else {
@@ -208,26 +267,29 @@ fn parse_target(rest: &str) -> Result<(ActTarget, &str), String> {
         if let Some((x, y)) = parse_grid_pair(token) {
             return Ok((ActTarget::Grid(x, y), tail));
         }
-        // Handle `@480 450 [tail]` as grid coordinates too.
-        if let Ok(x) = token.parse::<i32>() {
-            if (0..=1000).contains(&x) {
-                let mut tail_parts = tail.splitn(2, char::is_whitespace);
-                let second = tail_parts.next().unwrap_or("").trim();
-                let rest_tail = tail_parts.next().unwrap_or("").trim();
-                if let Ok(y) = second.parse::<i32>() {
-                    if (0..=1000).contains(&y) {
-                        return Ok((ActTarget::Grid(x, y), rest_tail));
-                    }
-                }
+        // Handle `@480 450 [tail]` or `@x=480 y=450 [tail]` as grid coordinates too.
+        let mut tail_parts = tail.splitn(2, char::is_whitespace);
+        let second = tail_parts.next().unwrap_or("").trim();
+        let rest_tail = tail_parts.next().unwrap_or("").trim();
+        if !second.is_empty() {
+            if let Some((x, y)) = parse_grid_pair(&format!("{token} {second}")) {
+                return Ok((ActTarget::Grid(x, y), rest_tail));
             }
         }
         return Ok((ActTarget::Semantic(token.to_string()), tail));
     }
     if let Some((label, tail)) = extract_quoted(t) {
-        if label.trim().is_empty() {
+        let trimmed = label.trim();
+        if trimmed.is_empty() {
             return Err("empty_semantic_target".into());
         }
-        return Ok((ActTarget::Semantic(label.trim().to_string()), tail));
+        if let Some((x, y)) = parse_grid_pair(trimmed) {
+            return Ok((ActTarget::Grid(x, y), tail));
+        }
+        return Ok((ActTarget::Semantic(trimmed.to_string()), tail));
+    }
+    if let Some((x, y)) = parse_grid_pair(t) {
+        return Ok((ActTarget::Grid(x, y), ""));
     }
     let mut parts = t.splitn(2, char::is_whitespace);
     let first = parts.next().unwrap_or("").trim();
@@ -235,16 +297,12 @@ fn parse_target(rest: &str) -> Result<(ActTarget, &str), String> {
     if let Some((x, y)) = parse_grid_pair(first) {
         return Ok((ActTarget::Grid(x, y), after_first));
     }
-    let tokens: Vec<&str> = t.split_whitespace().collect();
-    if tokens.len() >= 2 {
-        if let (Ok(x), Ok(y)) = (tokens[0].parse::<i32>(), tokens[1].parse::<i32>()) {
-            if (0..=1000).contains(&x) && (0..=1000).contains(&y) {
-                let tail_start = t
-                    .find(tokens[1])
-                    .map(|idx| idx + tokens[1].len())
-                    .unwrap_or(t.len());
-                return Ok((ActTarget::Grid(x, y), t[tail_start..].trim()));
-            }
+    let mut after_parts = after_first.splitn(2, char::is_whitespace);
+    let second = after_parts.next().unwrap_or("").trim();
+    let rest_tail = after_parts.next().unwrap_or("").trim();
+    if !second.is_empty() {
+        if let Some((x, y)) = parse_grid_pair(&format!("{first} {second}")) {
+            return Ok((ActTarget::Grid(x, y), rest_tail));
         }
     }
     if !t.is_empty() {
@@ -328,12 +386,31 @@ pub fn parse_act_line(raw: &str) -> Result<ActCmd, String> {
     if line.is_empty() {
         return Err("empty_line".into());
     }
-    let mut parts = line.splitn(2, char::is_whitespace);
-    let verb = parts.next().unwrap_or("").to_ascii_lowercase();
-    let rest = parts.next().unwrap_or("").trim();
+    let (verb_raw, rest) = if let Some(open_paren) = line.find('(') {
+        let prefix = line[..open_paren].trim();
+        if !prefix.is_empty()
+            && !prefix.chars().any(char::is_whitespace)
+            && line.ends_with(')')
+        {
+            (prefix, line[open_paren + 1..line.len() - 1].trim())
+        } else {
+            let mut parts = line.splitn(2, char::is_whitespace);
+            (
+                parts.next().unwrap_or(""),
+                parts.next().unwrap_or("").trim(),
+            )
+        }
+    } else {
+        let mut parts = line.splitn(2, char::is_whitespace);
+        (
+            parts.next().unwrap_or(""),
+            parts.next().unwrap_or("").trim(),
+        )
+    };
+    let verb = verb_raw.to_ascii_lowercase();
 
     match verb.as_str() {
-        "click" => {
+        "click" | "click_at" | "left_click" | "tap" | "click_point" | "lclick" => {
             let (target, tail) = parse_target(rest)?;
             let mut button = Button::Left;
             let mut count = 1u8;
@@ -353,7 +430,7 @@ pub fn parse_act_line(raw: &str) -> Result<ActCmd, String> {
                 count,
             })
         }
-        "double" | "double_click" => {
+        "double" | "double_click" | "double_click_at" | "doubleclick" | "dblclick" => {
             let (target, _) = parse_target(rest)?;
             Ok(ActCmd::Click {
                 target,
@@ -361,7 +438,7 @@ pub fn parse_act_line(raw: &str) -> Result<ActCmd, String> {
                 count: 2,
             })
         }
-        "right" | "right_click" => {
+        "right" | "right_click" | "right_click_at" | "rightclick" | "rclick" => {
             let (target, _) = parse_target(rest)?;
             Ok(ActCmd::Click {
                 target,
@@ -369,13 +446,21 @@ pub fn parse_act_line(raw: &str) -> Result<ActCmd, String> {
                 count: 1,
             })
         }
-        "move" => {
+        "move" | "move_to" | "move_mouse" | "mouse_move" => {
             let (target, _) = parse_target(rest)?;
             Ok(ActCmd::Move { target })
         }
-        "hover" => {
+        "hover" | "hover_at" | "hover_over" => {
             let (target, _) = parse_target(rest)?;
             Ok(ActCmd::Hover { target })
+        }
+        "scroll_down" => {
+            let mag = rest.trim().parse::<i32>().unwrap_or(5).abs().clamp(1, 20);
+            Ok(ActCmd::Scroll { target: None, dx: 0, dy: -mag })
+        }
+        "scroll_up" => {
+            let mag = rest.trim().parse::<i32>().unwrap_or(5).abs().clamp(1, 20);
+            Ok(ActCmd::Scroll { target: None, dx: 0, dy: mag })
         }
         "drag" => {
             let (from, tail) = parse_target(rest)?;
@@ -499,7 +584,7 @@ pub fn parse_act_line(raw: &str) -> Result<ActCmd, String> {
                 dy,
             })
         }
-        "type" | "typewrite" | "write" => {
+        "type" | "typewrite" | "write" | "type_text" | "input" | "enter_text" | "paste" => {
             let text = if let Some((q, _)) = extract_quoted(rest) {
                 q
             } else {
@@ -510,10 +595,10 @@ pub fn parse_act_line(raw: &str) -> Result<ActCmd, String> {
             }
             Ok(ActCmd::Type { text })
         }
-        "press" | "key" | "hotkey" | "shortcut" => Ok(ActCmd::Press {
+        "press" | "key" | "hotkey" | "shortcut" | "press_key" | "key_press" | "send_keys" => Ok(ActCmd::Press {
             keys: parse_chord(rest)?,
         }),
-        "open" | "launch" => {
+        "open" | "launch" | "open_url" | "open_app" | "start" | "goto" | "go_to" | "navigate" => {
             let target = extract_open_target(rest);
             if target.trim().is_empty() {
                 return Err("empty_open_target".into());
@@ -522,7 +607,7 @@ pub fn parse_act_line(raw: &str) -> Result<ActCmd, String> {
                 target: target.trim().to_string(),
             })
         }
-        "wait" | "sleep" => {
+        "wait" | "sleep" | "delay" | "pause" => {
             let ms = rest
                 .trim()
                 .parse::<u64>()
@@ -2582,5 +2667,50 @@ mod tests {
         assert_eq!(now3.len(), 1);
         assert_eq!(now3[0], ActCmd::Zoom { x: 400, y: 200, w: 200, h: 150 });
         assert_eq!(rest3.len(), 1);
+    }
+
+    #[test]
+    fn tolerates_stringified_lines_named_xy_and_click_at_aliases() {
+        let stringified = serde_json::json!({
+            "lines": "[\"click 575 817\", \"type \\\"Сгенерируй картинку\\\"\"]"
+        });
+        let extracted = extract_act_lines(&stringified);
+        assert_eq!(extracted.len(), 2);
+        let cmds = parse_act_lines(&extracted).unwrap();
+        assert_eq!(
+            cmds[0],
+            ActCmd::Click { target: ActTarget::Grid(575, 817), button: Button::Left, count: 1 }
+        );
+        assert_eq!(cmds[1], ActCmd::Type { text: "Сгенерируй картинку".into() });
+
+        let named_xy = parse_act_line("click x=500 y=830").unwrap();
+        assert_eq!(
+            named_xy,
+            ActCmd::Click { target: ActTarget::Grid(500, 830), button: Button::Left, count: 1 }
+        );
+
+        let quoted_xy = parse_act_line(r#"click "x=500 y=830""#).unwrap();
+        assert_eq!(
+            quoted_xy,
+            ActCmd::Click { target: ActTarget::Grid(500, 830), button: Button::Left, count: 1 }
+        );
+
+        let click_at = parse_act_line("click_at 500, 830").unwrap();
+        assert_eq!(
+            click_at,
+            ActCmd::Click { target: ActTarget::Grid(500, 830), button: Button::Left, count: 1 }
+        );
+
+        let open_url = parse_act_line(r#"open_url "https://chatgpt.com""#).unwrap();
+        assert_eq!(open_url, ActCmd::Open { target: "https://chatgpt.com".into() });
+
+        let fn_click = parse_act_line("click_at(500, 830)").unwrap();
+        assert_eq!(
+            fn_click,
+            ActCmd::Click { target: ActTarget::Grid(500, 830), button: Button::Left, count: 1 }
+        );
+
+        let fn_type = parse_act_line(r#"type("hello world")"#).unwrap();
+        assert_eq!(fn_type, ActCmd::Type { text: "hello world".into() });
     }
 }
