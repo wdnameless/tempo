@@ -1,11 +1,15 @@
 import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import {
+  ArrowLeft,
   ArrowUp,
   ArrowUpRight,
   ChevronDown,
+  ExternalLink,
+  Globe,
   MessageSquare,
   MessageSquarePlus,
   PanelLeft,
+  RefreshCw,
   Shield,
   ShieldCheck,
   Terminal,
@@ -26,6 +30,17 @@ import {
   type ChatAgentLiveStepEvent,
   type PendingChatToolCall,
 } from '../services/chatAgent';
+import {
+  loadWebAiServices,
+  embedShowWebAi,
+  embedUpdateWebAiBounds,
+  embedHideAllWebAi,
+  embedReloadWebAi,
+  openWebAiPopout,
+  discoverLocalGateways,
+  type WebAiService,
+  type DiscoveredLocalGateway,
+} from '../services/webAi';
 import { FlagshipModelPicker, type ModelPickerProvider } from './ui/FlagshipModelPicker';
 import { recentConversation } from '../services/agentConversation';
 import type { LiveSessionRecord } from '../services/liveSessions';
@@ -425,6 +440,10 @@ export const AIChat: React.FC<AIChatProps> = ({
   const [accessMode, setAccessMode] = useState<ChatAccessMode>(loadChatAccessMode);
   const [showAccessMenu, setShowAccessMenu] = useState(false);
   const [showSidebar, setShowSidebar] = useState(true);
+  const [webAiServices] = useState<WebAiService[]>(loadWebAiServices);
+  const [activeWebAi, setActiveWebAi] = useState<WebAiService | null>(null);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const webAiHostRef = useRef<HTMLDivElement | null>(null);
   const [liveSteps, setLiveSteps] = useState<ChatAgentLiveStepEvent[]>([]);
   const [pendingAgentTool, setPendingAgentTool] = useState<{
     prompt: string;
@@ -488,21 +507,91 @@ export const AIChat: React.FC<AIChatProps> = ({
     };
   }, [aiSettings.baseUrl, customProviderId]);
 
+  // Eagerly fetch ALL saved custom providers' full model catalogs so every connected model is searchable immediately.
   useEffect(() => {
-    if (!customProviderId) return;
+    if (savedProviders.length === 0) return;
     let active = true;
-    void listProviderModels(customProviderId)
-      .then((models) => {
-        if (!active) return;
-        const clean = Array.isArray(models) ? models.filter((m) => typeof m === 'string' && m.trim()) : [];
-        setCustomModelsState({ providerId: customProviderId, models: clean });
-        setProviderCatalogs((prev) => ({ ...prev, [customProviderId]: clean }));
-      })
-      .catch(() => {});
+    for (const p of savedProviders) {
+      void listProviderModels(p.id)
+        .then((models) => {
+          if (!active) return;
+          const clean = Array.isArray(models) ? models.filter((m) => typeof m === 'string' && m.trim()) : [];
+          setProviderCatalogs((prev) => ({ ...prev, [p.id]: clean }));
+          if (p.id === customProviderId) {
+            setCustomModelsState({ providerId: p.id, models: clean });
+          }
+        })
+        .catch(() => {});
+    }
     return () => {
       active = false;
     };
-  }, [customProviderId]);
+  }, [savedProviders, customProviderId]);
+
+  // Keep embedded Web AI child WebView synced to the Chat viewport rect,
+  // and yield cleanly whenever any dropdown/popover opens above it.
+  const anyOverlayOpen = pickerOpen || showAccessMenu || showSessionsMenu;
+  useEffect(() => {
+    if (!activeWebAi || anyOverlayOpen) {
+      void embedHideAllWebAi();
+      return;
+    }
+    const host = webAiHostRef.current;
+    if (!host) return;
+
+    const syncBounds = (initial: boolean) => {
+      const rect = host.getBoundingClientRect();
+      if (rect.width < 40 || rect.height < 40) return;
+      const box = { x: rect.left, y: rect.top, width: rect.width, height: rect.height };
+      if (initial) {
+        void embedShowWebAi(activeWebAi.id, activeWebAi.url, box).catch(() => {});
+      } else {
+        void embedUpdateWebAiBounds(activeWebAi.id, box).catch(() => {});
+      }
+    };
+
+    const rafId = window.requestAnimationFrame(() => syncBounds(true));
+    const onResize = () => syncBounds(false);
+    window.addEventListener('resize', onResize);
+
+    let observer: ResizeObserver | undefined;
+    if (typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(() => syncBounds(false));
+      observer.observe(host);
+    }
+
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      window.removeEventListener('resize', onResize);
+      observer?.disconnect();
+    };
+  }, [activeWebAi, anyOverlayOpen, showSidebar]);
+
+  useEffect(() => {
+    return () => {
+      void embedHideAllWebAi();
+    };
+  }, []);
+
+  const handleAttachLocalGateway = useCallback(async (gw: DiscoveredLocalGateway) => {
+    try {
+      const firstModel = gw.models[0] || 'default';
+      const saved = await saveProvider(
+        {
+          id: '',
+          name: gw.name,
+          baseUrl: gw.baseUrl,
+          model: firstModel,
+        },
+        'local-gateway',
+      );
+      setProviderCatalogs((prev) => ({ ...prev, [saved.id]: gw.models }));
+      setAIProvider(saved.id);
+      setActiveWebAi(null);
+    } catch (err) {
+      setModelPickerError(err instanceof Error ? err.message : String(err));
+    }
+  }, []);
 
   useEffect(() => {
     return listenChatAgentSteps((ev) => {
@@ -1146,7 +1235,8 @@ export const AIChat: React.FC<AIChatProps> = ({
               {showSessionsMenu && (
                 <div
                   data-testid="chat-sessions-dropdown"
-                  className="absolute left-0 top-full mt-1 w-64 bg-[var(--card)] border border-[var(--border)] rounded-xl shadow-2xl py-1 z-50 text-xs max-h-60 overflow-y-auto"
+                  style={{ backgroundColor: '#121318' }}
+                  className="absolute left-0 top-full mt-1 w-64 border border-[var(--border-strong)] rounded-xl shadow-2xl py-1 z-[120] text-xs max-h-60 overflow-y-auto"
                 >
                   <div className="px-3 py-1 text-[10px] uppercase font-semibold text-[var(--text-muted)] tracking-wider">
                     {t.chatRecentSessions}
@@ -1171,9 +1261,69 @@ export const AIChat: React.FC<AIChatProps> = ({
                 </div>
               )}
             </div>
+            {activeWebAi && (
+              <div className="ml-auto flex items-center gap-1.5 min-w-0">
+                <button
+                  type="button"
+                  data-testid="web-ai-back-to-chat-btn"
+                  onClick={() => setActiveWebAi(null)}
+                  className="inline-flex items-center gap-1 h-6 px-2 rounded-md text-[11px] font-medium bg-white/[0.08] text-[var(--text)] hover:bg-white/[0.14] transition-colors cursor-pointer shrink-0"
+                >
+                  <ArrowLeft size={11} />
+                  <span>{lang === 'ru' ? 'В чат Tempo' : 'Native chat'}</span>
+                </button>
+                <div className="hidden md:flex items-center gap-0.5">
+                  {webAiServices.slice(0, 5).map((svc) => (
+                    <button
+                      key={svc.id}
+                      type="button"
+                      onClick={() => setActiveWebAi(svc)}
+                      className={`h-6 px-2 rounded-md text-[11px] transition-colors cursor-pointer ${
+                        activeWebAi.id === svc.id
+                          ? 'bg-[var(--text)] text-[var(--bg)] font-medium'
+                          : 'text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-white/[0.06]'
+                      }`}
+                    >
+                      {svc.name}
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void embedReloadWebAi(activeWebAi.id)}
+                  title={lang === 'ru' ? 'Обновить страницу' : 'Reload'}
+                  className="w-6 h-6 rounded-md flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-white/[0.06] cursor-pointer"
+                >
+                  <RefreshCw size={11} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void openWebAiPopout(activeWebAi)}
+                  title={lang === 'ru' ? 'Открыть в отдельном окне' : 'Pop out to window'}
+                  className="w-6 h-6 rounded-md flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-white/[0.06] cursor-pointer"
+                >
+                  <ExternalLink size={11} />
+                </button>
+              </div>
+            )}
       </div>
 
-      {/* Messages */}
+      {/* Hybrid Embedded Web AI Viewport (renders live child WebView directly inside Chat) */}
+      {activeWebAi ? (
+        <div
+          ref={webAiHostRef}
+          data-testid="chat-embedded-web-ai-host"
+          className="flex-1 min-h-0 w-full bg-[var(--bg)] flex flex-col items-center justify-center text-xs text-[var(--text-muted)]"
+        >
+          <Globe size={18} className="mb-2 opacity-60" />
+          <span>
+            {anyOverlayOpen
+              ? (lang === 'ru' ? 'Выберите модель или веб-сервис ниже…' : 'Choose a model or Web AI service below…')
+              : `${activeWebAi.name} · ${activeWebAi.url.replace(/^https?:\/\//, '')}`}
+          </span>
+        </div>
+      ) : (
+      /* Messages */
       <div
         ref={messagesContainerRef}
         onScroll={handleMessagesScroll}
@@ -1385,6 +1535,7 @@ export const AIChat: React.FC<AIChatProps> = ({
         <div ref={messagesEndRef} />
         </div>
       </div>
+      )}
 
       {/* Flagship Codex / Paseo-style Unified Composer Card */}
       <form
@@ -1414,10 +1565,20 @@ export const AIChat: React.FC<AIChatProps> = ({
                 selectedModel={activeModel || t.chatModel}
                 onSelectProvider={(pid) => {
                   setModelPickerError(null);
+                  setActiveWebAi(null);
                   setAIProvider(pid === '__default__' ? '' : pid);
                 }}
-                onSelectModel={handleSelectModel}
+                onSelectModel={async (pid, m) => {
+                  setActiveWebAi(null);
+                  await handleSelectModel(pid, m);
+                }}
                 onManageProviders={handleOpenAISettings}
+                webAiServices={webAiServices}
+                activeWebAiId={activeWebAi?.id ?? null}
+                onSelectWebAi={(svc) => setActiveWebAi(svc)}
+                onDiscoverLocalGateways={discoverLocalGateways}
+                onAttachDiscoveredGateway={handleAttachLocalGateway}
+                onOpenChange={setPickerOpen}
                 ru={lang === 'ru'}
                 align="up"
                 side="left"
@@ -1455,7 +1616,10 @@ export const AIChat: React.FC<AIChatProps> = ({
                 </button>
 
                 {showAccessMenu && (
-                  <div className="absolute left-0 bottom-full mb-2 w-56 p-1.5 rounded-xl border border-[var(--border)] bg-[var(--card)] shadow-2xl z-50 text-xs space-y-0.5">
+                  <div
+                    style={{ backgroundColor: '#121318' }}
+                    className="absolute left-0 bottom-full mb-2 w-56 p-1.5 rounded-xl border border-[var(--border-strong)] shadow-2xl z-[120] text-xs space-y-0.5"
+                  >
                     {(
                       [
                         {

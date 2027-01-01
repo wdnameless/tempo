@@ -368,7 +368,10 @@ export function InterviewView({ practiceEntry = false }: { practiceEntry?: boole
                 <ChevronDown size={11} className="opacity-70" />
               </button>
               {showMoreTabs && (
-                <div className="absolute left-0 top-full mt-1 w-40 p-1 rounded-xl border border-[var(--border)] bg-[var(--card)] shadow-xl z-40">
+                <div
+                  style={{ backgroundColor: '#121318' }}
+                  className="absolute left-0 top-full mt-1 w-40 p-1 rounded-xl border border-[var(--border-strong)] shadow-2xl z-[120]"
+                >
                   {SECONDARY_TABS.map((tab) => {
                     const active = activeTab === tab;
                     return (
@@ -534,30 +537,6 @@ export function InterviewView({ practiceEntry = false }: { practiceEntry?: boole
                 <span>{ru ? 'Авто' : 'Auto'}</span>
               </button>
 
-              <button
-                type="button"
-                data-testid="interview-factcheck-btn"
-                aria-pressed={live.factCheckEnabled}
-                onClick={live.toggleFactCheck}
-                title={
-                  live.factCheckEnabled
-                    ? (ru
-                      ? 'Веб-фактчек ВКЛ: проверяет факты в интернете перед каждым ответом'
-                      : 'Web Fact-Check ON: verifies facts online before every answer')
-                    : (ru
-                      ? 'Включить онлайн фактчек для звонков и дискуссий'
-                      : 'Enable live web fact-checking for calls and discussions')
-                }
-                className={`flex items-center gap-1 h-7 px-2.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
-                  live.factCheckEnabled
-                    ? 'bg-[var(--surface-active)] text-[var(--text)] border-[var(--border-strong)]'
-                    : 'bg-transparent text-[var(--text-muted)] border-transparent hover:text-[var(--text)] hover:bg-[var(--surface)]'
-                }`}
-              >
-                <Globe size={11} className={live.factCheckEnabled ? 'text-emerald-400' : ''} />
-                <span>{ru ? 'Фактчек' : 'Fact-check'}</span>
-              </button>
-
               <div
                 data-testid="mode-switch"
                 role="radiogroup"
@@ -611,7 +590,8 @@ export function InterviewView({ practiceEntry = false }: { practiceEntry?: boole
                 {showOptionsMenu && (
                   <div
                     data-testid="interview-options-popover"
-                    className="absolute right-0 top-full mt-1.5 w-60 p-3 rounded-xl border border-[var(--border)] bg-[var(--card)] shadow-xl z-40 space-y-3"
+                    style={{ backgroundColor: '#121318' }}
+                    className="absolute right-0 top-full mt-1.5 w-64 p-3 rounded-xl border border-[var(--border-strong)] shadow-2xl z-[120] space-y-3"
                   >
                     <div className="space-y-1.5">
                       <span className="text-[11px] font-medium text-[var(--text-muted)] block">
@@ -667,6 +647,64 @@ export function InterviewView({ practiceEntry = false }: { practiceEntry?: boole
                         />
                       </button>
                     </div>
+
+                    <div className="flex items-center justify-between gap-2 pt-2 border-t border-[var(--border-subtle)]">
+                      <div className="flex items-center gap-1.5 text-xs text-[var(--text)]">
+                        <Globe size={13} className={live.factCheckEnabled ? 'text-emerald-400' : 'text-[var(--text-muted)]'} />
+                        <span>{ru ? 'Веб-фактчек' : 'Web fact-check'}</span>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={live.factCheckEnabled}
+                        data-testid="interview-factcheck-btn"
+                        onClick={live.toggleFactCheck}
+                        className={`w-8 h-4.5 rounded-full transition-colors relative cursor-pointer ${
+                          live.factCheckEnabled ? 'bg-[var(--text)]' : 'bg-[var(--surface)] border border-[var(--border)]'
+                        }`}
+                      >
+                        <span
+                          className={`absolute top-0.5 left-0.5 w-3.5 h-3.5 rounded-full transition-transform ${
+                            live.factCheckEnabled ? 'translate-x-3.5 bg-[var(--bg)]' : 'translate-x-0 bg-[var(--text-muted)]'
+                          }`}
+                        />
+                      </button>
+                    </div>
+
+                    <div className="pt-2 border-t border-[var(--border-subtle)] space-y-1">
+                      <button
+                        type="button"
+                        onClick={() => { setActiveTab('prompts'); setShowOptionsMenu(false); }}
+                        className="w-full flex items-center justify-between px-2 py-1.5 rounded-lg text-[11px] text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-white/[0.06] cursor-pointer"
+                      >
+                        <span className="flex items-center gap-1.5 truncate">
+                          <FileText size={11} />
+                          <span>{ctxMeta.promptName || (ru ? 'Шаблон: базовый' : 'Template: default')}</span>
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => { setActiveTab('context'); setShowOptionsMenu(false); }}
+                        className="w-full flex items-center justify-between px-2 py-1.5 rounded-lg text-[11px] text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-white/[0.06] cursor-pointer"
+                      >
+                        <span className="flex items-center gap-1.5 truncate">
+                          <Briefcase size={11} className={ctxMeta.docsCount > 0 ? 'text-emerald-400' : ''} />
+                          <span>{ctxMeta.jobName || (ru ? 'Резюме и вакансия' : 'Resume & vacancy')}</span>
+                        </span>
+                        {ctxMeta.docsCount > 0 && <span className="font-mono text-[10px]">{ctxMeta.docsCount}</span>}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => { setActiveTab('learn'); setShowOptionsMenu(false); }}
+                        className="w-full flex items-center justify-between px-2 py-1.5 rounded-lg text-[11px] text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-white/[0.06] cursor-pointer"
+                      >
+                        <span className="flex items-center gap-1.5 truncate">
+                          <Brain size={11} className={ctxMeta.rulesCount > 0 ? 'text-emerald-400' : ''} />
+                          <span>{ru ? 'Самообучение' : 'Learned rules'}</span>
+                        </span>
+                        <span className="font-mono text-[10px]">{ctxMeta.rulesCount}</span>
+                      </button>
+                    </div>
                   </div>
                 )}
               </div>
@@ -707,55 +745,6 @@ export function InterviewView({ practiceEntry = false }: { practiceEntry?: boole
             className="text-[11px] font-medium text-[var(--text)] hover:underline cursor-pointer shrink-0"
           >
             {ru ? 'Выключить' : 'Turn off'}
-          </button>
-        </div>
-      )}
-
-      {/* Whisper-quiet active context strip on Live tab */}
-      {activeTab === 'live' && (
-        <div
-          data-testid="interview-context-strip"
-          className="flex items-center gap-2 px-4 py-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg)] text-[11px] text-[var(--text-muted)] overflow-x-auto shrink-0"
-        >
-          <button
-            type="button"
-            onClick={() => setActiveTab('prompts')}
-            className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-[var(--surface)] border border-[var(--border)] hover:border-[var(--border-strong)] hover:text-[var(--text)] transition-colors cursor-pointer shrink-0"
-          >
-            <FileText size={11} />
-            <span className="max-w-[180px] truncate">
-              {ctxMeta.promptName
-                ? ctxMeta.promptName
-                : (ru ? 'Шаблон: базовый' : 'Template: default')}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab('context')}
-            className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-[var(--surface)] border border-[var(--border)] hover:border-[var(--border-strong)] hover:text-[var(--text)] transition-colors cursor-pointer shrink-0"
-          >
-            <Briefcase size={11} className={ctxMeta.docsCount > 0 ? 'text-emerald-400' : ''} />
-            <span className="max-w-[200px] truncate">
-              {ctxMeta.jobName
-                ? `${ctxMeta.jobName}${ctxMeta.docsCount > 0 ? ` (${ctxMeta.docsCount})` : ''}`
-                : ctxMeta.docsCount > 0
-                  ? (ru ? `Резюме / Вакансия (${ctxMeta.docsCount})` : `Context docs (${ctxMeta.docsCount})`)
-                  : (ru ? '+ Резюме и вакансия' : '+ Resume & vacancy')}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab('learn')}
-            className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-[var(--surface)] border border-[var(--border)] hover:border-[var(--border-strong)] hover:text-[var(--text)] transition-colors cursor-pointer shrink-0"
-          >
-            <Brain size={11} className={ctxMeta.rulesCount > 0 ? 'text-emerald-400' : ''} />
-            <span>
-              {ru
-                ? `Самообучение: ${ctxMeta.rulesCount}`
-                : `Learned rules: ${ctxMeta.rulesCount}`}
-            </span>
           </button>
         </div>
       )}

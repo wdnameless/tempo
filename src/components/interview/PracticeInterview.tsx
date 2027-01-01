@@ -532,7 +532,7 @@ export function PracticeInterview({ lang }: { lang: 'ru' | 'en' }) {
               {active || review
                 ? topic
                 : ru
-                  ? 'Мок-интервью с Live-агентом'
+                  ? 'Пробное интервью с Live-агентом'
                   : 'Live Mock Interview Studio'}
             </h2>
             <p

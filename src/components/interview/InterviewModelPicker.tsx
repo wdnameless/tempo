@@ -1,7 +1,9 @@
 // src/components/interview/InterviewModelPicker.tsx
 // Unified Paseo-style two-pane model & provider picker for InterviewView and PillBar.
+// Defaults to the user's connected custom providers (OmniRoute, TaskFit, OpenCode, etc.)
+// and eagerly fetches their full model catalogs.
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   useProviders,
   useAIProvider,
@@ -39,7 +41,7 @@ export const InterviewModelPicker: React.FC<InterviewModelPickerProps> = ({ ru, 
   const chatProvider = useAIProvider();
   const [stored, setStored] = useState<string>(readStoredCoachModel);
   const [catalog, setCatalog] = useState<Record<string, string[]>>({});
-  const [loadingId, setLoadingId] = useState<string | null>(null);
+  const [loadingIds, setLoadingIds] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
     const onChanged = () => setStored(readStoredCoachModel());
@@ -51,10 +53,8 @@ export const InterviewModelPicker: React.FC<InterviewModelPickerProps> = ({ ru, 
     };
   }, []);
 
-  const route = coachRoute(stored);
-
-  const loadModels = async (profileId: string) => {
-    setLoadingId(profileId);
+  const loadModels = useCallback(async (profileId: string) => {
+    setLoadingIds((prev) => ({ ...prev, [profileId]: true }));
     try {
       const models = await listProviderModels(profileId);
       setCatalog((prev) => ({
@@ -64,9 +64,31 @@ export const InterviewModelPicker: React.FC<InterviewModelPickerProps> = ({ ru, 
     } catch {
       setCatalog((prev) => ({ ...prev, [profileId]: prev[profileId] ?? [] }));
     } finally {
-      setLoadingId(null);
+      setLoadingIds((prev) => ({ ...prev, [profileId]: false }));
     }
-  };
+  }, []);
+
+  // Pre-fetch ALL connected providers' models once profiles are available
+  useEffect(() => {
+    if (profiles.length === 0) return;
+    let active = true;
+    for (const p of profiles) {
+      void listProviderModels(p.id)
+        .then((models) => {
+          if (!active) return;
+          const clean = Array.isArray(models) ? models.filter((m) => typeof m === 'string' && m.trim()) : [];
+          if (clean.length > 0) {
+            setCatalog((prev) => ({ ...prev, [p.id]: clean }));
+          }
+        })
+        .catch(() => {});
+    }
+    return () => {
+      active = false;
+    };
+  }, [profiles]);
+
+  const route = coachRoute(stored);
 
   const pickerProviders: ModelPickerProvider[] = useMemo(() => {
     const customList: ModelPickerProvider[] = profiles.map((p) => {
@@ -82,7 +104,7 @@ export const InterviewModelPicker: React.FC<InterviewModelPickerProps> = ({ ru, 
         name: p.name,
         models,
         allowCustom: true,
-        loading: loadingId === p.id,
+        loading: Boolean(loadingIds[p.id]),
         onRefresh: () => loadModels(p.id),
       };
     });
@@ -95,19 +117,21 @@ export const InterviewModelPicker: React.FC<InterviewModelPickerProps> = ({ ru, 
     });
 
     return customList;
-  }, [profiles, route.providerId, route.model, catalog, loadingId, ru]);
+  }, [profiles, route.providerId, route.model, catalog, loadingIds, ru, loadModels]);
 
+  // Prefer the user's connected custom provider over Built-in whenever no explicit override was set
+  const defaultCustom = chatProvider ?? profiles[0];
   const selectedProviderId = route.providerId
     ? route.providerId
     : stored === freeRouter || stored === gemma
       ? BUILTIN_ID
-      : chatProvider?.id ?? BUILTIN_ID;
+      : defaultCustom?.id ?? BUILTIN_ID;
 
   const selectedModel = (() => {
     if (route.providerId) return route.model || profiles.find((p) => p.id === route.providerId)?.model || '';
     if (stored === freeRouter) return freeRouter;
     if (stored === gemma) return gemma;
-    if (chatProvider?.model) return chatProvider.model;
+    if (defaultCustom?.model) return defaultCustom.model;
     return freeRouter;
   })();
 

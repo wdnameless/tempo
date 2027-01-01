@@ -266,13 +266,14 @@ pub async fn complete_plain(
     });
     send_chat_completion(base_url, api_key, model, messages, false).await
 }
-/// Queries a provider's model catalog (`GET /models`).
+/// Queries a provider's full model catalog (`GET /models`, with automatic `/v1/models` fallback).
 pub async fn list_models(base_url: &str, api_key: &str) -> Result<Vec<String>, String> {
-    let url = format!("{}/models", base_url.trim_end_matches('/'));
+    let trimmed = base_url.trim().trim_end_matches('/');
     let key = api_key.trim();
 
     let client = match reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(10))
+        .timeout(std::time::Duration::from_secs(12))
+        .connect_timeout(std::time::Duration::from_secs(5))
         .redirect(reqwest::redirect::Policy::none())
         .build()
     {
@@ -280,49 +281,159 @@ pub async fn list_models(base_url: &str, api_key: &str) -> Result<Vec<String>, S
         Err(e) => return Err(format!("Не удалось создать HTTP-клиент: {e}")),
     };
 
-    let url = reqwest::Url::parse(&url).map_err(|e| format!("Некорректный адрес: {e}"))?;
-    let native_gemini = url.host_str() == Some("generativelanguage.googleapis.com")
-        && matches!(url.path(), "/v1/models" | "/v1beta/models");
-    let mut req = apply_provider_headers(client.get(url), &format!("{}/models", base_url.trim_end_matches('/')));
-    if !key.is_empty() {
-        req = if native_gemini {
-            req.header("x-goog-api-key", key)
-        } else {
-            req.bearer_auth(key)
+    let mut candidates = vec![format!("{trimmed}/models")];
+    if !trimmed.ends_with("/v1") && !trimmed.ends_with("/v1beta") {
+        candidates.push(format!("{trimmed}/v1/models"));
+    }
+
+    let mut last_err = String::from("Не удалось получить список моделей");
+    for candidate in candidates {
+        let parsed_url = match reqwest::Url::parse(&candidate) {
+            Ok(u) => u,
+            Err(e) => return Err(format!("Некорректный адрес: {e}")),
         };
+        let native_gemini = parsed_url.host_str() == Some("generativelanguage.googleapis.com")
+            && matches!(parsed_url.path(), "/v1/models" | "/v1beta/models");
+        let mut req = apply_provider_headers(client.get(parsed_url), &candidate);
+        if !key.is_empty() {
+            req = if native_gemini {
+                req.header("x-goog-api-key", key)
+            } else {
+                req.bearer_auth(key)
+            };
+        }
+
+        let response = match req.send().await {
+            Ok(r) => r,
+            Err(e) => {
+                last_err = format!("Ошибка сети: {e}");
+                continue;
+            }
+        };
+        if !response.status().is_success() {
+            last_err = format!("Статус ответа: {}", response.status());
+            continue;
+        }
+        let parsed: serde_json::Value = match response.json().await {
+            Ok(v) => v,
+            Err(e) => {
+                last_err = format!("Ошибка парсинга списка моделей: {e}");
+                continue;
+            }
+        };
+        let models = catalog_models(&parsed);
+        if !models.is_empty() {
+            return Ok(models);
+        }
+        return Ok(Vec::new());
     }
 
-    let response = req.send().await.map_err(|e| format!("Ошибка сети: {e}"))?;
-    if !response.status().is_success() {
-        return Err(format!("Статус ответа: {}", response.status()));
-    }
-
-    let parsed: serde_json::Value = response
-        .json()
-        .await
-        .map_err(|e| format!("Ошибка парсинга списка моделей: {e}"))?;
-
-    Ok(catalog_models(&parsed))
+    Err(last_err)
 }
 
 fn catalog_models(parsed: &serde_json::Value) -> Vec<String> {
-    let (items, field) = if let Some(data) = parsed["data"].as_array() {
-        (data, "id")
-    } else if let Some(models) = parsed["models"].as_array() {
-        (models, "name")
-    } else {
+    let items: Option<&Vec<serde_json::Value>> = parsed
+        .get("data")
+        .and_then(|v| v.as_array().or_else(|| v.get("models").and_then(|m| m.as_array())))
+        .or_else(|| parsed.get("models").and_then(|v| v.as_array()))
+        .or_else(|| parsed.as_array());
+
+    let Some(items) = items else {
         return Vec::new();
     };
-    let mut models: Vec<_> = items.iter()
-        .filter_map(|item| item[field].as_str())
-        .map(str::trim)
-        .map(|id| if field == "name" { id.strip_prefix("models/").unwrap_or(id).trim() } else { id })
+
+    let mut models: Vec<String> = items
+        .iter()
+        .filter_map(|item| {
+            if let Some(s) = item.as_str() {
+                return Some((s, false));
+            }
+            if let Some(id) = item.get("id").and_then(|v| v.as_str()) {
+                return Some((id, false));
+            }
+            if let Some(model) = item.get("model").and_then(|v| v.as_str()) {
+                return Some((model, false));
+            }
+            if let Some(name) = item.get("name").and_then(|v| v.as_str()) {
+                return Some((name, true));
+            }
+            None
+        })
+        .map(|(raw, strip_prefix)| {
+            let trimmed = raw.trim();
+            if strip_prefix {
+                trimmed.strip_prefix("models/").unwrap_or(trimmed).trim()
+            } else {
+                trimmed
+            }
+        })
         .filter(|id| !id.is_empty())
         .map(str::to_owned)
         .collect();
     models.sort_unstable();
     models.dedup();
     models
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscoveredLocalGateway {
+    pub name: String,
+    pub base_url: String,
+    pub models: Vec<String>,
+}
+
+/// Probes common local OpenAI-compatible AI aggregators/gateways in parallel
+/// (OmniRoute, CLIProxyAPI, 9Router, Ollama, LM Studio) with a fast 700ms timeout.
+#[tauri::command]
+pub async fn providers_discover_local() -> Vec<DiscoveredLocalGateway> {
+    let probes: Vec<(&'static str, &'static str)> = vec![
+        ("OmniRoute / 9Router", "http://127.0.0.1:20128/v1"),
+        ("CLIProxyAPI", "http://127.0.0.1:8317/v1"),
+        ("Ollama", "http://127.0.0.1:11434/v1"),
+        ("LM Studio", "http://127.0.0.1:1234/v1"),
+        ("Local Gateway (3000)", "http://127.0.0.1:3000/v1"),
+        ("Local Gateway (8080)", "http://127.0.0.1:8080/v1"),
+    ];
+
+    let Ok(client) = reqwest::Client::builder()
+        .timeout(Duration::from_millis(800))
+        .connect_timeout(Duration::from_millis(450))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+    else {
+        return Vec::new();
+    };
+
+    let mut handles = Vec::with_capacity(probes.len());
+    for (name, base_url) in probes {
+        let client = client.clone();
+        handles.push(tokio::spawn(async move {
+            let url = format!("{base_url}/models");
+            let resp = client.get(&url).send().await.ok()?;
+            if !resp.status().is_success() {
+                return None;
+            }
+            let parsed: serde_json::Value = resp.json().await.ok()?;
+            let models = catalog_models(&parsed);
+            if models.is_empty() {
+                return None;
+            }
+            Some(DiscoveredLocalGateway {
+                name: name.to_string(),
+                base_url: base_url.to_string(),
+                models,
+            })
+        }));
+    }
+
+    let mut found = Vec::new();
+    for handle in handles {
+        if let Ok(Some(gw)) = handle.await {
+            found.push(gw);
+        }
+    }
+    found
 }
 
 #[derive(Debug, Clone, Serialize)]

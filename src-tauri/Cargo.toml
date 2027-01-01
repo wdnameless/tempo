@@ -28,7 +28,7 @@ tempfile = "3"
 # `macos-private-api` is required for `.transparent(true)`, which the mini
 # overlay and the main window both use. Without it the call does not exist on
 # macOS and the build fails there while succeeding on Windows and Linux.
-tauri = { version = "2", features = ["tray-icon", "image-ico", "image-png", "macos-private-api"] }
+tauri = { version = "2", features = ["tray-icon", "image-ico", "image-png", "macos-private-api", "unstable"] }
 # Microphone capture. Pinned to the version rodio already links: two cpal
 # versions in one graph collide on the alsa `links` key, and that is checked
 # even on Windows where alsa is never built.

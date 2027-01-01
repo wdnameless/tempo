@@ -1,18 +1,20 @@
 // src/components/ui/FlagshipModelPicker.tsx
-// Paseo / Codex-style two-pane searchable model & provider picker.
-// Used uniformly across Chat composer, Interview header, and Pluely pop-out widget.
+// Paseo / Codex-style opaque two-pane searchable model & Web AI picker.
+// Eagerly fetches all connected providers' models and supports hybrid Web AI + local gateway discovery.
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Search,
   ChevronDown,
-  ChevronRight,
   Check,
   RefreshCw,
   Layers,
   Sparkles,
   SlidersHorizontal,
+  Globe,
+  Radar,
 } from 'lucide-react';
+import type { WebAiService, DiscoveredLocalGateway } from '../../services/webAi';
 
 export interface ModelPickerProvider {
   id: string;
@@ -31,6 +33,12 @@ export interface FlagshipModelPickerProps {
   onSelectProvider: (providerId: string) => void;
   onSelectModel: (providerId: string, model: string) => void | Promise<void>;
   onManageProviders?: () => void;
+  webAiServices?: WebAiService[];
+  activeWebAiId?: string | null;
+  onSelectWebAi?: (service: WebAiService) => void;
+  onDiscoverLocalGateways?: () => Promise<DiscoveredLocalGateway[]>;
+  onAttachDiscoveredGateway?: (gw: DiscoveredLocalGateway) => void | Promise<void>;
+  onOpenChange?: (open: boolean) => void;
   ru?: boolean;
   compact?: boolean;
   align?: 'up' | 'down';
@@ -62,7 +70,7 @@ export function formatModelDisplayName(slug: string): string {
     .join(' ');
 }
 
-const PINNED_LIMIT = 6;
+const WEB_AI_RAIL_ID = '__web_ai__';
 
 export const FlagshipModelPicker: React.FC<FlagshipModelPickerProps> = ({
   providers,
@@ -71,6 +79,12 @@ export const FlagshipModelPicker: React.FC<FlagshipModelPickerProps> = ({
   onSelectProvider,
   onSelectModel,
   onManageProviders,
+  webAiServices,
+  activeWebAiId = null,
+  onSelectWebAi,
+  onDiscoverLocalGateways,
+  onAttachDiscoveredGateway,
+  onOpenChange,
   ru = false,
   compact = false,
   align = 'up',
@@ -83,34 +97,50 @@ export const FlagshipModelPicker: React.FC<FlagshipModelPickerProps> = ({
 }) => {
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState('');
-  const [browsingProviderId, setBrowsingProviderId] = useState<string>(selectedProviderId);
-  const [showAllModels, setShowAllModels] = useState(false);
+  const [browsingProviderId, setBrowsingProviderId] = useState<string>(
+    activeWebAiId ? WEB_AI_RAIL_ID : selectedProviderId,
+  );
   const [customInput, setCustomInput] = useState('');
+  const [scanningLocal, setScanningLocal] = useState(false);
+  const [discovered, setDiscovered] = useState<DiscoveredLocalGateway[] | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const searchRef = useRef<HTMLInputElement | null>(null);
 
+  const hasWebAi = Boolean(webAiServices && webAiServices.length > 0 && onSelectWebAi);
+
   const effectiveBrowsingId = useMemo(() => {
+    if (browsingProviderId === WEB_AI_RAIL_ID && hasWebAi) return WEB_AI_RAIL_ID;
     if (providers.some((p) => p.id === browsingProviderId)) return browsingProviderId;
     if (providers.some((p) => p.id === selectedProviderId)) return selectedProviderId;
     return providers[0]?.id ?? '';
-  }, [providers, browsingProviderId, selectedProviderId]);
+  }, [providers, browsingProviderId, selectedProviderId, hasWebAi]);
 
   const activeBrowsingProvider = useMemo(
-    () => providers.find((p) => p.id === effectiveBrowsingId) ?? providers[0],
+    () =>
+      effectiveBrowsingId === WEB_AI_RAIL_ID
+        ? undefined
+        : providers.find((p) => p.id === effectiveBrowsingId) ?? providers[0],
     [providers, effectiveBrowsingId],
   );
+
+  const setOpenWithNotify = (next: boolean) => {
+    setOpen(next);
+    onOpenChange?.(next);
+  };
 
   useEffect(() => {
     if (!open) return;
     const onOutside = (e: MouseEvent) => {
       if (rootRef.current && !rootRef.current.contains(e.target as Node)) {
         setOpen(false);
+        onOpenChange?.(false);
       }
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.stopPropagation();
         setOpen(false);
+        onOpenChange?.(false);
       }
     };
     window.addEventListener('mousedown', onOutside);
@@ -119,31 +149,34 @@ export const FlagshipModelPicker: React.FC<FlagshipModelPickerProps> = ({
       window.removeEventListener('mousedown', onOutside);
       window.removeEventListener('keydown', onKey);
     };
-  }, [open]);
+  }, [open, onOpenChange]);
 
   const toggleOpen = () => {
-    setOpen((prev) => {
-      const next = !prev;
-      if (next) {
-        setBrowsingProviderId(selectedProviderId);
-        setSearch('');
-        setShowAllModels(false);
-        const cur = providers.find((p) => p.id === selectedProviderId);
-        if (cur?.onRefresh && cur.models.length <= 1) {
-          void cur.onRefresh();
+    const next = !open;
+    setOpenWithNotify(next);
+    if (next) {
+      setBrowsingProviderId(activeWebAiId && hasWebAi ? WEB_AI_RAIL_ID : selectedProviderId);
+      setSearch('');
+      setDiscovered(null);
+      // Eagerly fetch connected custom providers' catalogs in parallel so every model is immediately searchable.
+      for (const p of providers) {
+        if (p.id === '__default__' && selectedProviderId !== '__default__') continue;
+        if (p.onRefresh && p.models.length <= 1 && !p.loading) {
+          void p.onRefresh();
         }
-        setTimeout(() => searchRef.current?.focus(), 0);
       }
-      return next;
-    });
+      setTimeout(() => searchRef.current?.focus(), 0);
+    }
   };
 
   const trimmedSearch = search.trim().toLowerCase();
 
-  // When searching, search across ALL providers; otherwise show active provider's models.
   const searchResults = useMemo(() => {
     if (!trimmedSearch) return [];
-    const hits: Array<{ providerId: string; providerName: string; model: string }> = [];
+    const hits: Array<
+      | { kind: 'model'; providerId: string; providerName: string; model: string }
+      | { kind: 'web'; service: WebAiService }
+    > = [];
     for (const p of providers) {
       for (const m of p.models) {
         const display = formatModelDisplayName(m).toLowerCase();
@@ -152,16 +185,26 @@ export const FlagshipModelPicker: React.FC<FlagshipModelPickerProps> = ({
           display.includes(trimmedSearch) ||
           p.name.toLowerCase().includes(trimmedSearch)
         ) {
-          hits.push({ providerId: p.id, providerName: p.name, model: m });
+          hits.push({ kind: 'model', providerId: p.id, providerName: p.name, model: m });
+        }
+      }
+    }
+    if (webAiServices && onSelectWebAi) {
+      for (const s of webAiServices) {
+        if (
+          s.name.toLowerCase().includes(trimmedSearch) ||
+          s.subtitleEn.toLowerCase().includes(trimmedSearch) ||
+          s.subtitleRu.toLowerCase().includes(trimmedSearch) ||
+          'web ai'.includes(trimmedSearch)
+        ) {
+          hits.push({ kind: 'web', service: s });
         }
       }
     }
     return hits;
-  }, [providers, trimmedSearch]);
+  }, [providers, webAiServices, onSelectWebAi, trimmedSearch]);
 
   const currentModels = activeBrowsingProvider?.models ?? [];
-  const primaryModels = currentModels.slice(0, PINNED_LIMIT);
-  const extraModels = currentModels.slice(PINNED_LIMIT);
 
   const handlePick = async (providerId: string, model: string) => {
     const clean = model.trim();
@@ -171,8 +214,27 @@ export const FlagshipModelPicker: React.FC<FlagshipModelPickerProps> = ({
     }
     await onSelectModel(providerId, clean);
     setCustomInput('');
-    setOpen(false);
+    setOpenWithNotify(false);
   };
+
+  const handleScanLocal = async () => {
+    if (!onDiscoverLocalGateways || scanningLocal) return;
+    setScanningLocal(true);
+    try {
+      const found = await onDiscoverLocalGateways();
+      setDiscovered(found);
+    } finally {
+      setScanningLocal(false);
+    }
+  };
+
+  const activeWebService = activeWebAiId
+    ? webAiServices?.find((s) => s.id === activeWebAiId)
+    : undefined;
+
+  const buttonLabel = activeWebService
+    ? `${activeWebService.name} (Web)`
+    : selectedModel || (ru ? 'Выбрать модель' : 'Select model');
 
   const menuPositionClass = [
     align === 'up' ? 'bottom-full mb-2' : 'top-full mt-1.5',
@@ -190,34 +252,40 @@ export const FlagshipModelPicker: React.FC<FlagshipModelPickerProps> = ({
         type="button"
         data-testid={buttonTestId}
         onClick={toggleOpen}
-        title={ru ? 'Выбрать провайдера и модель' : 'Select provider and model'}
+        title={ru ? 'Выбрать провайдера, модель или Web AI' : 'Select provider, model, or Web AI'}
         className={`inline-flex items-center gap-1.5 rounded-lg border border-transparent hover:border-[var(--border)] bg-transparent hover:bg-[var(--surface-hover)] text-[var(--text)] transition-colors cursor-pointer ${
           compact
-            ? 'h-7 px-2 text-[11px] max-w-[138px]'
+            ? 'h-7 px-2 text-[11px] max-w-[140px]'
             : 'h-7 px-2 text-xs max-w-[220px]'
         }`}
       >
-        <Sparkles size={compact ? 11 : 12} className="text-[var(--text-muted)] shrink-0" />
-        <span className="truncate font-medium">
-          {selectedModel || (ru ? 'Выбрать модель' : 'Select model')}
-        </span>
+        {activeWebService ? (
+          <Globe size={compact ? 11 : 12} className="text-emerald-400 shrink-0" />
+        ) : (
+          <Sparkles size={compact ? 11 : 12} className="text-[var(--text-muted)] shrink-0" />
+        )}
+        <span className="truncate font-medium">{buttonLabel}</span>
         <ChevronDown size={11} className="text-[var(--text-muted)] shrink-0 opacity-75" />
       </button>
 
       {open && (
         <div
           data-testid={menuTestId}
-          className={`absolute ${menuPositionClass} w-[456px] max-w-[92vw] rounded-2xl border border-[var(--border)] bg-[var(--card)] shadow-2xl overflow-hidden z-50 text-xs`}
+          style={{ backgroundColor: '#121318' }}
+          className={`absolute ${menuPositionClass} w-[500px] max-w-[92vw] rounded-2xl border border-[var(--border-strong)] shadow-[0_24px_72px_rgba(0,0,0,0.85)] overflow-hidden z-[140] text-xs`}
         >
-          {/* Top Search Bar (Paseo / Codex style) */}
-          <div className="flex items-center gap-2 px-3 h-10 border-b border-[var(--border-subtle)] bg-[var(--surface)]/40">
+          {/* Top Search Bar */}
+          <div
+            style={{ backgroundColor: '#16181F' }}
+            className="flex items-center gap-2 px-3 h-10 border-b border-[var(--border)]"
+          >
             <Search size={13} className="text-[var(--text-muted)] shrink-0" />
             <input
               ref={searchRef}
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder={ru ? 'Поиск моделей…' : 'Search models…'}
+              placeholder={ru ? 'Поиск по всем моделям и Web AI…' : 'Search all models & Web AI…'}
               className="flex-1 min-w-0 bg-transparent text-xs text-[var(--text)] placeholder-[var(--text-muted)] focus:outline-none"
             />
             {search && (
@@ -232,92 +300,229 @@ export const FlagshipModelPicker: React.FC<FlagshipModelPickerProps> = ({
           </div>
 
           {/* Two-Pane Body */}
-          <div className="flex min-h-[240px] max-h-[340px]">
+          <div className="flex h-[340px]">
             {/* Left Provider Rail */}
-            <div className="w-[148px] shrink-0 border-r border-[var(--border-subtle)] bg-[var(--surface)]/30 flex flex-col justify-between p-1.5 overflow-y-auto">
+            <div
+              style={{ backgroundColor: '#0E0F13' }}
+              className="w-[164px] shrink-0 border-r border-[var(--border)] flex flex-col justify-between p-1.5 overflow-y-auto"
+            >
               <div className="space-y-0.5">
                 {providers.map((p) => {
-                  const isBrowsing = !trimmedSearch && p.id === activeBrowsingProvider?.id;
-                  const isSelected = p.id === selectedProviderId;
+                  const isBrowsing = !trimmedSearch && effectiveBrowsingId === p.id;
+                  const isSelected = !activeWebAiId && p.id === selectedProviderId;
                   return (
                     <button
                       key={p.id}
                       type="button"
                       onClick={() => {
                         setSearch('');
+                        setDiscovered(null);
                         setBrowsingProviderId(p.id);
-                        setShowAllModels(false);
                         if (p.id !== selectedProviderId) {
                           onSelectProvider(p.id);
                         }
-                        if (p.onRefresh && p.models.length <= 1) {
+                        if (p.onRefresh && !p.loading) {
                           void p.onRefresh();
                         }
                       }}
                       className={`w-full flex items-center justify-between gap-1.5 px-2.5 py-2 rounded-lg text-left transition-colors cursor-pointer ${
                         isBrowsing
-                          ? 'bg-[var(--surface-active)] text-[var(--text)] font-medium'
-                          : 'text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface-hover)]'
+                          ? 'bg-white/[0.1] text-[var(--text)] font-medium'
+                          : 'text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-white/[0.05]'
                       }`}
                     >
                       <span className="flex items-center gap-2 min-w-0">
                         <Layers size={12} className="shrink-0 opacity-75" />
                         <span className="truncate text-xs">{p.name}</span>
                       </span>
-                      {isSelected && (
-                        <span
-                          className="w-1.5 h-1.5 rounded-full bg-[var(--text)] shrink-0 opacity-75"
-                          aria-hidden="true"
-                        />
-                      )}
+                      <span className="flex items-center gap-1 shrink-0">
+                        {p.loading ? (
+                          <RefreshCw size={10} className="animate-spin opacity-60" />
+                        ) : p.models.length > 0 ? (
+                          <span className="text-[10px] font-mono text-[var(--text-muted)] opacity-75">
+                            {p.models.length}
+                          </span>
+                        ) : null}
+                        {isSelected && (
+                          <span
+                            className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0"
+                            aria-hidden="true"
+                          />
+                        )}
+                      </span>
                     </button>
                   );
                 })}
+
+                {hasWebAi && (
+                  <>
+                    <div className="my-1.5 border-t border-[var(--border-subtle)]" />
+                    <button
+                      type="button"
+                      data-testid="model-picker-web-ai-tab"
+                      onClick={() => {
+                        setSearch('');
+                        setDiscovered(null);
+                        setBrowsingProviderId(WEB_AI_RAIL_ID);
+                      }}
+                      className={`w-full flex items-center justify-between gap-1.5 px-2.5 py-2 rounded-lg text-left transition-colors cursor-pointer ${
+                        !trimmedSearch && effectiveBrowsingId === WEB_AI_RAIL_ID
+                          ? 'bg-white/[0.1] text-[var(--text)] font-medium'
+                          : 'text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-white/[0.05]'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2 min-w-0">
+                        <Globe size={12} className="shrink-0 opacity-80" />
+                        <span className="truncate text-xs">{ru ? 'Веб-подписки' : 'Web AI'}</span>
+                      </span>
+                      <span className="flex items-center gap-1 shrink-0">
+                        <span className="text-[10px] font-mono text-[var(--text-muted)] opacity-75">
+                          {webAiServices?.length}
+                        </span>
+                        {activeWebAiId && (
+                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />
+                        )}
+                      </span>
+                    </button>
+                  </>
+                )}
               </div>
 
-              {onManageProviders && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOpen(false);
-                    onManageProviders();
-                  }}
-                  className="mt-2 pt-2 border-t border-[var(--border-subtle)] flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface-hover)] transition-colors cursor-pointer"
-                >
-                  <SlidersHorizontal size={11} />
-                  <span className="truncate">{ru ? 'Провайдеры' : 'Providers'}</span>
-                </button>
-              )}
+              <div className="mt-2 pt-2 border-t border-[var(--border-subtle)] space-y-0.5">
+                {onDiscoverLocalGateways && (
+                  <button
+                    type="button"
+                    disabled={scanningLocal}
+                    onClick={() => void handleScanLocal()}
+                    className="w-full flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-white/[0.05] transition-colors cursor-pointer disabled:opacity-40"
+                  >
+                    <Radar size={11} className={scanningLocal ? 'animate-spin' : ''} />
+                    <span className="truncate">
+                      {scanningLocal
+                        ? (ru ? 'Сканирую…' : 'Scanning…')
+                        : (ru ? 'Локальные шлюзы' : 'Local gateways')}
+                    </span>
+                  </button>
+                )}
+                {onManageProviders && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOpenWithNotify(false);
+                      onManageProviders();
+                    }}
+                    className="w-full flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-white/[0.05] transition-colors cursor-pointer"
+                  >
+                    <SlidersHorizontal size={11} />
+                    <span className="truncate">{ru ? 'Настроить AI' : 'Manage providers'}</span>
+                  </button>
+                )}
+              </div>
             </div>
 
-            {/* Right Model List Pane */}
-            <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
-              {trimmedSearch ? (
+            {/* Right Pane */}
+            <div style={{ backgroundColor: '#121318' }} className="flex-1 min-w-0 flex flex-col overflow-hidden">
+              {discovered !== null ? (
+                <div className="flex-1 overflow-y-auto p-3 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-[var(--text)]">
+                      {ru ? 'Локальные агрегаторы' : 'Local AI Gateways'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setDiscovered(null)}
+                      className="text-[11px] text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer"
+                    >
+                      {ru ? 'Назад' : 'Back'}
+                    </button>
+                  </div>
+                  {discovered.length === 0 ? (
+                    <div className="py-6 text-[11px] text-[var(--text-muted)] leading-relaxed">
+                      {ru
+                        ? 'Локальные шлюзы (CLIProxyAPI :8317, 9Router/OmniRoute :20128, Ollama :11434, LM Studio :1234) сейчас не запущены.'
+                        : 'No local gateways detected on ports 20128, 8317, 11434, 1234, 3000, 8080.'}
+                    </div>
+                  ) : (
+                    discovered.map((gw) => (
+                      <div
+                        key={gw.baseUrl}
+                        className="p-2.5 rounded-xl border border-[var(--border)] bg-[#181A22] flex items-center justify-between gap-2"
+                      >
+                        <div className="min-w-0">
+                          <div className="text-xs font-medium text-[var(--text)] truncate">{gw.name}</div>
+                          <div className="text-[10px] font-mono text-[var(--text-muted)] truncate">
+                            {gw.baseUrl} · {gw.models.length} {ru ? 'мод.' : 'models'}
+                          </div>
+                        </div>
+                        {onAttachDiscoveredGateway && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await onAttachDiscoveredGateway(gw);
+                              setDiscovered(null);
+                              setOpenWithNotify(false);
+                            }}
+                            className="px-2.5 py-1 rounded-lg bg-[var(--text)] text-[var(--bg)] text-[11px] font-medium shrink-0 cursor-pointer"
+                          >
+                            {ru ? 'Подключить' : 'Connect'}
+                          </button>
+                        )}
+                      </div>
+                    ))
+                  )}
+                </div>
+              ) : trimmedSearch ? (
                 <div className="flex-1 overflow-y-auto p-1.5 space-y-0.5">
                   {searchResults.length === 0 ? (
                     <div className="px-3 py-8 text-center text-[11px] text-[var(--text-muted)]">
                       {ru ? 'Ничего не найдено' : 'No matching models'}
                     </div>
                   ) : (
-                    searchResults.map(({ providerId, providerName, model }) => {
-                      const isCurrent = providerId === selectedProviderId && model === selectedModel;
-                      const pretty = formatModelDisplayName(model);
+                    searchResults.map((hit) => {
+                      if (hit.kind === 'web') {
+                        const active = activeWebAiId === hit.service.id;
+                        return (
+                          <button
+                            key={`web:${hit.service.id}`}
+                            type="button"
+                            onClick={() => {
+                              onSelectWebAi?.(hit.service);
+                              setOpenWithNotify(false);
+                            }}
+                            className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-left transition-colors cursor-pointer ${
+                              active ? 'bg-white/[0.1] text-[var(--text)]' : 'text-[var(--text)] hover:bg-white/[0.06]'
+                            }`}
+                          >
+                            <div className="min-w-0 flex items-center gap-2">
+                              <Globe size={12} className="text-emerald-400 shrink-0" />
+                              <span className="text-xs font-medium truncate">{hit.service.name}</span>
+                              <span className="text-[10px] text-[var(--text-muted)] truncate">
+                                Web AI
+                              </span>
+                            </div>
+                            {active && <Check size={13} className="shrink-0" />}
+                          </button>
+                        );
+                      }
+                      const isCurrent =
+                        !activeWebAiId && hit.providerId === selectedProviderId && hit.model === selectedModel;
+                      const pretty = formatModelDisplayName(hit.model);
                       return (
                         <button
-                          key={`${providerId}:${model}`}
+                          key={`${hit.providerId}:${hit.model}`}
                           type="button"
-                          data-testid={`model-option-${model}`}
-                          onClick={() => void handlePick(providerId, model)}
+                          data-testid={`model-option-${hit.model}`}
+                          onClick={() => void handlePick(hit.providerId, hit.model)}
                           className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-left transition-colors cursor-pointer ${
                             isCurrent
-                              ? 'bg-[var(--surface-active)] text-[var(--text)]'
-                              : 'text-[var(--text)] hover:bg-[var(--surface-hover)]'
+                              ? 'bg-white/[0.1] text-[var(--text)]'
+                              : 'text-[var(--text)] hover:bg-white/[0.06]'
                           }`}
                         >
                           <div className="min-w-0 flex items-baseline gap-2">
                             <span className="text-xs font-medium truncate">{pretty}</span>
                             <span className="text-[10px] font-mono text-[var(--text-muted)] truncate">
-                              {providerName} · {model}
+                              {hit.providerName} · {hit.model}
                             </span>
                           </div>
                           {isCurrent && <Check size={13} className="shrink-0 text-[var(--text)]" />}
@@ -326,20 +531,65 @@ export const FlagshipModelPicker: React.FC<FlagshipModelPickerProps> = ({
                     })
                   )}
                 </div>
+              ) : effectiveBrowsingId === WEB_AI_RAIL_ID && hasWebAi ? (
+                <div className="flex-1 flex flex-col overflow-hidden">
+                  <div className="flex items-center justify-between px-3 py-2 border-b border-[var(--border-subtle)] shrink-0">
+                    <span className="text-xs font-semibold text-[var(--text)]">
+                      {ru ? 'Встроенные веб-подписки (внутри чата)' : 'Embedded Web AI (in-chat)'}
+                    </span>
+                  </div>
+                  <div className="flex-1 overflow-y-auto p-1.5 space-y-0.5">
+                    {webAiServices?.map((svc) => {
+                      const active = activeWebAiId === svc.id;
+                      return (
+                        <button
+                          key={svc.id}
+                          type="button"
+                          data-testid={`web-ai-option-${svc.id}`}
+                          onClick={() => {
+                            onSelectWebAi?.(svc);
+                            setOpenWithNotify(false);
+                          }}
+                          className={`w-full flex items-center justify-between gap-2 px-2.5 py-2.5 rounded-lg text-left transition-colors cursor-pointer ${
+                            active
+                              ? 'bg-white/[0.1] text-[var(--text)]'
+                              : 'text-[var(--text)] hover:bg-white/[0.06]'
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5 text-xs font-medium">
+                              <Globe size={12} className="text-[var(--text-muted)] shrink-0" />
+                              <span className="truncate">{svc.name}</span>
+                            </div>
+                            <div className="text-[10px] text-[var(--text-muted)] mt-0.5 truncate">
+                              {ru ? svc.subtitleRu : svc.subtitleEn}
+                            </div>
+                          </div>
+                          {active && <Check size={13} className="shrink-0 text-emerald-400" />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
               ) : (
                 <>
                   {/* Right Pane Header */}
                   <div className="flex items-center justify-between px-3 py-2 border-b border-[var(--border-subtle)] shrink-0">
-                    <span className="text-xs font-semibold text-[var(--text)] truncate">
-                      {activeBrowsingProvider?.name ?? (ru ? 'Модели' : 'Models')}
-                    </span>
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="text-xs font-semibold text-[var(--text)] truncate">
+                        {activeBrowsingProvider?.name ?? (ru ? 'Модели' : 'Models')}
+                      </span>
+                      <span className="text-[10px] font-mono text-[var(--text-muted)]">
+                        {currentModels.length}
+                      </span>
+                    </div>
                     {activeBrowsingProvider?.onRefresh && (
                       <button
                         type="button"
                         disabled={activeBrowsingProvider.loading}
                         onClick={() => void activeBrowsingProvider.onRefresh?.()}
-                        title={ru ? 'Обновить список моделей' : 'Refresh models'}
-                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface-hover)] transition-colors cursor-pointer disabled:opacity-40"
+                        title={ru ? 'Загрузить все модели провайдера' : 'Fetch all models'}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[10px] text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-white/[0.06] transition-colors cursor-pointer disabled:opacity-40"
                       >
                         <RefreshCw
                           size={11}
@@ -350,89 +600,53 @@ export const FlagshipModelPicker: React.FC<FlagshipModelPickerProps> = ({
                     )}
                   </div>
 
-                  {/* Models Scroll List */}
+                  {/* Full Scrollable Models List (no artificially hidden models) */}
                   <div className="flex-1 overflow-y-auto p-1.5 space-y-0.5">
-                    {primaryModels.map((model) => {
-                      const isCurrent =
-                        activeBrowsingProvider?.id === selectedProviderId && model === selectedModel;
-                      const pretty = formatModelDisplayName(model);
-                      const showSlug = pretty.toLowerCase() !== model.toLowerCase();
-                      return (
-                        <button
-                          key={model}
-                          type="button"
-                          data-testid={`model-option-${model}`}
-                          onClick={() =>
-                            activeBrowsingProvider && void handlePick(activeBrowsingProvider.id, model)
-                          }
-                          className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-left transition-colors cursor-pointer ${
-                            isCurrent
-                              ? 'bg-[var(--surface-active)] text-[var(--text)]'
-                              : 'text-[var(--text)] hover:bg-[var(--surface-hover)]'
-                          }`}
-                        >
-                          <div className="min-w-0 flex items-baseline gap-2">
-                            <span className="text-xs font-medium truncate">{pretty}</span>
-                            {showSlug && (
-                              <span className="text-[10px] font-mono text-[var(--text-muted)] truncate">
-                                {model}
-                              </span>
-                            )}
-                          </div>
-                          {isCurrent && <Check size={13} className="shrink-0 text-[var(--text)]" />}
-                        </button>
-                      );
-                    })}
-
-                    {extraModels.length > 0 && (
-                      <div className="pt-1">
-                        <button
-                          type="button"
-                          onClick={() => setShowAllModels((v) => !v)}
-                          className="w-full flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface-hover)] transition-colors cursor-pointer"
-                        >
-                          {showAllModels ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
-                          <span>
-                            {ru
-                              ? `Все модели (${extraModels.length})`
-                              : `All models (${extraModels.length})`}
-                          </span>
-                        </button>
-                        {showAllModels && (
-                          <div className="mt-0.5 space-y-0.5">
-                            {extraModels.map((model) => {
-                              const isCurrent =
-                                activeBrowsingProvider?.id === selectedProviderId &&
-                                model === selectedModel;
-                              const pretty = formatModelDisplayName(model);
-                              return (
-                                <button
-                                  key={model}
-                                  type="button"
-                                  data-testid={`model-option-${model}`}
-                                  onClick={() =>
-                                    activeBrowsingProvider &&
-                                    void handlePick(activeBrowsingProvider.id, model)
-                                  }
-                                  className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-left transition-colors cursor-pointer ${
-                                    isCurrent
-                                      ? 'bg-[var(--surface-active)] text-[var(--text)]'
-                                      : 'text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface-hover)]'
-                                  }`}
-                                >
-                                  <div className="min-w-0 flex items-baseline gap-2">
-                                    <span className="text-xs font-medium truncate">{pretty}</span>
-                                    <span className="text-[10px] font-mono opacity-70 truncate">
-                                      {model}
-                                    </span>
-                                  </div>
-                                  {isCurrent && <Check size={12} className="shrink-0" />}
-                                </button>
-                              );
-                            })}
-                          </div>
-                        )}
+                    {activeBrowsingProvider?.loading && currentModels.length <= 1 ? (
+                      <div className="px-3 py-8 text-center text-[11px] text-[var(--text-muted)] flex items-center justify-center gap-2">
+                        <RefreshCw size={12} className="animate-spin" />
+                        <span>{ru ? 'Загружаю все доступные модели…' : 'Fetching all available models…'}</span>
                       </div>
+                    ) : currentModels.length === 0 ? (
+                      <div className="px-3 py-8 text-center text-[11px] text-[var(--text-muted)]">
+                        {ru
+                          ? 'Модели не получены — нажмите «Обновить» или введите ID ниже.'
+                          : 'No models returned — click Refresh or enter a model ID below.'}
+                      </div>
+                    ) : (
+                      currentModels.map((model) => {
+                        const isCurrent =
+                          !activeWebAiId &&
+                          activeBrowsingProvider?.id === selectedProviderId &&
+                          model === selectedModel;
+                        const pretty = formatModelDisplayName(model);
+                        const showSlug = pretty.toLowerCase() !== model.toLowerCase();
+                        return (
+                          <button
+                            key={model}
+                            type="button"
+                            data-testid={`model-option-${model}`}
+                            onClick={() =>
+                              activeBrowsingProvider && void handlePick(activeBrowsingProvider.id, model)
+                            }
+                            className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-left transition-colors cursor-pointer ${
+                              isCurrent
+                                ? 'bg-white/[0.1] text-[var(--text)]'
+                                : 'text-[var(--text)] hover:bg-white/[0.06]'
+                            }`}
+                          >
+                            <div className="min-w-0 flex items-baseline gap-2">
+                              <span className="text-xs font-medium truncate">{pretty}</span>
+                              {showSlug && (
+                                <span className="text-[10px] font-mono text-[var(--text-muted)] truncate">
+                                  {model}
+                                </span>
+                              )}
+                            </div>
+                            {isCurrent && <Check size={13} className="shrink-0 text-[var(--text)]" />}
+                          </button>
+                        );
+                      })
                     )}
 
                     {error && (
@@ -444,7 +658,10 @@ export const FlagshipModelPicker: React.FC<FlagshipModelPickerProps> = ({
 
                   {/* Custom model ID input */}
                   {activeBrowsingProvider?.allowCustom !== false && (
-                    <div className="p-2 border-t border-[var(--border-subtle)] flex items-center gap-1.5 bg-[var(--surface)]/30 shrink-0">
+                    <div
+                      style={{ backgroundColor: '#0E0F13' }}
+                      className="p-2 border-t border-[var(--border)] flex items-center gap-1.5 shrink-0"
+                    >
                       <input
                         type="text"
                         data-testid={customInputTestId}
@@ -457,7 +674,7 @@ export const FlagshipModelPicker: React.FC<FlagshipModelPickerProps> = ({
                           }
                         }}
                         placeholder={ru ? 'Свой ID модели…' : 'Custom model ID…'}
-                        className="flex-1 min-w-0 h-7 px-2 rounded-lg border border-[var(--border)] bg-[var(--bg)] text-[11px] font-mono text-[var(--text)] placeholder-[var(--text-muted)] focus:outline-none focus:border-[var(--border-strong)]"
+                        className="flex-1 min-w-0 h-7 px-2 rounded-lg border border-[var(--border)] bg-[#16181F] text-[11px] font-mono text-[var(--text)] placeholder-[var(--text-muted)] focus:outline-none focus:border-[var(--border-strong)]"
                       />
                       <button
                         type="button"

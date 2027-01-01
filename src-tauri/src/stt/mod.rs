@@ -1021,10 +1021,6 @@ pub fn ensure_overlay_window(app: &AppHandle) -> bool {
 /// on the UI thread — never shown unclipped, never focused
 /// (`SW_SHOWNOACTIVATE`: focusing steals the caret/paste target).
 pub fn show_overlay(app: &AppHandle, state: &str) {
-    if crate::interview::is_interview_session_active() {
-        invalidate_overlay(app);
-        return;
-    }
     let cfg = load_speech_config(app);
     if cfg.overlay_style.eq_ignore_ascii_case("none") || !cfg.overlay_enabled {
         invalidate_overlay(app);
@@ -1107,9 +1103,6 @@ fn hide_overlay_if_generation(app: &AppHandle, expected_generation: u64) {
 /// (e.g. "No STT model installed" or missing Cloud API key) and auto-hides it
 /// after 3.2 seconds so the user sees actionable feedback even when Tempo is minimized.
 pub fn show_overlay_error(app: &AppHandle, message: &str) {
-    if crate::interview::is_interview_session_active() {
-        return;
-    }
     let cfg = load_speech_config(app);
     if cfg.overlay_style.eq_ignore_ascii_case("none") || !cfg.overlay_enabled {
         return;
@@ -1220,9 +1213,6 @@ impl DictationDriver for TempoDictationDriver {
             .try_state::<crate::live::LiveManager>()
             .is_some_and(|live| live.is_active());
         let shared_live_capture = live_active && self.capture_state.is_recording();
-        if live_active && !shared_live_capture {
-            return false;
-        }
 
         // Pre-flight readiness check BEFORE opening the microphone:
         // failing fast prevents recording 20+ seconds of doomed speech and
@@ -1335,13 +1325,16 @@ impl DictationDriver for TempoDictationDriver {
             output_mute::mute_for_recording();
         }
 
-        let start_result = if shared_live_capture {
+        if live_active {
             if let Some(live) = self.app.try_state::<crate::live::LiveManager>() {
                 let previous = live.mic_muted.swap(true, Ordering::SeqCst);
                 if let Ok(mut guard) = self.shared_live_prev_muted.lock() {
                     *guard = Some(previous);
                 }
             }
+        }
+
+        let start_result = if shared_live_capture {
             capture::start_shared_capture(opts, (*self.capture_state).clone())
         } else {
             capture::start_audio_capture(opts, (*self.capture_state).clone())
