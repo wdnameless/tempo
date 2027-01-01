@@ -5,7 +5,9 @@ use tauri::{
 };
 use scheduler::ScheduledAlarm;
 mod ai;
+mod chat_agent;
 mod providers;
+mod web_ai;
 mod alarm_sound;
 mod credentials;
 pub mod hourglass;
@@ -1973,6 +1975,11 @@ pub fn run() {
             media::save_alarm_media_from_url,
             media::delete_alarm_media_file,
             web_fetch_url,
+            chat_agent::chat_agent_run,
+            chat_agent::chat_agent_list_tools,
+            web_ai::web_ai_open,
+            web_ai::web_ai_close,
+            web_ai::web_ai_list_open,
             media::media_pick_files,
             media::media_delete_import,
             ai_complete,

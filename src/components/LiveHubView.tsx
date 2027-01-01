@@ -4,6 +4,7 @@ import {
   MessageSquarePlus,
   MessageSquare,
   AudioWaveform,
+  Globe,
   PanelLeft,
   Trash2,
   PictureInPicture2,
@@ -24,6 +25,7 @@ import {
 import { I18nService } from '../services/i18n';
 import { WindowService } from '../services/window';
 import { LiveVoicePanel } from './LiveVoicePanel';
+import { WebAiHub } from './WebAiHub';
 
 export interface LiveHubViewProps {
   onOpenSettings: (section?: 'voice' | 'ai') => void;
@@ -54,7 +56,9 @@ export const LiveHubView: React.FC<LiveHubViewProps> = ({ onOpenSettings, onPrac
   const isRu = I18nService.getLang() === 'ru';
   const [status, setStatus] = useState<LiveStatus>(() => LiveVoice.status() ?? IDLE_STATUS);
   const isActive = status.state !== 'idle' && status.state !== 'error';
-  const [showLive, setShowLive] = useState(isActive);
+  const [activeSubTab, setActiveSubTab] = useState<'chat' | 'live' | 'web'>(isActive ? 'live' : 'chat');
+  const showLive = activeSubTab === 'live';
+  const showWeb = activeSubTab === 'web';
   const [stopping, setStopping] = useState(false);
   const starting = useRef<Promise<boolean> | null>(null);
   const changingControl = useRef(false);
@@ -124,7 +128,7 @@ export const LiveHubView: React.FC<LiveHubViewProps> = ({ onOpenSettings, onPrac
       setStartError(null);
       const started = await starting.current;
       if (started || isActive) setStatus(await LiveVoice.stop());
-      if (returnToChat) setShowLive(false);
+      if (returnToChat) setActiveSubTab('chat');
     } catch (e) {
       setStartError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -195,43 +199,50 @@ export const LiveHubView: React.FC<LiveHubViewProps> = ({ onOpenSettings, onPrac
           }
           void WindowService.startDragging();
         }}
-        className="relative z-20 h-12 px-4 border-b border-[var(--border)]/60 flex items-center gap-3 shrink-0 bg-[var(--bg)]"
+        className="relative z-20 h-10 px-4 border-b border-[var(--border-subtle)] flex items-center gap-3 shrink-0 bg-[var(--bg)]"
       >
-        <div role="tablist" aria-label="AI" aria-busy={stopping} className="flex shrink-0 gap-0.5 p-0.5 rounded-lg border border-[var(--border)] bg-[var(--surface)]">
-          {[false, true].map((live) => {
-            const Icon = live ? AudioWaveform : MessageSquare;
-            const mode = live ? 'live' : 'chat';
-            const busyChatTab = stopping && !live;
+        <div role="tablist" aria-label="AI" aria-busy={stopping} className="flex shrink-0 gap-0.5 p-0.5 rounded-lg border border-[var(--border)] bg-[var(--surface)]/70">
+          {(['chat', 'live', 'web'] as const).map((mode) => {
+            const Icon = mode === 'live' ? AudioWaveform : mode === 'web' ? Globe : MessageSquare;
+            const label =
+              mode === 'live'
+                ? t.assistantTabLive
+                : mode === 'web'
+                  ? (isRu ? 'Веб-AI' : 'Web AI')
+                  : t.assistantTabChat;
+            const selected = activeSubTab === mode;
+            const busyChatTab = stopping && mode === 'chat';
             return (
               <button
                 key={mode}
                 type="button"
                 role="tab"
-                aria-selected={showLive === live}
+                aria-selected={selected}
                 aria-controls={`ai-${mode}`}
                 data-testid={`assistant-tab-${mode}`}
                 disabled={stopping}
                 title={
-                  !live && showLive && isActive
+                  mode === 'chat' && showLive && isActive
                     ? isRu
                       ? 'Перейти в чат и остановить Live'
                       : 'Switch to Chat and stop Live'
                     : undefined
                 }
                 onClick={() => {
-                  if (live === showLive) return;
-                  if (live) setShowLive(true);
+                  if (mode === activeSubTab) return;
+                  if (mode === 'live') setActiveSubTab('live');
+                  else if (mode === 'web') setActiveSubTab('web');
                   else if (isActive || starting.current) void handleStop(true);
-                  else setShowLive(false);
+                  else setActiveSubTab('chat');
                 }}
-                className={`inline-flex items-center gap-1.5 h-8 px-3 rounded-md text-xs font-medium transition-colors cursor-pointer disabled:cursor-wait disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/60 ${
-                  showLive === live
-                    ? 'bg-[var(--elevated)] text-[var(--text)] shadow-sm'
+                className={`inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md text-xs font-medium transition-colors cursor-pointer disabled:cursor-wait disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/60 ${
+                  selected
+                    ? 'bg-[var(--text)] text-[var(--bg)]'
                     : 'text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--elevated)]/50'
                 }`}
               >
-                {busyChatTab ? <Loader2 size={14} className="animate-spin" /> : <Icon size={14} />}
-                {live ? t.assistantTabLive : t.assistantTabChat}
+                {busyChatTab ? <Loader2 size={13} className="animate-spin" /> : <Icon size={13} />}
+                {label}
               </button>
             );
           })}
@@ -316,9 +327,14 @@ export const LiveHubView: React.FC<LiveHubViewProps> = ({ onOpenSettings, onPrac
         </div>
       </header>
 
-      <div role="tabpanel" id="ai-chat" aria-label={t.assistantTabChat} hidden={showLive} className="min-h-0 flex-1">
+      <div role="tabpanel" id="ai-chat" aria-label={t.assistantTabChat} hidden={activeSubTab !== 'chat'} className="min-h-0 flex-1">
         {children}
       </div>
+      {showWeb && (
+        <div role="tabpanel" id="ai-web" aria-label={isRu ? 'Веб-AI' : 'Web AI'} className="min-h-0 flex-1 flex flex-col overflow-hidden">
+          <WebAiHub />
+        </div>
+      )}
       {showLive && (
       <div role="tabpanel" id="ai-live" aria-label={t.assistantTabLive} className="min-h-0 flex-1 flex overflow-hidden">
         {showSessionsRail && (

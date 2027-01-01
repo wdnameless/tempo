@@ -1,9 +1,32 @@
 import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
-import { ArrowUpRight, Brain, MessageSquare, MessageSquarePlus, Trash2 } from 'lucide-react';
+import {
+  ArrowUp,
+  ArrowUpRight,
+  ChevronDown,
+  MessageSquare,
+  MessageSquarePlus,
+  PanelLeft,
+  Shield,
+  ShieldCheck,
+  Terminal,
+  Trash2,
+  Wrench,
+} from 'lucide-react';
 import { applyAlarmDrafts } from '../services/alarmIntents';
 import { extractFirstUrl, fetchWebOrVideoContext } from '../services/alarmMedia';
 import { AIGateway } from '../services/aiGateway';
 import { useAIProvider, useProviders, setAIProvider, saveProvider, listProviderModels } from '../services/providers';
+import {
+  loadChatAccessMode,
+  saveChatAccessMode,
+  shouldUseChatAgent,
+  runChatAgent,
+  listenChatAgentSteps,
+  type ChatAccessMode,
+  type ChatAgentLiveStepEvent,
+  type PendingChatToolCall,
+} from '../services/chatAgent';
+import { FlagshipModelPicker, type ModelPickerProvider } from './ui/FlagshipModelPicker';
 import { recentConversation } from '../services/agentConversation';
 import type { LiveSessionRecord } from '../services/liveSessions';
 import type { AISettings, AlarmItem } from '../types';
@@ -27,6 +50,11 @@ function createMessageId(prefix: string): string {
 function createChatSessionId(): string {
   messageSeq += 1;
   return `session_${Date.now()}_${messageSeq}`;
+}
+
+function createAgentRunId(epoch: number): string {
+  messageSeq += 1;
+  return `run_${Date.now()}_${epoch}_${messageSeq}`;
 }
 
 const WEEKDAY_NAMES_RU = ['Вс', 'Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб'];
@@ -392,7 +420,18 @@ export const AIChat: React.FC<AIChatProps> = ({
   const { profiles: savedProviders } = useProviders();
   const customProviderId = customProvider?.id ?? '';
   const [modelPickerError, setModelPickerError] = useState<string | null>(null);
-  const [loadingModels, setLoadingModels] = useState(false);
+  const [loadingProviderId, setLoadingProviderId] = useState<string | null>(null);
+  const [providerCatalogs, setProviderCatalogs] = useState<Record<string, string[]>>({});
+  const [accessMode, setAccessMode] = useState<ChatAccessMode>(loadChatAccessMode);
+  const [showAccessMenu, setShowAccessMenu] = useState(false);
+  const [showSidebar, setShowSidebar] = useState(true);
+  const [liveSteps, setLiveSteps] = useState<ChatAgentLiveStepEvent[]>([]);
+  const [pendingAgentTool, setPendingAgentTool] = useState<{
+    prompt: string;
+    toolCall: PendingChatToolCall;
+  } | null>(null);
+  const accessMenuRef = useRef<HTMLDivElement | null>(null);
+  const activeRunIdRef = useRef<string>('');
   const requestEpochRef = useRef(0);
   const [legacyModel, setLegacyModel] = useState<string>(() =>
     StoreService.getPreference<string>('tempo_ai_model', aiSettings.model || 'gpt-4o-mini'),
@@ -411,25 +450,7 @@ export const AIChat: React.FC<AIChatProps> = ({
     providerId: '',
     models: [],
   });
-  const [fetchedModelsList, setFetchedModelsList] = useState<string[]>([]);
   const activeModel = customProvider ? customProvider.model : legacyModel;
-  const customModelOptions = useMemo(() => {
-    if (!customProvider) return [];
-    const set = new Set<string>();
-    if (customProvider.model?.trim()) set.add(customProvider.model.trim());
-    if (customModelsState.providerId === customProvider.id) {
-      for (const m of customModelsState.models) {
-        if (typeof m === 'string' && m.trim()) set.add(m.trim());
-      }
-    }
-    return Array.from(set);
-  }, [customProvider, customModelsState]);
-  const modelOptions = customProvider ? customModelOptions : availableModels;
-  const hasFetchedModels = customProvider
-    ? customModelsState.providerId === customProvider.id && customModelsState.models.length > 0
-    : fetchedModelsList.length > 0;
-  const [showModelMenu, setShowModelMenu] = useState(false);
-  const [customModelInput, setCustomModelInput] = useState('');
   const { inputText, isCompiling, pendingAlarms, pendingConfirm, applying } = turns.get(currentSessionId) ?? emptyTurn;
   const updateTurn = (patch: Partial<ChatTurnState>) => {
     setTurns((prev) => {
@@ -459,7 +480,6 @@ export const AIChat: React.FC<AIChatProps> = ({
     let active = true;
     void AIGateway.listModels(aiSettings.baseUrl).then((models) => {
       if (active && models && models.length > 0) {
-        setFetchedModelsList(models);
         setAvailableModels((prev) => Array.from(new Set([...prev, ...models])));
       }
     });
@@ -474,16 +494,41 @@ export const AIChat: React.FC<AIChatProps> = ({
     void listProviderModels(customProviderId)
       .then((models) => {
         if (!active) return;
-        setCustomModelsState({
-          providerId: customProviderId,
-          models: Array.isArray(models) ? models.filter((m) => typeof m === 'string' && m.trim()) : [],
-        });
+        const clean = Array.isArray(models) ? models.filter((m) => typeof m === 'string' && m.trim()) : [];
+        setCustomModelsState({ providerId: customProviderId, models: clean });
+        setProviderCatalogs((prev) => ({ ...prev, [customProviderId]: clean }));
       })
       .catch(() => {});
     return () => {
       active = false;
     };
   }, [customProviderId]);
+
+  useEffect(() => {
+    return listenChatAgentSteps((ev) => {
+      if (ev.runId !== activeRunIdRef.current) return;
+      setLiveSteps((prev) => {
+        const idx = prev.findIndex((s) => s.tool === ev.tool && s.status === 'running');
+        if (idx >= 0) {
+          const next = [...prev];
+          next[idx] = ev;
+          return next;
+        }
+        return [...prev, ev];
+      });
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!showAccessMenu) return;
+    const onOutside = (e: MouseEvent) => {
+      if (accessMenuRef.current && !accessMenuRef.current.contains(e.target as Node)) {
+        setShowAccessMenu(false);
+      }
+    };
+    window.addEventListener('mousedown', onOutside);
+    return () => window.removeEventListener('mousedown', onOutside);
+  }, [showAccessMenu]);
 
   useEffect(() => subscribePrefs((key, value) => {
     if (key === 'tempo_ai_model' && typeof value === 'string' && value) {
@@ -599,56 +644,71 @@ export const AIChat: React.FC<AIChatProps> = ({
     setShowSessionsMenu(false);
   };
 
-  const refreshModelList = async () => {
-    setLoadingModels(true);
+  const refreshProviderCatalog = useCallback(async (providerId: string) => {
+    setLoadingProviderId(providerId);
     setModelPickerError(null);
     try {
-      if (customProviderId) {
-        const models = await listProviderModels(customProviderId);
-        setCustomModelsState({
-          providerId: customProviderId,
-          models: Array.isArray(models) ? models.filter((m) => typeof m === 'string' && m.trim()) : [],
-        });
+      if (providerId && providerId !== '__default__') {
+        const models = await listProviderModels(providerId);
+        const clean = Array.isArray(models) ? models.filter((m) => typeof m === 'string' && m.trim()) : [];
+        setProviderCatalogs((prev) => ({ ...prev, [providerId]: clean }));
+        if (providerId === customProviderId) {
+          setCustomModelsState({ providerId, models: clean });
+        }
       } else {
         const models = await AIGateway.listModels(aiSettings.baseUrl);
         if (models && models.length > 0) {
-          setFetchedModelsList(models);
           setAvailableModels((prev) => Array.from(new Set([...prev, ...models])));
         }
       }
     } catch {
-      setModelPickerError(lang === 'ru' ? 'Не удалось загрузить каталог моделей — введите ID вручную ниже.' : 'Could not fetch model catalog — enter model ID below.');
+      setModelPickerError(
+        lang === 'ru'
+          ? 'Не удалось загрузить каталог моделей — введите ID вручную ниже.'
+          : 'Could not fetch model catalog — enter model ID below.',
+      );
     } finally {
-      setLoadingModels(false);
+      setLoadingProviderId(null);
     }
-  };
+  }, [aiSettings.baseUrl, customProviderId, lang]);
 
-  const handleSelectModel = async (model: string) => {
+  const handleSelectModel = async (providerId: string, model: string) => {
     if (!model.trim()) return;
     const cleanModel = model.trim();
     setModelPickerError(null);
-    if (customProvider) {
+    const targetCustom =
+      providerId && providerId !== '__default__'
+        ? savedProviders.find((p) => p.id === providerId) ?? customProvider
+        : undefined;
+
+    if (targetCustom) {
       try {
-        await saveProvider({ ...customProvider, model: cleanModel }, '');
+        await saveProvider({ ...targetCustom, model: cleanModel }, '');
         setCustomModelsState((prev) =>
-          prev.providerId === customProvider.id
+          prev.providerId === targetCustom.id
             ? { providerId: prev.providerId, models: Array.from(new Set([...prev.models, cleanModel])) }
             : prev,
         );
+        setProviderCatalogs((prev) => ({
+          ...prev,
+          [targetCustom.id]: Array.from(new Set([...(prev[targetCustom.id] ?? []), cleanModel])),
+        }));
       } catch (err) {
         setModelPickerError(
-          err instanceof Error && err.message ? err.message : (lang === 'ru' ? 'Не удалось переключить модель' : 'Failed to switch model'),
+          err instanceof Error && err.message
+            ? err.message
+            : lang === 'ru'
+              ? 'Не удалось переключить модель'
+              : 'Failed to switch model',
         );
         return;
       }
-      setShowModelMenu(false);
-      setCustomModelInput('');
       return;
     }
+
     setLegacyModel(cleanModel);
     StoreService.setPreference('tempo_ai_model', cleanModel);
 
-    // 1. Persist model into tempo_ai_models registry (Set, persist)
     const currentRegistry = StoreService.getPreference<string[]>('tempo_ai_models', []);
     const updatedRegistry = Array.from(new Set([...currentRegistry, cleanModel]));
     StoreService.setPreference('tempo_ai_models', updatedRegistry);
@@ -658,9 +718,31 @@ export const AIChat: React.FC<AIChatProps> = ({
     if (onUpdateAISettings) {
       onUpdateAISettings({ ...aiSettings, model: cleanModel });
     }
-    setShowModelMenu(false);
-    setCustomModelInput('');
   };
+
+  const pickerProviders: ModelPickerProvider[] = useMemo(() => {
+    const list: ModelPickerProvider[] = savedProviders.map((p) => {
+      const fromCatalog = providerCatalogs[p.id] ?? (customModelsState.providerId === p.id ? customModelsState.models : []);
+      const models = Array.from(new Set([...(p.model ? [p.model] : []), ...fromCatalog]));
+      return {
+        id: p.id,
+        name: p.name,
+        models,
+        allowCustom: true,
+        loading: loadingProviderId === p.id,
+        onRefresh: () => refreshProviderCatalog(p.id),
+      };
+    });
+    list.push({
+      id: '__default__',
+      name: lang === 'ru' ? 'Базовый API' : 'Default',
+      models: availableModels,
+      allowCustom: true,
+      loading: loadingProviderId === '__default__',
+      onRefresh: () => refreshProviderCatalog('__default__'),
+    });
+    return list;
+  }, [savedProviders, providerCatalogs, customModelsState, availableModels, loadingProviderId, lang, refreshProviderCatalog]);
 
 
   const handleConfirmAlarms = async () => {
@@ -716,7 +798,75 @@ export const AIChat: React.FC<AIChatProps> = ({
 
   const handleCancelCompiling = () => {
     requestEpochRef.current += 1;
+    activeRunIdRef.current = '';
+    setLiveSteps([]);
     updateTurn({ isCompiling: false });
+  };
+
+  const runAgentTurn = async (
+    promptText: string,
+    myEpoch: number,
+    approvedTool: PendingChatToolCall | null = null,
+  ) => {
+    const runId = createAgentRunId(myEpoch);
+    activeRunIdRef.current = runId;
+    setLiveSteps([]);
+    const chatHistory = currentMessages
+      .slice(-10)
+      .filter((m) => m.sender === 'user' || m.sender === 'assistant')
+      .map((m) => ({
+        role: m.sender === 'assistant' ? ('assistant' as const) : ('user' as const),
+        content: m.text,
+      }));
+    const res = await runChatAgent({
+      runId,
+      prompt: promptText,
+      history: chatHistory,
+      accessLevel: accessMode,
+      providerId: customProvider?.id,
+      baseUrl: customProvider ? customProvider.baseUrl : aiSettings.baseUrl,
+      model: activeModel,
+      approvedTool,
+    });
+    if (myEpoch !== requestEpochRef.current) return;
+    setLiveSteps([]);
+
+    if (res.error) {
+      sendAssistantMsg(`Ошибка агента: ${res.error}`, 'err');
+      return;
+    }
+    if (res.pendingAction) {
+      setPendingAgentTool({ prompt: promptText, toolCall: res.pendingAction });
+      sendAssistantMsg(res.reply || `Подтвердите выполнение: ${res.pendingAction.tool}`);
+      return;
+    }
+    const stepBlock =
+      res.steps.length > 0
+        ? res.steps
+            .map((s) => `${s.ok ? '✓' : '✕'} ${s.tool}: ${s.summary}`)
+            .join('\n') + '\n\n'
+        : '';
+    sendAssistantMsg(`${stepBlock}${res.reply || 'Готово.'}`);
+  };
+
+  const handleApproveAgentTool = async () => {
+    if (!pendingAgentTool || isCompiling) return;
+    const pending = pendingAgentTool;
+    setPendingAgentTool(null);
+    const myEpoch = ++requestEpochRef.current;
+    updateTurn({ isCompiling: true });
+    try {
+      await runAgentTurn(pending.prompt, myEpoch, pending.toolCall);
+    } catch (err: unknown) {
+      if (myEpoch === requestEpochRef.current) {
+        const msg = err instanceof Error ? err.message : String(err);
+        sendAssistantMsg(`Ошибка выполнения инструмента: ${msg}`, 'err');
+      }
+    } finally {
+      if (myEpoch === requestEpochRef.current) {
+        updateTurn({ isCompiling: false });
+      }
+    }
   };
 
   const handleSend = async (e?: React.FormEvent) => {
@@ -725,6 +875,7 @@ export const AIChat: React.FC<AIChatProps> = ({
 
     const myEpoch = ++requestEpochRef.current;
     const textToSend = inputText.trim();
+    setPendingAgentTool(null);
     updateTurn({ inputText: '', isCompiling: true });
 
     soundService.playCountdownTick();
@@ -761,13 +912,19 @@ export const AIChat: React.FC<AIChatProps> = ({
         onNavigateToModule('alarms');
       }
 
-      // 2. Enrich message with fetched YouTube/web content (bounded to 8s so links never hang chat)
+      // 1.5 Route YouTube, web, PC, file, and Full-access tasks to the universal Rust Chat Agent
+      if (shouldUseChatAgent(textToSend, accessMode)) {
+        await runAgentTurn(textToSend, myEpoch);
+        return;
+      }
+
+      // 2. Enrich message with fetched YouTube/web content (20s bound for captions)
       let compilerInput = textToSend;
       const sharedUrl = extractFirstUrl(textToSend);
       if (sharedUrl) {
         const fetched = await Promise.race([
           fetchWebOrVideoContext(sharedUrl),
-          new Promise<null>((resolve) => setTimeout(() => resolve(null), 8_000)),
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), 20_000)),
         ]);
         if (myEpoch !== requestEpochRef.current) return;
         if (fetched?.text) {
@@ -856,9 +1013,10 @@ export const AIChat: React.FC<AIChatProps> = ({
       data-testid="ai-chat"
       className="flex h-full min-h-0 bg-[var(--bg)] text-[var(--text)] overflow-hidden"
     >
+      {showSidebar && (
       <aside
         data-testid="chat-sidebar"
-        className="w-56 xl:w-60 shrink-0 border-r border-[var(--border-subtle)] bg-[var(--surface)]/50 hidden lg:flex flex-col overflow-hidden"
+        className="w-52 shrink-0 border-r border-[var(--border-subtle)] bg-[var(--surface)]/35 hidden lg:flex flex-col overflow-hidden"
       >
         <div className="px-3 py-2.5 border-b border-[var(--border)]/60 flex items-center justify-between gap-2 shrink-0">
           <span className="text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)] truncate">
@@ -946,44 +1104,51 @@ export const AIChat: React.FC<AIChatProps> = ({
           </div>
         )}
       </aside>
+      )}
       <div className="flex flex-col flex-1 min-w-0 min-h-0">
-      <div className="flex items-center gap-3 px-5 py-2 text-xs border-b border-[var(--border)] shrink-0">
+      {/* Minimalist whisper-quiet session strip (model & access live in the composer below) */}
+      <div className="flex items-center gap-2 px-4 h-9 text-xs border-b border-[var(--border-subtle)]/60 shrink-0">
+            <button
+              type="button"
+              onClick={() => setShowSidebar((v) => !v)}
+              title={lang === 'ru' ? 'История чатов' : 'Chat history'}
+              className="hidden lg:inline-flex items-center justify-center w-6 h-6 rounded-md text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface-hover)] transition-colors cursor-pointer"
+            >
+              <PanelLeft size={14} />
+            </button>
+
             <div className="flex items-center space-x-1 lg:hidden">
               <button
                 type="button"
                 data-testid="new-chat-button-mobile"
                 onClick={handleNewChat}
-                className="px-2 py-1 rounded-md text-xs font-medium bg-[var(--accent)]/15 text-[var(--accent)] hover:bg-[var(--accent)]/25 transition-all flex items-center space-x-1"
+                className="px-2 py-1 rounded-md text-xs font-medium text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface-hover)] transition-all flex items-center space-x-1 cursor-pointer"
                 title={t.chatNew}
               >
-                <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 4v16m8-8H3" />
-                </svg>
+                <MessageSquarePlus size={13} />
                 <span>{t.chatNew}</span>
               </button>
-
             </div>
+
             {/* Session switcher */}
             <div className="relative">
               <button
                 type="button"
                 data-testid="chat-session-select"
                 onClick={() => setShowSessionsMenu((v) => !v)}
-                className="flex items-center space-x-1.5 max-w-[170px] truncate text-[var(--text)] hover:text-[var(--accent)] font-medium text-left transition-colors"
+                className="flex items-center space-x-1.5 max-w-[220px] truncate text-[var(--text-muted)] hover:text-[var(--text)] font-medium text-left transition-colors cursor-pointer"
                 title={lang === 'ru' ? 'Переключить разговор' : 'Switch conversation'}
               >
                 <span className="truncate">{sessionDisplayName}</span>
-                <svg className="w-3 h-3 shrink-0 text-[var(--text-muted)]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
-                </svg>
+                <ChevronDown size={12} className="shrink-0 opacity-60" />
               </button>
 
               {showSessionsMenu && (
                 <div
                   data-testid="chat-sessions-dropdown"
-                  className="absolute left-0 top-full mt-1 w-64 bg-[var(--surface)] border border-[var(--border)] rounded-xl shadow-2xl py-1 z-50 text-xs max-h-60 overflow-y-auto"
+                  className="absolute left-0 top-full mt-1 w-64 bg-[var(--card)] border border-[var(--border)] rounded-xl shadow-2xl py-1 z-50 text-xs max-h-60 overflow-y-auto"
                 >
-                  <div className="px-3 py-1 text-[10px] uppercase font-bold text-[var(--text-muted)] tracking-wider">
+                  <div className="px-3 py-1 text-[10px] uppercase font-semibold text-[var(--text-muted)] tracking-wider">
                     {t.chatRecentSessions}
                   </div>
                   {sessions.map((s) => {
@@ -994,8 +1159,8 @@ export const AIChat: React.FC<AIChatProps> = ({
                         type="button"
                         data-testid={`chat-session-item-${s.id}`}
                         onClick={() => handleSelectSession(s.id)}
-                        className={`w-full text-left px-3 py-1.5 flex items-center justify-between hover:bg-[var(--elevated)] transition-colors ${
-                          isActive ? 'text-[var(--accent)] font-semibold bg-[var(--accent)]/10' : 'text-[var(--text)]'
+                        className={`w-full text-left px-3 py-1.5 flex items-center justify-between hover:bg-[var(--surface-hover)] transition-colors cursor-pointer ${
+                          isActive ? 'text-[var(--text)] font-semibold bg-[var(--surface-active)]' : 'text-[var(--text-muted)]'
                         }`}
                       >
                         <span className="truncate pr-2">{s.title}</span>
@@ -1005,155 +1170,6 @@ export const AIChat: React.FC<AIChatProps> = ({
                   })}
                 </div>
               )}
-            </div>
-
-            {/* Context usage meter + Model picker */}
-            <div className="ml-auto flex items-center gap-2 shrink-0">
-              <ContextMeter usage={chatContextUsage} testId="chat-context-meter" />
-            <div className="relative">
-              <button
-                type="button"
-                data-testid="chat-model-picker-button"
-                onClick={() => setShowModelMenu((v) => !v)}
-                className="flex items-center space-x-1 px-2 py-0.5 rounded-lg border border-[var(--border)] bg-[var(--elevated)]/80 hover:border-[var(--accent)] transition-all font-mono text-[11px]"
-                title="Выбрать модель ИИ"
-              >
-                <Brain size={14} className="text-[var(--accent)]" />
-                <span className="max-w-[110px] truncate">{activeModel || t.chatModel}</span>
-                <svg className="w-2.5 h-2.5 text-[var(--text-muted)]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
-                </svg>
-              </button>
-
-              {showModelMenu && (
-                <div
-                  data-testid="chat-model-dropdown"
-                  className="absolute right-0 top-full mt-1.5 w-72 bg-[var(--surface)] border border-[var(--border)] rounded-xl shadow-xl p-2.5 z-50 text-xs space-y-2"
-                >
-                  {/* Saved custom providers switcher */}
-                  {savedProviders.length > 0 && (
-                    <div className="space-y-1 pb-2 border-b border-[var(--border-subtle)]">
-                      <div className="text-[10px] uppercase font-semibold text-[var(--text-muted)] tracking-wider px-1">
-                        {lang === 'ru' ? 'Провайдеры' : 'Providers'}
-                      </div>
-                      <div className="flex flex-wrap gap-1">
-                        {savedProviders.map((p) => {
-                          const isSelected = customProviderId === p.id;
-                          return (
-                            <button
-                              key={p.id}
-                              type="button"
-                              onClick={() => {
-                                setModelPickerError(null);
-                                setAIProvider(p.id);
-                              }}
-                              className={`px-2 py-1 rounded-md text-[11px] font-medium border transition-colors cursor-pointer ${
-                                isSelected
-                                  ? 'bg-[var(--accent)] text-[var(--accent-fg)] border-transparent'
-                                  : 'bg-[var(--bg)] text-[var(--text-muted)] border-[var(--border)] hover:text-[var(--text)]'
-                              }`}
-                            >
-                              {p.name}
-                            </button>
-                          );
-                        })}
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setModelPickerError(null);
-                            setAIProvider('');
-                          }}
-                          className={`px-2 py-1 rounded-md text-[11px] font-medium border transition-colors cursor-pointer ${
-                            !customProviderId
-                              ? 'bg-[var(--accent)] text-[var(--accent-fg)] border-transparent'
-                              : 'bg-[var(--bg)] text-[var(--text-muted)] border-[var(--border)] hover:text-[var(--text)]'
-                          }`}
-                        >
-                          {lang === 'ru' ? 'Базовый' : 'Default'}
-                        </button>
-                      </div>
-                    </div>
-                  )}
-
-                  <div className="flex items-center justify-between px-1">
-                    <span className="text-[10px] uppercase font-semibold text-[var(--text-muted)] tracking-wider">
-                      {t.chatModel}
-                    </span>
-                    <button
-                      type="button"
-                      disabled={loadingModels}
-                      onClick={() => void refreshModelList()}
-                      className="text-[10px] text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer disabled:opacity-40"
-                    >
-                      {loadingModels ? (lang === 'ru' ? 'Загрузка…' : 'Loading…') : (lang === 'ru' ? 'Обновить' : 'Refresh')}
-                    </button>
-                  </div>
-                  <div className="space-y-1 max-h-48 overflow-y-auto pr-0.5">
-                    {modelOptions.map((m) => {
-                      const isActive = m === activeModel;
-                      return (
-                        <button
-                          key={m}
-                          type="button"
-                          data-testid={`model-option-${m}`}
-                          onClick={() => void handleSelectModel(m)}
-                          className={`w-full text-left px-2.5 py-1.5 rounded-lg flex items-center justify-between font-mono text-[11px] transition-colors cursor-pointer ${
-                            isActive
-                              ? 'bg-[var(--accent)] text-[var(--accent-fg)] font-semibold'
-                              : 'hover:bg-[var(--elevated)] text-[var(--text)]'
-                          }`}
-                          style={isActive ? { color: 'var(--accent-fg, #000)' } : undefined}
-                        >
-                          <span className="truncate">{m}</span>
-                          {isActive && <span>✓</span>}
-                        </button>
-                      );
-                    })}
-                  </div>
-                  {modelPickerError && (
-                    <div className="px-2 py-1 text-[10px] text-[var(--danger-text)] bg-[var(--danger-soft)] rounded-md">
-                      {modelPickerError}
-                    </div>
-                  )}
-                  {modelOptions.length <= 1 && !hasFetchedModels && !modelPickerError && (
-                    <div
-                      data-testid="chat-no-models-hint"
-                      className="px-2 py-1 text-[10px] text-[var(--text-muted)] leading-tight"
-                    >
-                      {lang === 'ru' ? 'Нажмите «Обновить» или введите ID модели ниже.' : 'Click Refresh or enter a model ID below.'}
-                    </div>
-                  )}
-
-                  {/* Free-text model input */}
-                  <div className="pt-2 border-t border-[var(--border)] flex items-center space-x-1.5">
-                    <input
-                      type="text"
-                      data-testid="chat-custom-model-input"
-                      value={customModelInput}
-                      onChange={(e) => setCustomModelInput(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
-                          e.preventDefault();
-                          void handleSelectModel(customModelInput);
-                        }
-                      }}
-                      placeholder={t.chatCustomModel}
-                      className="flex-1 bg-[var(--elevated)] text-[var(--text)] placeholder-[var(--text-muted)] text-[11px] px-2 py-1 rounded-lg border border-[var(--border)] focus:outline-none focus:border-[var(--accent)] font-mono"
-                    />
-                    <button
-                      type="button"
-                      data-testid="chat-custom-model-apply"
-                      disabled={!customModelInput.trim()}
-                      onClick={() => void handleSelectModel(customModelInput)}
-                      className="px-2 py-1 bg-[var(--accent)] text-[var(--accent-fg)] text-[11px] font-medium rounded-lg disabled:opacity-40 hover:opacity-90 transition-opacity cursor-pointer"
-                      style={{ color: 'var(--accent-fg, #000)' }}
-                    >
-                      OK
-                    </button>
-                  </div>
-                </div>
-              )}
-            </div>
             </div>
       </div>
 
@@ -1303,59 +1319,218 @@ export const AIChat: React.FC<AIChatProps> = ({
           </fieldset>
         )}
 
-        {isCompiling && (
-          <div className="flex items-center justify-between gap-3 text-[var(--text-muted)] text-xs px-3 py-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface)]/60">
-            <div className="flex items-center space-x-2">
-              <div className="w-1.5 h-1.5 rounded-full bg-[var(--accent)] animate-pulse" />
-              <span>{t.chatCompiling}</span>
+        {/* Pending PC / Tool Confirmation Card (Ask PC mode) */}
+        {pendingAgentTool && (
+          <div
+            data-testid="chat-agent-confirm-card"
+            className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-3.5 space-y-2.5 text-xs"
+          >
+            <div className="flex items-center gap-2 font-medium text-[var(--text)]">
+              <Wrench size={13} className="text-[var(--text-muted)]" />
+              <span>
+                {lang === 'ru' ? 'Подтверждение действия на ПК' : 'Confirm PC action'}:{' '}
+                <code className="font-mono">{pendingAgentTool.toolCall.tool}</code>
+              </span>
             </div>
-            <button
-              type="button"
-              data-testid="chat-cancel-btn"
-              onClick={handleCancelCompiling}
-              className="px-2 py-0.5 rounded-md text-[11px] text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--elevated)] border border-[var(--border)] transition-colors cursor-pointer"
-            >
-              {lang === 'ru' ? 'Стоп' : 'Stop'}
-            </button>
+            <pre className="p-2 rounded-lg bg-[var(--bg)] border border-[var(--border-subtle)] text-[11px] font-mono text-[var(--text-muted)] overflow-x-auto">
+              {JSON.stringify(pendingAgentTool.toolCall.arguments, null, 2)}
+            </pre>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void handleApproveAgentTool()}
+                className="px-3 py-1.5 rounded-lg bg-[var(--text)] text-[var(--bg)] font-medium hover:opacity-90 cursor-pointer"
+              >
+                {lang === 'ru' ? 'Выполнить' : 'Run'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setPendingAgentTool(null)}
+                className="px-3 py-1.5 rounded-lg border border-[var(--border)] text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer"
+              >
+                {lang === 'ru' ? 'Отмена' : 'Cancel'}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {isCompiling && (
+          <div className="space-y-1.5 px-3 py-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface)]/60 text-xs">
+            <div className="flex items-center justify-between gap-3 text-[var(--text-muted)]">
+              <div className="flex items-center space-x-2">
+                <div className="w-1.5 h-1.5 rounded-full bg-[var(--text)] animate-pulse" />
+                <span>{t.chatCompiling}</span>
+              </div>
+              <button
+                type="button"
+                data-testid="chat-cancel-btn"
+                onClick={handleCancelCompiling}
+                className="px-2 py-0.5 rounded-md text-[11px] text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--elevated)] border border-[var(--border)] transition-colors cursor-pointer"
+              >
+                {lang === 'ru' ? 'Стоп' : 'Stop'}
+              </button>
+            </div>
+            {liveSteps.length > 0 && (
+              <div className="space-y-1 pt-1 border-t border-[var(--border-subtle)]">
+                {liveSteps.map((st, idx) => (
+                  <div key={`${st.tool}-${idx}`} className="flex items-center gap-2 text-[11px] text-[var(--text-muted)]">
+                    <span className="font-mono text-[var(--text)]">{st.tool}</span>
+                    <span className="truncate opacity-80">{st.summary}</span>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         )}
         <div ref={messagesEndRef} />
         </div>
       </div>
 
+      {/* Flagship Codex / Paseo-style Unified Composer Card */}
       <form
         onSubmit={handleSend}
         className="mx-auto w-full max-w-[50.5rem] px-5 pb-4 pt-1 shrink-0"
       >
-        <div className="relative flex items-center">
-          <input
-            type="text"
-            ref={composer}
-            aria-label={t.chatInputPlaceholder}
-            value={inputText}
-            onChange={(e) => updateTurn({ inputText: e.target.value })}
-            placeholder={t.chatInputPlaceholder}
-            disabled={isCompiling}
-            className="w-full bg-[var(--surface)] text-[var(--text)] placeholder-[var(--text-muted)] text-sm rounded-2xl pl-4 pr-12 py-3.5 border border-[var(--border)] focus:outline-none focus:border-[var(--accent)]"
-          />
-          <button
-            type="submit"
-            disabled={!inputText.trim() || isCompiling || applying}
-            className="absolute right-1.5 p-1.5 rounded-lg bg-[var(--accent)] text-[var(--accent-fg)] disabled:opacity-40 disabled:hover:bg-[var(--accent)] hover:opacity-90 transition-all cursor-pointer disabled:cursor-not-allowed"
-            style={{ color: 'var(--accent-fg, #000)' }}
-            aria-label={t.chatSend}
-          >
-            <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M14 5l7 7m0 0l-7 7m7-7H3" />
-            </svg>
-          </button>
+        <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] focus-within:border-[var(--border-strong)] transition-colors">
+          <div className="px-4 pt-3 pb-2">
+            <input
+              type="text"
+              ref={composer}
+              aria-label={t.chatInputPlaceholder}
+              value={inputText}
+              onChange={(e) => updateTurn({ inputText: e.target.value })}
+              placeholder={t.chatInputPlaceholder}
+              disabled={isCompiling}
+              className="w-full bg-transparent text-[var(--text)] placeholder-[var(--text-muted)] text-sm focus:outline-none"
+            />
+          </div>
+
+          <div className="flex items-center justify-between gap-2 px-2.5 pb-2 pt-1">
+            {/* Left controls: Two-Pane Model Picker + Access Mode (exact Paseo/Codex layout) */}
+            <div className="flex items-center gap-1 min-w-0">
+              <FlagshipModelPicker
+                providers={pickerProviders}
+                selectedProviderId={customProviderId || '__default__'}
+                selectedModel={activeModel || t.chatModel}
+                onSelectProvider={(pid) => {
+                  setModelPickerError(null);
+                  setAIProvider(pid === '__default__' ? '' : pid);
+                }}
+                onSelectModel={handleSelectModel}
+                onManageProviders={handleOpenAISettings}
+                ru={lang === 'ru'}
+                align="up"
+                side="left"
+                error={modelPickerError}
+                buttonTestId="chat-model-picker-button"
+                menuTestId="chat-model-dropdown"
+                customInputTestId="chat-custom-model-input"
+                customApplyTestId="chat-custom-model-apply"
+              />
+
+              {/* Access / PC Control Mode */}
+              <div className="relative" ref={accessMenuRef}>
+                <button
+                  type="button"
+                  data-testid="chat-access-mode-btn"
+                  onClick={() => setShowAccessMenu((v) => !v)}
+                  title={lang === 'ru' ? 'Уровень доступа инструментов на ПК' : 'PC & tool access level'}
+                  className="inline-flex items-center gap-1.5 h-7 px-2 rounded-lg text-xs text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface-hover)] transition-colors cursor-pointer"
+                >
+                  {accessMode === 'full' ? (
+                    <Terminal size={12} className="text-[var(--text)]" />
+                  ) : accessMode === 'ask' ? (
+                    <ShieldCheck size={12} />
+                  ) : (
+                    <Shield size={12} />
+                  )}
+                  <span className="hidden sm:inline">
+                    {accessMode === 'full'
+                      ? (lang === 'ru' ? 'Полный доступ' : 'Full access')
+                      : accessMode === 'ask'
+                        ? (lang === 'ru' ? 'С подтверждением' : 'Ask PC')
+                        : (lang === 'ru' ? 'Только чтение' : 'Read only')}
+                  </span>
+                  <ChevronDown size={11} className="opacity-70" />
+                </button>
+
+                {showAccessMenu && (
+                  <div className="absolute left-0 bottom-full mb-2 w-56 p-1.5 rounded-xl border border-[var(--border)] bg-[var(--card)] shadow-2xl z-50 text-xs space-y-0.5">
+                    {(
+                      [
+                        {
+                          id: 'read' as const,
+                          titleRu: 'Только чтение',
+                          titleEn: 'Read only',
+                          descRu: 'YouTube, веб-поиск, чтение файлов',
+                          descEn: 'YouTube, web search, file reads',
+                        },
+                        {
+                          id: 'ask' as const,
+                          titleRu: 'С подтверждением',
+                          titleEn: 'Ask before PC actions',
+                          descRu: 'Спрашивает перед запуском команд и программ',
+                          descEn: 'Confirms before shell, apps & file writes',
+                        },
+                        {
+                          id: 'full' as const,
+                          titleRu: 'Полный доступ',
+                          titleEn: 'Full access',
+                          descRu: 'Автономные инструменты ПК, файлы, YouTube',
+                          descEn: 'Autonomous PC, files, shell & YouTube',
+                        },
+                      ] as const
+                    ).map((opt) => {
+                      const active = accessMode === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => {
+                            setAccessMode(opt.id);
+                            saveChatAccessMode(opt.id);
+                            setShowAccessMenu(false);
+                          }}
+                          className={`w-full text-left px-2.5 py-2 rounded-lg transition-colors cursor-pointer ${
+                            active
+                              ? 'bg-[var(--surface-active)] text-[var(--text)]'
+                              : 'text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--surface-hover)]'
+                          }`}
+                        >
+                          <div className="font-medium text-xs text-[var(--text)]">
+                            {lang === 'ru' ? opt.titleRu : opt.titleEn}
+                          </div>
+                          <div className="text-[10px] text-[var(--text-muted)] mt-0.5">
+                            {lang === 'ru' ? opt.descRu : opt.descEn}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Right controls: Subtle Context Meter + Send */}
+            <div className="flex items-center gap-2 shrink-0">
+              <ContextMeter usage={chatContextUsage} testId="chat-context-meter" />
+              <button
+                type="submit"
+                disabled={!inputText.trim() || isCompiling || applying}
+                className="w-7 h-7 rounded-lg flex items-center justify-center bg-[var(--accent)] text-[var(--accent-fg)] disabled:opacity-30 hover:opacity-90 transition-opacity cursor-pointer disabled:cursor-not-allowed"
+                aria-label={t.chatSend}
+              >
+                <ArrowUp size={14} strokeWidth={2.2} />
+              </button>
+            </div>
+          </div>
         </div>
         {!hasRemoteKey && (
           <div className="flex items-center gap-1.5 px-1 pt-2 text-xs text-[var(--text-muted)]" data-testid="chat-need-key">
             <button
               type="button"
               onClick={handleOpenAISettings}
-              className="text-xs text-[var(--accent)] hover:underline flex items-center gap-1 text-left cursor-pointer"
+              className="text-xs text-[var(--text)] hover:underline flex items-center gap-1 text-left cursor-pointer"
               data-testid="chat-settings-link"
             >
               <span>{t.chatNeedKey}</span>

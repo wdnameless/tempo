@@ -303,7 +303,7 @@ export const AlarmCenter: React.FC<AlarmCenterProps> = ({
           loud rather than left in a list only the backend can see. */}
       {missedDigestEnabled && missed.length > 0 && !ringing && (
         <div
-          className="fixed top-3 left-1/2 -translate-x-1/2 z-[65] max-w-[340px] w-[calc(100%-24px)] rounded-[var(--radius-card)] border border-[var(--border-strong)] bg-[var(--surface-elevated)] px-3.5 py-2.5 shadow-xl"
+          className="fixed bottom-4 right-4 z-[65] max-w-[340px] w-[calc(100%-32px)] rounded-[var(--radius-card)] border border-[var(--border-strong)] bg-[var(--surface-elevated)] px-3.5 py-2.5 shadow-xl"
         >
           <div className="flex items-start gap-2">
             <BellOff size={13} className="mt-0.5 shrink-0" style={{ color: theme.subtext }} />

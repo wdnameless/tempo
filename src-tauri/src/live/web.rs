@@ -842,6 +842,472 @@ pub fn extract_youtube_player_fields(html: &str) -> (Option<String>, Option<Stri
     (title, description, preferred_caption.map(|(_, u)| u))
 }
 
+/// Extracts an optional timestamp in seconds from a YouTube URL (`?t=7158s`,
+/// `?t=7158`, `?t=1h59m18s`, `&start=7158`).
+pub fn extract_youtube_timestamp_secs(url: &str) -> Option<u64> {
+    let parsed = reqwest::Url::parse(url.trim()).ok()?;
+    let raw = parsed
+        .query_pairs()
+        .find(|(k, _)| k == "t" || k == "start")
+        .map(|(_, v)| v.into_owned())?;
+    let s = raw.trim().to_ascii_lowercase();
+    if s.is_empty() {
+        return None;
+    }
+    if let Ok(n) = s.trim_end_matches('s').parse::<u64>() {
+        return Some(n);
+    }
+    let mut total: u64 = 0;
+    let mut num = String::new();
+    let mut matched = false;
+    for ch in s.chars() {
+        if ch.is_ascii_digit() {
+            num.push(ch);
+        } else {
+            let val: u64 = num.parse().ok()?;
+            num.clear();
+            matched = true;
+            match ch {
+                'h' => total = total.saturating_add(val.saturating_mul(3600)),
+                'm' => total = total.saturating_add(val.saturating_mul(60)),
+                's' => total = total.saturating_add(val),
+                _ => return None,
+            }
+        }
+    }
+    if !num.is_empty() {
+        if let Ok(val) = num.parse::<u64>() {
+            total = total.saturating_add(val);
+            matched = true;
+        }
+    }
+    if matched { Some(total) } else { None }
+}
+
+fn format_hms(secs: u64) -> String {
+    let h = secs / 3600;
+    let m = (secs % 3600) / 60;
+    let s = secs % 60;
+    if h > 0 {
+        format!("{h:02}:{m:02}:{s:02}")
+    } else {
+        format!("{m:02}:{s:02}")
+    }
+}
+
+fn decode_xml_entities_deep(s: &str) -> String {
+    let once = decode_html_entities(s)
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+        .replace("&#x27;", "'")
+        .replace("&amp;#39;", "'");
+    decode_html_entities(&once)
+}
+
+/// Parses YouTube captions from JSON3, classic `<text start="...">` XML, srv3 `<p t="...">` XML,
+/// or WebVTT into `(start_seconds, clean_text)` segments.
+pub fn parse_youtube_caption_segments(raw: &str) -> Vec<(u64, String)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+
+    // 1. JSON3 format (`{"events":[{"tStartMs":...,"segs":[{"utf8":"..."}]}]}`)
+    if trimmed.starts_with('{') {
+        if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
+            if let Some(events) = val.get("events").and_then(Value::as_array) {
+                let mut out = Vec::new();
+                for ev in events {
+                    let start_ms = ev.get("tStartMs").and_then(Value::as_u64).unwrap_or(0);
+                    let Some(segs) = ev.get("segs").and_then(Value::as_array) else {
+                        continue;
+                    };
+                    let mut line = String::new();
+                    for seg in segs {
+                        if let Some(t) = seg.get("utf8").and_then(Value::as_str) {
+                            line.push_str(t);
+                        }
+                    }
+                    let clean = line
+                        .replace('\n', " ")
+                        .split_whitespace()
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    if !clean.is_empty() {
+                        out.push((start_ms / 1000, clean));
+                    }
+                }
+                if !out.is_empty() {
+                    return out;
+                }
+            }
+        }
+    }
+
+    // 2. Classic timedtext XML (`<text start="12.34" ...>`)
+    if trimmed.contains("<text") {
+        let mut out = Vec::new();
+        for seg in trimmed.split("<text").skip(1) {
+            let Some((attrs, body)) = seg.split_once('>') else {
+                continue;
+            };
+            let Some(inner) = body.split("</text>").next() else {
+                continue;
+            };
+            let start_secs = attrs
+                .split("start=\"")
+                .nth(1)
+                .and_then(|s| s.split('"').next())
+                .and_then(|n| n.parse::<f64>().ok())
+                .map(|f| f.max(0.0).floor() as u64)
+                .unwrap_or(0);
+            let clean = decode_xml_entities_deep(&html_to_plain_text(inner))
+                .replace('\n', " ")
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            if !clean.is_empty() {
+                out.push((start_secs, clean));
+            }
+        }
+        if !out.is_empty() {
+            return out;
+        }
+    }
+
+    // 3. srv3 XML (`<p t="7158200" d="...">...`)
+    if trimmed.contains("<p ") && trimmed.contains("t=\"") {
+        let mut out = Vec::new();
+        for seg in trimmed.split("<p ").skip(1) {
+            let Some((attrs, body)) = seg.split_once('>') else {
+                continue;
+            };
+            let Some(inner) = body.split("</p>").next() else {
+                continue;
+            };
+            let start_ms = attrs
+                .split("t=\"")
+                .nth(1)
+                .and_then(|s| s.split('"').next())
+                .and_then(|n| n.parse::<u64>().ok())
+                .unwrap_or(0);
+            let clean = decode_xml_entities_deep(&html_to_plain_text(inner))
+                .replace('\n', " ")
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            if !clean.is_empty() {
+                out.push((start_ms / 1000, clean));
+            }
+        }
+        if !out.is_empty() {
+            return out;
+        }
+    }
+
+    // 4. WebVTT (`01:59:18.000 --> 01:59:22.000`)
+    if trimmed.contains("-->") {
+        let mut out: Vec<(u64, String)> = Vec::new();
+        let mut cur_secs: Option<u64> = None;
+        for line in trimmed.lines() {
+            let l = line.trim();
+            if l.contains("-->") {
+                let start_part = l.split("-->").next().unwrap_or("").trim();
+                let parts: Vec<u64> = start_part
+                    .split('.')
+                    .next()
+                    .unwrap_or("")
+                    .split(':')
+                    .filter_map(|p| p.parse::<u64>().ok())
+                    .collect();
+                cur_secs = match parts.as_slice() {
+                    [h, m, s] => Some(h * 3600 + m * 60 + s),
+                    [m, s] => Some(m * 60 + s),
+                    _ => None,
+                };
+                continue;
+            }
+            if l.is_empty() || l.starts_with("WEBVTT") || l.starts_with("Kind:") || l.starts_with("Language:") {
+                continue;
+            }
+            if let Some(ts) = cur_secs {
+                let clean = decode_xml_entities_deep(&html_to_plain_text(l))
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                if !clean.is_empty() && out.last().map(|(_, prev)| prev.as_str()) != Some(clean.as_str()) {
+                    out.push((ts, clean));
+                }
+            }
+        }
+        return out;
+    }
+
+    Vec::new()
+}
+
+/// Formats parsed caption segments into a bounded, timestamp-annotated transcript.
+/// - When `query_hint` is provided, finds keyword matches anywhere in the video and
+///   extracts rich context windows around them.
+/// - When `target_secs` is provided (e.g. `?t=7158s`), focuses around `[t-180s .. t+600s]`.
+/// - Otherwise returns the full transcript up to `max_chars` with `[MM:SS]` markers.
+pub fn format_caption_window(
+    segments: &[(u64, String)],
+    target_secs: Option<u64>,
+    query_hint: Option<&str>,
+    max_chars: usize,
+) -> String {
+    if segments.is_empty() {
+        return String::new();
+    }
+
+    let render_slice = |slice: &[(u64, String)], limit: usize| -> String {
+        let mut out = String::new();
+        let mut last_mark: Option<u64> = None;
+        for (ts, text) in slice {
+            let need_mark = last_mark.is_none_or(|m| ts.saturating_sub(m) >= 30);
+            if need_mark {
+                if !out.is_empty() {
+                    out.push('\n');
+                }
+                out.push_str(&format!("[{}] ", format_hms(*ts)));
+                last_mark = Some(*ts);
+            } else if !out.is_empty() {
+                out.push(' ');
+            }
+            out.push_str(text);
+            if out.chars().count() >= limit {
+                break;
+            }
+        }
+        bound_text(&out, limit)
+    };
+
+    // Priority 1: Keyword search across the full transcript
+    if let Some(q) = query_hint.map(str::trim).filter(|s| !s.is_empty()) {
+        let terms: Vec<String> = q
+            .to_lowercase()
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| w.chars().count() >= 3)
+            .map(|w| w.to_string())
+            .collect();
+        if !terms.is_empty() {
+            let mut hit_indices: Vec<usize> = Vec::new();
+            for (idx, (_, txt)) in segments.iter().enumerate() {
+                let lower = txt.to_lowercase();
+                if terms.iter().any(|term| lower.contains(term.as_str())) {
+                    if hit_indices.last().is_none_or(|&prev| idx.saturating_sub(prev) > 20) {
+                        hit_indices.push(idx);
+                    }
+                    if hit_indices.len() >= 4 {
+                        break;
+                    }
+                }
+            }
+            if !hit_indices.is_empty() {
+                let per_window = (max_chars / hit_indices.len()).max(1800);
+                let mut blocks = Vec::new();
+                for hit in hit_indices {
+                    let hit_ts = segments[hit].0;
+                    let start_t = hit_ts.saturating_sub(60);
+                    let end_t = hit_ts.saturating_add(180);
+                    let window: Vec<(u64, String)> = segments
+                        .iter()
+                        .filter(|(t, _)| *t >= start_t && *t <= end_t)
+                        .cloned()
+                        .collect();
+                    blocks.push(format!(
+                        "--- Фрагмент около {} ---\n{}",
+                        format_hms(hit_ts),
+                        render_slice(&window, per_window)
+                    ));
+                }
+                return bound_text(&blocks.join("\n\n"), max_chars);
+            }
+        }
+    }
+
+    // Priority 2: Timestamp window around `?t=...`
+    if let Some(target) = target_secs {
+        let start_t = target.saturating_sub(180);
+        let end_t = target.saturating_add(600);
+        let window: Vec<(u64, String)> = segments
+            .iter()
+            .filter(|(t, _)| *t >= start_t && *t <= end_t)
+            .cloned()
+            .collect();
+        if !window.is_empty() {
+            return format!(
+                "Фрагмент вокруг таймкода {} (окно {}–{}):\n{}",
+                format_hms(target),
+                format_hms(start_t),
+                format_hms(end_t),
+                render_slice(&window, max_chars)
+            );
+        }
+    }
+
+    // Default: full transcript from start up to max_chars
+    render_slice(segments, max_chars)
+}
+
+/// Parses Innertube `/youtubei/v1/player` JSON for `(title, author, description, best_caption_url)`.
+pub fn parse_innertube_player_json(
+    body: &Value,
+) -> (Option<String>, Option<String>, Option<String>, Option<String>) {
+    let details = body.get("videoDetails");
+    let title = details
+        .and_then(|d| d.get("title"))
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let author = details
+        .and_then(|d| d.get("author"))
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let description = details
+        .and_then(|d| d.get("shortDescription"))
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    let mut best: Option<(u8, String)> = None;
+    if let Some(tracks) = body
+        .pointer("/captions/playerCaptionsTracklistRenderer/captionTracks")
+        .and_then(Value::as_array)
+    {
+        for track in tracks {
+            let Some(url) = track.get("baseUrl").and_then(Value::as_str) else {
+                continue;
+            };
+            let lang = track
+                .get("languageCode")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let is_manual = track.get("kind").and_then(Value::as_str) != Some("asr");
+            let base_score: u8 = if lang.starts_with("ru") {
+                6
+            } else if lang.starts_with("en") {
+                4
+            } else {
+                2
+            };
+            let score = base_score + u8::from(is_manual);
+            if best.as_ref().is_none_or(|(b, _)| score > *b) {
+                best = Some((score, url.to_string()));
+            }
+        }
+    }
+
+    (title, author, description, best.map(|(_, u)| u))
+}
+
+async fn fetch_youtube_innertube(
+    client: &reqwest::Client,
+    video_id: &str,
+) -> Option<(Option<String>, Option<String>, Option<String>, Option<String>)> {
+    let payload = serde_json::json!({
+        "videoId": video_id,
+        "context": {
+            "client": {
+                "clientName": "ANDROID",
+                "clientVersion": "20.10.38",
+                "androidSdkVersion": 30,
+                "hl": "ru",
+                "gl": "RU"
+            }
+        }
+    });
+    let resp = client
+        .post("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
+        .header("Content-Type", "application/json")
+        .header(
+            "User-Agent",
+            "com.google.android.youtube/20.10.38 (Linux; U; Android 11) gzip",
+        )
+        .json(&payload)
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let body: Value = resp.json().await.ok()?;
+    Some(parse_innertube_player_json(&body))
+}
+
+async fn fetch_youtube_captions_ytdlp(video_id: &str) -> Option<Vec<(u64, String)>> {
+    let vid = video_id.to_string();
+    let res = tokio::time::timeout(
+        Duration::from_secs(14),
+        tokio::task::spawn_blocking(move || {
+            let tmp_dir = std::env::temp_dir().join(format!(
+                "tempo-yt-{}-{}",
+                vid,
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis())
+                    .unwrap_or(0)
+            ));
+            let _ = std::fs::create_dir_all(&tmp_dir);
+            let url = format!("https://www.youtube.com/watch?v={vid}");
+            let out_tmpl = tmp_dir.join("sub").to_string_lossy().into_owned();
+
+            let mut cmd = std::process::Command::new("yt-dlp");
+            cmd.args([
+                "--skip-download",
+                "--write-auto-sub",
+                "--write-sub",
+                "--sub-lang",
+                "ru,en",
+                "--sub-format",
+                "vtt",
+                "--no-warnings",
+                "--quiet",
+                "-o",
+                &out_tmpl,
+                &url,
+            ]);
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                cmd.creation_flags(0x08000000);
+            }
+
+            let mut parsed = None;
+            if let Ok(status) = cmd.status() {
+                if status.success() {
+                    if let Ok(entries) = std::fs::read_dir(&tmp_dir) {
+                        let mut vtt_files: Vec<std::path::PathBuf> = entries
+                            .flatten()
+                            .map(|e| e.path())
+                            .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("vtt"))
+                            .collect();
+                        vtt_files.sort_by_key(|p| {
+                            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+                            if name.contains(".ru.") { 0 } else if name.contains(".en.") { 1 } else { 2 }
+                        });
+                        if let Some(first) = vtt_files.first() {
+                            if let Ok(raw) = std::fs::read_to_string(first) {
+                                let segs = parse_youtube_caption_segments(&raw);
+                                if !segs.is_empty() {
+                                    parsed = Some(segs);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+            parsed
+        }),
+    )
+    .await;
+    res.ok().and_then(|r| r.ok()).flatten()
+}
+
 /// Extracts readable transcript lines from YouTube timedtext XML.
 pub fn parse_youtube_captions_xml(xml: &str) -> String {
     let mut parts = Vec::new();
@@ -868,57 +1334,42 @@ async fn fetch_youtube_video(
     client: &reqwest::Client,
     video_id: &str,
     original_url: &str,
+    query_hint: Option<&str>,
 ) -> Result<serde_json::Value, String> {
     let watch_url = format!("https://www.youtube.com/watch?v={video_id}");
     let thumbnail_url = format!("https://i.ytimg.com/vi/{video_id}/hqdefault.jpg");
+    let target_secs = extract_youtube_timestamp_secs(original_url);
 
     let mut title = String::new();
     let mut author = String::new();
-    let oembed_url = format!(
-        "https://www.youtube.com/oembed?url={}&format=json",
-        percent_encoding::utf8_percent_encode(&watch_url, percent_encoding::NON_ALPHANUMERIC)
-    );
-    if let Ok(resp) = client.get(&oembed_url).send().await {
-        if resp.status().is_success() {
-            if let Ok(meta) = resp.json::<Value>().await {
-                if let Some(t) = meta.get("title").and_then(Value::as_str) {
-                    title = t.trim().to_string();
-                }
-                if let Some(a) = meta.get("author_name").and_then(Value::as_str) {
-                    author = a.trim().to_string();
-                }
-            }
-        }
+    let mut description = String::new();
+    let mut caption_url: Option<String> = None;
+
+    // Stage 1: Innertube ANDROID player API (most reliable for title, description & captionTracks)
+    if let Some((t, a, d, cap)) = fetch_youtube_innertube(client, video_id).await {
+        if let Some(v) = t { title = v; }
+        if let Some(v) = a { author = v; }
+        if let Some(v) = d { description = bound_text(&v, 4000); }
+        caption_url = cap;
     }
 
-    let mut description = String::new();
-    let mut transcript = String::new();
-
-    if let Ok(resp) = client
-        .get(&watch_url)
-        .header("Accept-Language", "ru-RU,ru;q=0.9,en;q=0.8")
-        .send()
-        .await
-    {
-        if resp.status().is_success() {
-            if let Ok(bytes) = resp.bytes().await {
-                let cap = bytes.len().min(2 * 1024 * 1024);
-                let html = String::from_utf8_lossy(&bytes[..cap]);
-                let (html_title, desc_opt, cap_url_opt) = extract_youtube_player_fields(&html);
-                if title.is_empty() {
-                    if let Some(ht) = html_title {
-                        title = ht;
+    // Stage 2: oEmbed fallback for title/author if still empty
+    if title.is_empty() || author.is_empty() {
+        let oembed_url = format!(
+            "https://www.youtube.com/oembed?url={}&format=json",
+            percent_encoding::utf8_percent_encode(&watch_url, percent_encoding::NON_ALPHANUMERIC)
+        );
+        if let Ok(resp) = client.get(&oembed_url).send().await {
+            if resp.status().is_success() {
+                if let Ok(meta) = resp.json::<Value>().await {
+                    if title.is_empty() {
+                        if let Some(t) = meta.get("title").and_then(Value::as_str) {
+                            title = t.trim().to_string();
+                        }
                     }
-                }
-                if let Some(d) = desc_opt {
-                    description = bound_text(&d, 3500);
-                }
-                if let Some(cap_url) = cap_url_opt {
-                    if let Ok(cap_resp) = client.get(&cap_url).send().await {
-                        if cap_resp.status().is_success() {
-                            if let Ok(xml) = cap_resp.text().await {
-                                transcript = parse_youtube_captions_xml(&xml);
-                            }
+                    if author.is_empty() {
+                        if let Some(a) = meta.get("author_name").and_then(Value::as_str) {
+                            author = a.trim().to_string();
                         }
                     }
                 }
@@ -926,12 +1377,81 @@ async fn fetch_youtube_video(
         }
     }
 
+    // Stage 3: Watch page HTML fallback (with consent cookie) if captions or description still missing
+    if caption_url.is_none() || description.is_empty() {
+        if let Ok(resp) = client
+            .get(&watch_url)
+            .header("Accept-Language", "ru-RU,ru;q=0.9,en;q=0.8")
+            .header("Cookie", "CONSENT=YES+cb.20210328-17-p0.en+FX+417")
+            .send()
+            .await
+        {
+            if resp.status().is_success() {
+                if let Ok(bytes) = resp.bytes().await {
+                    let cap = bytes.len().min(2 * 1024 * 1024);
+                    let html = String::from_utf8_lossy(&bytes[..cap]);
+                    let (html_title, desc_opt, cap_url_opt) = extract_youtube_player_fields(&html);
+                    if title.is_empty() {
+                        if let Some(ht) = html_title {
+                            title = ht;
+                        }
+                    }
+                    if description.is_empty() {
+                        if let Some(d) = desc_opt {
+                            description = bound_text(&d, 4000);
+                        }
+                    }
+                    if caption_url.is_none() {
+                        caption_url = cap_url_opt;
+                    }
+                }
+            }
+        }
+    }
+
+    // Stage 4: Fetch and parse caption segments (prefer json3 for exact ms timestamps, fallback to raw url)
+    let mut segments: Vec<(u64, String)> = Vec::new();
+    if let Some(ref cap_url) = caption_url {
+        let json3_url = if cap_url.contains("fmt=") {
+            cap_url.clone()
+        } else if cap_url.contains('?') {
+            format!("{cap_url}&fmt=json3")
+        } else {
+            format!("{cap_url}?fmt=json3")
+        };
+        for candidate in [&json3_url, cap_url] {
+            if let Ok(cap_resp) = client.get(candidate).send().await {
+                if cap_resp.status().is_success() {
+                    if let Ok(body) = cap_resp.text().await {
+                        let parsed = parse_youtube_caption_segments(&body);
+                        if !parsed.is_empty() {
+                            segments = parsed;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Stage 5: Optional local `yt-dlp` fallback if YouTube blocked direct caption HTTP
+    if segments.is_empty() {
+        if let Some(ytdlp_segs) = fetch_youtube_captions_ytdlp(video_id).await {
+            segments = ytdlp_segs;
+        }
+    }
+
+    let transcript = format_caption_window(&segments, target_secs, query_hint, 12_000);
+
     let mut combined = String::new();
     if !title.is_empty() {
         combined.push_str(&format!("Видео: {title}\n"));
     }
     if !author.is_empty() {
         combined.push_str(&format!("Канал: {author}\n"));
+    }
+    if let Some(ts) = target_secs {
+        combined.push_str(&format!("Таймкод ссылки: {} ({ts}s)\n", format_hms(ts)));
     }
     combined.push_str(&format!("Ссылка: {watch_url}\nОбложка: {thumbnail_url}\n"));
     if !description.is_empty() {
@@ -942,6 +1462,8 @@ async fn fetch_youtube_video(
     if !transcript.is_empty() {
         combined.push_str("\nСубтитры / расшифровка:\n");
         combined.push_str(&transcript);
+    } else {
+        combined.push_str("\nПримечание: субтитры для этого видео не найдены (возможно отключены автором).");
     }
 
     Ok(serde_json::json!({
@@ -950,13 +1472,30 @@ async fn fetch_youtube_video(
         "status": 200,
         "videoId": video_id,
         "url": original_url,
+        "timestampSecs": target_secs,
+        "segmentCount": segments.len(),
         "title": title,
         "author": author,
         "thumbnailUrl": thumbnail_url,
         "description": description,
         "transcript": transcript,
-        "text": bound_text(&combined, MAX_TEXT_CHARS),
+        "text": bound_text(&combined, 16_500),
     }))
+}
+
+/// Public YouTube analyzer with optional keyword search across the full transcript.
+pub async fn analyze_youtube_video(
+    url: &str,
+    query: Option<&str>,
+) -> Result<serde_json::Value, String> {
+    let video_id = extract_youtube_video_id(url.trim())
+        .ok_or_else(|| "invalid_youtube_url".to_string())?;
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(18))
+        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+        .build()
+        .map_err(|_| "client_build_failed".to_string())?;
+    fetch_youtube_video(&client, &video_id, url.trim(), query).await
 }
 
 /// Fetches a public `http://` or `https://` URL and returns readable text.
@@ -967,13 +1506,13 @@ pub async fn fetch_url(url: &str) -> Result<serde_json::Value, String> {
         return Err("invalid_url_scheme".into());
     }
     let client = reqwest::Client::builder()
-        .timeout(REQUEST_TIMEOUT)
-        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) Tempo-Assistant/1.0")
+        .timeout(Duration::from_secs(18))
+        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
         .build()
         .map_err(|_| "client_build_failed".to_string())?;
 
     if let Some(video_id) = extract_youtube_video_id(trimmed) {
-        return fetch_youtube_video(&client, &video_id, trimmed).await;
+        return fetch_youtube_video(&client, &video_id, trimmed, None).await;
     }
 
     let resp = client
@@ -1199,5 +1738,51 @@ mod tests {
             parse_youtube_captions_xml(xml),
             "Начинаем с разминки & приседаний Три подхода по 15"
         );
+    }
+
+    #[test]
+    fn youtube_timestamp_innertube_json3_and_windowing_work_for_long_videos() {
+        assert_eq!(
+            extract_youtube_timestamp_secs("https://www.youtube.com/watch?v=7y40uE1PzWY&t=7158s"),
+            Some(7158)
+        );
+        assert_eq!(
+            extract_youtube_timestamp_secs("https://youtu.be/7y40uE1PzWY?t=1h59m18s"),
+            Some(7158)
+        );
+
+        let innertube = serde_json::json!({
+            "videoDetails": {
+                "title": "Интервью про продуктивность",
+                "author": "Channel",
+                "shortDescription": "Таймкоды: 1:59:18 Метод пятёрки"
+            },
+            "captions": {
+                "playerCaptionsTracklistRenderer": {
+                    "captionTracks": [
+                        { "baseUrl": "https://yt.example/en", "languageCode": "en", "kind": "asr" },
+                        { "baseUrl": "https://yt.example/ru", "languageCode": "ru" }
+                    ]
+                }
+            }
+        });
+        let (title, author, desc, cap) = parse_innertube_player_json(&innertube);
+        assert_eq!(title.as_deref(), Some("Интервью про продуктивность"));
+        assert_eq!(author.as_deref(), Some("Channel"));
+        assert!(desc.unwrap().contains("Метод пятёрки"));
+        assert_eq!(cap.as_deref(), Some("https://yt.example/ru"));
+
+        let json3 = r#"{"events":[{"tStartMs":10000,"segs":[{"utf8":"Привет всем"}]},{"tStartMs":7158000,"segs":[{"utf8":"Сейчас расскажу про метод пятёрки"}]}]}"#;
+        let segs = parse_youtube_caption_segments(json3);
+        assert_eq!(segs.len(), 2);
+        assert_eq!(segs[1].0, 7158);
+
+        let by_ts = format_caption_window(&segs, Some(7158), None, 4000);
+        assert!(by_ts.contains("01:59:18"));
+        assert!(by_ts.contains("метод пятёрки"));
+        assert!(!by_ts.contains("Привет всем"));
+
+        let by_query = format_caption_window(&segs, None, Some("метод пятёрки"), 4000);
+        assert!(by_query.contains("метод пятёрки"));
     }
 }
