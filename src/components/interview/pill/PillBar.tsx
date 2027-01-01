@@ -229,7 +229,7 @@ export const PillBar: React.FC<PillBarProps> = ({
       data-testid="pill-bar"
       data-tauri-drag-region="true"
       onMouseDown={handleMouseDown}
-      className="relative w-[620px] h-[52px] select-none flex items-center justify-between gap-2 px-2.5 rounded-2xl border backdrop-blur-xl shadow-2xl transition-colors duration-150 cursor-move shrink-0"
+      className="relative z-30 w-full h-[52px] select-none flex items-center justify-between gap-2 px-2.5 rounded-2xl border backdrop-blur-xl shadow-2xl transition-colors duration-150 cursor-move shrink-0"
       style={{
         backgroundColor: `rgba(12, 12, 14, ${opacity})`,
         borderColor: 'var(--border)',

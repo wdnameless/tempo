@@ -1,6 +1,5 @@
 // src/components/interview/pill/PillRoot.tsx
-// Standalone root component for the Echo-style floating interview window.
-// Renders the 620x56 bar and docked resizable panel without App shell.
+// Freely resizable Pluely-style floating interview window (width + height + corner grip).
 
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { getCurrentWindow, LogicalSize } from '@tauri-apps/api/window';
@@ -20,10 +19,35 @@ import { useAnswerMode } from '../useInterviewLive';
 import { PillBar, type PillStatus } from './PillBar';
 import { PillPanel } from './PillPanel';
 
-const PILL_WIDTH = 620;
+const MIN_WIDTH = 480;
+const MAX_WIDTH = 1160;
+const DEFAULT_WIDTH = 680;
 const BAR_HEIGHT = 52;
-const DEFAULT_PANEL_HEIGHT = 400;
+const MIN_PANEL_HEIGHT = 240;
+const MAX_PANEL_HEIGHT = 860;
+const DEFAULT_PANEL_HEIGHT = 460;
 const GAP = 6;
+const SIZE_STORAGE_KEY = 'tempo_pill_size_v1';
+
+function loadSavedSize(): { width: number; panelHeight: number } {
+  if (typeof localStorage === 'undefined') {
+    return { width: DEFAULT_WIDTH, panelHeight: DEFAULT_PANEL_HEIGHT };
+  }
+  try {
+    const raw = localStorage.getItem(SIZE_STORAGE_KEY);
+    if (!raw) return { width: DEFAULT_WIDTH, panelHeight: DEFAULT_PANEL_HEIGHT };
+    const parsed = JSON.parse(raw) as { width?: number; panelHeight?: number };
+    return {
+      width: Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, Number(parsed.width) || DEFAULT_WIDTH)),
+      panelHeight: Math.max(
+        MIN_PANEL_HEIGHT,
+        Math.min(MAX_PANEL_HEIGHT, Number(parsed.panelHeight) || DEFAULT_PANEL_HEIGHT),
+      ),
+    };
+  } catch {
+    return { width: DEFAULT_WIDTH, panelHeight: DEFAULT_PANEL_HEIGHT };
+  }
+}
 
 export const PillRoot: React.FC = () => {
   const [mode, setMode] = useState<PillMode>(() => getPillMode());
@@ -39,9 +63,15 @@ export const PillRoot: React.FC = () => {
   const codeMode = activeAnswerMode === 'livecode';
   const [opacity, setOpacity] = useState(0.95);
   const [isExpanded, setIsExpanded] = useState(true);
-  const [panelHeight, setPanelHeight] = useState(DEFAULT_PANEL_HEIGHT);
+  const [pillWidth, setPillWidth] = useState(() => loadSavedSize().width);
+  const [panelHeight, setPanelHeight] = useState(() => loadSavedSize().panelHeight);
 
-  // Subscribe to pill mode changes (single source of truth with loopback)
+  useEffect(() => {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(SIZE_STORAGE_KEY, JSON.stringify({ width: pillWidth, panelHeight }));
+    }
+  }, [pillWidth, panelHeight]);
+
   useEffect(() => {
     return subscribePillMode((m) => {
       setMode(m);
@@ -67,7 +97,6 @@ export const PillRoot: React.FC = () => {
     };
   }, []);
 
-  // Stream event listener to trigger active wave indicators for me and them
   useEffect(() => {
     if (!isTauri()) return;
     let unsub: (() => void) | undefined;
@@ -86,40 +115,54 @@ export const PillRoot: React.FC = () => {
     };
   }, [triggerMeActive, triggerThemActive]);
 
-  // Sync window size with expanded / collapsed state
-  const syncWindowDimensions = useCallback(async (expanded: boolean, pHeight: number) => {
+  const syncWindowDimensions = useCallback(
+    async (expanded: boolean, width: number, pHeight: number) => {
+      if (!isTauri()) return;
+      try {
+        const targetHeight = expanded ? BAR_HEIGHT + pHeight + GAP : BAR_HEIGHT;
+        const win = getCurrentWindow();
+        await win.setSize(new LogicalSize(width, targetHeight));
+      } catch {
+        // Ignored outside Tauri
+      }
+    },
+    [],
+  );
+
+  // Enable native OS window resizing as well so edge dragging works smoothly
+  useEffect(() => {
     if (!isTauri()) return;
     try {
-      const targetHeight = expanded ? BAR_HEIGHT + pHeight + GAP : BAR_HEIGHT;
-      const win = getCurrentWindow();
-      await win.setSize(new LogicalSize(PILL_WIDTH, targetHeight));
+      void getCurrentWindow().setResizable(true).catch(() => {});
     } catch {
-      // Ignored outside Tauri
+      // ignore
     }
   }, []);
 
   const handleToggleExpand = useCallback(() => {
     setIsExpanded((prev) => {
       const next = !prev;
-      void syncWindowDimensions(next, panelHeight);
+      void syncWindowDimensions(next, pillWidth, panelHeight);
       return next;
     });
-  }, [panelHeight, syncWindowDimensions]);
+  }, [pillWidth, panelHeight, syncWindowDimensions]);
 
-  const handlePanelHeightChange = useCallback(
-    (newHeight: number) => {
-      setPanelHeight(newHeight);
+  const handlePanelSizeChange = useCallback(
+    (nextWidth: number, nextHeight: number) => {
+      const clampedW = Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, Math.round(nextWidth)));
+      const clampedH = Math.max(MIN_PANEL_HEIGHT, Math.min(MAX_PANEL_HEIGHT, Math.round(nextHeight)));
+      setPillWidth(clampedW);
+      setPanelHeight(clampedH);
       if (isExpanded) {
-        void syncWindowDimensions(true, newHeight);
+        void syncWindowDimensions(true, clampedW, clampedH);
       }
     },
     [isExpanded, syncWindowDimensions],
   );
 
-  // Sync window size on initial mount and expand automatically on popout
   useEffect(() => {
-    void syncWindowDimensions(isExpanded, panelHeight);
-  }, [isExpanded, panelHeight, syncWindowDimensions]);
+    void syncWindowDimensions(isExpanded, pillWidth, panelHeight);
+  }, [isExpanded, pillWidth, panelHeight, syncWindowDimensions]);
 
   useEffect(() => {
     if (!isTauri()) return;
@@ -138,7 +181,6 @@ export const PillRoot: React.FC = () => {
     };
   }, []);
 
-  // STT event listener for live speech updates
   useEffect(() => {
     const unsub = onSttEvent((e) => {
       if (e.type === 'dictation-started') {
@@ -194,7 +236,7 @@ export const PillRoot: React.FC = () => {
   return (
     <div
       data-testid="pill-root"
-      className="w-[620px] select-none flex flex-col items-center justify-start p-0 m-0 overflow-visible bg-transparent"
+      className="w-full h-screen select-none flex flex-col items-stretch justify-start p-0 m-0 overflow-visible bg-transparent"
     >
       <PillBar
         mode={mode}
@@ -216,11 +258,13 @@ export const PillRoot: React.FC = () => {
         isThemActive={isThemActive}
       />
 
-      <div style={{ display: isExpanded ? 'block' : 'none' }}>
+      <div className="w-full flex-1 min-h-0" style={{ display: isExpanded ? 'flex' : 'none' }}>
         <PillPanel
           opacity={opacity}
+          width={pillWidth}
           height={panelHeight}
-          onHeightChange={handlePanelHeightChange}
+          onHeightChange={(h) => handlePanelSizeChange(pillWidth, h)}
+          onSizeChange={handlePanelSizeChange}
           onClose={handleToggleExpand}
           onStatusChange={setStatus}
         />

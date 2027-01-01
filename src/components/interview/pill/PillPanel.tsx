@@ -28,16 +28,20 @@ import { useInterviewLive, useAnswerMode } from '../useInterviewLive';
 
 export interface PillPanelProps {
   opacity?: number;
+  width?: number;
   height?: number;
   onHeightChange?: (height: number) => void;
+  onSizeChange?: (width: number, height: number) => void;
   onClose?: () => void;
   onStatusChange?: (status: PillStatus) => void;
 }
 
 export const PillPanel: React.FC<PillPanelProps> = ({
   opacity = 0.95,
-  height = 400,
+  width = 680,
+  height = 460,
   onHeightChange,
+  onSizeChange,
   onStatusChange,
 }) => {
   const t = I18nService.t();
@@ -61,8 +65,10 @@ export const PillPanel: React.FC<PillPanelProps> = ({
   const activeMode = useAnswerMode();
 
   const inputRef = useRef<HTMLInputElement | null>(null);
-  const isResizingRef = useRef(false);
+  const isResizingRef = useRef<'height' | 'width' | 'both' | null>(null);
+  const startXRef = useRef(0);
   const startYRef = useRef(0);
+  const startWidthRef = useRef(width);
   const startHeightRef = useRef(height);
 
   useEffect(() => {
@@ -119,21 +125,34 @@ export const PillPanel: React.FC<PillPanelProps> = ({
     }
   }, [live.dictationText]);
 
-  const handleResizeStart = (e: React.MouseEvent) => {
+  const startResize = (axis: 'height' | 'width' | 'both', e: React.MouseEvent) => {
     e.preventDefault();
-    isResizingRef.current = true;
-    startYRef.current = e.clientY;
+    e.stopPropagation();
+    isResizingRef.current = axis;
+    startXRef.current = e.screenX;
+    startYRef.current = e.screenY;
+    startWidthRef.current = width;
     startHeightRef.current = height;
 
     const handleMouseMove = (moveEvent: MouseEvent) => {
-      if (!isResizingRef.current) return;
-      const delta = moveEvent.clientY - startYRef.current;
-      const nextHeight = Math.max(220, Math.min(680, startHeightRef.current + delta));
-      onHeightChange?.(nextHeight);
+      const mode = isResizingRef.current;
+      if (!mode) return;
+      const dx = moveEvent.screenX - startXRef.current;
+      const dy = moveEvent.screenY - startYRef.current;
+      const nextW =
+        mode === 'width' || mode === 'both'
+          ? Math.max(480, Math.min(1160, startWidthRef.current + dx))
+          : startWidthRef.current;
+      const nextH =
+        mode === 'height' || mode === 'both'
+          ? Math.max(240, Math.min(860, startHeightRef.current + dy))
+          : startHeightRef.current;
+      if (onSizeChange) onSizeChange(nextW, nextH);
+      else onHeightChange?.(nextH);
     };
 
     const handleMouseUp = () => {
-      isResizingRef.current = false;
+      isResizingRef.current = null;
       window.removeEventListener('mousemove', handleMouseMove);
       window.removeEventListener('mouseup', handleMouseUp);
     };
@@ -161,7 +180,7 @@ export const PillPanel: React.FC<PillPanelProps> = ({
   return (
     <div
       data-testid="pill-panel"
-      className="w-[620px] select-none flex flex-col rounded-2xl border backdrop-blur-xl shadow-2xl transition-all duration-150 overflow-hidden mt-1.5"
+      className="relative z-10 w-full flex-1 min-h-0 select-none flex flex-col rounded-2xl border backdrop-blur-xl shadow-2xl transition-colors duration-150 overflow-hidden mt-1.5"
       style={{
         height: `${height}px`,
         backgroundColor: `rgba(12, 12, 14, ${opacity})`,
@@ -169,6 +188,13 @@ export const PillPanel: React.FC<PillPanelProps> = ({
         color: 'var(--text)',
       }}
     >
+      {/* Right-edge horizontal resize strip */}
+      <div
+        data-testid="pill-resize-right"
+        onMouseDown={(e) => startResize('width', e)}
+        title={ru ? 'Потяните, чтобы изменить ширину' : 'Drag to resize width'}
+        className="absolute right-0 top-3 bottom-4 w-1.5 cursor-ew-resize hover:bg-white/10 transition-colors z-20"
+      />
       {currentMode === 'dictation' ? (
         <div
           data-testid="pill-dictation-view"
@@ -372,14 +398,26 @@ export const PillPanel: React.FC<PillPanelProps> = ({
         </>
       )}
 
-      {/* Subtle resize grip */}
-      <div
-        data-testid="pill-resize-handle"
-        onMouseDown={handleResizeStart}
-        title={ru ? 'Потяните, чтобы изменить высоту' : 'Drag to resize panel'}
-        className="h-2.5 w-full flex items-center justify-center cursor-row-resize bg-transparent hover:bg-white/[0.06] transition-colors shrink-0"
-      >
-        <GripHorizontal className="w-4 h-2.5 text-neutral-700" />
+      {/* Bottom resize bar + corner grip (width & height) */}
+      <div className="relative h-3 w-full flex items-center justify-center shrink-0">
+        <div
+          data-testid="pill-resize-handle"
+          onMouseDown={(e) => startResize('height', e)}
+          title={ru ? 'Потяните, чтобы изменить высоту' : 'Drag to resize height'}
+          className="h-full flex-1 flex items-center justify-center cursor-ns-resize bg-transparent hover:bg-white/[0.06] transition-colors"
+        >
+          <GripHorizontal className="w-5 h-2.5 text-neutral-600" />
+        </div>
+        <div
+          data-testid="pill-resize-corner"
+          onMouseDown={(e) => startResize('both', e)}
+          title={ru ? 'Потяните за угол, чтобы изменить размер окна' : 'Drag corner to resize width and height'}
+          className="w-4 h-4 absolute right-0.5 bottom-0.5 cursor-nwse-resize flex items-end justify-end p-0.5 text-neutral-500 hover:text-neutral-200 transition-colors"
+        >
+          <svg width="8" height="8" viewBox="0 0 8 8" fill="none" aria-hidden="true">
+            <path d="M7 1L1 7M7 4L4 7" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
+          </svg>
+        </div>
       </div>
     </div>
   );
