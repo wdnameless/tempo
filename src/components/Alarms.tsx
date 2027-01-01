@@ -6,9 +6,9 @@ import {
   Clock,
   Edit2,
   ChevronDown,
-  Sparkles,
-  Loader2,
   Volume2,
+  CalendarDays,
+  List,
 } from 'lucide-react';
 import type { ThemeColors, AlarmItem, AISettings, DynamicUIConfig } from '../types';
 import { I18nService, type Translations } from '../services/i18n';
@@ -44,15 +44,24 @@ import { AlarmAudio } from './AlarmAudio';
 import { AlarmEditorSheet } from './AlarmEditorSheet';
 import { WinterCanvas } from './WinterCanvas';
 import {
-  generateAiAlarmSchedule,
   getAlarmMedia,
   resolveAlarmMediaSrc,
-  type GeneratedAlarmDraft,
 } from '../services/alarmMedia';
-import { applyAlarmDrafts } from '../services/alarmIntents';
 
 /** Short weekday labels, indexed 0 = Sunday to match stored format */
 export const WEEKDAY_LABELS = ['Вс', 'Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб'] as const;
+
+const WEEK_ORDER: Array<{ day: number; short: string; full: string }> = [
+  { day: 1, short: 'Пн', full: 'Понедельник' },
+  { day: 2, short: 'Вт', full: 'Вторник' },
+  { day: 3, short: 'Ср', full: 'Среда' },
+  { day: 4, short: 'Чт', full: 'Четверг' },
+  { day: 5, short: 'Пт', full: 'Пятница' },
+  { day: 6, short: 'Сб', full: 'Суббота' },
+  { day: 0, short: 'Вс', full: 'Воскресенье' },
+];
+
+type AlarmsViewMode = 'list' | 'by-day';
 
 export interface AlarmsProps {
   theme?: ThemeColors;
@@ -160,11 +169,24 @@ export const Alarms: React.FC<AlarmsProps> = ({
   const t = I18nService.t();
   const [isAllExpanded, setIsAllExpanded] = useState(false);
   const [showSoundDrawer, setShowSoundDrawer] = useState(false);
-  const [showAiScheduler, setShowAiScheduler] = useState(false);
-  const [aiPrompt, setAiPrompt] = useState('');
-  const [aiGenerating, setAiGenerating] = useState(false);
-  const [aiApplying, setAiApplying] = useState(false);
-  const [aiDrafts, setAiDrafts] = useState<GeneratedAlarmDraft[]>([]);
+  const [viewMode, setViewMode] = useState<AlarmsViewMode>(() => {
+    try {
+      const saved = window.localStorage.getItem('tempo_alarms_view_mode');
+      return saved === 'by-day' ? 'by-day' : 'list';
+    } catch {
+      return 'list';
+    }
+  });
+  const [selectedDayFilter, setSelectedDayFilter] = useState<number | 'all'>('all');
+
+  const handleSetViewMode = (mode: AlarmsViewMode) => {
+    setViewMode(mode);
+    try {
+      window.localStorage.setItem('tempo_alarms_view_mode', mode);
+    } catch {
+      // ignore storage errors
+    }
+  };
 
   // Internal alarms state
   const [localAlarms, setLocalAlarms] = useState<Alarm[]>([]);
@@ -212,44 +234,6 @@ export const Alarms: React.FC<AlarmsProps> = ({
       console.warn('Failed to refresh alarms:', e);
     }
   }, [fetchPreviews, onUpdateAlarms]);
-
-  const handleGenerateAiSchedule = async () => {
-    if (!aiPrompt.trim() || aiGenerating) return;
-    setAiGenerating(true);
-    try {
-      const drafts = await generateAiAlarmSchedule(aiPrompt);
-      setAiDrafts(drafts);
-    } finally {
-      setAiGenerating(false);
-    }
-  };
-
-  const handleApplyAiDrafts = async () => {
-    if (aiDrafts.length === 0 || aiApplying) return;
-    setAiApplying(true);
-    try {
-      const created = await applyAlarmDrafts(
-        aiDrafts.map((d) => ({
-          label: d.label,
-          time: d.time,
-          repeat: d.repeat,
-          days: d.days,
-          note: d.note,
-          imagePrompt: d.imagePrompt,
-          mediaUrl: d.mediaUrl,
-        })),
-      );
-      const merged = [...effectiveAlarms, ...created];
-      setLocalAlarms(merged);
-      onUpdateAlarms?.(merged.map(toAlarmItem));
-      void fetchPreviews(merged);
-      setAiDrafts([]);
-      setAiPrompt('');
-      setShowAiScheduler(false);
-    } finally {
-      setAiApplying(false);
-    }
-  };
 
   // Initial load
   useEffect(() => {
@@ -424,6 +408,43 @@ export const Alarms: React.FC<AlarmsProps> = ({
           </div>
 
           <div className="flex items-center gap-1.5">
+            <div
+              role="tablist"
+              aria-label="Режим отображения будильников"
+              className="inline-flex h-8 items-center rounded-lg border border-[var(--border)] bg-[var(--surface)] p-0.5"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={viewMode === 'list'}
+                data-testid="alarms-view-list-btn"
+                onClick={() => handleSetViewMode('list')}
+                className={`inline-flex h-7 items-center gap-1.5 px-2.5 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                  viewMode === 'list'
+                    ? 'bg-[var(--elevated)] text-[var(--text)] shadow-xs'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text)]'
+                }`}
+              >
+                <List size={12} />
+                <span>Список</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={viewMode === 'by-day'}
+                data-testid="alarms-view-by-day-btn"
+                onClick={() => handleSetViewMode('by-day')}
+                className={`inline-flex h-7 items-center gap-1.5 px-2.5 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                  viewMode === 'by-day'
+                    ? 'bg-[var(--elevated)] text-[var(--text)] shadow-xs'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text)]'
+                }`}
+              >
+                <CalendarDays size={12} />
+                <span>По дням</span>
+              </button>
+            </div>
+
             <button
               type="button"
               onClick={() => setShowSoundDrawer((v) => !v)}
@@ -438,21 +459,6 @@ export const Alarms: React.FC<AlarmsProps> = ({
             >
               <Volume2 size={13} />
               <span className="hidden sm:inline">{t.alarmsSound}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setShowAiScheduler((v) => !v)}
-              data-testid="alarms-ai-schedule-btn"
-              aria-expanded={showAiScheduler}
-              className={`inline-flex h-8 items-center gap-1.5 px-2.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
-                showAiScheduler
-                  ? 'border-[var(--accent)]/50 bg-[var(--accent-soft)] text-[var(--accent)]'
-                  : 'border-[var(--border)] bg-[var(--surface)] text-[var(--text-secondary)] hover:text-[var(--text)] hover:border-[var(--border-strong)]'
-              }`}
-            >
-              <Sparkles size={12} />
-              <span>ИИ-план</span>
             </button>
 
             <button
@@ -480,69 +486,8 @@ export const Alarms: React.FC<AlarmsProps> = ({
           </div>
         )}
 
-        {/* AI Schedule Generator Panel (supports tasks + YouTube/video URLs + auto images) */}
-        {showAiScheduler && (
-          <div
-            data-testid="alarms-ai-schedule-panel"
-            className="shrink-0 p-4 rounded-2xl border border-[var(--border)] bg-[var(--surface)] space-y-3"
-          >
-            <textarea
-              data-testid="alarms-ai-prompt-input"
-              rows={2}
-              value={aiPrompt}
-              onChange={(e) => setAiPrompt(e.target.value)}
-              placeholder="Опишите задачи или вставьте ссылку на YouTube-видео тренировки — ИИ составит программу, заведёт будильники и сгенерирует картинки…"
-              className="w-full rounded-xl border border-[var(--border)] bg-[var(--bg)] px-3 py-2 text-xs text-[var(--text)] placeholder-[var(--text-faint)] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] resize-none"
-            />
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] text-[var(--text-muted)]">
-                Поддерживает обычный текст и ссылки на видео (YouTube).
-              </span>
-              <button
-                type="button"
-                data-testid="alarms-ai-generate-btn"
-                disabled={!aiPrompt.trim() || aiGenerating}
-                onClick={() => void handleGenerateAiSchedule()}
-                className="inline-flex h-8 items-center gap-1.5 px-3 rounded-lg text-xs font-semibold bg-[var(--accent)] text-[var(--accent-fg)] disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer shrink-0"
-              >
-                {aiGenerating ? <Loader2 size={12} className="animate-spin" /> : <Sparkles size={12} />}
-                <span>Сгенерировать</span>
-              </button>
-            </div>
-            {aiDrafts.length > 0 && (
-              <div className="space-y-2 pt-2 border-t border-[var(--border-subtle)]">
-                <div className="space-y-1.5 max-h-44 overflow-y-auto">
-                  {aiDrafts.map((d, idx) => (
-                    <div
-                      key={`${d.time}-${idx}`}
-                      className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[var(--bg)] border border-[var(--border)] text-xs"
-                    >
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <span className="font-mono font-semibold text-[var(--accent)]">{d.time}</span>
-                        <span className="font-medium text-[var(--text)] truncate">{d.label}</span>
-                      </div>
-                      <span className="text-[10px] text-[var(--text-muted)] font-mono shrink-0">{d.repeat}</span>
-                    </div>
-                  ))}
-                </div>
-                <div className="flex justify-end">
-                  <button
-                    type="button"
-                    data-testid="alarms-ai-apply-btn"
-                    disabled={aiApplying}
-                    onClick={() => void handleApplyAiDrafts()}
-                    className="inline-flex h-8 items-center gap-1.5 px-3.5 rounded-lg text-xs font-semibold bg-[var(--success)] text-[var(--text)] hover:opacity-90 disabled:opacity-50 cursor-pointer"
-                  >
-                    {aiApplying ? <Loader2 size={12} className="animate-spin" /> : <Plus size={13} />}
-                    <span>{aiApplying ? 'Создаю и генерирую картинки…' : `Добавить все (${aiDrafts.length})`}</span>
-                  </button>
-                </div>
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* 2. Quiet Quick Presets */}
+        {/* 2. Quiet Quick Presets (shown only in List view to keep By-Day schedule clean) */}
+        {viewMode === 'list' && (
         <div className="shrink-0 flex flex-wrap items-center gap-1.5">
           <button
             type="button"
@@ -572,6 +517,7 @@ export const Alarms: React.FC<AlarmsProps> = ({
             <span>{t.alarmsQuickDaily730}</span>
           </button>
         </div>
+        )}
 
         {/* 3. Alarm List: HERO SURFACE with generous vertical rhythm, scrolls independently */}
         <div
@@ -788,6 +734,153 @@ export const Alarms: React.FC<AlarmsProps> = ({
                   </div>
                 );
               };
+
+              if (viewMode === 'by-day') {
+                const byTime = (a: Alarm, b: Alarm) => a.time.localeCompare(b.time);
+                const alarmsForDay = (dayIdx: number) =>
+                  effectiveAlarms
+                    .filter((a) => {
+                      if (a.repeat === 'daily' || a.repeat === 'interval') return true;
+                      if (a.repeat === 'days') return (a.days ?? []).includes(dayIdx);
+                      if (a.repeat === 'date' && a.date) {
+                        const d = new Date(`${a.date}T00:00:00`);
+                        return !isNaN(d.getTime()) && d.getDay() === dayIdx;
+                      }
+                      return false;
+                    })
+                    .sort(byTime);
+
+                const dailyAlarms = effectiveAlarms
+                  .filter((a) => a.repeat === 'daily' || a.repeat === 'interval')
+                  .sort(byTime);
+                const onceAlarms = effectiveAlarms
+                  .filter((a) => a.repeat === 'once' || a.repeat === 'date')
+                  .sort(byTime);
+
+                const dayBuckets = WEEK_ORDER.map((w) => {
+                  const specific = effectiveAlarms
+                    .filter((a) => a.repeat === 'days' && (a.days ?? []).includes(w.day))
+                    .sort(byTime);
+                  const allForDay = alarmsForDay(w.day);
+                  return { ...w, specific, allForDay };
+                });
+
+                const todayDow = new Date().getDay();
+
+                return (
+                  <div className="space-y-4" data-testid="alarms-by-day-view">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedDayFilter('all')}
+                        className={`h-7 px-2.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
+                          selectedDayFilter === 'all'
+                            ? 'border-[var(--accent)]/60 bg-[var(--accent-soft)] text-[var(--accent)]'
+                            : 'border-[var(--border-subtle)] bg-[var(--surface)]/70 text-[var(--text-muted)] hover:text-[var(--text)]'
+                        }`}
+                      >
+                        Все дни ({effectiveAlarms.length})
+                      </button>
+                      {dayBuckets.map((b) => (
+                        <button
+                          key={b.day}
+                          type="button"
+                          onClick={() => setSelectedDayFilter(b.day)}
+                          className={`h-7 px-2.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
+                            selectedDayFilter === b.day
+                              ? 'border-[var(--accent)]/60 bg-[var(--accent-soft)] text-[var(--accent)]'
+                              : b.day === todayDow
+                                ? 'border-[var(--border)] bg-[var(--surface)] text-[var(--text)]'
+                                : 'border-[var(--border-subtle)] bg-[var(--surface)]/70 text-[var(--text-muted)] hover:text-[var(--text)]'
+                          }`}
+                        >
+                          {b.short}
+                          {b.allForDay.length > 0 && (
+                            <span className="ml-1 font-mono text-[10px] opacity-70">{b.allForDay.length}</span>
+                          )}
+                        </button>
+                      ))}
+                    </div>
+
+                    {selectedDayFilter === 'all' ? (
+                      <div className="space-y-5">
+                        {dailyAlarms.length > 0 && (
+                          <div className="space-y-2.5">
+                            <div className="flex items-center justify-between px-1">
+                              <h4 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                                Ежедневно
+                              </h4>
+                              <span className="text-[11px] font-mono text-[var(--text-faint)]">
+                                {dailyAlarms.length}
+                              </span>
+                            </div>
+                            {dailyAlarms.map(renderAlarmRow)}
+                          </div>
+                        )}
+
+                        {dayBuckets
+                          .filter((b) => b.specific.length > 0)
+                          .map((b) => (
+                            <div key={b.day} className="space-y-2.5">
+                              <div className="flex items-center justify-between px-1">
+                                <h4 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)] flex items-center gap-2">
+                                  <span>{b.full}</span>
+                                  {b.day === todayDow && (
+                                    <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-[var(--accent-soft)] text-[var(--accent)] normal-case">
+                                      Сегодня
+                                    </span>
+                                  )}
+                                </h4>
+                                <span className="text-[11px] font-mono text-[var(--text-faint)]">
+                                  {b.specific.length}
+                                </span>
+                              </div>
+                              {b.specific.map(renderAlarmRow)}
+                            </div>
+                          ))}
+
+                        {onceAlarms.length > 0 && (
+                          <div className="space-y-2.5">
+                            <div className="flex items-center justify-between px-1">
+                              <h4 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                                Разовые и по дате
+                              </h4>
+                              <span className="text-[11px] font-mono text-[var(--text-faint)]">
+                                {onceAlarms.length}
+                              </span>
+                            </div>
+                            {onceAlarms.map(renderAlarmRow)}
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      (() => {
+                        const activeBucket = dayBuckets.find((b) => b.day === selectedDayFilter);
+                        const list = activeBucket?.allForDay ?? [];
+                        return (
+                          <div className="space-y-2.5">
+                            <div className="flex items-center justify-between px-1">
+                              <h4 className="text-xs font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                                {activeBucket?.full}
+                              </h4>
+                              <span className="text-[11px] font-mono text-[var(--text-faint)]">
+                                {list.length}
+                              </span>
+                            </div>
+                            {list.length === 0 ? (
+                              <div className="rounded-2xl border border-dashed border-[var(--border)] bg-[var(--surface-hover)] p-6 text-center text-xs text-[var(--text-faint)]">
+                                На этот день будильников нет
+                              </div>
+                            ) : (
+                              list.map(renderAlarmRow)
+                            )}
+                          </div>
+                        );
+                      })()
+                    )}
+                  </div>
+                );
+              }
 
               return (
                 <div className="space-y-4">

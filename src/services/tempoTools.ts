@@ -26,6 +26,7 @@ import {
 import { applyAlarmDrafts } from './alarmIntents';
 import {
   generateAlarmImage,
+  getAlarmMedia,
   saveAlarmMediaFromUrl,
   setAlarmMedia,
 } from './alarmMedia';
@@ -164,16 +165,30 @@ function alarmSchedule(args: Record<string, unknown>, previous?: Alarm) {
   };
 }
 
+const SUMMARY_WEEKDAYS = ['Вс', 'Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб'] as const;
+
 function formatAlarmSummary(alarm: Alarm, now: Date) {
   const preview = computeLocalAlarmPreview(alarm, 1, now);
+  const media = getAlarmMedia(alarm.id);
+  const daysLabel =
+    alarm.repeat === 'days' && alarm.days.length > 0
+      ? [...alarm.days]
+          .sort((a, b) => a - b)
+          .map((d) => SUMMARY_WEEKDAYS[d] ?? String(d))
+          .join(', ')
+      : alarm.repeat;
   return {
     id: alarm.id,
     label: alarm.label,
     time: alarm.time,
     repeat: alarm.repeat,
     days: alarm.days,
+    daysLabel,
     date: alarm.date ?? null,
     enabled: alarm.enabled,
+    note: alarm.note ? snippet(alarm.note, 200) : null,
+    hasMedia: Boolean(media?.src),
+    ...(media?.name ? { mediaName: media.name } : {}),
     nextFire: preview.next[0] ?? null,
   };
 }
@@ -441,7 +456,7 @@ export async function executeDirectTempoTool(
     const allFlag = args.all === true;
     const now = new Date();
 
-    if (action === 'create_batch') {
+    if (action === 'create_batch' || action === 'replace_batch') {
       const rawItems = Array.isArray(args.alarms) ? args.alarms : [];
       if (rawItems.length === 0) {
         return { ok: false, error: 'empty_batch', explanation: 'Передайте список будильников в параметре alarms.' };
@@ -480,19 +495,95 @@ export async function executeDirectTempoTool(
       if (drafts.length === 0) {
         return { ok: false, error: 'invalid_batch', explanation: 'Ни один будильник в списке не прошёл проверку времени/расписания.' };
       }
-      const created = await applyAlarmDrafts(drafts);
+
+      // Optional clean replacement: remove explicitly listed old duplicate/stale IDs first.
+      const deleteIds = Array.isArray(args.deleteIds)
+        ? args.deleteIds.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+        : [];
+      let deletedCount = 0;
+      if (deleteIds.length > 0) {
+        for (const delId of deleteIds) {
+          try {
+            await deleteAlarm(delId);
+            deletedCount += 1;
+          } catch {
+            // ignore already-deleted IDs
+          }
+        }
+      }
+
+      // Idempotent upsert: update matching existing alarms in place instead of spawning duplicates.
+      const currentExisting = await listAlarms();
+      const normLabel = (s: string) => s.trim().toLowerCase().replace(/\s+/g, ' ');
+      const toCreate: typeof drafts = [];
+      const updatedAlarms: Alarm[] = [];
+      const matchedIds = new Set<string>();
+
+      for (const d of drafts) {
+        const match = currentExisting.find(
+          (ex) =>
+            !matchedIds.has(ex.id) &&
+            (normLabel(ex.label) === normLabel(d.label) ||
+              (ex.time === d.time &&
+                ex.repeat === d.repeat &&
+                [...ex.days].sort().join(',') === [...d.days].sort().join(','))),
+        );
+        if (match) {
+          matchedIds.add(match.id);
+          const nextAlarm: Alarm = {
+            ...match,
+            time: d.time,
+            label: d.label,
+            ...(d.note !== undefined ? { note: d.note } : {}),
+            repeat: d.repeat,
+            days: d.days,
+            date: d.date ?? null,
+            intervalMinutes: d.intervalMinutes ?? null,
+            enabled: true,
+          };
+          await saveAlarm(nextAlarm);
+          if (d.mediaUrl) {
+            try {
+              const saved = await saveAlarmMediaFromUrl(d.mediaUrl, nextAlarm.label);
+              await setAlarmMedia(match.id, saved);
+            } catch {
+              // ignore media error
+            }
+          } else if (d.imagePrompt) {
+            try {
+              const generated = await generateAlarmImage(d.imagePrompt, nextAlarm.label);
+              await setAlarmMedia(match.id, generated);
+            } catch {
+              // ignore media error
+            }
+          }
+          updatedAlarms.push(nextAlarm);
+        } else {
+          toCreate.push(d);
+        }
+      }
+
+      const created = toCreate.length > 0 ? await applyAlarmDrafts(toCreate) : [];
+      emitDataChanged('alarms');
       const stored = await listAlarms();
-      const verified = created
-        .map((c) => stored.find((a) => a.id === c.id))
+      const affectedIds = [...updatedAlarms.map((a) => a.id), ...created.map((c) => c.id)];
+      const verified = affectedIds
+        .map((id) => stored.find((a) => a.id === id))
         .filter((a): a is Alarm => Boolean(a));
       if (verified.length === 0) {
-        return { ok: false, error: 'alarm_create_failed', explanation: 'Не удалось создать будильники.' };
+        return { ok: false, error: 'alarm_create_failed', explanation: 'Не удалось обновить/создать будильники.' };
       }
       const summaries = verified.map((a) => formatAlarmSummary(a, now));
       return {
         ok: true,
-        result: { count: summaries.length, alarms: summaries },
-        explanation: `Создано будильников: ${summaries.length} (${summaries.map((s) => `${s.time} ${s.label}`).join(', ')}).`,
+        result: {
+          count: summaries.length,
+          created: created.length,
+          updated: updatedAlarms.length,
+          deleted: deletedCount,
+          alarms: summaries,
+        },
+        explanation: `Готово: обновлено ${updatedAlarms.length}, создано ${created.length}${deletedCount > 0 ? `, удалено старых ${deletedCount}` : ''} (${summaries.map((s) => `${s.time} ${s.label}`).join(', ')}).`,
       };
     }
 
@@ -641,19 +732,21 @@ export async function executeDirectTempoTool(
         ...schedule,
       };
       await saveAlarm(nextAlarm);
-      if (imagePromptArg) {
-        try {
-          const generated = await generateAlarmImage(imagePromptArg, nextAlarm.label);
-          await setAlarmMedia(target.id, generated);
-        } catch {
-          // media generation failure must not revert alarm update
-        }
-      } else if (mediaUrlArg) {
+      if (mediaUrlArg) {
         try {
           const saved = await saveAlarmMediaFromUrl(mediaUrlArg, nextAlarm.label);
           await setAlarmMedia(target.id, saved);
+          emitDataChanged('alarms', [target.id]);
         } catch {
           // ignore
+        }
+      } else if (imagePromptArg) {
+        try {
+          const generated = await generateAlarmImage(imagePromptArg, nextAlarm.label);
+          await setAlarmMedia(target.id, generated);
+          emitDataChanged('alarms', [target.id]);
+        } catch {
+          // media generation failure must not revert alarm update
         }
       }
       const after = (await listAlarms()).find((a) => a.id === target.id);

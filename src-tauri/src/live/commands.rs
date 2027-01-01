@@ -362,17 +362,18 @@ pub fn default_tool_declarations() -> Vec<serde_json::Value> {
 
     tools.push(serde_json::json!({
         "name": "tempo_alarms_manage",
-        "description": "Управление будильниками TEMPO: create, create_batch (создать сразу серию будильников по программе/расписанию), update, toggle, reschedule, snooze, delete. Поддерживает подробное описание (note — например, план тренировки или чеклист), автогенерацию картинки (imagePrompt) и прикрепление изображения/медиа (mediaUrl).",
+        "description": "Управление будильниками TEMPO: create, create_batch (идемпотентно обновляет совпадения или создаёт новые), replace_batch (удаляет старые ID из deleteIds и записывает чистое расписание за 1 вызов без дублей), update, toggle, reschedule, snooze, delete. Поддерживает описание (note), локальный путь/URL картинки или GIF (mediaUrl) и генерацию картинки (imagePrompt — ТОЛЬКО если пользователь явно попросил сгенерировать картинку).",
         "parameters": {
             "type": "OBJECT",
             "properties": {
-                "action": { "type": "STRING", "description": "create | create_batch | update | toggle | reschedule | snooze | delete" },
+                "action": { "type": "STRING", "description": "create | create_batch | replace_batch | update | toggle | reschedule | snooze | delete" },
                 "id": { "type": "STRING", "description": "ID будильника" },
+                "deleteIds": { "type": "ARRAY", "items": { "type": "STRING" }, "description": "Для replace_batch/create_batch: список ID старых/дублирующих будильников, которые нужно удалить перед сохранением нового расписания" },
                 "time": { "type": "STRING", "description": "Локальное время ЧЧ:ММ" },
                 "label": { "type": "STRING", "description": "Короткое название будильника" },
                 "note": { "type": "STRING", "description": "Подробное описание, программа тренировки или пошаговая инструкция при срабатывании" },
-                "imagePrompt": { "type": "STRING", "description": "Описание картинки, которую нужно автоматически сгенерировать и прикрепить к будильнику (например, 'чистый автомобиль на автомойке' или 'силовая тренировка в зале')" },
-                "mediaUrl": { "type": "STRING", "description": "URL изображения/обложки/GIF для прикрепления к будильнику" },
+                "imagePrompt": { "type": "STRING", "description": "НЕобязательно: использовать ТОЛЬКО если пользователь явно попросил ИИ сгенерировать картинку" },
+                "mediaUrl": { "type": "STRING", "description": "URL или локальный путь к файлу изображения/GIF на диске (например F:\\...\\anim.gif) для прикрепления к будильнику" },
                 "repeat": { "type": "STRING", "description": "once | daily | days | date | interval" },
                 "intervalMinutes": { "type": "INTEGER", "description": "Шаг в минутах для repeat=interval" },
                 "days": { "type": "ARRAY", "items": { "type": "INTEGER" }, "description": "Дни недели (0=Вс..6=Сб)" },

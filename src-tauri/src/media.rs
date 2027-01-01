@@ -476,17 +476,50 @@ pub async fn generate_alarm_image(
     save_alarm_image_bytes(&alarms_dir, label, &final_bytes)
 }
 
-/// Downloads a remote image/GIF URL into `<data>/assets/alarms/` so attached media
-/// works offline when the alarm fires.
+/// Downloads a remote image/GIF URL OR copies an existing local image/GIF file
+/// into `<data>/assets/alarms/` so attached media renders reliably and works offline.
 #[tauri::command]
 pub async fn save_alarm_media_from_url(
     app: tauri::AppHandle,
     url: String,
     title: Option<String>,
 ) -> Result<MediaItem, String> {
-    let trimmed = url.trim();
+    let trimmed = url.trim().trim_matches('"').trim_matches('\'');
+    let assets = crate::storage::assets_path(&app)?;
+    let alarms_dir = assets.join(ALARMS_DIR);
+
     if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
-        return Err("invalid_url_scheme".into());
+        let local_path = std::path::Path::new(trimmed);
+        if !local_path.is_file() {
+            return Err("invalid_url_or_missing_local_file".into());
+        }
+        let ext = local_path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())
+            .unwrap_or_default();
+        if !matches!(
+            ext.as_str(),
+            "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "mp4" | "webm" | "mov"
+        ) {
+            return Err("unsupported_local_media_extension".into());
+        }
+        let meta = std::fs::metadata(local_path)
+            .map_err(|e| format!("local_media_stat_error: {e}"))?;
+        if meta.len() > 25 * 1024 * 1024 {
+            return Err("local_media_too_large".into());
+        }
+        let bytes = std::fs::read(local_path)
+            .map_err(|e| format!("local_media_read_error: {e}"))?;
+        return save_alarm_image_bytes(
+            &alarms_dir,
+            title
+                .as_deref()
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| local_path.file_stem().and_then(|s| s.to_str()))
+                .unwrap_or("alarm"),
+            &bytes,
+        );
     }
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(20))
@@ -507,8 +540,6 @@ pub async fn save_alarm_media_from_url(
         .bytes()
         .await
         .map_err(|e| format!("download_read_error: {e}"))?;
-    let assets = crate::storage::assets_path(&app)?;
-    let alarms_dir = assets.join(ALARMS_DIR);
     save_alarm_image_bytes(&alarms_dir, title.as_deref().unwrap_or("alarm"), &bytes)
 }
 
