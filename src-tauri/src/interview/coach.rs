@@ -11,12 +11,17 @@ const ALLOWED_MODELS: [&str; 2] = [
     "openrouter/free",
 ];
 const MAX_COMPLETION_TOKENS: u32 = 220;
+const DEFAULT_STREAM_MAX_TOKENS: u32 = 900;
+const MIN_STREAM_TOKENS: u32 = 128;
+const MAX_STREAM_TOKENS: u32 = 2048;
 const MAX_QUESTION_CHARS: usize = 2000;
 const MAX_TOPIC_CHARS: usize = 200;
 const MAX_PREVIOUS_CHARS: usize = 1500;
+const MAX_SYSTEM_CHARS: usize = 24_000;
+const MAX_USER_CHARS: usize = 24_000;
 const MAX_MODEL_CHARS: usize = 200;
-const MAX_SSE_LINE_BYTES: usize = 64 * 1024;
-const MAX_HINT_BYTES: usize = 32 * 1024;
+const MAX_SSE_LINE_BYTES: usize = 128 * 1024;
+const MAX_HINT_BYTES: usize = 64 * 1024;
 const MAX_ERROR_BODY_BYTES: usize = 4096;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(6);
@@ -199,6 +204,32 @@ fn build_request_body(input: &HintInput, stream: bool, reasoning_none: bool) -> 
     body
 }
 
+fn build_chat_request_body(
+    model: &str,
+    system: &str,
+    user: &str,
+    max_tokens: u32,
+    stream: bool,
+    reasoning_none: bool,
+) -> Value {
+    let mut messages = Vec::with_capacity(2);
+    if !system.is_empty() {
+        messages.push(json!({"role": "system", "content": system}));
+    }
+    messages.push(json!({"role": "user", "content": user}));
+    let mut body = json!({
+        "model": model,
+        "messages": messages,
+        "temperature": 0.3,
+        "max_tokens": max_tokens.clamp(MIN_STREAM_TOKENS, MAX_STREAM_TOKENS),
+        "stream": stream,
+    });
+    if reasoning_none {
+        body["reasoning"] = json!({"effort": "none"});
+    }
+    body
+}
+
 fn content_to_text(content: Option<&Value>) -> String {
     match content {
         Some(Value::String(text)) => text.clone(),
@@ -228,7 +259,7 @@ fn strip_think_tags(text: &str) -> String {
     out
 }
 
-fn extract_message_content(value: &Value) -> Result<String, String> {
+fn extract_message_content_ex(value: &Value, preserve_think: bool) -> Result<String, String> {
     if value.get("error").is_some() && value.pointer("/choices/0").is_none() {
         return Err("coach_upstream_error: the provider returned an error".to_string());
     }
@@ -236,8 +267,12 @@ fn extract_message_content(value: &Value) -> Result<String, String> {
         .pointer("/choices/0/message")
         .ok_or_else(|| "coach_invalid_response: missing completion choices".to_string())?;
     let raw = content_to_text(message.get("content"));
-    let stripped = strip_think_tags(&raw);
-    let trimmed = stripped.trim();
+    let processed = if preserve_think {
+        raw
+    } else {
+        strip_think_tags(&raw)
+    };
+    let trimmed = processed.trim();
     if !trimmed.is_empty() {
         return Ok(trimmed.to_string());
     }
@@ -254,10 +289,15 @@ fn extract_message_content(value: &Value) -> Result<String, String> {
     Err("coach_empty_response: model returned an empty hint".to_string())
 }
 
-fn parse_response(body: &str) -> Result<String, String> {
+fn parse_response_ex(body: &str, preserve_think: bool) -> Result<String, String> {
     let value: Value = serde_json::from_str(body)
         .map_err(|_| "coach_invalid_response: model response was not valid JSON".to_string())?;
-    extract_message_content(&value)
+    extract_message_content_ex(&value, preserve_think)
+}
+
+#[cfg(test)]
+fn parse_response(body: &str) -> Result<String, String> {
+    parse_response_ex(body, false)
 }
 
 fn extract_stream_delta(value: &Value) -> Result<Option<String>, String> {
@@ -301,15 +341,22 @@ struct SseDecoder {
     line: Vec<u8>,
     assembled: String,
     reasoning_fallback: String,
+    preserve_think: bool,
     done: bool,
 }
 
 impl SseDecoder {
+    #[cfg(test)]
     fn new() -> Self {
+        Self::new_with_think(false)
+    }
+
+    fn new_with_think(preserve_think: bool) -> Self {
         Self {
             line: Vec::new(),
             assembled: String::new(),
             reasoning_fallback: String::new(),
+            preserve_think,
             done: false,
         }
     }
@@ -342,7 +389,11 @@ impl SseDecoder {
         if !self.done && !self.line.is_empty() {
             self.process_line(send)?;
         }
-        let cleaned = strip_think_tags(&self.assembled);
+        let cleaned = if self.preserve_think {
+            self.assembled.clone()
+        } else {
+            strip_think_tags(&self.assembled)
+        };
         let trimmed = cleaned.trim();
         if !trimmed.is_empty() {
             return Ok(trimmed.to_string());
@@ -499,6 +550,7 @@ async fn read_limited_text(response: reqwest::Response, limit: usize) -> String 
 
 async fn consume_success(
     response: reqwest::Response,
+    preserve_think: bool,
     on_delta: Option<&tauri::ipc::Channel<String>>,
 ) -> Result<String, String> {
     let content_type = response
@@ -512,7 +564,7 @@ async fn consume_success(
             .text()
             .await
             .map_err(|_| "coach_invalid_response: could not read the model response".to_string())?;
-        let final_text = parse_response(&text)?;
+        let final_text = parse_response_ex(&text, preserve_think)?;
         if let Some(channel) = on_delta {
             channel
                 .send(final_text.clone())
@@ -520,7 +572,7 @@ async fn consume_success(
         }
         return Ok(final_text);
     }
-    let mut decoder = SseDecoder::new();
+    let mut decoder = SseDecoder::new_with_think(preserve_think);
     let mut send = |delta: &str| -> Result<(), String> {
         if let Some(channel) = on_delta {
             channel
@@ -540,17 +592,21 @@ async fn consume_success(
     decoder.finish(&mut send)
 }
 
-async fn post_completion(
+async fn post_json_completion<F>(
     target: &CoachTarget,
-    input: &HintInput,
+    preserve_think: bool,
     on_delta: Option<&tauri::ipc::Channel<String>>,
-) -> Result<String, String> {
+    build_body: F,
+) -> Result<String, String>
+where
+    F: Fn(bool, bool) -> Value,
+{
     let mut stream = on_delta.is_some();
     let mut stream_fallback_used = false;
     let mut reasoning_none = true;
     let mut reasoning_fallback_used = false;
     loop {
-        let body = build_request_body(input, stream, reasoning_none);
+        let body = build_body(stream, reasoning_none);
         let mut request = crate::ai::apply_provider_headers(
             client()?
                 .post(&target.url)
@@ -566,8 +622,7 @@ async fn post_completion(
         let status = response.status();
         if !status.is_success() {
             let error_body = read_limited_text(response, MAX_ERROR_BODY_BYTES).await;
-            if target.custom
-                && reasoning_none
+            if reasoning_none
                 && !reasoning_fallback_used
                 && is_unsupported_reasoning(status, &error_body)
             {
@@ -582,11 +637,10 @@ async fn post_completion(
             }
             return Err(map_status_for(status, target.custom));
         }
-        match consume_success(response, on_delta).await {
+        match consume_success(response, preserve_think, on_delta).await {
             Ok(text) => return Ok(text),
             Err(err)
-                if target.custom
-                    && reasoning_none
+                if reasoning_none
                     && !reasoning_fallback_used
                     && err.starts_with("coach_empty_response") =>
             {
@@ -597,6 +651,17 @@ async fn post_completion(
             Err(err) => return Err(err),
         }
     }
+}
+
+async fn post_completion(
+    target: &CoachTarget,
+    input: &HintInput,
+    on_delta: Option<&tauri::ipc::Channel<String>>,
+) -> Result<String, String> {
+    post_json_completion(target, false, on_delta, |stream, reasoning_none| {
+        build_request_body(input, stream, reasoning_none)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -649,6 +714,100 @@ pub async fn interview_coach_hint(
         }
     };
     post_completion(&target, &input, Some(&on_delta)).await
+}
+
+/// True SSE streaming completion for full context-grounded interview answers
+/// (Resume + Vacancy + Template + Rules + History + Web Fact-Check).
+/// Supports saved custom providers (`provider_id`), OpenRouter Free allowlisted models,
+/// and Tempo's default AI provider (`base_url` + main key).
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn interview_stream_completion(
+    system: String,
+    user: String,
+    model: Option<String>,
+    provider_id: Option<String>,
+    base_url: Option<String>,
+    max_tokens: Option<u32>,
+    on_delta: tauri::ipc::Channel<String>,
+) -> Result<String, String> {
+    let clipped_system = clip(&system, MAX_SYSTEM_CHARS);
+    let clipped_user = clip(&user, MAX_USER_CHARS);
+    if clipped_user.is_empty() {
+        return Err("coach_empty_question: the prompt is empty".to_string());
+    }
+    let preserve_think = clipped_system.contains("<think>");
+    let tokens = max_tokens
+        .unwrap_or(DEFAULT_STREAM_MAX_TOKENS)
+        .clamp(MIN_STREAM_TOKENS, MAX_STREAM_TOKENS);
+    let raw_model = model.unwrap_or_default();
+
+    let (resolved_model, target) = match provider_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(id) => {
+            let m = validate_custom_model(&raw_model)?;
+            let (resolved_base, key) = crate::providers::resolve(id)?;
+            let url = chat_completions_url(&resolved_base)?;
+            (
+                m,
+                CoachTarget {
+                    url,
+                    key,
+                    custom: true,
+                },
+            )
+        }
+        None => {
+            let trimmed_base = base_url.as_deref().map(str::trim).unwrap_or("");
+            if trimmed_base.is_empty() && validate_model(&raw_model).is_ok() {
+                let m = validate_model(&raw_model)?.to_string();
+                let key = crate::credentials::get_interview_coach()
+                    .filter(|k| !k.trim().is_empty())
+                    .ok_or_else(|| "coach_not_configured: no coach API key is saved".to_string())?;
+                (
+                    m,
+                    CoachTarget {
+                        url: OPENROUTER_URL.to_string(),
+                        key,
+                        custom: false,
+                    },
+                )
+            } else if !trimmed_base.is_empty() {
+                let m = validate_custom_model(&raw_model)?;
+                let url = chat_completions_url(trimmed_base)?;
+                let key = crate::credentials::get().unwrap_or_default();
+                let is_openrouter_free =
+                    trimmed_base.to_ascii_lowercase().contains("openrouter.ai")
+                        && validate_model(&m).is_ok();
+                let final_key = if key.trim().is_empty() && is_openrouter_free {
+                    crate::credentials::get_interview_coach().unwrap_or_default()
+                } else {
+                    key
+                };
+                (
+                    m,
+                    CoachTarget {
+                        url,
+                        key: final_key,
+                        custom: true,
+                    },
+                )
+            } else {
+                return Err("coach_invalid_model: unsupported coach model".to_string());
+            }
+        }
+    };
+
+    post_json_completion(&target, preserve_think, Some(&on_delta), |stream, reasoning_none| {
+        build_chat_request_body(
+            &resolved_model,
+            &clipped_system,
+            &clipped_user,
+            tokens,
+            stream,
+            reasoning_none,
+        )
+    })
+    .await
 }
 
 #[cfg(test)]
@@ -1040,5 +1199,56 @@ mod tests {
         let (deltas, final_res) = decode_sse_chunks(&[sse]);
         assert_eq!(final_res.unwrap(), "Streamed reasoning");
         assert_eq!(deltas, vec!["Streamed reasoning"]);
+    }
+
+    #[test]
+    fn chat_request_body_clamps_tokens_and_handles_system_and_think_mode() {
+        let body = build_chat_request_body("gpt-4o-mini", "sys", "usr", 900, true, true);
+        assert_eq!(body["model"], "gpt-4o-mini");
+        assert_eq!(body["max_tokens"], 900);
+        assert_eq!(body["stream"], true);
+        assert_eq!(body["reasoning"]["effort"], "none");
+        assert_eq!(body["messages"].as_array().unwrap().len(), 2);
+
+        let no_sys = build_chat_request_body("gpt-4o-mini", "", "usr", 99_999, false, false);
+        assert_eq!(no_sys["max_tokens"], MAX_STREAM_TOKENS);
+        assert_eq!(no_sys["messages"].as_array().unwrap().len(), 1);
+        assert!(no_sys.get("reasoning").is_none());
+
+        let with_think = r#"{"choices":[{"message":{"content":"<think>plan</think>\nSpoken answer"}}]}"#;
+        assert_eq!(
+            parse_response_ex(with_think, true).unwrap(),
+            "<think>plan</think>\nSpoken answer"
+        );
+        assert_eq!(parse_response_ex(with_think, false).unwrap(), "Spoken answer");
+    }
+
+    #[tokio::test]
+    async fn stream_completion_validates_inputs_before_network() {
+        let empty = interview_stream_completion(
+            "sys".into(),
+            "   ".into(),
+            Some("openrouter/free".into()),
+            None,
+            None,
+            None,
+            tauri::ipc::Channel::new(|_| panic!("unexpected delta")),
+        )
+        .await
+        .unwrap_err();
+        assert!(empty.starts_with("coach_empty_question"));
+
+        let bad_model = interview_stream_completion(
+            "sys".into(),
+            "question".into(),
+            Some("auto".into()),
+            None,
+            Some("https://api.example.com/v1".into()),
+            None,
+            tauri::ipc::Channel::new(|_| panic!("unexpected delta")),
+        )
+        .await
+        .unwrap_err();
+        assert!(bad_model.starts_with("coach_invalid_model"));
     }
 }

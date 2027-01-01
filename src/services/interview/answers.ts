@@ -2,10 +2,12 @@
 // Prompt construction and streaming AI answer generation for the TEMPO interview module.
 
 import { AIGateway } from '../aiGateway';
+import { isTauri } from '../platform';
 import { StoreService } from '../store';
 import { DEFAULT_AI_SETTINGS } from '../store';
 import { SCENARIO_PROFILES, type Scenario, type TurnRole } from './session';
 import type { AnswerMode } from './answerMode';
+import { coachError, streamInterviewCompletion } from './coach';
 
 export interface Turn {
   role: TurnRole;
@@ -62,6 +64,7 @@ export interface BuildPromptInput {
   styleRules?: PromptRule[];
   lengthPreset?: LengthPreset;
   memory?: string[];
+  webFacts?: string;
 }
 export interface BuiltPrompt {
   system: string;
@@ -208,6 +211,14 @@ export function buildPrompt(input: BuildPromptInput): BuiltPrompt {
   if (memoryLines.length > 0) {
     systemParts.push(`Memory:\n${memoryLines.map((m) => `- ${m}`).join('\n')}`);
   }
+  const webFacts = input.webFacts?.trim() ?? '';
+  if (webFacts) {
+    systemParts.push(
+      lang === 'ru'
+        ? 'У тебя есть свежие результаты веб-поиска (Web Fact-Check). Опирайся на них для проверки фактов, не выдумывай и при необходимости коротко укажи источник.'
+        : 'You have fresh Web Fact-Check results. Ground factual claims in them, do not invent facts, and cite concisely when useful.',
+    );
+  }
   systemParts.push(lengthConstraint);
   const system = systemParts.join('\n').trim();
   // Reference context docs: cap each doc at 4000 chars, skip empties
@@ -236,6 +247,10 @@ export function buildPrompt(input: BuildPromptInput): BuiltPrompt {
   if (refParts.length > 0) {
     sections.push(`Reference:\n${refParts.join('\n\n')}`);
   }
+  if (webFacts) {
+    const cappedFacts = webFacts.length > 2500 ? `${webFacts.slice(0, 2500)}…` : webFacts;
+    sections.push(`Web Fact-Check:\n${cappedFacts}`);
+  }
   if (historyParts.length > 0) {
     sections.push(`Context:\n${historyParts.join('\n')}`);
   }
@@ -252,12 +267,19 @@ export function buildPrompt(input: BuildPromptInput): BuiltPrompt {
 export interface StreamAnswerOptions {
   baseUrl?: string;
   model?: string;
+  /** Optional coach route (e.g. 'openrouter/free', gemma, or 'profile:<id>:<model>') */
+  coachChoice?: string;
+  /** Optional language hint for user-friendly streaming error messages */
+  lang?: 'ru' | 'en';
+  /** Optional completion token limit */
+  maxTokens?: number;
   /** Injectable completion runner for testing or custom transports */
   completeFn?: (system: string, user: string) => Promise<string>;
 }
 
 /**
- * Streams answer from the existing TEMPO AI service, invoking onToken for chunks.
+ * Streams answer token-by-token via Tauri SSE (`interview_stream_completion`)
+ * or falls back to `completeFn` / `AIGateway.generateCompletion` outside Tauri.
  */
 export async function streamAnswer(
   prompt: BuiltPrompt | string,
@@ -268,10 +290,37 @@ export async function streamAnswer(
   const user = typeof prompt === 'string' ? prompt : prompt.user;
 
   let content: string;
+  let streamed = false;
 
   try {
     if (options.completeFn) {
       content = await options.completeFn(system, user);
+    } else if (isTauri()) {
+      const baseUrl =
+        options.baseUrl ??
+        StoreService.getPreference<string>('tempo_ai_base_url', DEFAULT_AI_SETTINGS.baseUrl);
+      const model =
+        options.model ??
+        StoreService.getPreference<string>('tempo_ai_model', DEFAULT_AI_SETTINGS.model);
+
+      streamed = true;
+      content = await streamInterviewCompletion(
+        system,
+        user,
+        {
+          choice: options.coachChoice,
+          baseUrl,
+          model,
+          maxTokens: options.maxTokens,
+        },
+        onToken,
+      ).catch((err: unknown) => {
+        const raw = String(err);
+        if (/coach_|provider_/.test(raw)) {
+          throw new Error(coachError(err, options.lang !== 'en'), { cause: err });
+        }
+        throw err;
+      });
     } else {
       const baseUrl =
         options.baseUrl ??
@@ -290,7 +339,7 @@ export async function streamAnswer(
     throw new Error(sanitizeErrorMessage(String(err)), { cause: err });
   }
 
-  if (content) onToken(content);
+  if (content && !streamed) onToken(content);
 
   return content;
 }

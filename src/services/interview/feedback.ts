@@ -86,3 +86,55 @@ export async function recordFeedback(
   }
   return saveRule(invoker, composed, 'feedback');
 }
+
+export interface LikeReason {
+  id: string;
+  ru: string;
+  en: string;
+}
+
+export const LIKE_REASONS: LikeReason[] = [
+  { id: 'concise', ru: 'Чётко и кратко', en: 'Concise & direct' },
+  { id: 'natural-tone', ru: 'Живой язык', en: 'Natural tone' },
+  { id: 'good-structure', ru: 'Хорошая структура', en: 'Clear structure' },
+  { id: 'great-example', ru: 'Удачный пример', en: 'Great example' },
+  { id: 'grounded-resume', ru: 'В точку по опыту', en: 'Matched my background' },
+];
+
+export const POSITIVE_DIRECTIVES: Record<string, string> = {
+  concise: 'Keep this concise, direct style with zero filler',
+  'natural-tone': 'Keep this natural conversational spoken tone',
+  'good-structure': 'Keep this clear structured answer format',
+  'great-example': 'Continue illustrating answers with concrete examples',
+  'grounded-resume': 'Continue tying answers tightly to the candidate resume and vacancy',
+};
+
+export function composePositiveFeedbackRule(
+  noteInput?: string | null,
+  reasonIds: string[] = [],
+): string {
+  const note = noteInput?.trim() ?? '';
+  const directives: string[] = [];
+  for (const id of reasonIds) {
+    const text = POSITIVE_DIRECTIVES[id];
+    if (text && !directives.includes(text)) {
+      directives.push(text);
+    }
+  }
+  if (directives.length === 0 && !note) return '';
+  if (directives.length > 0 && note) {
+    return `${directives.join('; ')}. Keep doing: ${note}`;
+  }
+  if (directives.length > 0) return directives.join('; ');
+  return `Keep doing: ${note}`;
+}
+
+export async function recordPositiveFeedback(
+  invoker: Invoker,
+  noteText: string,
+  reasonIds: string[],
+): Promise<string | null> {
+  const composed = composePositiveFeedbackRule(noteText, reasonIds);
+  if (!composed) return null;
+  return saveRule(invoker, composed, 'feedback');
+}

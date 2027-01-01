@@ -156,13 +156,15 @@ describe('2. Search filters', () => {
 });
 
 describe('3. Built-in templates', () => {
-  it('BUILTIN_TEMPLATES contains 4 seeded templates', () => {
-    expect(BUILTIN_TEMPLATES).toHaveLength(4);
+  it('BUILTIN_TEMPLATES contains seeded IT interview and friends fact-check templates', () => {
+    expect(BUILTIN_TEMPLATES).toHaveLength(6);
     const ids = BUILTIN_TEMPLATES.map((t) => t.id);
     expect(ids).toContain('concise');
     expect(ids).toContain('star');
     expect(ids).toContain('behavioral');
     expect(ids).toContain('technical');
+    expect(ids).toContain('it_interview_coach');
+    expect(ids).toContain('friends_factcheck');
   });
 
   it('getTemplate returns template by id or undefined', () => {

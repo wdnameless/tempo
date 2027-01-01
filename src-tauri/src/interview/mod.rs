@@ -296,6 +296,13 @@ pub fn interview_jobprofile_activate(
     crate::storage::with_db(&app, |conn| store::jobprofile_activate(conn, id.as_deref()))
 }
 
+#[tauri::command]
+pub async fn interview_web_search(
+    query: String,
+) -> Result<crate::live::web::WebSearchResult, String> {
+    crate::live::web::search_web(&query).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -61,6 +61,7 @@ export function PromptsPanel({ invoker }: PromptsPanelProps): React.ReactElement
   const [isWizardOpen, setIsWizardOpen] = useState(false);
   const [wizardDesc, setWizardDesc] = useState('');
   const [wizardLoading, setWizardLoading] = useState(false);
+  const [activatingTplId, setActivatingTplId] = useState<string | null>(null);
   const lang = I18nService.getLang();
   const refreshPrompts = useCallback(() => {
     return listPrompts(activeInvoker)
@@ -112,6 +113,22 @@ export function PromptsPanel({ invoker }: PromptsPanelProps): React.ReactElement
     setEditingId(null);
     setErrorMessage(null);
     setIsFormOpen(true);
+  };
+
+  // 1-click activate built-in template (saves & marks default immediately)
+  const handleActivateTemplate = async (tpl: PromptTemplate) => {
+    setActivatingTplId(tpl.id);
+    setErrorMessage(null);
+    try {
+      const applied = applyTemplate(tpl, lang);
+      const id = await savePrompt(activeInvoker, applied.name, applied.body, null);
+      await setDefaultPrompt(activeInvoker, id);
+      await refreshPrompts();
+    } catch (err) {
+      setErrorMessage(sanitizeErrorMessage(err instanceof Error ? err.message : String(err)));
+    } finally {
+      setActivatingTplId(null);
+    }
   };
 
   // Run AI wizard to generate prompt body
@@ -459,14 +476,25 @@ export function PromptsPanel({ invoker }: PromptsPanelProps): React.ReactElement
                         {tpl.description[lang] || tpl.description.en}
                       </p>
                     </div>
-                    <div className="flex justify-end pt-1">
+                    <div className="flex justify-end gap-1.5 pt-1">
                       <button
                         type="button"
                         onClick={() => handleApplyTemplate(tpl)}
                         aria-label={`${t.template_apply || 'Применить'} ${tpl.name[lang] || tpl.name.en}`}
-                        className="px-2.5 py-1 rounded-lg text-xs font-medium bg-[var(--accent)]/15 text-[var(--accent)] hover:bg-[var(--accent)] hover:text-[var(--accent-fg)] transition-colors"
+                        className="px-2.5 py-1 rounded-lg text-xs font-medium bg-[var(--card)] border border-[var(--border)] text-[var(--text-muted)] hover:text-[var(--text)] transition-colors cursor-pointer"
                       >
-                        {t.template_apply || 'Применить'}
+                        {t.template_apply || (isRu ? 'Настроить' : 'Customize')}
+                      </button>
+                      <button
+                        type="button"
+                        data-testid={`template-activate-${tpl.id}`}
+                        disabled={activatingTplId === tpl.id}
+                        onClick={() => void handleActivateTemplate(tpl)}
+                        className="px-2.5 py-1 rounded-lg text-xs font-medium bg-[var(--accent)]/15 text-[var(--accent)] hover:bg-[var(--accent)] hover:text-[var(--accent-fg)] disabled:opacity-40 transition-colors cursor-pointer"
+                      >
+                        {activatingTplId === tpl.id
+                          ? (isRu ? 'Активация…' : 'Activating…')
+                          : (isRu ? 'Активировать' : 'Activate')}
                       </button>
                     </div>
                   </div>

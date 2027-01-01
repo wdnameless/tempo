@@ -4,6 +4,17 @@ export const gemma = 'google/gemma-4-26b-a4b-it:free';
 export const freeRouter = 'openrouter/free';
 export const coachPreference = 'tempo_interview_coach_model';
 
+export interface WebSearchSource {
+  title: string;
+  url: string;
+}
+
+export interface WebSearchResult {
+  answer: string;
+  sources: WebSearchSource[];
+  provider: string;
+}
+
 export function coachRoute(choice: string) {
   if (!choice.startsWith('profile:')) return { providerId: undefined, model: choice };
   const split = choice.indexOf(':', 8);
@@ -31,6 +42,90 @@ export async function coachHint(
   } finally {
     onDelta.onmessage = () => {};
   }
+}
+
+export interface StreamCompletionOptions {
+  choice?: string;
+  baseUrl?: string;
+  model?: string;
+  maxTokens?: number;
+}
+
+/**
+ * True token-by-token SSE streaming completion via Rust `interview_stream_completion`.
+ * Supports OpenRouter Free models, custom provider profiles (`profile:<id>:<model>`),
+ * and Tempo's default AI provider (`baseUrl` + `model`).
+ */
+export async function streamInterviewCompletion(
+  system: string,
+  user: string,
+  options: StreamCompletionOptions,
+  onToken: (delta: string) => void,
+): Promise<string> {
+  const choice = options.choice?.trim() ?? '';
+  let providerId: string | undefined;
+  let model = options.model?.trim() ?? '';
+  let baseUrl = options.baseUrl?.trim() ?? '';
+
+  if (choice) {
+    const route = coachRoute(choice);
+    if (route.providerId === 'invalid') throw new Error('provider_invalid');
+    if (route.providerId) {
+      providerId = route.providerId;
+      model = route.model.trim();
+      baseUrl = '';
+    } else {
+      model = route.model.trim();
+      // Built-in OpenRouter Free models do not need a custom baseUrl
+      if (model === freeRouter || model === gemma) {
+        baseUrl = '';
+      }
+    }
+  }
+
+  if (!model || model.toLowerCase() === 'auto') {
+    throw new Error('provider_invalid');
+  }
+
+  const onDelta = new Channel<string>();
+  onDelta.onmessage = (delta) => {
+    if (delta) onToken(delta);
+  };
+
+  try {
+    return await invoke<string>('interview_stream_completion', {
+      system,
+      user,
+      model,
+      ...(providerId ? { providerId } : {}),
+      ...(baseUrl ? { baseUrl } : {}),
+      ...(options.maxTokens ? { maxTokens: options.maxTokens } : {}),
+      onDelta,
+    });
+  } finally {
+    onDelta.onmessage = () => {};
+  }
+}
+
+/**
+ * Runs real-time web fact-checking via Rust `interview_web_search`
+ * (Gemini Google Search grounding + DuckDuckGo fallback + 60s cache).
+ */
+export async function factCheckWeb(query: string): Promise<WebSearchResult> {
+  return invoke<WebSearchResult>('interview_web_search', { query });
+}
+
+export function formatWebFacts(result: WebSearchResult): string {
+  const answer = result.answer?.trim();
+  if (!answer) return '';
+  const sources = (result.sources ?? [])
+    .slice(0, 3)
+    .map((s) => {
+      const label = s.title?.trim() || s.url;
+      return `- ${label} (${s.url})`;
+    })
+    .join('\n');
+  return sources ? `${answer}\nSources:\n${sources}` : answer;
 }
 
 export function coachError(error: unknown, ru: boolean) {

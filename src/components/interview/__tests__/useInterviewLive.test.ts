@@ -55,26 +55,55 @@ describe('Interview audio routing', () => {
     expect(streamAnswer).toHaveBeenCalledTimes(1);
   });
 
-  it('sends only the current question to an opted-in coach during an ordinary meeting', async () => {
+  it('routes an opted-in coach model through unified context-grounded streaming', async () => {
     localStorage.setItem(coachPreference, gemma);
     try {
-      ipc.invoke.mockImplementation(async (command: string): Promise<unknown> =>
-        command === 'interview_coach_hint' ? 'План ответа' : []);
+      vi.mocked(streamAnswer).mockResolvedValueOnce('План ответа');
       const { result } = renderHook(() => useInterviewLive({ scenario: 'interview', lang: 'ru' }));
       await act(async () => {
         final('me', 'Приватная заметка');
         final('them', 'Что такое B-tree?');
       });
-      expect(ipc.invoke).toHaveBeenCalledWith('interview_coach_hint', {
-        model: gemma, language: 'ru', previous: '', question: 'Что такое B-tree?', topic: '',
-        onDelta: expect.anything(),
-      });
+      expect(streamAnswer).toHaveBeenCalledWith(
+        expect.objectContaining({
+          user: expect.stringContaining('Что такое B-tree?'),
+        }),
+        expect.any(Function),
+        expect.objectContaining({ coachChoice: gemma, lang: 'ru' }),
+      );
       expect(result.current.turns.at(-1)?.text).toBe('План ответа');
-      expect(streamAnswer).not.toHaveBeenCalled();
     } finally {
       localStorage.removeItem(coachPreference);
-      ipc.invoke.mockRestore();
     }
+  });
+
+  it('injects web fact-check results when fact-checking a question', async () => {
+    ipc.invoke.mockImplementation(async (command: string): Promise<unknown> => {
+      if (command === 'interview_web_search') {
+        return {
+          answer: 'PostgreSQL 17 released in September 2024',
+          sources: [{ title: 'PostgreSQL', url: 'https://postgresql.org' }],
+          provider: 'duckduckgo',
+        };
+      }
+      return [];
+    });
+    vi.mocked(streamAnswer).mockResolvedValueOnce('PostgreSQL 17 вышел в сентябре 2024.');
+    const { result } = renderHook(() => useInterviewLive({ scenario: 'interview', lang: 'ru' }));
+    await act(async () => {
+      await result.current.factCheckQuestion('Когда вышел PostgreSQL 17?');
+    });
+    expect(ipc.invoke).toHaveBeenCalledWith('interview_web_search', {
+      query: 'Когда вышел PostgreSQL 17?',
+    });
+    expect(streamAnswer).toHaveBeenCalledWith(
+      expect.objectContaining({
+        system: expect.stringContaining('Web Fact-Check'),
+        user: expect.stringContaining('PostgreSQL 17 released in September 2024'),
+      }),
+      expect.any(Function),
+      expect.any(Object),
+    );
   });
 
   it('leaves explicit questions in the manual buffer when auto-answer is off', async () => {

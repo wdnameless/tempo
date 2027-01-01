@@ -21,10 +21,20 @@ import {
   SlidersHorizontal,
   Languages,
   ChevronDown,
+  Globe,
+  FileText,
+  Briefcase,
+  Brain,
 } from 'lucide-react';
 import { I18nService } from '../../services/i18n';
 import { isTauri } from '../../services/platform';
 import { sanitizeErrorMessage } from '../../services/interview/answers';
+import {
+  getDefaultPrompt,
+  getEnabledDocs,
+  getEnabledRules,
+  jobList,
+} from '../../services/interview/history';
 import type { Scenario } from '../../services/interview/session';
 import { setAnswerMode } from '../../services/interview/answerMode';
 import { getPillMode, switchMode } from '../../services/interview/pillMode';
@@ -73,6 +83,34 @@ export function InterviewView({ practiceEntry = false }: { practiceEntry?: boole
 
   const [isStealth, setStealth] = useStealthMode();
   const [autoTranslate, setAutoTranslate] = useAutoTranslate();
+  const [ctxMeta, setCtxMeta] = useState<{
+    promptName: string | null;
+    jobName: string | null;
+    docsCount: number;
+    rulesCount: number;
+  }>({ promptName: null, jobName: null, docsCount: 0, rulesCount: 0 });
+
+  const refreshCtxMeta = useCallback(() => {
+    if (!isTauri()) return;
+    void Promise.all([
+      getDefaultPrompt(invoke).catch(() => null),
+      getEnabledDocs(invoke).catch(() => []),
+      getEnabledRules(invoke).catch(() => []),
+      jobList(invoke).catch(() => []),
+    ]).then(([prompt, docs, rules, jobs]) => {
+      const activeJob = Array.isArray(jobs) ? jobs.find((j) => j.is_active) : undefined;
+      setCtxMeta({
+        promptName: prompt?.name ?? null,
+        jobName: activeJob?.name ?? null,
+        docsCount: Array.isArray(docs) ? docs.length : 0,
+        rulesCount: Array.isArray(rules) ? rules.length : 0,
+      });
+    });
+  }, []);
+
+  useEffect(() => {
+    if (activeTab === 'live') refreshCtxMeta();
+  }, [activeTab, refreshCtxMeta]);
 
   const stopCapture = useCallback(() => {
     if (!isRunningRef.current) return;
@@ -496,6 +534,30 @@ export function InterviewView({ practiceEntry = false }: { practiceEntry?: boole
                 <span>{ru ? 'Авто' : 'Auto'}</span>
               </button>
 
+              <button
+                type="button"
+                data-testid="interview-factcheck-btn"
+                aria-pressed={live.factCheckEnabled}
+                onClick={live.toggleFactCheck}
+                title={
+                  live.factCheckEnabled
+                    ? (ru
+                      ? 'Веб-фактчек ВКЛ: проверяет факты в интернете перед каждым ответом'
+                      : 'Web Fact-Check ON: verifies facts online before every answer')
+                    : (ru
+                      ? 'Включить онлайн фактчек для звонков и дискуссий'
+                      : 'Enable live web fact-checking for calls and discussions')
+                }
+                className={`flex items-center gap-1 h-7 px-2.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
+                  live.factCheckEnabled
+                    ? 'bg-[var(--surface-active)] text-[var(--text)] border-[var(--border-strong)]'
+                    : 'bg-transparent text-[var(--text-muted)] border-transparent hover:text-[var(--text)] hover:bg-[var(--surface)]'
+                }`}
+              >
+                <Globe size={11} className={live.factCheckEnabled ? 'text-emerald-400' : ''} />
+                <span>{ru ? 'Фактчек' : 'Fact-check'}</span>
+              </button>
+
               <div
                 data-testid="mode-switch"
                 role="radiogroup"
@@ -645,6 +707,55 @@ export function InterviewView({ practiceEntry = false }: { practiceEntry?: boole
             className="text-[11px] font-medium text-[var(--text)] hover:underline cursor-pointer shrink-0"
           >
             {ru ? 'Выключить' : 'Turn off'}
+          </button>
+        </div>
+      )}
+
+      {/* Whisper-quiet active context strip on Live tab */}
+      {activeTab === 'live' && (
+        <div
+          data-testid="interview-context-strip"
+          className="flex items-center gap-2 px-4 py-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg)] text-[11px] text-[var(--text-muted)] overflow-x-auto shrink-0"
+        >
+          <button
+            type="button"
+            onClick={() => setActiveTab('prompts')}
+            className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-[var(--surface)] border border-[var(--border)] hover:border-[var(--border-strong)] hover:text-[var(--text)] transition-colors cursor-pointer shrink-0"
+          >
+            <FileText size={11} />
+            <span className="max-w-[180px] truncate">
+              {ctxMeta.promptName
+                ? ctxMeta.promptName
+                : (ru ? 'Шаблон: базовый' : 'Template: default')}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('context')}
+            className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-[var(--surface)] border border-[var(--border)] hover:border-[var(--border-strong)] hover:text-[var(--text)] transition-colors cursor-pointer shrink-0"
+          >
+            <Briefcase size={11} className={ctxMeta.docsCount > 0 ? 'text-emerald-400' : ''} />
+            <span className="max-w-[200px] truncate">
+              {ctxMeta.jobName
+                ? `${ctxMeta.jobName}${ctxMeta.docsCount > 0 ? ` (${ctxMeta.docsCount})` : ''}`
+                : ctxMeta.docsCount > 0
+                  ? (ru ? `Резюме / Вакансия (${ctxMeta.docsCount})` : `Context docs (${ctxMeta.docsCount})`)
+                  : (ru ? '+ Резюме и вакансия' : '+ Resume & vacancy')}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('learn')}
+            className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-[var(--surface)] border border-[var(--border)] hover:border-[var(--border-strong)] hover:text-[var(--text)] transition-colors cursor-pointer shrink-0"
+          >
+            <Brain size={11} className={ctxMeta.rulesCount > 0 ? 'text-emerald-400' : ''} />
+            <span>
+              {ru
+                ? `Самообучение: ${ctxMeta.rulesCount}`
+                : `Learned rules: ${ctxMeta.rulesCount}`}
+            </span>
           </button>
         </div>
       )}

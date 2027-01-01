@@ -15,6 +15,7 @@ import {
   Briefcase,
   User,
   Plus,
+  ClipboardPaste,
 } from 'lucide-react';
 import { I18nService } from '../../services/i18n';
 import { isTauri } from '../../services/platform';
@@ -40,6 +41,7 @@ export interface ContextPanelProps {
 
 export function ContextPanel({ invoker }: ContextPanelProps): React.ReactElement {
   const t = I18nService.t();
+  const ru = I18nService.getLang() === 'ru';
   const hasBackend = Boolean(invoker || isTauri());
   const activeInvoker: Invoker = invoker ?? invoke;
 
@@ -50,6 +52,10 @@ export function ContextPanel({ invoker }: ContextPanelProps): React.ReactElement
   const [confirmDeleteJobId, setConfirmDeleteJobId] = useState<string | null>(null);
   const [newJobName, setNewJobName] = useState('');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [pasteTarget, setPasteTarget] = useState<'resume' | 'vacancy' | null>(null);
+  const [pasteName, setPasteName] = useState('');
+  const [pasteBody, setPasteBody] = useState('');
+  const [savingPaste, setSavingPaste] = useState(false);
 
   const resumeInputRef = useRef<HTMLInputElement | null>(null);
   const vacancyInputRef = useRef<HTMLInputElement | null>(null);
@@ -105,6 +111,39 @@ export function ContextPanel({ invoker }: ContextPanelProps): React.ReactElement
     if (!file) return;
     e.target.value = '';
     await uploadDoc(file, kindOverride);
+  };
+
+  const openPaste = (kind: 'resume' | 'vacancy') => {
+    if (pasteTarget === kind) {
+      setPasteTarget(null);
+      return;
+    }
+    setPasteTarget(kind);
+    setPasteName(kind === 'resume' ? (ru ? 'Моё резюме' : 'My Resume') : (ru ? 'Вакансия' : 'Job Vacancy'));
+    setPasteBody('');
+    setErrorMessage(null);
+  };
+
+  const handleSavePaste = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pasteTarget || !pasteBody.trim() || savingPaste) return;
+    setSavingPaste(true);
+    setErrorMessage(null);
+    try {
+      const name =
+        pasteName.trim() ||
+        (pasteTarget === 'resume' ? (ru ? 'Моё резюме' : 'My Resume') : (ru ? 'Вакансия' : 'Job Vacancy'));
+      const savedId = await saveDoc(activeInvoker, name, pasteBody.trim(), pasteTarget);
+      await setDocEnabled(activeInvoker, savedId, true).catch(() => {});
+      setPasteTarget(null);
+      setPasteName('');
+      setPasteBody('');
+      await refresh();
+    } catch (err: unknown) {
+      setErrorMessage(sanitizeErrorMessage(err instanceof Error ? err.message : String(err)));
+    } finally {
+      setSavingPaste(false);
+    }
   };
 
   const handleToggleDocEnabled = async (doc: DocRecord) => {
@@ -331,16 +370,64 @@ export function ContextPanel({ invoker }: ContextPanelProps): React.ReactElement
                     <User size={15} className="text-[var(--accent)]" />
                     <h3 className="text-xs font-semibold text-[var(--text)]">{t.resume_title}</h3>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => resumeInputRef.current?.click()}
-                    className="flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 transition-opacity"
-                    aria-label={t.resume_upload}
-                  >
-                    <Upload size={12} />
-                    <span>{t.resume_upload}</span>
-                  </button>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      data-testid="resume-paste-btn"
+                      onClick={() => openPaste('resume')}
+                      className="flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium bg-[var(--surface)] border border-[var(--border)] text-[var(--text-muted)] hover:text-[var(--text)] transition-colors cursor-pointer"
+                    >
+                      <ClipboardPaste size={12} />
+                      <span>{ru ? 'Вставить текст' : 'Paste'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => resumeInputRef.current?.click()}
+                      className="flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 transition-opacity cursor-pointer"
+                      aria-label={t.resume_upload}
+                    >
+                      <Upload size={12} />
+                      <span>{t.resume_upload}</span>
+                    </button>
+                  </div>
                 </div>
+
+                {pasteTarget === 'resume' && (
+                  <form onSubmit={(e) => void handleSavePaste(e)} className="mb-3 space-y-2 p-3 rounded-xl bg-[var(--surface)] border border-[var(--border)]">
+                    <input
+                      type="text"
+                      value={pasteName}
+                      onChange={(e) => setPasteName(e.target.value)}
+                      placeholder={ru ? 'Название (например, Senior Frontend CV)' : 'Title (e.g. Senior Frontend CV)'}
+                      className="w-full px-2.5 py-1.5 rounded-lg text-xs bg-[var(--card)] border border-[var(--border)] text-[var(--text)] focus:outline-none focus:border-[var(--accent)]"
+                    />
+                    <textarea
+                      rows={5}
+                      data-testid="resume-paste-textarea"
+                      value={pasteBody}
+                      onChange={(e) => setPasteBody(e.target.value)}
+                      placeholder={ru ? 'Вставьте текст вашего резюме, ключевой стек и проекты…' : 'Paste your resume text, tech stack, and projects…'}
+                      className="w-full px-2.5 py-2 rounded-lg text-xs bg-[var(--card)] border border-[var(--border)] text-[var(--text)] focus:outline-none focus:border-[var(--accent)] resize-y"
+                    />
+                    <div className="flex justify-end gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setPasteTarget(null)}
+                        className="px-2.5 py-1 rounded-lg text-[11px] text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer"
+                      >
+                        {ru ? 'Отмена' : 'Cancel'}
+                      </button>
+                      <button
+                        type="submit"
+                        data-testid="resume-paste-save"
+                        disabled={!pasteBody.trim() || savingPaste}
+                        className="px-3 py-1 rounded-lg text-[11px] font-semibold bg-[var(--accent)] text-[var(--accent-fg)] disabled:opacity-40 cursor-pointer"
+                      >
+                        {savingPaste ? (ru ? 'Сохранение…' : 'Saving…') : (ru ? 'Сохранить' : 'Save')}
+                      </button>
+                    </div>
+                  </form>
+                )}
 
                 {activeResumeDoc ? (
                   <div
@@ -427,16 +514,64 @@ export function ContextPanel({ invoker }: ContextPanelProps): React.ReactElement
                     <Briefcase size={15} className="text-[var(--accent)]" />
                     <h3 className="text-xs font-semibold text-[var(--text)]">{t.vacancy_title}</h3>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => vacancyInputRef.current?.click()}
-                    className="flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 transition-opacity"
-                    aria-label={t.vacancy_upload}
-                  >
-                    <Upload size={12} />
-                    <span>{t.vacancy_upload}</span>
-                  </button>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      data-testid="vacancy-paste-btn"
+                      onClick={() => openPaste('vacancy')}
+                      className="flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium bg-[var(--surface)] border border-[var(--border)] text-[var(--text-muted)] hover:text-[var(--text)] transition-colors cursor-pointer"
+                    >
+                      <ClipboardPaste size={12} />
+                      <span>{ru ? 'Вставить текст' : 'Paste'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => vacancyInputRef.current?.click()}
+                      className="flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium bg-[var(--accent)] text-[var(--accent-fg)] hover:opacity-90 transition-opacity cursor-pointer"
+                      aria-label={t.vacancy_upload}
+                    >
+                      <Upload size={12} />
+                      <span>{t.vacancy_upload}</span>
+                    </button>
+                  </div>
                 </div>
+
+                {pasteTarget === 'vacancy' && (
+                  <form onSubmit={(e) => void handleSavePaste(e)} className="mb-3 space-y-2 p-3 rounded-xl bg-[var(--surface)] border border-[var(--border)]">
+                    <input
+                      type="text"
+                      value={pasteName}
+                      onChange={(e) => setPasteName(e.target.value)}
+                      placeholder={ru ? 'Название вакансии (например, Яндекс Go Backend)' : 'Vacancy title (e.g. Stripe Backend)'}
+                      className="w-full px-2.5 py-1.5 rounded-lg text-xs bg-[var(--card)] border border-[var(--border)] text-[var(--text)] focus:outline-none focus:border-[var(--accent)]"
+                    />
+                    <textarea
+                      rows={5}
+                      data-testid="vacancy-paste-textarea"
+                      value={pasteBody}
+                      onChange={(e) => setPasteBody(e.target.value)}
+                      placeholder={ru ? 'Вставьте описание вакансии, требования и стек…' : 'Paste the job description, requirements, and stack…'}
+                      className="w-full px-2.5 py-2 rounded-lg text-xs bg-[var(--card)] border border-[var(--border)] text-[var(--text)] focus:outline-none focus:border-[var(--accent)] resize-y"
+                    />
+                    <div className="flex justify-end gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setPasteTarget(null)}
+                        className="px-2.5 py-1 rounded-lg text-[11px] text-[var(--text-muted)] hover:text-[var(--text)] cursor-pointer"
+                      >
+                        {ru ? 'Отмена' : 'Cancel'}
+                      </button>
+                      <button
+                        type="submit"
+                        data-testid="vacancy-paste-save"
+                        disabled={!pasteBody.trim() || savingPaste}
+                        className="px-3 py-1 rounded-lg text-[11px] font-semibold bg-[var(--accent)] text-[var(--accent-fg)] disabled:opacity-40 cursor-pointer"
+                      >
+                        {savingPaste ? (ru ? 'Сохранение…' : 'Saving…') : (ru ? 'Сохранить' : 'Save')}
+                      </button>
+                    </div>
+                  </form>
+                )}
 
                 {activeVacancyDoc ? (
                   <div

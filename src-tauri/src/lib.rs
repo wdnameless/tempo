@@ -2257,6 +2257,8 @@ pub fn run() {
             interview::coach::interview_coach_configured,
             interview::coach::interview_coach_set_key,
             interview::coach::interview_coach_hint,
+            interview::coach::interview_stream_completion,
+            interview::interview_web_search,
             interview::loopback::interview_microphone,
             interview::loopback::interview_loopback_start,
             interview::loopback::interview_loopback_stop,

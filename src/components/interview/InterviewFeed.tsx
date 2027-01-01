@@ -5,7 +5,7 @@
 
 import React from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { Bot, Loader2, Check, BookmarkPlus } from 'lucide-react';
+import { Bot, Loader2, Check, BookmarkPlus, Globe } from 'lucide-react';
 import { I18nService } from '../../services/i18n';
 import { isTauri } from '../../services/platform';
 import { getSuggestedRuleText } from '../../services/interview/behaviorWatch';
@@ -119,7 +119,20 @@ export function InterviewFeed(props: InterviewFeedProps): React.ReactElement {
             </div>
           )}
           {isSubtitleTurn ? (
-            <SubtitleRow text={turn.text} stream={turn.stream} lang={lang} testIdPrefix={testIdPrefix} />
+            <div className="space-y-1">
+              <SubtitleRow text={turn.text} stream={turn.stream} lang={lang} testIdPrefix={testIdPrefix} />
+              <div className="flex justify-end opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
+                <button
+                  type="button"
+                  onClick={() => void live.factCheckQuestion(turn.text)}
+                  title={lang === 'ru' ? 'Проверить факт в сети и дополнить ответ' : 'Fact-check online and answer'}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-medium text-[var(--text-muted)] hover:text-[var(--text)] bg-[var(--surface)] border border-[var(--border)] transition-colors cursor-pointer"
+                >
+                  <Globe size={10} />
+                  <span>{lang === 'ru' ? 'Фактчек' : 'Fact-check'}</span>
+                </button>
+              </div>
+            </div>
           ) : turn.role === 'answer' && renderModeAnswer(turn.text) ? (
             renderModeAnswer(turn.text)
           ) : (

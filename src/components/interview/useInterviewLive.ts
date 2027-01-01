@@ -6,7 +6,7 @@
 
 import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { coachError, coachHint, coachPreference } from '../../services/interview/coach';
+import { coachPreference, factCheckWeb, formatWebFacts } from '../../services/interview/coach';
 import { getAIProvider } from '../../services/providers';
 import { listen } from '@tauri-apps/api/event';
 import { isTauri } from '../../services/platform';
@@ -121,6 +121,9 @@ export interface InterviewLiveState {
   isLoopbackActive: boolean;
   autoAsk: boolean;
   toggleAutoAsk: () => void;
+  factCheckEnabled: boolean;
+  toggleFactCheck: () => void;
+  factChecking: boolean;
   dictationText: string;
   setDictationText: Dispatch<SetStateAction<string>>;
   processQuestion: (
@@ -128,7 +131,9 @@ export interface InterviewLiveState {
     force?: boolean,
     stream?: 'me' | 'them',
     alreadyCorrected?: boolean,
+    withFactCheck?: boolean,
   ) => Promise<void>;
+  factCheckQuestion: (questionText: string) => Promise<void>;
   handleManualAction: () => void;
   handleClearFeed: () => void;
   stopAnswer: () => void;
@@ -174,6 +179,8 @@ export function useInterviewLive(options: UseInterviewLiveOptions): InterviewLiv
   const [isNoteMode, setIsNoteMode] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [autoAsk, setAutoAsk] = useState(true);
+  const [factCheckEnabled, setFactCheckEnabled] = useState(false);
+  const [factChecking, setFactChecking] = useState(false);
   const [gatedQuestion, setGatedQuestion] = useState<string | null>(null);
   const [fillerText, setFillerText] = useState<string | null>(null);
   const [ruleCandidate, setRuleCandidate] = useState<string | null>(null);
@@ -221,6 +228,15 @@ export function useInterviewLive(options: UseInterviewLiveOptions): InterviewLiv
     setAutoAsk((prev) => !prev);
   }, []);
 
+  const factCheckRef = useRef(factCheckEnabled);
+  useEffect(() => {
+    factCheckRef.current = factCheckEnabled;
+  }, [factCheckEnabled]);
+
+  const toggleFactCheck = useCallback(() => {
+    setFactCheckEnabled((prev) => !prev);
+  }, []);
+
   // Auto-scroll feed on new content (respects the SetupPanel autoscroll preference)
   useEffect(() => {
     if (
@@ -247,6 +263,7 @@ export function useInterviewLive(options: UseInterviewLiveOptions): InterviewLiv
     force = false,
     stream?: 'me' | 'them',
     alreadyCorrected = false,
+    withFactCheck = false,
   ) => {
     const speaker = stream ?? (force && held.current?.text === questionText
       ? held.current.stream : alreadyCorrected ? currentStreamRef.current : 'me');
@@ -280,9 +297,15 @@ export function useInterviewLive(options: UseInterviewLiveOptions): InterviewLiv
     setTurns((prev) => [...prev, qTurn]);
     persistTurn('question', q);
 
+    const runFactCheck = withFactCheck || factCheckRef.current;
     onStatusChange?.('answering');
     setStreamingText('');
-    setFillerText(pickFiller(lang as FillerLang));
+    setFillerText(
+      runFactCheck
+        ? (lang === 'ru' ? 'Проверяю факты в сети…' : 'Fact-checking online…')
+        : pickFiller(lang as FillerLang),
+    );
+    if (runFactCheck) setFactChecking(true);
 
     try {
       const explicitCoach = localStorage.getItem(coachPreference);
@@ -297,32 +320,26 @@ export function useInterviewLive(options: UseInterviewLiveOptions): InterviewLiv
           // ignore uninitialized provider
         }
       }
-      const model = explicitCoach || activeCustomChatRoute;
+      const selectedCoach = explicitCoach || activeCustomChatRoute;
       const outputLangPref = localStorage.getItem('tempo_interview_output_lang');
       const targetLang = outputLangPref === 'ru' || outputLangPref === 'en' ? outputLangPref : lang;
-      if (model && scenario === 'interview' && getAnswerMode() === 'interview') {
-        const hint = await coachHint(model, targetLang, '', q, '', (partial) => {
-          if (request !== generation.current) return;
-          setFillerText(null);
-          setStreamingText(partial);
-        }).catch((err) => {
-          throw new Error(coachError(err, lang === 'ru'));
-        });
-        if (request !== generation.current) return;
-        setTurns((prev) => [...prev, makeTurn('answer', hint)]);
-        persistTurn('answer', hint);
-        onStatusChange?.('idle');
-        return;
-      }
-      const [basePrompt, contextDocs, rules, hits] = isTauri()
+
+      const [basePrompt, contextDocs, rules, hits, webFacts] = isTauri()
         ? await Promise.all([
             getDefaultPrompt(invoke).then((p) => p?.body).catch(() => undefined),
             getEnabledDocs(invoke).then((docs) => docs.map((d) => d.body)).catch(() => []),
             getEnabledRules(invoke).then((items) => items.map((r) => r.text)).catch(() => []),
             memorySearch(invoke, q, 3).catch(() => []),
+            runFactCheck
+              ? factCheckWeb(q)
+                  .then((res) => formatWebFacts(res))
+                  .catch(() => '')
+              : Promise.resolve(''),
           ])
-        : [undefined, [], [], []] satisfies [undefined, string[], string[], never[]];
+        : [undefined, [], [], [], ''] satisfies [undefined, string[], string[], never[], string];
+
       if (request !== generation.current) return;
+      setFactChecking(false);
 
       const lengthPreset =
         typeof localStorage !== 'undefined'
@@ -340,19 +357,27 @@ export function useInterviewLive(options: UseInterviewLiveOptions): InterviewLiv
         rules,
         lengthPreset,
         memory: hits.map((h) => h.snippet),
+        webFacts: webFacts || undefined,
       });
 
       let accumulated = '';
       let isFirstToken = true;
-      const finalAnswer = await streamAnswer(prompt, (token) => {
-        if (request !== generation.current) return;
-        if (isFirstToken) {
-          isFirstToken = false;
-          setFillerText(null);
-        }
-        accumulated += token;
-        setStreamingText(accumulated);
-      });
+      const finalAnswer = await streamAnswer(
+        prompt,
+        (token) => {
+          if (request !== generation.current) return;
+          if (isFirstToken) {
+            isFirstToken = false;
+            setFillerText(null);
+          }
+          accumulated += token;
+          setStreamingText(accumulated);
+        },
+        {
+          coachChoice: selectedCoach || undefined,
+          lang: targetLang,
+        },
+      );
 
       if (request !== generation.current) return;
       const ansText = (finalAnswer || accumulated).trim();
@@ -371,6 +396,7 @@ export function useInterviewLive(options: UseInterviewLiveOptions): InterviewLiv
       onStatusChange?.('error');
     } finally {
       if (request === generation.current) {
+        setFactChecking(false);
         setFillerText(null);
         setStreamingText(null);
       }
@@ -381,6 +407,10 @@ export function useInterviewLive(options: UseInterviewLiveOptions): InterviewLiv
   useEffect(() => {
     processRef.current = processQuestion;
   });
+
+  const factCheckQuestion = useCallback(async (questionText: string) => {
+    await processRef.current(questionText, true, 'them', true, true);
+  }, []);
 
   // Speech assembler (scenario/autoAsk synced by effects above)
   useEffect(() => {
@@ -604,11 +634,15 @@ export function useInterviewLive(options: UseInterviewLiveOptions): InterviewLiv
     isLoopbackActive,
     autoAsk,
     toggleAutoAsk,
+    factCheckEnabled,
+    toggleFactCheck,
+    factChecking,
     // pill dictation buffer
     dictationText,
     setDictationText,
     // actions
     processQuestion,
+    factCheckQuestion,
     handleManualAction,
     handleClearFeed,
     stopAnswer,

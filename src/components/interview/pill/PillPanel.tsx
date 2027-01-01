@@ -13,6 +13,7 @@ import {
   Check,
   Copy,
   Languages,
+  Globe,
 } from 'lucide-react';
 import { I18nService } from '../../../services/i18n';
 import { isTauri } from '../../../services/platform';
@@ -286,6 +287,21 @@ export const PillPanel: React.FC<PillPanelProps> = ({
               >
                 <Zap className={`w-3 h-3 ${live.autoAsk ? 'fill-current' : ''}`} />
                 <span>{ru ? 'Авто' : 'Auto'}</span>
+              </button>
+
+              <button
+                type="button"
+                data-testid="pill-factcheck-btn"
+                aria-pressed={live.factCheckEnabled}
+                title={ru ? 'Веб-фактчек для проверки фактов в звонке' : 'Web fact-check during calls'}
+                onClick={live.toggleFactCheck}
+                className={`p-1.5 rounded-md transition-colors cursor-pointer ${
+                  live.factCheckEnabled
+                    ? 'bg-white/15 text-emerald-400'
+                    : 'text-neutral-500 hover:text-neutral-200 hover:bg-white/[0.05]'
+                }`}
+              >
+                <Globe className="w-3.5 h-3.5" />
               </button>
 
               <button
