@@ -1,5 +1,6 @@
 //! Gemini Live voice control integration for Tempo.
 
+pub mod adaptive_profile;
 pub mod ambient_filter;
 pub mod annotate;
 pub mod audio;
@@ -74,6 +75,9 @@ pub use commands::{
     live_list_monitors, live_mic_level, live_prepare_hud, live_rules_add, live_rules_clear,
     live_rules_list, live_rules_remove, live_send_text, live_set_executor_key,
     live_user_rules_get, live_user_rules_sync,
+    live_adaptive_profile_get, live_adaptive_profile_set_enabled,
+    live_adaptive_profile_add_item, live_adaptive_profile_delete_item,
+    live_adaptive_profile_clear,
     live_set_hindsight_key, live_set_key, live_set_mic_muted, live_set_vision,
     live_set_speech_rate, live_set_vision_target, live_set_volume, live_settings_get,
     live_settings_set, live_start,

@@ -45,6 +45,7 @@ import {
   type LiveTelemetrySnapshot,
   type LiveActionLogEvent,
   type HindsightMemoryItem,
+  type AdaptiveProfile,
 } from '../services/liveVoice';
 import { I18nService } from '../services/i18n';
 import { setCurrentScreen } from '../services/liveTools';
@@ -482,6 +483,35 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
   const [memoryReflectText, setMemoryReflectText] = useState<string | null>(null);
   const [memoryBusy, setMemoryBusy] = useState(false);
   const [memoryFeedback, setMemoryFeedback] = useState<string | null>(null);
+  const [adaptiveProfile, setAdaptiveProfile] = useState<AdaptiveProfile>({
+    enabled: true,
+    items: [],
+    sessionsAnalyzed: 0,
+    correctionsLearned: 0,
+    lastLearnedAt: null,
+  });
+  const [adaptiveDraft, setAdaptiveDraft] = useState('');
+
+  useEffect(() => {
+    let active = true;
+    if (typeof LiveVoice.adaptiveProfileGet === 'function') {
+      void LiveVoice.adaptiveProfileGet()
+        .then((p) => {
+          if (active && p) setAdaptiveProfile(p);
+        })
+        .catch(() => {});
+    }
+    const unsub =
+      typeof LiveVoice.subscribeAdaptiveProfile === 'function'
+        ? LiveVoice.subscribeAdaptiveProfile((p) => {
+            if (active && p) setAdaptiveProfile(p);
+          })
+        : () => {};
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, []);
   const [monitors, setMonitors] = useState<LiveMonitorInfo[]>([]);
   const [selectedMonitor, setSelectedMonitor] = useState<string>('auto');
   const [invokeHotkey, setInvokeHotkey] = useState<string>('');
@@ -1658,6 +1688,138 @@ export const LiveVoicePanel: React.FC<LiveVoicePanelProps> = ({
                 </div>
                 <BookMarked className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
               </button>
+            </div>
+
+            <div className="pt-2 border-t border-[var(--border)]/60 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="text-[11px] font-semibold text-[var(--text)] flex items-center gap-1.5">
+                    <Sparkles className="w-3 h-3 text-[var(--accent)] shrink-0" />
+                    <span>Самообучение и адаптация</span>
+                  </div>
+                  <div className="text-[10px] text-[var(--text-muted)]">
+                    Сессий: {adaptiveProfile.sessionsAnalyzed} · Выучено: {adaptiveProfile.items.length}
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {adaptiveProfile.items.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void LiveVoice.adaptiveProfileClear().then(setAdaptiveProfile).catch(() => {});
+                      }}
+                      title="Очистить выученный профиль"
+                      className="px-1.5 py-0.5 rounded text-[10px] text-[var(--text-muted)] hover:text-rose-400 transition-colors cursor-pointer"
+                    >
+                      Сбросить
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={adaptiveProfile.enabled}
+                    data-testid="live-adaptive-learning-toggle"
+                    onClick={() => {
+                      const next = !adaptiveProfile.enabled;
+                      void LiveVoice.adaptiveProfileSetEnabled(next).then(setAdaptiveProfile).catch(() => {});
+                    }}
+                    className={`w-7 h-4 rounded-full p-0.5 transition-colors flex items-center cursor-pointer ${
+                      adaptiveProfile.enabled
+                        ? 'bg-[var(--accent)] justify-end'
+                        : 'bg-[var(--border)] justify-start'
+                    }`}
+                  >
+                    <span className="w-3 h-3 rounded-full bg-white shadow-xs" />
+                  </button>
+                </div>
+              </div>
+
+              {adaptiveProfile.enabled && (
+                <>
+                  {adaptiveProfile.items.length > 0 ? (
+                    <ul className="space-y-1 max-h-36 overflow-y-auto pr-0.5">
+                      {adaptiveProfile.items.map((item) => {
+                        const catLabel =
+                          item.category === 'style'
+                            ? 'Стиль'
+                            : item.category === 'correction'
+                              ? 'Поправка'
+                              : item.category === 'workflow'
+                                ? 'Процесс'
+                                : item.category === 'tool'
+                                  ? 'Инструмент'
+                                  : 'Факт';
+                        return (
+                          <li
+                            key={item.id}
+                            className="flex items-start justify-between gap-1.5 px-2 py-1.5 rounded-md bg-[var(--surface)] border border-[var(--border)]/50 text-[11px] text-[var(--text)]"
+                          >
+                            <div className="min-w-0 leading-snug">
+                              <span className="mr-1.5 text-[9px] font-medium uppercase tracking-wide px-1 py-0.5 rounded bg-[var(--elevated)] text-[var(--text-muted)]">
+                                {catLabel}
+                              </span>
+                              <span>{item.text}</span>
+                              {item.hits > 1 && (
+                                <span className="ml-1 text-[10px] text-[var(--text-muted)]">×{item.hits}</span>
+                              )}
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                void LiveVoice.adaptiveProfileDeleteItem(item.id)
+                                  .then(setAdaptiveProfile)
+                                  .catch(() => {});
+                              }}
+                              title="Удалить"
+                              className="p-0.5 rounded text-[var(--text-muted)] hover:text-rose-400 shrink-0 cursor-pointer"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  ) : (
+                    <div className="text-[11px] text-[var(--text-muted)] px-2 py-1.5 rounded-md bg-[var(--surface)]/60 border border-[var(--border)]/40">
+                      Агент автоматически запоминает твой стиль, привычки и поправки после диалогов.
+                    </div>
+                  )}
+
+                  <div className="flex gap-1.5">
+                    <input
+                      type="text"
+                      value={adaptiveDraft}
+                      onChange={(e) => setAdaptiveDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && adaptiveDraft.trim().length >= 8) {
+                          e.preventDefault();
+                          const val = adaptiveDraft.trim();
+                          setAdaptiveDraft('');
+                          void LiveVoice.adaptiveProfileAddItem('workflow', val)
+                            .then(setAdaptiveProfile)
+                            .catch(() => {});
+                        }
+                      }}
+                      placeholder="Добавить привычку или стиль (напр. «Отвечай коротко»)"
+                      className="flex-1 px-2.5 py-1 rounded-md border border-[var(--border)] bg-[var(--elevated)] text-xs text-[var(--text)]"
+                    />
+                    <button
+                      type="button"
+                      disabled={adaptiveDraft.trim().length < 8}
+                      onClick={() => {
+                        const val = adaptiveDraft.trim();
+                        setAdaptiveDraft('');
+                        void LiveVoice.adaptiveProfileAddItem('workflow', val)
+                          .then(setAdaptiveProfile)
+                          .catch(() => {});
+                      }}
+                      className="px-2.5 py-1 rounded-md border border-[var(--border)] bg-[var(--elevated)] text-xs font-medium text-[var(--text)] hover:border-[var(--accent)] disabled:opacity-40 cursor-pointer"
+                    >
+                      +
+                    </button>
+                  </div>
+                </>
+              )}
             </div>
 
             {liveCfg.hindsightEnabled && (

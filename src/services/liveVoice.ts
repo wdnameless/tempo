@@ -148,6 +148,24 @@ export interface HindsightMemoryItem {
   score?: number;
 }
 
+export interface AdaptiveItem {
+  id: string;
+  category: 'style' | 'workflow' | 'correction' | 'tool' | 'fact' | string;
+  text: string;
+  hits: number;
+  source: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface AdaptiveProfile {
+  enabled: boolean;
+  items: AdaptiveItem[];
+  sessionsAnalyzed: number;
+  correctionsLearned: number;
+  lastLearnedAt?: number | null;
+}
+
 export interface HindsightStats {
   ok: boolean;
   bankId: string;
@@ -882,5 +900,44 @@ export class LiveVoice {
     return bindListener<{ visible?: boolean }>('live://hud-visibility', (ev) => {
       cb(ev?.visible === true);
     });
+  }
+
+  static async adaptiveProfileGet(): Promise<AdaptiveProfile> {
+    if (!isTauri()) {
+      return { enabled: true, items: [], sessionsAnalyzed: 0, correctionsLearned: 0, lastLearnedAt: null };
+    }
+    return invoke<AdaptiveProfile>('live_adaptive_profile_get');
+  }
+
+  static async adaptiveProfileSetEnabled(enabled: boolean): Promise<AdaptiveProfile> {
+    if (!isTauri()) {
+      return { enabled, items: [], sessionsAnalyzed: 0, correctionsLearned: 0, lastLearnedAt: null };
+    }
+    return invoke<AdaptiveProfile>('live_adaptive_profile_set_enabled', { enabled });
+  }
+
+  static async adaptiveProfileAddItem(category: string, text: string): Promise<AdaptiveProfile> {
+    if (!isTauri()) {
+      return { enabled: true, items: [], sessionsAnalyzed: 0, correctionsLearned: 0, lastLearnedAt: null };
+    }
+    return invoke<AdaptiveProfile>('live_adaptive_profile_add_item', { category, text });
+  }
+
+  static async adaptiveProfileDeleteItem(id: string): Promise<AdaptiveProfile> {
+    if (!isTauri()) {
+      return { enabled: true, items: [], sessionsAnalyzed: 0, correctionsLearned: 0, lastLearnedAt: null };
+    }
+    return invoke<AdaptiveProfile>('live_adaptive_profile_delete_item', { id });
+  }
+
+  static async adaptiveProfileClear(): Promise<AdaptiveProfile> {
+    if (!isTauri()) {
+      return { enabled: true, items: [], sessionsAnalyzed: 0, correctionsLearned: 0, lastLearnedAt: null };
+    }
+    return invoke<AdaptiveProfile>('live_adaptive_profile_clear');
+  }
+
+  static subscribeAdaptiveProfile(cb: (profile: AdaptiveProfile) => void): () => void {
+    return bindListener<AdaptiveProfile>('live://adaptive-profile-updated', cb);
   }
 }

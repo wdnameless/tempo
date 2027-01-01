@@ -197,8 +197,32 @@ fn resolve_effective_executor(
     ))
 }
 
+/// Looks up a saved custom AI provider profile (`Settings -> AI`, e.g. OmniRoute / OpenCode)
+/// whose `base_url` strictly matches `base_url`.
+fn lookup_exact_custom_provider(base_url: &str) -> Option<(String, String, String)> {
+    let profiles = crate::providers::providers_list().ok()?;
+    let norm = |u: &str| u.trim().trim_end_matches('/').to_ascii_lowercase();
+    let want = norm(base_url);
+    if want.is_empty() {
+        return None;
+    }
+    let target = profiles.iter().find(|p| norm(&p.base_url) == want)?;
+    let (url, key) = crate::providers::resolve(&target.id).ok()?;
+    Some((url, target.model.clone(), key))
+}
+
 /// Resolves the API key for the configured executor provider.
+/// For OpenAI-compatible providers, an exact saved provider profile match (`Settings -> AI`)
+/// takes priority over a potentially stale `live_executor` credential so rotating keys in
+/// Settings never causes silent HTTP 401 errors in `smart_agent_run`.
 pub fn resolve_executor_key(provider: ExecutorProvider, base_url: &str) -> Result<String, String> {
+    if provider == ExecutorProvider::OpenaiCompatible {
+        if let Some((_, _, k)) = lookup_exact_custom_provider(base_url) {
+            if !k.trim().is_empty() {
+                return Ok(k);
+            }
+        }
+    }
     if let Some(k) = crate::credentials::get_live_executor() {
         if !k.trim().is_empty() {
             return Ok(k);
@@ -1291,7 +1315,7 @@ pub async fn call_planner_json(
             };
             let mut body = build_openai_text_body(&model, system_prompt, user_prompt);
             body["max_tokens"] = json!(2048);
-            let text = send_json_with_retry(
+            let res = send_json_with_retry(
                 || {
                     let mut req = crate::ai::apply_provider_headers(
                         client
@@ -1307,7 +1331,43 @@ pub async fn call_planner_json(
                 },
                 "planner_http_",
             )
-            .await?;
+            .await;
+            let text = match res {
+                Ok(t) => t,
+                Err(ref err) if err == "planner_http_401" || err == "planner_http_403" => {
+                    // Fallback seamlessly to a connected custom provider from Settings -> AI
+                    // when a stale Live executor key returns 401/403.
+                    if let Some((fb_base, fb_model, fb_key)) = lookup_saved_custom_provider(None) {
+                        let fb_url = if fb_base.ends_with("/chat/completions") {
+                            fb_base
+                        } else {
+                            format!("{}/chat/completions", fb_base.trim_end_matches('/'))
+                        };
+                        let mut fb_body = build_openai_text_body(&fb_model, system_prompt, user_prompt);
+                        fb_body["max_tokens"] = json!(2048);
+                        send_json_with_retry(
+                            || {
+                                let mut req = crate::ai::apply_provider_headers(
+                                    client
+                                        .post(&fb_url)
+                                        .header("Content-Type", "application/json")
+                                        .header("X-Title", "Tempo Live Planner"),
+                                    &fb_url,
+                                );
+                                if !fb_key.trim().is_empty() {
+                                    req = req.bearer_auth(fb_key.trim());
+                                }
+                                req.json(&fb_body)
+                            },
+                            "planner_http_",
+                        )
+                        .await?
+                    } else {
+                        return Err(err.clone());
+                    }
+                }
+                Err(e) => return Err(e),
+            };
             let parsed: Value =
                 serde_json::from_str(&text).map_err(|_| "planner_response_parse_failed")?;
             let content = openai_content_text(&parsed).trim().to_string();

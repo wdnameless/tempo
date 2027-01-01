@@ -1718,10 +1718,8 @@ pub fn active_session_tool_declarations(manager: &LiveManager) -> Vec<serde_json
     let settings = manager.settings.read().unwrap().clone();
     let vision_on = *manager.vision_mode.read().unwrap() == VisionMode::Continuous;
     let control_mode = manager.modes.read().unwrap().control_mode;
-    let has_memory = !settings.private_mode
-        && (settings.memory_provider.eq_ignore_ascii_case("hindsight")
-            || settings.memory_provider.eq_ignore_ascii_case("custom")
-            || (settings.memory_provider.eq_ignore_ascii_case("none") && settings.hindsight_enabled));
+    // Local adaptive memory is always active unless Private Mode is turned on.
+    let has_memory = !settings.private_mode;
     let has_mcp = !settings.mcp_servers.is_empty();
     let external_exec = settings.executor_mode == super::types::ExecutorMode::External;
     let thin_voice = external_exec && settings.thin_voice_routing;
@@ -3537,6 +3535,62 @@ pub async fn live_user_rules_sync(
         }
     }
     Ok(saved)
+}
+
+#[tauri::command]
+pub fn live_adaptive_profile_get(app: AppHandle) -> super::adaptive_profile::AdaptiveProfile {
+    super::adaptive_profile::load(&app)
+}
+
+#[tauri::command]
+pub fn live_adaptive_profile_set_enabled(
+    app: AppHandle,
+    enabled: bool,
+) -> Result<super::adaptive_profile::AdaptiveProfile, String> {
+    let mut profile = super::adaptive_profile::load(&app);
+    profile.enabled = enabled;
+    super::adaptive_profile::save(&app, &profile)?;
+    let _ = app.emit("live://adaptive-profile-updated", &profile);
+    Ok(profile)
+}
+
+#[tauri::command]
+pub fn live_adaptive_profile_add_item(
+    app: AppHandle,
+    category: String,
+    text: String,
+) -> Result<super::adaptive_profile::AdaptiveProfile, String> {
+    let mut profile = super::adaptive_profile::load(&app);
+    super::adaptive_profile::upsert_item(&mut profile, &category, &text, "manual");
+    super::adaptive_profile::save(&app, &profile)?;
+    let _ = app.emit("live://adaptive-profile-updated", &profile);
+    Ok(profile)
+}
+
+#[tauri::command]
+pub fn live_adaptive_profile_delete_item(
+    app: AppHandle,
+    id: String,
+) -> Result<super::adaptive_profile::AdaptiveProfile, String> {
+    let mut profile = super::adaptive_profile::load(&app);
+    profile.items.retain(|i| i.id != id);
+    super::adaptive_profile::save(&app, &profile)?;
+    let _ = app.emit("live://adaptive-profile-updated", &profile);
+    Ok(profile)
+}
+
+#[tauri::command]
+pub fn live_adaptive_profile_clear(
+    app: AppHandle,
+) -> Result<super::adaptive_profile::AdaptiveProfile, String> {
+    let mut profile = super::adaptive_profile::load(&app);
+    profile.items.clear();
+    profile.sessions_analyzed = 0;
+    profile.corrections_learned = 0;
+    profile.last_learned_at = None;
+    super::adaptive_profile::save(&app, &profile)?;
+    let _ = app.emit("live://adaptive-profile-updated", &profile);
+    Ok(profile)
 }
 
 #[tauri::command]

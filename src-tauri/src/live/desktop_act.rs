@@ -410,7 +410,8 @@ pub fn parse_act_line(raw: &str) -> Result<ActCmd, String> {
     let verb = verb_raw.to_ascii_lowercase();
 
     match verb.as_str() {
-        "click" | "click_at" | "left_click" | "tap" | "click_point" | "lclick" => {
+        "click" | "click_at" | "left_click" | "tap" | "click_point" | "lclick" | "mouse_click"
+        | "click_coordinate" | "click_coords" | "click_xy" => {
             let (target, tail) = parse_target(rest)?;
             let mut button = Button::Left;
             let mut count = 1u8;
@@ -595,6 +596,9 @@ pub fn parse_act_line(raw: &str) -> Result<ActCmd, String> {
             }
             Ok(ActCmd::Type { text })
         }
+        "press_enter" | "submit" => Ok(ActCmd::Press {
+            keys: vec!["ENTER".into()],
+        }),
         "press" | "key" | "hotkey" | "shortcut" | "press_key" | "key_press" | "send_keys" => Ok(ActCmd::Press {
             keys: parse_chord(rest)?,
         }),
@@ -1006,9 +1010,11 @@ fn compute_act_verification(
 
 /// Opensky `upToNextLook` parity: executes a batch up to the next coordinate
 /// click/drag planned against a stale screenshot, or isolates a `Zoom` step.
-/// Chains like `[click, press ctrl+a, type, press enter]` run in one fast batch,
-/// while `[click 100 200, click 500 600]` splits before the second click so the
-/// model sees a fresh screenshot first.
+/// Chains like `[click, press ctrl+a, type, press enter]` AND form-submission
+/// chains like `[click 500 810, type "prompt", click 730 810]` (click input →
+/// type → click visible Send/Submit button) run in one atomic fast batch, while
+/// navigation chains like `[click 77 131, click 575 780]` split before the
+/// second click so the model sees a fresh screenshot first.
 pub fn split_up_to_next_look(cmds: &[ActCmd]) -> (&[ActCmd], &[ActCmd]) {
     if cmds.is_empty() {
         return (cmds, &[]);
@@ -1017,16 +1023,23 @@ pub fn split_up_to_next_look(cmds: &[ActCmd]) -> (&[ActCmd], &[ActCmd]) {
         return (&cmds[..1], &cmds[1..]);
     }
     let mut saw_mutation = false;
+    let mut saw_layout_change = false;
+    let mut saw_type = false;
+    let mut used_post_type_submit_click = false;
     for (idx, cmd) in cmds.iter().enumerate() {
         if matches!(cmd, ActCmd::Zoom { .. }) {
             return (&cmds[..idx], &cmds[idx..]);
         }
-        let is_grid_pointer = matches!(
+        let is_grid_click = matches!(
             cmd,
             ActCmd::Click {
                 target: ActTarget::Grid(_, _),
                 ..
-            } | ActCmd::Drag {
+            }
+        );
+        let is_grid_drag = matches!(
+            cmd,
+            ActCmd::Drag {
                 from: ActTarget::Grid(_, _),
                 ..
             } | ActCmd::Drag {
@@ -1034,20 +1047,33 @@ pub fn split_up_to_next_look(cmds: &[ActCmd]) -> (&[ActCmd], &[ActCmd]) {
                 ..
             }
         );
-        if saw_mutation && is_grid_pointer {
+        if saw_mutation && is_grid_drag {
             return (&cmds[..idx], &cmds[idx..]);
         }
-        if matches!(
-            cmd,
-            ActCmd::Click { .. }
-                | ActCmd::Drag { .. }
-                | ActCmd::Type { .. }
-                | ActCmd::Press { .. }
-                | ActCmd::Scroll { .. }
-                | ActCmd::ScrollUntil { .. }
-                | ActCmd::Open { .. }
-        ) {
-            saw_mutation = true;
+        if saw_mutation && is_grid_click {
+            if saw_type && !saw_layout_change && !used_post_type_submit_click {
+                used_post_type_submit_click = true;
+                saw_layout_change = true;
+                continue;
+            }
+            return (&cmds[..idx], &cmds[idx..]);
+        }
+        match cmd {
+            ActCmd::Type { .. } => {
+                saw_mutation = true;
+                saw_type = true;
+            }
+            ActCmd::Open { .. }
+            | ActCmd::Drag { .. }
+            | ActCmd::Scroll { .. }
+            | ActCmd::ScrollUntil { .. } => {
+                saw_mutation = true;
+                saw_layout_change = true;
+            }
+            ActCmd::Click { .. } | ActCmd::Press { .. } => {
+                saw_mutation = true;
+            }
+            _ => {}
         }
     }
     (cmds, &[])
@@ -1917,16 +1943,16 @@ pub async fn execute_desktop_act(
             let settle_ms = match cmd {
                 ActCmd::Click { .. } => {
                     if via == "uia_native" {
-                        35
+                        25
                     } else {
-                        90
+                        45
                     }
                 }
-                ActCmd::Open { .. } => 120,
-                ActCmd::Scroll { .. } => 80,
-                ActCmd::Press { .. } => 45,
-                ActCmd::Type { .. } => 35,
-                ActCmd::Drag { .. } | ActCmd::Hover { .. } | ActCmd::Move { .. } => 45,
+                ActCmd::Open { .. } => 100,
+                ActCmd::Scroll { .. } => 55,
+                ActCmd::Press { .. } => 25,
+                ActCmd::Type { .. } => 25,
+                ActCmd::Drag { .. } | ActCmd::Hover { .. } | ActCmd::Move { .. } => 35,
                 _ => 0,
             };
             if settle_ms > 0 {
@@ -1976,7 +2002,8 @@ pub async fn execute_desktop_act(
     };
 
     // Event-driven UI settle (Freefall `settle.py` + `observation::UiSettleTracker`):
-    // exits immediately once 2 consecutive post-action frames stabilize, capped at 550ms.
+    // exits immediately once post-action frames stabilize; tightly capped at 220ms
+    // for clicks/typing (420ms for window launches/drags) so voice control feels snappy.
     let needs_visual_settle = has_click || before_raw.is_some();
     if let Some((h, _)) = uia::resolve_target_desktop_hwnd() {
         preferred_hwnd = Some(h);
@@ -1984,9 +2011,13 @@ pub async fn execute_desktop_act(
     let mut after_raw: Option<vision::RawCapture> = None;
     if needs_visual_settle && (vision_on || before_raw.is_some()) {
         let settle_start = std::time::Instant::now();
-        let mut tracker = super::observation::UiSettleTracker::new(settle_start, 2, 16);
-        let deadline = settle_start + Duration::from_millis(550);
-        tokio::time::sleep(Duration::from_millis(45)).await;
+        let has_heavy_layout = cmds
+            .iter()
+            .any(|c| matches!(c, ActCmd::Open { .. } | ActCmd::Drag { .. }));
+        let settle_budget_ms = if has_heavy_layout { 420 } else { 220 };
+        let mut tracker = super::observation::UiSettleTracker::new(settle_start, 1, 16);
+        let deadline = settle_start + Duration::from_millis(settle_budget_ms);
+        tokio::time::sleep(Duration::from_millis(30)).await;
         loop {
             let hwnd_after = preferred_hwnd;
             let shot = tokio::task::spawn_blocking(move || {
@@ -2007,7 +2038,7 @@ pub async fn execute_desktop_act(
             } else {
                 break;
             }
-            tokio::time::sleep(Duration::from_millis(70)).await;
+            tokio::time::sleep(Duration::from_millis(45)).await;
         }
     } else if vision_on || before_raw.is_some() {
         let hwnd_after = preferred_hwnd;
@@ -2279,11 +2310,15 @@ pub async fn execute_desktop_act(
         );
     }
     if truncated_before_next_click {
+        payload["partial"] = json!(true);
         payload["truncatedBeforeNextClick"] = json!(true);
         payload["remainingSteps"] = json!(remaining_cmds.len());
-        payload["hint"] = json!(
-            "Screen changed after earlier steps; batch paused before the next coordinate click. Inspect the fresh screenshot and issue the next step."
-        );
+        payload["hint"] = json!(format!(
+            "ВНИМАНИЕ: выполнена только часть пакета ({}/{} шагов), оставшиеся {} шагов НЕ выполнены! Посмотри свежий скриншот и выполни оставшиеся шаги сейчас — НЕ говори пользователю, что всё уже отправлено или готово.",
+            cmds.len(),
+            parsed_cmds.len(),
+            remaining_cmds.len()
+        ));
     }
     if !open_verifications.is_empty() {
         payload["openVerification"] = json!(open_verifications);
@@ -2652,15 +2687,27 @@ mod tests {
         assert_eq!(now.len(), 4);
         assert!(rest.is_empty());
 
-        let two_clicks = parse_act_lines(&[
+        // Click -> type -> click (input + prompt + Send button) executes atomically in ONE call.
+        let click_type_send = parse_act_lines(&[
             "click 400 200".into(),
             r#"type "query""#.into(),
             "click 600 500".into(),
         ])
         .unwrap();
-        let (now2, rest2) = split_up_to_next_look(&two_clicks);
-        assert_eq!(now2.len(), 2);
-        assert_eq!(rest2.len(), 1);
+        let (now2, rest2) = split_up_to_next_look(&click_type_send);
+        assert_eq!(now2.len(), 3);
+        assert!(rest2.is_empty());
+
+        // Two consecutive navigation clicks without typing still pause before the 2nd click.
+        let nav_clicks = parse_act_lines(&[
+            "click 77 131".into(),
+            "click 575 780".into(),
+            r#"type "prompt""#.into(),
+        ])
+        .unwrap();
+        let (now_nav, rest_nav) = split_up_to_next_look(&nav_clicks);
+        assert_eq!(now_nav.len(), 1);
+        assert_eq!(rest_nav.len(), 2);
 
         let zoomed = parse_act_lines(&["zoom 400 200 200 150".into(), "click 500 300".into()]).unwrap();
         let (now3, rest3) = split_up_to_next_look(&zoomed);

@@ -176,8 +176,8 @@ impl Expectation {
                 let mut focused = uia::inspect_focused_control();
                 let mut verdict = decide_type_text_with_before(text, before_value.as_deref(), focused.as_ref());
                 if verdict.status == VerdictStatus::Failed {
-                    for _ in 0..4 {
-                        std::thread::sleep(std::time::Duration::from_millis(60));
+                    for _ in 0..2 {
+                        std::thread::sleep(std::time::Duration::from_millis(45));
                         focused = uia::inspect_focused_control();
                         verdict = decide_type_text_with_before(text, before_value.as_deref(), focused.as_ref());
                         if verdict.status != VerdictStatus::Failed {
@@ -367,13 +367,19 @@ fn decide_type_text_with_before(
             return Verdict::failed("typed_text_doubled");
         }
     }
-    // Match either full trimmed text or its last 32 chars (handles long multiline inputs).
+    // Match full trimmed text, its prefix (Chromium UIA often truncates long prompts
+    // past ~80 chars), or its last 32 chars (handles scrolled multiline inputs).
+    let head: String = needle.chars().take(28).collect();
     let tail: String = needle.chars().rev().take(32).collect::<String>().chars().rev().collect();
-    if val.contains(needle) || (!tail.is_empty() && val.contains(&tail)) {
+    if val.contains(needle)
+        || (head.chars().count() >= 8 && val.contains(&head))
+        || (!tail.is_empty() && val.contains(&tail))
+    {
         return Verdict::verified("uia_value_confirmed");
     }
-    // Check Markdown-stripped / whitespace-normalized last non-empty line or tail.
+    // Check Markdown-stripped / whitespace-normalized prefix, last non-empty line, or tail.
     let norm_val = normalize_rich_text(val);
+    let norm_head: String = normalize_rich_text(needle).chars().take(24).collect();
     let last_line = needle
         .lines()
         .rev()
@@ -391,19 +397,29 @@ fn decide_type_text_with_before(
         .collect();
     if !norm_val.is_empty()
         && ((!norm_line.is_empty() && norm_val.contains(&norm_line))
+            || (norm_head.chars().count() >= 8 && norm_val.contains(&norm_head))
             || (norm_tail.chars().count() >= 6 && norm_val.contains(&norm_tail)))
     {
         return Verdict::verified("uia_value_confirmed_normalized");
     }
-    // Rich-text / Electron / CodeMirror editors (`Document`) often expose only a
-    // truncated prefix or rendered DOM excerpt via UIA ValuePattern. Never false-fail
-    // when focus is in an editable Document (especially if its value actually changed).
+    // Rich-text / Electron / Chromium contenteditable editors (`Document` or browser
+    // `Edit` controls with empty/placeholder ValuePattern like Gemini/ChatGPT rich-textarea)
+    // often return empty or truncated ValuePattern. Return `unknown` instead of false-failing
+    // so `desktop_act` verifies visually via `verify_typed_text_rendered` / `screen_changed`.
     let is_rich_doc = info.control_type.eq_ignore_ascii_case("document");
     if is_rich_doc {
         if before_value.is_some_and(|b| b != val) {
             return Verdict::verified("uia_rich_editor_value_changed");
         }
         return Verdict::unknown("rich_editor_uia_unverifiable");
+    }
+    // If UIA reports that a non-Document editable control's value genuinely changed
+    // to non-empty text (e.g. a rich browser input normalizing pasted prompts), trust it.
+    if before_value.is_some_and(|b| b != val) && !val.trim().is_empty() {
+        return Verdict::verified("uia_value_changed");
+    }
+    if val.trim().is_empty() && needle.chars().count() >= 12 {
+        return Verdict::unknown("editable_empty_uia_value_pattern");
     }
     Verdict::failed("typed_text_not_in_field")
 }

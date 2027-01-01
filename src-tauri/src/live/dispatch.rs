@@ -1927,10 +1927,10 @@ pub(crate) async fn handle_incoming_tool_calls(
                 continue;
             }
 
-            // `memory_recall` / `memory_retain` / `memory_reflect`: Hindsight persistent memory.
+            // `memory_recall` / `memory_retain` / `memory_reflect`: Local adaptive memory + optional Hindsight.
             if matches!(name.as_str(), "memory_recall" | "memory_retain" | "memory_reflect") {
                 let settings_snap = settings.read().unwrap().clone();
-                if !settings_snap.hindsight_enabled {
+                if settings_snap.private_mode {
                     respond_tool(
                         outbound_tx,
                         app,
@@ -1938,8 +1938,8 @@ pub(crate) async fn handle_incoming_tool_calls(
                         &name,
                         serde_json::json!({
                             "ok": false,
-                            "error": "hindsight_disabled",
-                            "hint": "Enable Hindsight persistent memory in Tempo Live Settings."
+                            "error": "private_mode_enabled",
+                            "hint": "Memory is paused while Private Mode is enabled."
                         }),
                     )
                     .await;
@@ -1962,27 +1962,30 @@ pub(crate) async fn handle_incoming_tool_calls(
                                 .unwrap_or("")
                                 .trim();
                             let budget = c_args.get("budget").and_then(|v| v.as_str());
-                            match memory::recall(&h_cfg, h_key.as_deref(), q, budget).await {
-                                Ok(items) => {
-                                    if let Some(mgr) =
-                                        app_h.try_state::<super::manager::LiveManager>()
-                                    {
-                                        mgr.telemetry.inc_memory_recall();
-                                        mgr.telemetry.emit(&app_h, false);
+                            let local_profile = super::adaptive_profile::load(&app_h);
+                            let local_hits = super::adaptive_profile::recall_local(&local_profile, q, 8);
+                            let mut combined: Vec<serde_json::Value> = local_hits;
+                            if h_cfg.enabled {
+                                if let Ok(items) = memory::recall(&h_cfg, h_key.as_deref(), q, budget).await {
+                                    for item in items {
+                                        combined.push(serde_json::to_value(item).unwrap_or_default());
                                     }
-                                    emit_tool_action_log(
-                                        &app_h, &c_id,
-                                        "memory",
-                                        "Hindsight Recall",
-                                        &format!("{q} ({} hits)", items.len()),
-                                        "memory",
-                                        started.elapsed().as_millis() as u64,
-                                        true,
-                                    );
-                                    serde_json::json!({ "ok": true, "items": items })
                                 }
-                                Err(e) => serde_json::json!({ "ok": false, "error": e }),
                             }
+                            if let Some(mgr) = app_h.try_state::<super::manager::LiveManager>() {
+                                mgr.telemetry.inc_memory_recall();
+                                mgr.telemetry.emit(&app_h, false);
+                            }
+                            emit_tool_action_log(
+                                &app_h, &c_id,
+                                "memory",
+                                "Память (Recall)",
+                                &format!("{q} ({} записей)", combined.len()),
+                                "memory",
+                                started.elapsed().as_millis() as u64,
+                                true,
+                            );
+                            serde_json::json!({ "ok": true, "items": combined })
                         }
                         "memory_retain" => {
                             let content = c_args
@@ -1991,6 +1994,10 @@ pub(crate) async fn handle_incoming_tool_calls(
                                 .unwrap_or("")
                                 .trim();
                             let context_str = c_args.get("context").and_then(|v| v.as_str());
+                            let category = c_args
+                                .get("category")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("fact");
                             let tags: Vec<String> = c_args
                                 .get("tags")
                                 .and_then(|v| v.as_array())
@@ -2000,35 +2007,37 @@ pub(crate) async fn handle_incoming_tool_calls(
                                         .collect()
                                 })
                                 .unwrap_or_default();
-                            match memory::retain(
-                                &h_cfg,
-                                h_key.as_deref(),
-                                content,
-                                &tags,
-                                context_str,
-                            )
-                            .await
-                            {
-                                Ok(v) => {
-                                    if let Some(mgr) =
-                                        app_h.try_state::<super::manager::LiveManager>()
-                                    {
-                                        mgr.telemetry.inc_memory_retain();
-                                        mgr.telemetry.emit(&app_h, false);
-                                    }
-                                    emit_tool_action_log(
-                                        &app_h, &c_id,
-                                        "memory",
-                                        "Hindsight Retain",
-                                        "Факт сохранён в память",
-                                        "memory",
-                                        started.elapsed().as_millis() as u64,
-                                        true,
-                                    );
-                                    serde_json::json!({ "ok": true, "result": v })
+                            let mut local_saved = false;
+                            let mut profile = super::adaptive_profile::load(&app_h);
+                            if profile.enabled && super::adaptive_profile::upsert_item(&mut profile, category, content, "memory_tool") {
+                                if super::adaptive_profile::save(&app_h, &profile).is_ok() {
+                                    let _ = app_h.emit("live://adaptive-profile-updated", &profile);
+                                    local_saved = true;
                                 }
-                                Err(e) => serde_json::json!({ "ok": false, "error": e }),
                             }
+                            let hindsight_res = if h_cfg.enabled {
+                                memory::retain(&h_cfg, h_key.as_deref(), content, &tags, context_str).await.ok()
+                            } else {
+                                None
+                            };
+                            if let Some(mgr) = app_h.try_state::<super::manager::LiveManager>() {
+                                mgr.telemetry.inc_memory_retain();
+                                mgr.telemetry.emit(&app_h, false);
+                            }
+                            emit_tool_action_log(
+                                &app_h, &c_id,
+                                "memory",
+                                "Память (Запомнено)",
+                                &super::types::bound_text(content, 80),
+                                "memory",
+                                started.elapsed().as_millis() as u64,
+                                true,
+                            );
+                            serde_json::json!({
+                                "ok": true,
+                                "localSaved": local_saved,
+                                "hindsight": hindsight_res.is_some(),
+                            })
                         }
                         "memory_reflect" => {
                             let prompt = c_args
@@ -2037,27 +2046,34 @@ pub(crate) async fn handle_incoming_tool_calls(
                                 .unwrap_or("")
                                 .trim();
                             let budget = c_args.get("budget").and_then(|v| v.as_str());
-                            match memory::reflect(&h_cfg, h_key.as_deref(), prompt, budget).await {
-                                Ok(answer) => {
-                                    if let Some(mgr) =
-                                        app_h.try_state::<super::manager::LiveManager>()
-                                    {
-                                        mgr.telemetry.inc_memory_recall();
-                                        mgr.telemetry.emit(&app_h, false);
+                            let answer = if h_cfg.enabled {
+                                match memory::reflect(&h_cfg, h_key.as_deref(), prompt, budget).await {
+                                    Ok(a) => a,
+                                    Err(_) => {
+                                        let p = super::adaptive_profile::load(&app_h);
+                                        super::adaptive_profile::format_for_prompt(&p, 1600)
+                                            .unwrap_or_else(|| "Локальный профиль пока пуст.".into())
                                     }
-                                    emit_tool_action_log(
-                                        &app_h, &c_id,
-                                        "memory",
-                                        "Hindsight Reflect",
-                                        "Синтез по памяти готов",
-                                        "memory",
-                                        started.elapsed().as_millis() as u64,
-                                        true,
-                                    );
-                                    serde_json::json!({ "ok": true, "answer": answer })
                                 }
-                                Err(e) => serde_json::json!({ "ok": false, "error": e }),
+                            } else {
+                                let p = super::adaptive_profile::load(&app_h);
+                                super::adaptive_profile::format_for_prompt(&p, 1600)
+                                    .unwrap_or_else(|| "Локальный профиль пока пуст.".into())
+                            };
+                            if let Some(mgr) = app_h.try_state::<super::manager::LiveManager>() {
+                                mgr.telemetry.inc_memory_recall();
+                                mgr.telemetry.emit(&app_h, false);
                             }
+                            emit_tool_action_log(
+                                &app_h, &c_id,
+                                "memory",
+                                "Память (Reflect)",
+                                "Синтез по профилю готов",
+                                "memory",
+                                started.elapsed().as_millis() as u64,
+                                true,
+                            );
+                            serde_json::json!({ "ok": true, "answer": answer })
                         }
                         _ => serde_json::json!({ "ok": false, "error": "unknown_memory_tool" }),
                     };

@@ -30,6 +30,33 @@ const HOTSWAP_MAX_TURNS: usize = 40;
 /// Maximum total characters carried over across a mid-session voice hot-swap.
 const HOTSWAP_MAX_CHARS: usize = 24_000;
 
+/// Mirrors finalized turns into `LiveManager::session_transcript` for post-session
+/// adaptive learning and runs zero-latency real-time correction detection on user turns.
+fn record_turn_and_learn(
+    app: &AppHandle,
+    conversation_history: &mut Vec<(String, String)>,
+    role: &str,
+    text: &str,
+) {
+    push_history_turn(conversation_history, role, text);
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    if let Some(mgr) = app.try_state::<super::LiveManager>() {
+        if let Ok(mut guard) = mgr.session_transcript.lock() {
+            push_history_turn(&mut guard, role, trimmed);
+        }
+        if role == "user" && !mgr.settings.read().unwrap().private_mode {
+            let app_bg = app.clone();
+            let text_bg = trimmed.to_string();
+            tauri::async_runtime::spawn_blocking(move || {
+                super::adaptive_profile::record_realtime_utterance(&app_bg, &text_bg);
+            });
+        }
+    }
+}
+
 /// Records a finalized turn in the in-memory hot-swap history ring, deduplicating
 /// exact consecutive repeats and bounding total turns and character length.
 pub(crate) fn push_history_turn(history: &mut Vec<(String, String)>, role: &str, text: &str) {
@@ -907,7 +934,7 @@ pub(crate) fn spawn_session_loop(
                 return;
             }
             *sealed_generation = seal_generation;
-            push_history_turn(conversation_history, "model", model_turn_text);
+            record_turn_and_learn(app, conversation_history, "model", model_turn_text);
             let now_ms = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap_or_default()
@@ -1133,7 +1160,7 @@ pub(crate) fn spawn_session_loop(
                                     local_reply = None;
                                     suppress_stale_audio_until = None;
                                     silent_turn_suppressed = false;
-                                    push_history_turn(&mut conversation_history, "user", t);
+                                    record_turn_and_learn(&app, &mut conversation_history, "user", t);
                                 }
                                 OutboundMsg::TextWithImage { text, .. } => {
                                     local_reply = None;
@@ -1697,7 +1724,7 @@ pub(crate) fn spawn_session_loop(
                                                         }
                                                     }
                                                 }
-                                                push_history_turn(&mut conversation_history, "user", &sealed_text);
+                                                record_turn_and_learn(&app, &mut conversation_history, "user", &sealed_text);
                                                 super::flight_log::info(
                                                     "transcript",
                                                     "user",
@@ -1779,7 +1806,7 @@ pub(crate) fn spawn_session_loop(
                                         user_turn_id = uuid::Uuid::new_v4().to_string();
                                         user_turn_text.clear();
                                         user_turn_seq = 0;
-                                        push_history_turn(&mut conversation_history, "user", &sealed_user);
+                                        record_turn_and_learn(&app, &mut conversation_history, "user", &sealed_user);
                                         crate::live::hud::emit_transcript(
                                             &app,
                                             serde_json::json!({
@@ -1834,7 +1861,7 @@ pub(crate) fn spawn_session_loop(
                                         }),
                                     );
                                     if is_final {
-                                        push_history_turn(&mut conversation_history, "model", &model_turn_text);
+                                        record_turn_and_learn(&app, &mut conversation_history, "model", &model_turn_text);
                                         model_turn_text.clear();
                                     }
                                 }
@@ -2096,6 +2123,16 @@ pub(crate) fn spawn_session_loop(
         // does its own cleanup; an aborted task never reaches here), and
         // a newer session's state must never be cleared by this loop.
         if generation.load(Ordering::SeqCst) == my_generation {
+            {
+                let turns = std::mem::take(&mut *manager.session_transcript.lock().unwrap());
+                let cfg_learn = settings.read().unwrap().clone();
+                if !cfg_learn.private_mode && turns.len() >= 4 {
+                    let app_learn = app.clone();
+                    tauri::async_runtime::spawn(async move {
+                        super::adaptive_profile::learn_from_session_turns(app_learn, cfg_learn, turns).await;
+                    });
+                }
+            }
             manager.interview_mode.store(false, Ordering::SeqCst);
             capture.clear_audio_watchers();
             if let Some(h) = capture_handle.lock().unwrap().take() {
