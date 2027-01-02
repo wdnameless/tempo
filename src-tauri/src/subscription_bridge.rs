@@ -526,6 +526,12 @@ pub fn start_bridge_server(app: AppHandle) {
         if let Ok(mut g) = ACTIVE_PORT.write() {
             *g = Some(bound_port);
         }
+        // Auto-register / keep `Tempo Subscriptions` synced in `providers.rs` so it
+        // appears immediately inside the Model Picker across Chat, Interview, and Live.
+        let app_sync = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let _ = subscription_bridge_sync_provider(app_sync).await;
+        });
 
         loop {
             match listener.accept().await {

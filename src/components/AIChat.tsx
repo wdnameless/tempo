@@ -15,7 +15,9 @@ import {
 import { applyAlarmDrafts } from '../services/alarmIntents';
 import { extractFirstUrl, fetchWebOrVideoContext } from '../services/alarmMedia';
 import { AIGateway } from '../services/aiGateway';
-import { useAIProvider, useProviders, setAIProvider, saveProvider, listProviderModels } from '../services/providers';
+import { useAIProvider, useProviders, setAIProvider, saveProvider, listProviderModels, initializeProviders } from '../services/providers';
+import { syncBridgeProviderToTempo } from '../services/subscriptionBridge';
+import { isTauri } from '../services/platform';
 import {
   loadChatAccessMode,
   saveChatAccessMode,
@@ -512,6 +514,21 @@ export const AIChat: React.FC<AIChatProps> = ({
       active = false;
     };
   }, [savedProviders, customProviderId]);
+
+  // Auto-ensure `Tempo Subscriptions` (CLIProxyAPI / Gemini Web2API / OAuth CLI) is
+  // visible in the Chat model picker on startup without requiring manual Settings sync.
+  const bridgeSyncedRef = useRef(false);
+  useEffect(() => {
+    if (!isTauri() || bridgeSyncedRef.current) return;
+    if (savedProviders.some((p) => p.name === 'Tempo Subscriptions')) {
+      bridgeSyncedRef.current = true;
+      return;
+    }
+    bridgeSyncedRef.current = true;
+    void syncBridgeProviderToTempo()
+      .then(() => initializeProviders())
+      .catch(() => {});
+  }, [savedProviders]);
 
   const handleAttachLocalGateway = useCallback(async (gw: DiscoveredLocalGateway) => {
     try {

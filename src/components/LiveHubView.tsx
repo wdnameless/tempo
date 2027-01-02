@@ -4,6 +4,7 @@ import {
   MessageSquarePlus,
   MessageSquare,
   AudioWaveform,
+  Globe,
   PanelLeft,
   Trash2,
   PictureInPicture2,
@@ -24,6 +25,7 @@ import {
 import { I18nService } from '../services/i18n';
 import { WindowService } from '../services/window';
 import { LiveVoicePanel } from './LiveVoicePanel';
+import { WebChatsPane } from './WebChatsPane';
 import { embedHideAllWebAi } from '../services/webAi';
 
 export interface LiveHubViewProps {
@@ -55,17 +57,19 @@ export const LiveHubView: React.FC<LiveHubViewProps> = ({ onOpenSettings, onPrac
   const isRu = I18nService.getLang() === 'ru';
   const [status, setStatus] = useState<LiveStatus>(() => LiveVoice.status() ?? IDLE_STATUS);
   const isActive = status.state !== 'idle' && status.state !== 'error';
-  const [showLive, setShowLive] = useState(isActive);
+  const [activeTab, setActiveTab] = useState<'chat' | 'live' | 'web'>(() => (isActive ? 'live' : 'chat'));
+  const showLive = activeTab === 'live';
+  const showWeb = activeTab === 'web';
   const [stopping, setStopping] = useState(false);
 
   useEffect(() => {
-    if (showLive) {
+    if (activeTab !== 'web') {
       void embedHideAllWebAi();
     }
     return () => {
       void embedHideAllWebAi();
     };
-  }, [showLive]);
+  }, [activeTab]);
   const starting = useRef<Promise<boolean> | null>(null);
   const changingControl = useRef(false);
   const [startError, setStartError] = useState<string | null>(null);
@@ -127,14 +131,14 @@ export const LiveHubView: React.FC<LiveHubViewProps> = ({ onOpenSettings, onPrac
     return starting.current;
   };
 
-  const handleStop = async (returnToChat = false) => {
+  const handleStop = async (nextTab?: 'chat' | 'web') => {
     if (stopping) return;
     setStopping(true);
     try {
       setStartError(null);
       const started = await starting.current;
       if (started || isActive) setStatus(await LiveVoice.stop());
-      if (returnToChat) setShowLive(false);
+      if (nextTab) setActiveTab(nextTab);
     } catch (e) {
       setStartError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -208,11 +212,12 @@ export const LiveHubView: React.FC<LiveHubViewProps> = ({ onOpenSettings, onPrac
         className="relative z-20 h-10 px-4 border-b border-[var(--border-subtle)] flex items-center gap-3 shrink-0 bg-[var(--bg)]"
       >
         <div role="tablist" aria-label="AI" aria-busy={stopping} className="flex shrink-0 gap-0.5 p-0.5 rounded-lg border border-[var(--border)] bg-[var(--surface)]/70">
-          {[false, true].map((live) => {
-            const Icon = live ? AudioWaveform : MessageSquare;
-            const mode = live ? 'live' : 'chat';
-            const selected = showLive === live;
-            const busyChatTab = stopping && !live;
+          {(['chat', 'live', 'web'] as const).map((mode) => {
+            const Icon = mode === 'live' ? AudioWaveform : mode === 'web' ? Globe : MessageSquare;
+            const selected = activeTab === mode;
+            const busyTab = stopping && mode !== 'live';
+            const label =
+              mode === 'live' ? t.assistantTabLive : mode === 'web' ? 'Web' : t.assistantTabChat;
             return (
               <button
                 key={mode}
@@ -223,17 +228,17 @@ export const LiveHubView: React.FC<LiveHubViewProps> = ({ onOpenSettings, onPrac
                 data-testid={`assistant-tab-${mode}`}
                 disabled={stopping}
                 title={
-                  !live && showLive && isActive
+                  mode !== 'live' && showLive && isActive
                     ? isRu
-                      ? 'Перейти в чат и остановить Live'
-                      : 'Switch to Chat and stop Live'
+                      ? 'Перейти и остановить Live'
+                      : 'Switch tab and stop Live'
                     : undefined
                 }
                 onClick={() => {
-                  if (live === showLive) return;
-                  if (live) setShowLive(true);
-                  else if (isActive || starting.current) void handleStop(true);
-                  else setShowLive(false);
+                  if (mode === activeTab) return;
+                  if (mode === 'live') setActiveTab('live');
+                  else if (isActive || starting.current) void handleStop(mode);
+                  else setActiveTab(mode);
                 }}
                 className={`inline-flex items-center gap-1.5 h-7 px-2.5 rounded-md text-xs font-medium transition-colors cursor-pointer disabled:cursor-wait disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/60 ${
                   selected
@@ -241,8 +246,8 @@ export const LiveHubView: React.FC<LiveHubViewProps> = ({ onOpenSettings, onPrac
                     : 'text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-[var(--elevated)]/50'
                 }`}
               >
-                {busyChatTab ? <Loader2 size={13} className="animate-spin" /> : <Icon size={13} />}
-                {live ? t.assistantTabLive : t.assistantTabChat}
+                {busyTab ? <Loader2 size={13} className="animate-spin" /> : <Icon size={13} />}
+                {label}
               </button>
             );
           })}
@@ -327,9 +332,14 @@ export const LiveHubView: React.FC<LiveHubViewProps> = ({ onOpenSettings, onPrac
         </div>
       </header>
 
-      <div role="tabpanel" id="ai-chat" aria-label={t.assistantTabChat} hidden={showLive} className="min-h-0 flex-1">
+      <div role="tabpanel" id="ai-chat" aria-label={t.assistantTabChat} hidden={activeTab !== 'chat'} className="min-h-0 flex-1">
         {children}
       </div>
+      {showWeb && (
+      <div role="tabpanel" id="ai-web" aria-label="Web" className="min-h-0 flex-1 flex overflow-hidden">
+        <WebChatsPane active={showWeb} ru={isRu} />
+      </div>
+      )}
       {showLive && (
       <div role="tabpanel" id="ai-live" aria-label={t.assistantTabLive} className="min-h-0 flex-1 flex overflow-hidden">
         {showSessionsRail && (

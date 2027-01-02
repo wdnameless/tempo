@@ -79,6 +79,48 @@ export function loadWebAiServices(): WebAiService[] {
   }
 }
 
+export function addCustomWebAiService(name: string, url: string): WebAiService[] {
+  const cleanName = name.trim().slice(0, 32);
+  let cleanUrl = url.trim();
+  if (cleanUrl && !/^https?:\/\//i.test(cleanUrl)) {
+    cleanUrl = `https://${cleanUrl}`;
+  }
+  if (!cleanName || !/^https?:\/\/.+/i.test(cleanUrl)) {
+    return loadWebAiServices();
+  }
+  const slug =
+    cleanName
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '') || `site-${Date.now().toString(36)}`;
+  const customItem: WebAiService = {
+    id: `custom-${slug}-${Date.now().toString(36).slice(-4)}`,
+    name: cleanName,
+    url: cleanUrl,
+    subtitleRu: cleanUrl.replace(/^https?:\/\//, ''),
+    subtitleEn: cleanUrl.replace(/^https?:\/\//, ''),
+    custom: true,
+  };
+  const existingCustom = loadWebAiServices().filter((s) => s.custom);
+  const nextCustom = [...existingCustom, customItem];
+  try {
+    localStorage.setItem(CUSTOM_KEY, JSON.stringify(nextCustom));
+  } catch {
+    // ignore storage quota errors
+  }
+  return [...DEFAULT_WEB_AI_SERVICES, ...nextCustom];
+}
+
+export function removeCustomWebAiService(id: string): WebAiService[] {
+  const nextCustom = loadWebAiServices().filter((s) => s.custom && s.id !== id);
+  try {
+    localStorage.setItem(CUSTOM_KEY, JSON.stringify(nextCustom));
+  } catch {
+    // ignore
+  }
+  return [...DEFAULT_WEB_AI_SERVICES, ...nextCustom];
+}
+
 export async function embedShowWebAi(
   id: string,
   url: string,

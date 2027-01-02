@@ -794,7 +794,7 @@ export const FlagshipModelPicker: React.FC<FlagshipModelPickerProps> = ({
                         ? (ru ? 'Нет моделей под этот фильтр у провайдера.' : 'No models match this filter for this provider.')
                         : (ru ? 'Модели не получены — нажмите «Обновить» или введите ID ниже.' : 'No models returned — click Refresh or enter a model ID below.')}
                     </div>
-                    {filterTab !== 'all' && (
+                    {filterTab !== 'all' ? (
                       <button
                         type="button"
                         onClick={() => setFilterTab('all')}
@@ -802,7 +802,18 @@ export const FlagshipModelPicker: React.FC<FlagshipModelPickerProps> = ({
                       >
                         {ru ? 'Показать все модели' : 'Show all models'}
                       </button>
-                    )}
+                    ) : onManageProviders ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setOpenWithNotify(false);
+                          onManageProviders();
+                        }}
+                        className="px-2.5 py-1 rounded-md bg-white/[0.08] text-[var(--text)] hover:bg-white/[0.14] cursor-pointer"
+                      >
+                        {ru ? 'Подключить CLI / Web2API' : 'Configure CLI / Web2API'}
+                      </button>
+                    ) : null}
                   </div>
                 ) : (
                   <>
