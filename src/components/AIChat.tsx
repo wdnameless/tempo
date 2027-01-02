@@ -1,15 +1,11 @@
 import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import {
-  ArrowLeft,
   ArrowUp,
   ArrowUpRight,
   ChevronDown,
-  ExternalLink,
-  Globe,
   MessageSquare,
   MessageSquarePlus,
   PanelLeft,
-  RefreshCw,
   Shield,
   ShieldCheck,
   Terminal,
@@ -31,14 +27,7 @@ import {
   type PendingChatToolCall,
 } from '../services/chatAgent';
 import {
-  loadWebAiServices,
-  embedShowWebAi,
-  embedUpdateWebAiBounds,
-  embedHideAllWebAi,
-  embedReloadWebAi,
-  openWebAiPopout,
   discoverLocalGateways,
-  type WebAiService,
   type DiscoveredLocalGateway,
 } from '../services/webAi';
 import { FlagshipModelPicker, type ModelPickerProvider } from './ui/FlagshipModelPicker';
@@ -440,10 +429,6 @@ export const AIChat: React.FC<AIChatProps> = ({
   const [accessMode, setAccessMode] = useState<ChatAccessMode>(loadChatAccessMode);
   const [showAccessMenu, setShowAccessMenu] = useState(false);
   const [showSidebar, setShowSidebar] = useState(true);
-  const [webAiServices] = useState<WebAiService[]>(loadWebAiServices);
-  const [activeWebAi, setActiveWebAi] = useState<WebAiService | null>(null);
-  const [pickerOpen, setPickerOpen] = useState(false);
-  const webAiHostRef = useRef<HTMLDivElement | null>(null);
   const [liveSteps, setLiveSteps] = useState<ChatAgentLiveStepEvent[]>([]);
   const [pendingAgentTool, setPendingAgentTool] = useState<{
     prompt: string;
@@ -528,51 +513,6 @@ export const AIChat: React.FC<AIChatProps> = ({
     };
   }, [savedProviders, customProviderId]);
 
-  // Keep embedded Web AI child WebView synced to the Chat viewport rect,
-  // and yield cleanly whenever any dropdown/popover opens above it.
-  const anyOverlayOpen = pickerOpen || showAccessMenu || showSessionsMenu;
-  useEffect(() => {
-    if (!activeWebAi || anyOverlayOpen) {
-      void embedHideAllWebAi();
-      return;
-    }
-    const host = webAiHostRef.current;
-    if (!host) return;
-
-    const syncBounds = (initial: boolean) => {
-      const rect = host.getBoundingClientRect();
-      if (rect.width < 40 || rect.height < 40) return;
-      const box = { x: rect.left, y: rect.top, width: rect.width, height: rect.height };
-      if (initial) {
-        void embedShowWebAi(activeWebAi.id, activeWebAi.url, box).catch(() => {});
-      } else {
-        void embedUpdateWebAiBounds(activeWebAi.id, box).catch(() => {});
-      }
-    };
-
-    const rafId = window.requestAnimationFrame(() => syncBounds(true));
-    const onResize = () => syncBounds(false);
-    window.addEventListener('resize', onResize);
-
-    let observer: ResizeObserver | undefined;
-    if (typeof ResizeObserver !== 'undefined') {
-      observer = new ResizeObserver(() => syncBounds(false));
-      observer.observe(host);
-    }
-
-    return () => {
-      window.cancelAnimationFrame(rafId);
-      window.removeEventListener('resize', onResize);
-      observer?.disconnect();
-    };
-  }, [activeWebAi, anyOverlayOpen, showSidebar]);
-
-  useEffect(() => {
-    return () => {
-      void embedHideAllWebAi();
-    };
-  }, []);
-
   const handleAttachLocalGateway = useCallback(async (gw: DiscoveredLocalGateway) => {
     try {
       const firstModel = gw.models[0] || 'default';
@@ -587,7 +527,6 @@ export const AIChat: React.FC<AIChatProps> = ({
       );
       setProviderCatalogs((prev) => ({ ...prev, [saved.id]: gw.models }));
       setAIProvider(saved.id);
-      setActiveWebAi(null);
     } catch (err) {
       setModelPickerError(err instanceof Error ? err.message : String(err));
     }
@@ -1261,69 +1200,9 @@ export const AIChat: React.FC<AIChatProps> = ({
                 </div>
               )}
             </div>
-            {activeWebAi && (
-              <div className="ml-auto flex items-center gap-1.5 min-w-0">
-                <button
-                  type="button"
-                  data-testid="web-ai-back-to-chat-btn"
-                  onClick={() => setActiveWebAi(null)}
-                  className="inline-flex items-center gap-1 h-6 px-2 rounded-md text-[11px] font-medium bg-white/[0.08] text-[var(--text)] hover:bg-white/[0.14] transition-colors cursor-pointer shrink-0"
-                >
-                  <ArrowLeft size={11} />
-                  <span>{lang === 'ru' ? 'В чат Tempo' : 'Native chat'}</span>
-                </button>
-                <div className="hidden md:flex items-center gap-0.5">
-                  {webAiServices.slice(0, 5).map((svc) => (
-                    <button
-                      key={svc.id}
-                      type="button"
-                      onClick={() => setActiveWebAi(svc)}
-                      className={`h-6 px-2 rounded-md text-[11px] transition-colors cursor-pointer ${
-                        activeWebAi.id === svc.id
-                          ? 'bg-[var(--text)] text-[var(--bg)] font-medium'
-                          : 'text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-white/[0.06]'
-                      }`}
-                    >
-                      {svc.name}
-                    </button>
-                  ))}
-                </div>
-                <button
-                  type="button"
-                  onClick={() => void embedReloadWebAi(activeWebAi.id)}
-                  title={lang === 'ru' ? 'Обновить страницу' : 'Reload'}
-                  className="w-6 h-6 rounded-md flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-white/[0.06] cursor-pointer"
-                >
-                  <RefreshCw size={11} />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void openWebAiPopout(activeWebAi)}
-                  title={lang === 'ru' ? 'Открыть в отдельном окне' : 'Pop out to window'}
-                  className="w-6 h-6 rounded-md flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text)] hover:bg-white/[0.06] cursor-pointer"
-                >
-                  <ExternalLink size={11} />
-                </button>
-              </div>
-            )}
       </div>
 
-      {/* Hybrid Embedded Web AI Viewport (renders live child WebView directly inside Chat) */}
-      {activeWebAi ? (
-        <div
-          ref={webAiHostRef}
-          data-testid="chat-embedded-web-ai-host"
-          className="flex-1 min-h-0 w-full bg-[var(--bg)] flex flex-col items-center justify-center text-xs text-[var(--text-muted)]"
-        >
-          <Globe size={18} className="mb-2 opacity-60" />
-          <span>
-            {anyOverlayOpen
-              ? (lang === 'ru' ? 'Выберите модель или веб-сервис ниже…' : 'Choose a model or Web AI service below…')
-              : `${activeWebAi.name} · ${activeWebAi.url.replace(/^https?:\/\//, '')}`}
-          </span>
-        </div>
-      ) : (
-      /* Messages */
+      {/* Native Chat Messages */}
       <div
         ref={messagesContainerRef}
         onScroll={handleMessagesScroll}
@@ -1535,7 +1414,6 @@ export const AIChat: React.FC<AIChatProps> = ({
         <div ref={messagesEndRef} />
         </div>
       </div>
-      )}
 
       {/* Flagship Codex / Paseo-style Unified Composer Card */}
       <form
@@ -1565,20 +1443,14 @@ export const AIChat: React.FC<AIChatProps> = ({
                 selectedModel={activeModel || t.chatModel}
                 onSelectProvider={(pid) => {
                   setModelPickerError(null);
-                  setActiveWebAi(null);
                   setAIProvider(pid === '__default__' ? '' : pid);
                 }}
                 onSelectModel={async (pid, m) => {
-                  setActiveWebAi(null);
                   await handleSelectModel(pid, m);
                 }}
                 onManageProviders={handleOpenAISettings}
-                webAiServices={webAiServices}
-                activeWebAiId={activeWebAi?.id ?? null}
-                onSelectWebAi={(svc) => setActiveWebAi(svc)}
                 onDiscoverLocalGateways={discoverLocalGateways}
                 onAttachDiscoveredGateway={handleAttachLocalGateway}
-                onOpenChange={setPickerOpen}
                 ru={lang === 'ru'}
                 align="up"
                 side="left"

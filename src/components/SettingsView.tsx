@@ -120,6 +120,7 @@ import {
   subscribeLiveSessions,
 } from '../services/liveSessions';
 import { LiveVoice } from '../services/liveVoice';
+import { SubscriptionBridgeSection } from './SubscriptionBridgeSection';
 import { findVoiceInCatalog, useLiveVoices } from '../services/liveCatalog';
 import { LiveModelPicker } from './LiveModelPicker';
 import { vaultRoot, setVaultRoot, pickVaultFolder, openVaultInExplorer } from '../services/vault';
@@ -1995,6 +1996,7 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
         {/* ========================================================================= */}
         {activeSection === 'ai' && (
           <section id="section-ai" role="tabpanel" aria-label={t.settingsAiTab} className="space-y-6">
+            <SubscriptionBridgeSection ru={I18nService.getLang() === 'ru'} />
             <div className="overflow-hidden rounded-[var(--radius-card)] border border-[var(--border)] bg-[var(--surface)]">
               <div className="flex items-start gap-3 border-b border-[var(--border)] px-5 py-4 sm:px-6">
                 <span className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-[var(--radius-control)] bg-[var(--elevated)] text-[var(--accent)]">

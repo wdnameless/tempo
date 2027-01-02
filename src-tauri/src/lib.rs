@@ -7,6 +7,7 @@ use scheduler::ScheduledAlarm;
 mod ai;
 mod chat_agent;
 mod providers;
+mod subscription_bridge;
 mod web_ai;
 mod alarm_sound;
 mod credentials;
@@ -1985,6 +1986,12 @@ pub fn run() {
             web_ai::web_ai_embed_hide_all,
             web_ai::web_ai_embed_reload,
             ai::providers_discover_local,
+            subscription_bridge::subscription_bridge_status,
+            subscription_bridge::subscription_bridge_save_gateway,
+            subscription_bridge::subscription_bridge_remove_gateway,
+            subscription_bridge::subscription_bridge_sync_provider,
+            subscription_bridge::subscription_bridge_login_cli,
+            subscription_bridge::subscription_bridge_test_model,
             media::media_pick_files,
             media::media_delete_import,
             ai_complete,
@@ -2276,6 +2283,7 @@ pub fn run() {
             interview::loopback::interview_warm_llm,
         ])
         .setup(|app| {
+            subscription_bridge::start_bridge_server(app.handle().clone());
 
             let main_win_config = app
                 .config()
