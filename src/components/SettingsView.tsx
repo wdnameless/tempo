@@ -123,6 +123,7 @@ import { LiveVoice } from '../services/liveVoice';
 import { SubscriptionBridgeSection } from './SubscriptionBridgeSection';
 import { findVoiceInCatalog, useLiveVoices } from '../services/liveCatalog';
 import { LiveModelPicker } from './LiveModelPicker';
+import { LocalCuaSetupCard } from './LocalCuaSetupCard';
 import { vaultRoot, setVaultRoot, pickVaultFolder, openVaultInExplorer } from '../services/vault';
 import { reindexVault } from '../services/notes';
 export interface SettingsViewProps {
@@ -2950,6 +2951,8 @@ export const SettingsView: React.FC<SettingsViewProps> = (props) => {
                   </div>
                 )}
             </div>
+
+            <LocalCuaSetupCard liveSettings={liveSettings} onApplyPatch={handleLivePatch} />
 
             {/* CARD 3: OS Control, Timings & Optimizations */}
             <div

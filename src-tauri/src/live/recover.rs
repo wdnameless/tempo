@@ -203,9 +203,7 @@ impl RecoverState {
                 } else {
                     "no_progress_streak"
                 },
-                why_text: format!(
-                    "The last actions produced zero screen/UIA change and are now blocked until UI state changes. Inspect [Visible UI Controls], try `zoom`, focus the right window first, or switch strategy."
-                ),
+                why_text: "The last actions produced zero screen/UIA change and are now blocked until UI state changes. Inspect [Visible UI Controls], try `zoom`, focus the right window first, or switch strategy.".to_string(),
             };
         }
 

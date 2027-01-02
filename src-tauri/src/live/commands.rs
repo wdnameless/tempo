@@ -4006,6 +4006,97 @@ pub async fn live_check_key() -> Result<KeyCheck, String> {
     }
 }
 
+/// Probes local hardware (CPU, RAM, GPU/VRAM, free disk space), detects local
+/// runtimes (Ollama / LM Studio / llama-server), and scores free CUA models dynamically.
+#[tauri::command]
+pub async fn live_local_cua_probe(
+    app: AppHandle,
+) -> Result<super::local_cua::LocalCuaProbeReport, String> {
+    let storage_hint = app
+        .path()
+        .app_data_dir()
+        .unwrap_or_else(|_| std::env::temp_dir());
+    Ok(super::local_cua::build_probe_report(storage_hint).await)
+}
+
+/// Ensures local Ollama runtime is installed and running (starts `ollama serve`
+/// or downloads/installs the official installer with live `live://local-cua-progress`).
+#[tauri::command]
+pub async fn live_local_cua_install_runtime(
+    app: AppHandle,
+) -> Result<super::local_cua::RuntimeStatus, String> {
+    super::local_cua::ensure_runtime_ready(&app).await
+}
+
+/// Downloads a free local CUA/Vision model into Ollama with disk-space check,
+/// streaming progress events, and cancel support.
+#[tauri::command]
+pub async fn live_local_cua_pull_model(app: AppHandle, model_id: String) -> Result<(), String> {
+    let storage_hint = app
+        .path()
+        .app_data_dir()
+        .unwrap_or_else(|_| std::env::temp_dir());
+    super::local_cua::pull_local_model(&app, &model_id, &storage_hint).await
+}
+
+/// Cancels any active local CUA runtime/model download.
+#[tauri::command]
+pub fn live_local_cua_cancel_pull() -> Result<(), String> {
+    super::local_cua::cancel_active_pull();
+    Ok(())
+}
+
+/// Deletes a downloaded model from local Ollama storage to free disk space.
+#[tauri::command]
+pub async fn live_local_cua_delete_model(model_id: String) -> Result<(), String> {
+    super::local_cua::delete_local_model(&model_id).await
+}
+
+/// Searches HuggingFace Hub live for GGUF Vision/CUA models and scores each
+/// dynamically against this PC's hardware (GPU/VRAM, RAM, free disk space).
+#[tauri::command]
+pub async fn live_local_cua_search_hf(
+    app: AppHandle,
+    query: String,
+) -> Result<Vec<super::local_cua::HfGgufModelOption>, String> {
+    let storage_hint = app
+        .path()
+        .app_data_dir()
+        .unwrap_or_else(|_| std::env::temp_dir());
+    super::local_cua::search_hf_gguf_models(&query, storage_hint).await
+}
+
+/// Applies the chosen free CUA profile (local Tier-1 Fast, Tier-2 Vision grounder,
+/// or zero-download OS-Native accelerator) to the active LiveManager settings.
+#[tauri::command]
+pub async fn live_local_cua_apply_profile(
+    manager: State<'_, LiveManager>,
+    model_id: String,
+    role: String,
+) -> Result<LiveSettings, String> {
+    let trimmed_model = model_id.trim().to_string();
+    let norm_role = role.trim().to_ascii_lowercase();
+    let updated = {
+        let mut s = manager.settings.write().unwrap();
+        s.ocr_grounding = true;
+        s.fast_local_commands = true;
+        if norm_role == "os_native_only" || trimmed_model == "os-native-zero-gpu" {
+            // Zero-download profile: keep user's current provider, maximize OS-native fast paths.
+        } else if norm_role == "tier2_vision" || norm_role == "grounder_and_tier2" {
+            s.escalation_provider = ExecutorProvider::OpenaiCompatible;
+            s.escalation_base_url = super::local_cua::OLLAMA_OPENAI_BASE.to_string();
+            s.escalation_model = trimmed_model;
+        } else {
+            s.executor_mode = ExecutorMode::External;
+            s.executor_provider = ExecutorProvider::OpenaiCompatible;
+            s.executor_base_url = super::local_cua::OLLAMA_OPENAI_BASE.to_string();
+            s.executor_model = trimmed_model;
+        }
+        s.clone()
+    };
+    Ok(updated)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

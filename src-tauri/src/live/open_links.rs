@@ -97,10 +97,10 @@ pub fn validate_open_target(raw: &str) -> Result<(), &'static str> {
         return validate_mailto_url(target);
     }
     // Local file path: block dangerous executable/script extensions (including trailing dots/spaces)
-    if target.contains('\\') || target.contains('/') || target.starts_with('~') {
-        if has_blocked_executable_extension(target) {
-            return Err("blocked_executable_path");
-        }
+    if (target.contains('\\') || target.contains('/') || target.starts_with('~'))
+        && has_blocked_executable_extension(target)
+    {
+        return Err("blocked_executable_path");
     }
     Ok(())
 }

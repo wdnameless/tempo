@@ -355,17 +355,27 @@ mod tests {
         }
         assert!(!vision::verify_typed_text_rendered(&before, &focus_ring_only, &mon, Some((50, 80, 300, 120)), "Привет"));
 
-        // 2. upToNextLook splits stale coordinate click while preserving click->select->type->enter
-        let plan = desktop_act::parse_act_lines(&[
+        // 2. upToNextLook keeps click->select->type->submit_click atomic (4 cmds) while
+        //    splitting consecutive navigation clicks without typing (`click -> click`).
+        let submit_plan = desktop_act::parse_act_lines(&[
             "click 300 200".into(),
             "press ctrl+a".into(),
             r#"type "Москва""#.into(),
             "click 700 500".into(),
         ])
         .unwrap();
-        let (head, tail) = desktop_act::split_up_to_next_look(&plan);
-        assert_eq!(head.len(), 3);
-        assert_eq!(tail.len(), 1);
+        let (head, tail) = desktop_act::split_up_to_next_look(&submit_plan);
+        assert_eq!(head.len(), 4);
+        assert!(tail.is_empty());
+
+        let nav_plan = desktop_act::parse_act_lines(&[
+            "click 300 200".into(),
+            "click 700 500".into(),
+        ])
+        .unwrap();
+        let (nav_head, nav_tail) = desktop_act::split_up_to_next_look(&nav_plan);
+        assert_eq!(nav_head.len(), 1);
+        assert_eq!(nav_tail.len(), 1);
 
         // 3. Windows input hardening invariants: extended keys, gamepad/IME ignore, safe URI aliases
         for vk in [33, 34, 35, 36, 37, 38, 39, 40, 45, 46, 91, 92, 163, 165] {

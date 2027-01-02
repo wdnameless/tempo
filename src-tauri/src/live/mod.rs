@@ -25,6 +25,7 @@ pub mod grounding;
 pub mod hermes;
 pub mod hud;
 pub mod layout_guard;
+pub mod local_cua;
 pub mod local_voice;
 pub mod manager;
 pub mod mcp;
@@ -72,7 +73,9 @@ pub use commands::{
     live_hud_clear_transcripts, live_hud_move_by, live_hud_resize,
     live_hud_transcripts,
     live_inject_context, live_list_executor_models,
-    live_list_monitors, live_mic_level, live_prepare_hud, live_rules_add, live_rules_clear,
+    live_list_monitors, live_local_cua_apply_profile, live_local_cua_cancel_pull,
+    live_local_cua_delete_model, live_local_cua_install_runtime, live_local_cua_probe,
+    live_local_cua_pull_model, live_local_cua_search_hf, live_mic_level, live_prepare_hud, live_rules_add, live_rules_clear,
     live_rules_list, live_rules_remove, live_send_text, live_set_executor_key,
     live_user_rules_get, live_user_rules_sync,
     live_adaptive_profile_get, live_adaptive_profile_set_enabled,

@@ -283,7 +283,7 @@ fn is_luhn_valid(digits: &str) -> bool {
         sum += d;
         double = !double;
     }
-    sum % 10 == 0
+    sum.is_multiple_of(10)
 }
 
 fn redact_luhn_cards(input: &str) -> String {

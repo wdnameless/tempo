@@ -2009,11 +2009,12 @@ pub(crate) async fn handle_incoming_tool_calls(
                                 .unwrap_or_default();
                             let mut local_saved = false;
                             let mut profile = super::adaptive_profile::load(&app_h);
-                            if profile.enabled && super::adaptive_profile::upsert_item(&mut profile, category, content, "memory_tool") {
-                                if super::adaptive_profile::save(&app_h, &profile).is_ok() {
-                                    let _ = app_h.emit("live://adaptive-profile-updated", &profile);
-                                    local_saved = true;
-                                }
+                            if profile.enabled
+                                && super::adaptive_profile::upsert_item(&mut profile, category, content, "memory_tool")
+                                && super::adaptive_profile::save(&app_h, &profile).is_ok()
+                            {
+                                let _ = app_h.emit("live://adaptive-profile-updated", &profile);
+                                local_saved = true;
                             }
                             let hindsight_res = if h_cfg.enabled {
                                 memory::retain(&h_cfg, h_key.as_deref(), content, &tags, context_str).await.ok()

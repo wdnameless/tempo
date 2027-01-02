@@ -390,7 +390,7 @@ mod win_impl {
             let lp = LPARAM(point_lparam(phys_x, phys_y));
             if dy != 0 {
                 let delta = (dy.saturating_mul(120)).clamp(i16::MIN as i32, i16::MAX as i32) as i16;
-                let wp = WPARAM(((delta as u16 as usize) << 16) as usize);
+                let wp = WPARAM((delta as u16 as usize) << 16);
                 if PostMessageW(Some(h), WM_MOUSEWHEEL, wp, lp).is_err() {
                     return BackgroundOutcome::EscalateToDrive {
                         reason: "post_wheel_failed",
@@ -399,7 +399,7 @@ mod win_impl {
             }
             if dx != 0 {
                 let delta = (dx.saturating_mul(120)).clamp(i16::MIN as i32, i16::MAX as i32) as i16;
-                let wp = WPARAM(((delta as u16 as usize) << 16) as usize);
+                let wp = WPARAM((delta as u16 as usize) << 16);
                 if PostMessageW(Some(h), WM_MOUSEHWHEEL, wp, lp).is_err() {
                     return BackgroundOutcome::EscalateToDrive {
                         reason: "post_hwheel_failed",

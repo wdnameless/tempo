@@ -158,6 +158,108 @@ export interface AdaptiveItem {
   updatedAt: number;
 }
 
+export type LocalCuaCapabilityTier =
+  | 'cpu_only'
+  | 'entry_gpu'
+  | 'mid_gpu'
+  | 'high_gpu'
+  | 'enthusiast_gpu';
+
+export type LocalCuaVerdict =
+  | 'recommended'
+  | 'compatible'
+  | 'cpu_fallback'
+  | 'insufficient_disk'
+  | 'insufficient_memory';
+
+export interface LocalCuaGpuInfo {
+  name: string;
+  vendor: string;
+  backend: string;
+  vramTotalMb: number;
+  vramFreeMb: number;
+  isDiscrete: boolean;
+}
+
+export interface LocalCuaHardwareProfile {
+  os: string;
+  arch: string;
+  cpuCores: number;
+  ramTotalMb: number;
+  ramAvailableMb: number;
+  diskFreeMb: number;
+  gpus: LocalCuaGpuInfo[];
+  bestGpuName: string | null;
+  bestBackend: string;
+  effectiveVramMb: number;
+  capabilityTier: LocalCuaCapabilityTier;
+}
+
+export interface LocalCuaRuntimeStatus {
+  ollamaInstalled: boolean;
+  ollamaRunning: boolean;
+  ollamaBinaryPath: string | null;
+  ollamaInstalledModels: string[];
+  lmstudioRunning: boolean;
+  llamaServerRunning: boolean;
+  activeEndpoint: string | null;
+  ollamaDownloadUrl: string;
+}
+
+export interface LocalCuaModelStatus {
+  id: string;
+  ollamaTag: string;
+  name: string;
+  parameters: string;
+  descriptionRu: string;
+  minVramMb: number;
+  recommendedVramMb: number;
+  minRamMb: number;
+  diskMb: number;
+  supportsVision: boolean;
+  supportsNoThink: boolean;
+  isVirtualOsNative: boolean;
+  installed: boolean;
+  verdict: LocalCuaVerdict;
+  verdictReasonRu: string;
+  estimatedLatencyMs: number;
+}
+
+export interface LocalCuaProbeReport {
+  hardware: LocalCuaHardwareProfile;
+  runtime: LocalCuaRuntimeStatus;
+  models: LocalCuaModelStatus[];
+  recommendedModelId: string;
+  recommendedRole: 'tier1_fast' | 'tier2_vision' | 'os_native_only' | string;
+  summaryRu: string;
+}
+
+export interface LocalCuaProgressEvent {
+  modelId: string;
+  phase: 'runtime' | 'downloading' | 'verifying' | 'ready' | 'cancelled' | 'error' | string;
+  status: string;
+  completedBytes: number;
+  totalBytes: number;
+  percent: number;
+  error: string | null;
+}
+
+export interface HfGgufModelOption {
+  repoId: string;
+  ollamaPullRef: string;
+  quant: string;
+  availableQuants: string[];
+  hasMmproj: boolean;
+  downloads: number;
+  likes: number;
+  estimatedParamsB: number;
+  estimatedVramMb: number;
+  estimatedDiskMb: number;
+  installed: boolean;
+  verdict: LocalCuaVerdict;
+  verdictReasonRu: string;
+}
+
 export interface AdaptiveProfile {
   enabled: boolean;
   items: AdaptiveItem[];
@@ -939,5 +1041,47 @@ export class LiveVoice {
 
   static subscribeAdaptiveProfile(cb: (profile: AdaptiveProfile) => void): () => void {
     return bindListener<AdaptiveProfile>('live://adaptive-profile-updated', cb);
+  }
+
+  static async localCuaProbe(): Promise<LocalCuaProbeReport | null> {
+    if (!isTauri()) return null;
+    return invoke<LocalCuaProbeReport>('live_local_cua_probe');
+  }
+
+  static async localCuaInstallRuntime(): Promise<LocalCuaRuntimeStatus> {
+    if (!isTauri()) throw new Error('desktop_required');
+    return invoke<LocalCuaRuntimeStatus>('live_local_cua_install_runtime');
+  }
+
+  static async localCuaPullModel(modelId: string): Promise<void> {
+    if (!isTauri()) throw new Error('desktop_required');
+    await invoke('live_local_cua_pull_model', { modelId });
+  }
+
+  static async localCuaCancelPull(): Promise<void> {
+    if (!isTauri()) return;
+    await invoke('live_local_cua_cancel_pull');
+  }
+
+  static async localCuaDeleteModel(modelId: string): Promise<void> {
+    if (!isTauri()) throw new Error('desktop_required');
+    await invoke('live_local_cua_delete_model', { modelId });
+  }
+
+  static async localCuaSearchHf(query: string): Promise<HfGgufModelOption[]> {
+    if (!isTauri()) return [];
+    return invoke<HfGgufModelOption[]>('live_local_cua_search_hf', { query });
+  }
+
+  static async localCuaApplyProfile(
+    modelId: string,
+    role: 'tier1_fast' | 'tier2_vision' | 'os_native_only',
+  ): Promise<void> {
+    if (!isTauri()) return;
+    await invoke('live_local_cua_apply_profile', { modelId, role });
+  }
+
+  static subscribeLocalCuaProgress(cb: (ev: LocalCuaProgressEvent) => void): () => void {
+    return bindListener<LocalCuaProgressEvent>('live://local-cua-progress', cb);
   }
 }

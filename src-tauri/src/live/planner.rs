@@ -43,13 +43,17 @@ Allowed actions:
 16. {\"action\": \"window_action\", \"title\": \"<window title>\", \"window_action\": \"minimize|maximize|restore|close\"}
 17. {\"action\": \"browser_tabs\"} (list open browser tabs via local CDP)
 18. {\"action\": \"browser_act\", \"op\": \"read_dom|click|fill|navigate\", \"tab_id\": \"...\", \"selector\": \"...\", \"text\": \"...\", \"url\": \"...\"}
-19. {\"action\": \"batch\", \"steps\": [ { ... }, { ... } ]} (run 1..4 deterministic sequential actions in one fast round-trip; stops immediately on first error)
-20. {\"action\": \"escalate\", \"reason\": \"need_visual_inspection\"} (hand off to the Tier 2 Vision model with a fresh screenshot when an unlabeled icon/canvas/complex UI cannot be solved from text/UIA alone)
-21. {\"action\": \"done\", \"ok\": true|false, \"summary\": \"Краткий точный отчёт на русском с реальными путями и фактами\"} (`ok` is REQUIRED; omitting it counts as failure)
+19. {\"action\": \"click_mark\", \"id\": 12, \"button\": \"left\", \"count\": 1} (0ms exact click on a numbered `[12]` Set-of-Mark badge shown on the screenshot — preferred over raw pixel clicks whenever `[SoM Marks]` is present)
+20. {\"action\": \"batch\", \"steps\": [ { ... }, { ... } ]} (run 1..4 deterministic sequential actions in one fast round-trip; stops immediately on first error)
+21. {\"action\": \"escalate\", \"reason\": \"need_visual_inspection\"} (hand off to the Tier 2 Vision model with a fresh screenshot when an unlabeled icon/canvas/complex UI cannot be solved from text/UIA alone)
+22. {\"action\": \"done\", \"ok\": true|false, \"summary\": \"Краткий точный отчёт на русском с реальными путями и фактами\"} (`ok` is REQUIRED; omitting it counts as failure)
 
 STRICT RULES:
 - For Obsidian (Обсидиан / vault / задачи / заметки / Markdown): ALWAYS prefer connected `mcp_call` or direct `obsidian_vault` (`active_note`/`list`/`search`/`read`/`append_after_divider`/`append`/`patch`/`write`/`create_task`) on disk (<5ms; Obsidian auto-reloads open notes immediately). When the user says «пиши сюда / в открытую заметку», call `active_note` FIRST to get the exact file path. For existing notes with templates or `---` dividers, ALWAYS use `append_after_divider`, `append`, or `patch` — NEVER wipe a template with `write`! NEVER click into Obsidian's editor or use `desktop_act` with Ctrl+A/BackSpace/type to edit Markdown text!
 - Prefer `batch` whenever 2–4 independent/predictable steps are already known (e.g. write note + open_note) to finish in <1 second.
+- When `[Browser CDP Ready]` is shown for a Chromium browser window, ALWAYS prefer `browser_act` (`read_dom`/`click`/`fill`/`navigate`) over visual clicks (<20ms, 100% DOM accuracy).
+- When `[SoM Marks]` numbered badges (`[1]`, `[2]`, ...) are shown on the screenshot, prefer `click_mark` by `id` (0ms exact UIA coordinates, zero visual guessing) over raw `(x, y)` coordinates.
+- Optional `\"handoff_plan\": [\"short next step 2\", \"short next step 3\"]` (up to 4 items): when resolving a difficult/ambiguous screen (especially in Tier-2), include the immediate next 2–4 concrete steps so the fast executor can finish them without re-escalating.
 - When a screenshot or `[Active Window UI Controls]` table is provided, use the EXACT visible control names from the table in `desktop_act` instead of guessing.
 - For `fs_write` / `fs_edit`, ALWAYS pass a full absolute path.
 - Never claim `ok: true` in `done` unless a tool actually returned `ok: true` / `verified: true` AND was not marked `verified: false` / `verificationWarning`.
@@ -85,6 +89,48 @@ pub fn parse_planner_step(raw: &str) -> Result<PlannerStep, String> {
     let val: Value =
         serde_json::from_str(cleaned).map_err(|e| format!("planner_invalid_json: {e}"))?;
     parse_step_value(val)
+}
+
+/// Returns true when the active window title belongs to a Chromium-family browser
+/// where local CDP (`browser_tabs` / `browser_act`) can provide <20ms DOM control.
+pub fn is_chromium_browser_window(title: &str) -> bool {
+    let low = title.trim().to_ascii_lowercase();
+    if low.is_empty() {
+        return false;
+    }
+    [
+        "google chrome",
+        "microsoft edge",
+        "microsoft\u{200B} edge",
+        "brave",
+        "chromium",
+        "vivaldi",
+        "opera",
+        "yandex",
+        "яндекс",
+        " — arc",
+        "- arc",
+    ]
+    .iter()
+    .any(|kw| low.contains(kw))
+}
+
+/// Extracts an optional SkyCUA-style `handoff_plan` (up to 4 short next steps)
+/// attached by a Tier-2 reasoning turn to guide subsequent fast Tier-1 steps.
+pub fn parse_handoff_plan(payload: &Value) -> Vec<String> {
+    payload
+        .get("handoff_plan")
+        .or_else(|| payload.get("handoffPlan"))
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .take(super::escalation::HANDOFF_PLAN_MAX_STEPS)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 pub fn parse_batch_steps(payload: &Value) -> Result<Vec<PlannerStep>, String> {
@@ -711,6 +757,78 @@ async fn execute_planner_action(
                 Err(_) => json!({ "ok": false, "error": "window_action_panicked" }),
             }
         }
+        "click_mark" => {
+            let mark_id = p
+                .get("id")
+                .or_else(|| p.get("mark_id"))
+                .or_else(|| p.get("markId"))
+                .and_then(Value::as_u64)
+                .map(|n| n as u32)
+                .unwrap_or(0);
+            if mark_id == 0 {
+                return json!({ "ok": false, "error": "missing_mark_id" });
+            }
+            let button = match p
+                .get("button")
+                .and_then(Value::as_str)
+                .unwrap_or("left")
+                .trim()
+                .to_ascii_lowercase()
+                .as_str()
+            {
+                "right" => super::os::Button::Right,
+                "middle" => super::os::Button::Middle,
+                _ => super::os::Button::Left,
+            };
+            let count = p
+                .get("count")
+                .and_then(Value::as_u64)
+                .map(|n| n.clamp(1, 2) as u8)
+                .unwrap_or(1);
+            let resolved = mgr.som_cache.lock().unwrap().resolve(mark_id, epoch);
+            let (mark, mon) = match resolved {
+                Ok(pair) => pair,
+                Err(code) => return json!({ "ok": false, "error": code }),
+            };
+            let settings = mgr.settings.read().unwrap().clone();
+            let opts = super::os::ExecuteOptions {
+                full_access: settings.access_level == super::types::AccessLevel::Full,
+                takeover_guard: settings.takeover_guard,
+                smooth_mouse: settings.smooth_mouse,
+                park_window_on_click: settings.park_window_on_click,
+                monitor_id: *mgr.vision_target.read().unwrap(),
+                epoch: Some(std::sync::Arc::clone(&mgr.gui_epoch)),
+                expected_epoch: epoch,
+                skip_dedup: false,
+            };
+            let app_bg = mgr.app.clone();
+            match tokio::task::spawn_blocking(move || {
+                super::os::execute_with_options(
+                    super::os::OsAction::Click {
+                        x: mark.x,
+                        y: mark.y,
+                        button,
+                        count,
+                    },
+                    &app_bg,
+                    Some(&mon),
+                    &opts,
+                )
+            })
+            .await
+            {
+                Ok(Ok(mut v)) => {
+                    mgr.telemetry.inc_uia_hit();
+                    v["verified"] = json!(true);
+                    v["markId"] = json!(mark_id);
+                    v["markName"] = json!(mark.name);
+                    v["via"] = json!("som_mark");
+                    v
+                }
+                Ok(Err(e)) => json!({ "ok": false, "error": e.message }),
+                Err(_) => json!({ "ok": false, "error": "click_mark_panicked" }),
+            }
+        }
         "browser_tabs" => {
             let port = p
                 .get("port")
@@ -819,6 +937,8 @@ pub async fn run_smart_agent(
     let mut escalation_reason: Option<&'static str> = None;
     let mut consecutive_failures: usize = 0;
     let mut uia_anchor: Option<(String, String, usize)> = None;
+    let mut prev_frame_fp: Option<vision::FrameFingerprint> = None;
+    let mut cdp_probe_cache: Option<Option<usize>> = None;
     let initial_uia_snapshot = tokio::task::spawn_blocking(move || {
         uia::inspect_foreground_uia(None, Some(200)).ok()
     })
@@ -868,6 +988,7 @@ pub async fn run_smart_agent(
         // attach UIA controls of the target desktop window, plus a fresh 1440px JPEG
         // screenshot (or the requested high-res native zoom close-up).
         let mut step_jpeg: Option<Vec<u8>> = None;
+        let mut step_screen_unchanged = false;
         let mut ui_context_block = String::new();
         if let Some((zoom_bytes, (zx, zy, zw, zh))) = pending_zoom_image.take() {
             if !active_is_text_only {
@@ -880,6 +1001,11 @@ pub async fn run_smart_agent(
             );
         } else if need_screen_context || escalated_to_tier2 {
             let target_hwnd = uia::resolve_target_desktop_hwnd().map(|(h, _)| h);
+            let (jpeg_long_edge, jpeg_quality) = if escalated_to_tier2 {
+                (1440u32, 78u8)
+            } else {
+                (vision::FAST_TIER1_MAX_LONG_EDGE, vision::FAST_TIER1_JPEG_QUALITY)
+            };
             let mon_for_uia = if active_is_text_only {
                 *mgr.last_monitor.read().unwrap()
             } else if let Ok(Ok(raw)) = tokio::task::spawn_blocking(move || {
@@ -889,8 +1015,15 @@ pub async fn run_smart_agent(
             {
                 let mon = raw.monitor;
                 *mgr.last_monitor.write().unwrap() = Some(mon);
-                if let Ok(Ok(frame)) =
-                    tokio::task::spawn_blocking(move || vision::raw_to_jpeg_frame(&raw)).await
+                let cur_fp = vision::FrameFingerprint::from_rgba(&raw.rgba);
+                if let Some(ref prev_fp) = prev_frame_fp {
+                    step_screen_unchanged = !cur_fp.is_meaningfully_different(prev_fp);
+                }
+                prev_frame_fp = Some(cur_fp);
+                if let Ok(Ok(frame)) = tokio::task::spawn_blocking(move || {
+                    vision::raw_to_jpeg_frame_sized(&raw, jpeg_long_edge, jpeg_quality)
+                })
+                .await
                 {
                     step_jpeg = Some(frame.jpeg);
                 }
@@ -921,18 +1054,89 @@ pub async fn run_smart_agent(
                         bound_text(&table, 2800)
                     );
                 }
+
+                // Zero-Vision / SoM overlay: when a screenshot is attached, draw crisp
+                // numbered UIA badges `[1]..[36]` and cache them under `epoch` so the model
+                // can click via `click_mark` in 0ms instead of guessing pixels.
+                if let (Some(base_jpeg), Some(mon)) = (step_jpeg.as_ref(), mon_for_uia) {
+                    let base_clone = base_jpeg.clone();
+                    let win_title_clone = win_title.clone();
+                    if let Ok(Some((annotated, marks))) = tokio::task::spawn_blocking(move || {
+                        let snap = uia::inspect_foreground_uia(Some(mon), Some(140)).ok()?;
+                        if snap.controls.is_empty() {
+                            return None;
+                        }
+                        let marks = super::som::build_marks(&snap.controls, 36);
+                        if marks.is_empty() {
+                            return None;
+                        }
+                        let annotated = super::som::render_som_overlay(&base_clone, &marks).ok()?;
+                        Some((annotated, marks))
+                    })
+                    .await
+                    {
+                        let legend = super::som::format_som_legend(&marks);
+                        mgr.som_cache.lock().unwrap().store(super::som::SomSnapshot {
+                            epoch,
+                            monitor: mon,
+                            window_title: win_title_clone,
+                            marks,
+                            captured_at: std::time::Instant::now(),
+                        });
+                        step_jpeg = Some(annotated);
+                        ui_context_block.push_str(&format!(
+                            "\n[SoM Marks — use click_mark(id) for 0ms exact clicks]\n{}\n",
+                            bound_text(&legend, 1600)
+                        ));
+                    }
+                }
+
+                // Fast Chromium CDP probe (cached once per run, <=150ms timeout) so web tasks
+                // use deterministic <20ms DOM clicks instead of fragile visual clicks.
+                if is_chromium_browser_window(&win_title) {
+                    let tabs_count = match cdp_probe_cache {
+                        Some(cached) => cached,
+                        None => {
+                            let probed = tokio::time::timeout(
+                                Duration::from_millis(150),
+                                super::cdp::list_tabs(super::cdp::DEFAULT_CDP_PORT),
+                            )
+                            .await
+                            .ok()
+                            .and_then(Result::ok)
+                            .map(|t| t.len());
+                            cdp_probe_cache = Some(probed);
+                            probed
+                        }
+                    };
+                    if let Some(n) = tabs_count {
+                        ui_context_block.push_str(&format!(
+                            "\n[Browser CDP Ready: {n} tab(s) on 127.0.0.1:9222 — prefer `browser_act` (read_dom/click/fill/navigate) over visual clicks]\n"
+                        ));
+                    }
+                }
             }
         }
 
+        let handoff_hint = if !escalated_to_tier2 {
+            esc_state.handoff_prompt_hint(step_idx).unwrap_or_default()
+        } else {
+            String::new()
+        };
         let user_prompt = format!(
-            "{transcript}{ui_context_block}\n\nStep {step_idx}/{MAX_PLANNER_STEPS}. Choose the next JSON action (or `batch` of 1..4 steps, or `done` when verified complete)."
+            "{transcript}{ui_context_block}{handoff_hint}\n\nStep {step_idx}/{MAX_PLANNER_STEPS}. Choose the next JSON action (or `batch` of 1..4 steps, or `done` when verified complete)."
         );
+        let fast_no_think = !escalated_to_tier2;
+        if escalated_to_tier2 && escalation_settings.is_some() {
+            esc_state.note_tier2_call();
+        }
         let llm_started = std::time::Instant::now();
-        let raw = match executor::call_planner_json_with_vision(
+        let raw = match executor::call_planner_json_with_vision_opts(
             active_settings,
             &system_prompt,
             &user_prompt,
             step_jpeg.as_deref(),
+            fast_no_think,
         )
         .await
         {
@@ -941,24 +1145,26 @@ pub async fn run_smart_agent(
                 // If Tier 1 transport/model fails and Tier 2 is available, seamlessly escalate once.
                 if !escalated_to_tier2 {
                     if let Some(ref esc) = escalation_settings {
-                        escalated_to_tier2 = true;
-                        escalation_reason = Some("tier1_llm_error");
-                        need_screen_context = true;
-                        transcript.push_str(&format!(
-                            "\nStep {step_idx} tier1 error ({e}); escalating to Tier 2 ({}).",
-                            esc.executor_model
-                        ));
-                        emit_job(
-                            &mgr.app,
-                            &LiveJobEvent {
-                                id: job_id.to_string(),
-                                kind: LiveJobKind::Hermes,
-                                label: label.clone(),
-                                status: LiveJobStatus::Running,
-                                message: Some(format!("Эскалация → {}", esc.executor_model)),
-                            },
-                        );
-                        continue;
+                        if esc_state.activate("tier1_llm_error") {
+                            escalated_to_tier2 = true;
+                            escalation_reason = Some("tier1_llm_error");
+                            need_screen_context = true;
+                            transcript.push_str(&format!(
+                                "\nStep {step_idx} tier1 error ({e}); escalating to Tier 2 ({}).",
+                                esc.executor_model
+                            ));
+                            emit_job(
+                                &mgr.app,
+                                &LiveJobEvent {
+                                    id: job_id.to_string(),
+                                    kind: LiveJobKind::Hermes,
+                                    label: label.clone(),
+                                    status: LiveJobStatus::Running,
+                                    message: Some(format!("Эскалация → {}", esc.executor_model)),
+                                },
+                            );
+                            continue;
+                        }
                     }
                 }
                 emit_job(
@@ -988,7 +1194,10 @@ pub async fn run_smart_agent(
                 transcript.push_str(&format!(
                     "\nStep {step_idx} parse error: {e}. Reply with ONE valid JSON object only."
                 ));
-                if !escalated_to_tier2 && consecutive_failures >= 2 && escalation_settings.is_some()
+                if !escalated_to_tier2
+                    && consecutive_failures >= 2
+                    && escalation_settings.is_some()
+                    && esc_state.activate("parse_failures")
                 {
                     escalated_to_tier2 = true;
                     escalation_reason = Some("parse_failures");
@@ -996,6 +1205,11 @@ pub async fn run_smart_agent(
                 }
                 continue;
             }
+        };
+        let step_handoff_plan = if escalated_to_tier2 {
+            parse_handoff_plan(&step.payload)
+        } else {
+            Vec::new()
         };
 
         if step.action == "escalate" {
@@ -1006,36 +1220,38 @@ pub async fn run_smart_agent(
                 .unwrap_or("model_requested_vision");
             if !escalated_to_tier2 {
                 if let Some(ref esc) = escalation_settings {
-                    escalated_to_tier2 = true;
-                    escalation_reason = Some("model_requested");
-                    need_screen_context = true;
-                    super::flight_log::timed(
-                        "planner",
-                        "escalate",
-                        "info",
-                        llm_ms,
-                        json!({
-                            "step": step_idx,
-                            "fromModel": settings.executor_model,
-                            "toModel": esc.executor_model,
-                            "reason": reason,
-                        }),
-                    );
-                    emit_job(
-                        &mgr.app,
-                        &LiveJobEvent {
-                            id: job_id.to_string(),
-                            kind: LiveJobKind::Hermes,
-                            label: label.clone(),
-                            status: LiveJobStatus::Running,
-                            message: Some(format!("Vision эскалация → {}", esc.executor_model)),
-                        },
-                    );
-                    transcript.push_str(&format!(
-                        "\nStep {step_idx} escalated to Tier 2 Vision ({}) reason={reason}.",
-                        esc.executor_model
-                    ));
-                    continue;
+                    if esc_state.activate("model_requested") {
+                        escalated_to_tier2 = true;
+                        escalation_reason = Some("model_requested");
+                        need_screen_context = true;
+                        super::flight_log::timed(
+                            "planner",
+                            "escalate",
+                            "info",
+                            llm_ms,
+                            json!({
+                                "step": step_idx,
+                                "fromModel": settings.executor_model,
+                                "toModel": esc.executor_model,
+                                "reason": reason,
+                            }),
+                        );
+                        emit_job(
+                            &mgr.app,
+                            &LiveJobEvent {
+                                id: job_id.to_string(),
+                                kind: LiveJobKind::Hermes,
+                                label: label.clone(),
+                                status: LiveJobStatus::Running,
+                                message: Some(format!("Vision эскалация → {}", esc.executor_model)),
+                            },
+                        );
+                        transcript.push_str(&format!(
+                            "\nStep {step_idx} escalated to Tier 2 Vision ({}) reason={reason}.",
+                            esc.executor_model
+                        ));
+                        continue;
+                    }
                 }
             }
             need_screen_context = true;
@@ -1102,6 +1318,15 @@ pub async fn run_smart_agent(
                     if done_send_backs < MAX_DONE_SEND_BACKS && step_idx < MAX_PLANNER_STEPS {
                         done_send_backs += 1;
                         need_screen_context = true;
+                        // SkyCUA `proposes_terminal` signal: premature Tier-1 done veto
+                        // escalates to Tier 2 so the stronger model verifies & finishes cleanly.
+                        if !escalated_to_tier2
+                            && escalation_settings.is_some()
+                            && esc_state.note_terminal_veto()
+                        {
+                            escalated_to_tier2 = true;
+                            escalation_reason = Some("terminal_veto");
+                        }
                         transcript.push_str(&format!(
                             "\nStep {step_idx} DONE VETOED ({}): {} Fix: {}",
                             veto.code, veto.reason, veto.fix_hint
@@ -1159,6 +1384,11 @@ pub async fn run_smart_agent(
 
         let batch_len = substeps.len();
         let mut finished_inside_batch: Option<Value> = None;
+        let mut turn_any_changed = false;
+        let mut turn_any_refused = false;
+        let mut turn_any_visual_miss = false;
+        let mut turn_all_ok = true;
+        let mut executed_any_substep = false;
         for (sub_idx, sub) in substeps.into_iter().enumerate() {
             if sub.action == "done" {
                 finished_inside_batch = Some(finish_with_done(
@@ -1338,33 +1568,23 @@ pub async fn run_smart_agent(
                 }
                 super::recover::RecoverySignal::Continue => {}
             }
-            // Reversible bounded Tier-2 escalation check (Freefall `escalation.py` parity)
-            if escalated_to_tier2 {
-                esc_state.note_tier2_call();
+            let visual_miss =
+                should_escalate_result(&sub.action, &result, consecutive_failures).is_some();
+            executed_any_substep = true;
+            if turn_changed {
+                turn_any_changed = true;
             }
-            let visual_miss = should_escalate_result(&sub.action, &result, consecutive_failures).is_some();
-            if escalation_settings.is_some() {
-                if let Some(reason) = esc_state.observe_turn(
-                    step_idx,
-                    turn_changed,
-                    turn_refused,
-                    recover_state.dead_count() > 0,
-                    visual_miss,
-                ) {
-                    if !escalated_to_tier2 && esc_state.active {
-                        escalated_to_tier2 = true;
-                        escalation_reason = Some(reason);
-                        need_screen_context = true;
-                    }
-                } else if escalated_to_tier2 && !esc_state.active {
-                    // Automatically stepped back down to Tier 1 after MAX_CONSECUTIVE turns
-                    escalated_to_tier2 = false;
-                }
+            if turn_refused {
+                turn_any_refused = true;
+            }
+            if visual_miss {
+                turn_any_visual_miss = true;
             }
             if outcome.success {
                 consecutive_failures = 0;
             } else {
                 consecutive_failures += 1;
+                turn_all_ok = false;
             }
             if is_desktop_busy_result(&result) {
                 desktop_busy_count += 1;
@@ -1474,32 +1694,34 @@ pub async fn run_smart_agent(
                         should_escalate_result(&sub.action, &result, consecutive_failures)
                     {
                         if let Some(ref esc) = escalation_settings {
-                            escalated_to_tier2 = true;
-                            escalation_reason = Some(reason);
-                            need_screen_context = true;
-                            super::flight_log::info(
-                                "planner",
-                                "auto_escalate",
-                                json!({
-                                    "step": step_idx,
-                                    "fromModel": settings.executor_model,
-                                    "toModel": esc.executor_model,
-                                    "reason": reason,
-                                }),
-                            );
-                            emit_job(
-                                &mgr.app,
-                                &LiveJobEvent {
-                                    id: job_id.to_string(),
-                                    kind: LiveJobKind::Hermes,
-                                    label: label.clone(),
-                                    status: LiveJobStatus::Running,
-                                    message: Some(format!(
-                                        "Авто-эскалация (Vision) → {}",
-                                        esc.executor_model
-                                    )),
-                                },
-                            );
+                            if esc_state.activate(reason) {
+                                escalated_to_tier2 = true;
+                                escalation_reason = Some(reason);
+                                need_screen_context = true;
+                                super::flight_log::info(
+                                    "planner",
+                                    "auto_escalate",
+                                    json!({
+                                        "step": step_idx,
+                                        "fromModel": settings.executor_model,
+                                        "toModel": esc.executor_model,
+                                        "reason": reason,
+                                    }),
+                                );
+                                emit_job(
+                                    &mgr.app,
+                                    &LiveJobEvent {
+                                        id: job_id.to_string(),
+                                        kind: LiveJobKind::Hermes,
+                                        label: label.clone(),
+                                        status: LiveJobStatus::Running,
+                                        message: Some(format!(
+                                            "Авто-эскалация (Vision) → {}",
+                                            esc.executor_model
+                                        )),
+                                    },
+                                );
+                            }
                         }
                     }
                 }
@@ -1508,6 +1730,51 @@ pub async fn run_smart_agent(
         }
         if let Some(done_val) = finished_inside_batch {
             return Ok(done_val);
+        }
+
+        // Turn-level escalation & SkyCUA `slow_plan_handoff` update (runs ONCE per LLM turn,
+        // never per batch substep, so multi-step batches don't prematurely burn Tier-2 budget).
+        if executed_any_substep {
+            if escalated_to_tier2 && turn_all_ok && !step_handoff_plan.is_empty() {
+                if esc_state.install_handoff_plan(step_handoff_plan, step_idx) {
+                    escalated_to_tier2 = false;
+                    super::flight_log::info(
+                        "planner",
+                        "handoff_plan_installed",
+                        json!({
+                            "step": step_idx,
+                            "planSteps": esc_state.active_plan.as_ref().map(|p| p.steps.len()).unwrap_or(0),
+                        }),
+                    );
+                }
+            } else {
+                if !escalated_to_tier2 {
+                    if turn_all_ok && turn_any_changed {
+                        esc_state.advance_handoff_plan(step_idx);
+                    } else if !turn_all_ok {
+                        esc_state.clear_handoff_plan();
+                    }
+                }
+                if escalation_settings.is_some() {
+                    if let Some(reason) = esc_state.observe_turn_extended(
+                        step_idx,
+                        turn_any_changed,
+                        turn_any_refused,
+                        recover_state.dead_count() > 0,
+                        turn_any_visual_miss,
+                        step_screen_unchanged,
+                    ) {
+                        if !escalated_to_tier2 && esc_state.active {
+                            escalated_to_tier2 = true;
+                            escalation_reason = Some(reason);
+                            need_screen_context = true;
+                        }
+                    } else if escalated_to_tier2 && !esc_state.active {
+                        // Automatically stepped back down to Tier 1 after MAX_CONSECUTIVE turns or circuit break
+                        escalated_to_tier2 = false;
+                    }
+                }
+            }
         }
     }
 
@@ -1859,5 +2126,25 @@ mod tests {
         );
         let v = completion_verdict("открой настройки и включи тёмную тему", true, None, &[clicked]);
         assert!(v.ok && v.verified);
+    }
+
+    #[test]
+    fn parse_handoff_plan_trims_and_caps_steps() {
+        let payload = json!({
+            "action": "desktop_act",
+            "lines": ["click @\"Save\""],
+            "handoff_plan": ["  click Export  ", "", "select PDF", "click Confirm", "close dialog", "extra ignored"]
+        });
+        let steps = parse_handoff_plan(&payload);
+        assert_eq!(steps, vec!["click Export", "select PDF", "click Confirm", "close dialog"]);
+    }
+
+    #[test]
+    fn chromium_browser_window_detection_matches_major_browsers() {
+        assert!(is_chromium_browser_window("GitHub - Google Chrome"));
+        assert!(is_chromium_browser_window("Settings - Microsoft Edge"));
+        assert!(is_chromium_browser_window("Docs — Brave"));
+        assert!(!is_chromium_browser_window("Obsidian v1.8 - Vault"));
+        assert!(!is_chromium_browser_window("Visual Studio Code"));
     }
 }

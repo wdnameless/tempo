@@ -498,7 +498,7 @@ async fn run(
         return finish(mgr, call, res, None);
     }
     if name == "desktop_act" {
-        let lines = desktop_act::extract_act_lines(&args);
+        let lines = desktop_act::extract_act_lines(args);
         match desktop_act::execute_desktop_act(mgr, &lines, epoch).await {
             Ok((mut res, inline_b64)) => {
                 if let (Some(img), Some(obj)) = (inline_b64, res.as_object_mut()) {

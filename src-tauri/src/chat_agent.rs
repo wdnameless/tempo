@@ -479,10 +479,9 @@ pub fn parse_fallback_tool_call(text: &str) -> Option<(String, Value)> {
     let cleaned = text.trim();
     let candidate = if let Some(start) = cleaned.find("{\"tool_call\"") {
         &cleaned[start..]
-    } else if let Some(start) = cleaned.find("{\n  \"tool_call\"") {
-        &cleaned[start..]
     } else {
-        return None;
+        let start = cleaned.find("{\n  \"tool_call\"")?;
+        &cleaned[start..]
     };
 
     // Find matching closing brace

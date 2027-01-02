@@ -227,12 +227,14 @@ mod tests {
         assert!(is_loopback_url("http://localhost:8080/v1"));
         assert!(!is_loopback_url("https://openrouter.ai/api/v1"));
 
-        let mut s = LiveSettings::default();
-        s.voice_transport = VoiceTransport::LocalStt;
-        s.executor_mode = ExecutorMode::External;
-        s.executor_provider = ExecutorProvider::OpenaiCompatible;
-        s.executor_base_url = "http://127.0.0.1:11434/v1".into();
-        s.executor_model = "qwen3-vl:8b".into();
+        let mut s = LiveSettings {
+            voice_transport: VoiceTransport::LocalStt,
+            executor_mode: ExecutorMode::External,
+            executor_provider: ExecutorProvider::OpenaiCompatible,
+            executor_base_url: "http://127.0.0.1:11434/v1".into(),
+            executor_model: "qwen3-vl:8b".into(),
+            ..Default::default()
+        };
         let d = disclosure_for(&s);
         assert!(d.recipients.iter().all(|r| r.local));
 

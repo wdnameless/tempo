@@ -220,10 +220,10 @@ pub fn capture_layout_now() -> WindowLayout {
                 (&mut r as *mut RECT).cast(),
                 std::mem::size_of::<RECT>() as u32,
             );
-            if hr_bounds != 0 || r.right <= r.left || r.bottom <= r.top {
-                if GetWindowRect(h, &mut r) == 0 || r.right <= r.left || r.bottom <= r.top {
-                    continue;
-                }
+            if (hr_bounds != 0 || r.right <= r.left || r.bottom <= r.top)
+                && (GetWindowRect(h, &mut r) == 0 || r.right <= r.left || r.bottom <= r.top)
+            {
+                continue;
             }
 
             let mut pid = 0u32;

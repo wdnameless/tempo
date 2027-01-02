@@ -630,6 +630,46 @@ pub fn parse_point_response(raw: &str) -> Result<Option<ExecutorPoint>, String> 
     Ok(Some(ExecutorPoint { x, y }))
 }
 
+/// Returns true for Gemini Flash models that safely support `thinkingBudget: 0`
+/// to eliminate 1.5–4s hidden CoT overhead on routine Fast-Path steps and point grounding.
+pub fn supports_gemini_zero_thinking(model: &str) -> bool {
+    let m = model.trim().trim_start_matches("models/").to_ascii_lowercase();
+    m.starts_with("gemini-2.5-flash")
+}
+
+/// Applies `thinkingConfig: { thinkingBudget: 0 }` when `fast_no_think` is enabled
+/// and the target Gemini model supports zero-budget thinking without HTTP 400.
+pub fn apply_gemini_fast_no_think(body: &mut Value, model: &str, fast_no_think: bool) {
+    if fast_no_think && supports_gemini_zero_thinking(model) {
+        body["generationConfig"]["thinkingConfig"] = json!({ "thinkingBudget": 0 });
+    }
+}
+
+/// Returns true for local OpenAI-compatible thinking models (Qwen3 / DeepSeek-R1 / QwQ)
+/// running on loopback (`127.0.0.1` / `localhost`) where disabling thinking tokens
+/// on routine GUI turns speeds up responses 3–5× without risking cloud schema errors.
+pub fn apply_openai_fast_no_think(
+    body: &mut Value,
+    base_url: &str,
+    model: &str,
+    fast_no_think: bool,
+) -> bool {
+    if !fast_no_think || !is_local_endpoint(base_url) {
+        return false;
+    }
+    let m = model.trim().to_ascii_lowercase();
+    let is_local_thinker = m.contains("qwen3") || m.contains("deepseek-r1") || m.contains("qwq");
+    if !is_local_thinker {
+        return false;
+    }
+    if base_url.contains(":11434") {
+        body["think"] = json!(false);
+    } else {
+        body["chat_template_kwargs"] = json!({ "enable_thinking": false });
+    }
+    true
+}
+
 /// Builds the Google Gemini REST `generateContent` request body.
 pub fn build_gemini_vision_body(system_prompt: &str, user_prompt: &str, jpeg_b64: &str) -> Value {
     json!({
@@ -1213,6 +1253,17 @@ async fn call_executor_raw(
     user_prompt: &str,
     jpeg_bytes: &[u8],
 ) -> Result<String, String> {
+    call_executor_raw_opts(settings, system_prompt, user_prompt, jpeg_bytes, true, None).await
+}
+
+async fn call_executor_raw_opts(
+    settings: &LiveSettings,
+    system_prompt: &str,
+    user_prompt: &str,
+    jpeg_bytes: &[u8],
+    fast_no_think: bool,
+    max_tokens_override: Option<u32>,
+) -> Result<String, String> {
     let (provider, base, model, key) = resolve_effective_executor(settings)?;
     let jpeg_b64 = base64::engine::general_purpose::STANDARD.encode(jpeg_bytes);
 
@@ -1222,7 +1273,11 @@ async fn call_executor_raw(
         ExecutorProvider::Gemini => {
             let bare_model = model.strip_prefix("models/").unwrap_or(&model);
             let url = format!("{base}/models/{bare_model}:generateContent");
-            let body = build_gemini_vision_body(system_prompt, user_prompt, &jpeg_b64);
+            let mut body = build_gemini_vision_body(system_prompt, user_prompt, &jpeg_b64);
+            if let Some(max_tok) = max_tokens_override {
+                body["generationConfig"]["maxOutputTokens"] = json!(max_tok);
+            }
+            apply_gemini_fast_no_think(&mut body, bare_model, fast_no_think);
             let text = send_json_with_retry(
                 || client.post(&url).header("x-goog-api-key", &key).json(&body),
                 "executor_http_",
@@ -1242,8 +1297,16 @@ async fn call_executor_raw(
             } else {
                 format!("{base}/chat/completions")
             };
-            let body = build_openai_vision_body(&model, system_prompt, user_prompt, &jpeg_b64);
-            let text = send_json_with_retry(
+            let base_body = {
+                let mut b = build_openai_vision_body(&model, system_prompt, user_prompt, &jpeg_b64);
+                if let Some(max_tok) = max_tokens_override {
+                    b["max_tokens"] = json!(max_tok);
+                }
+                b
+            };
+            let mut body = base_body.clone();
+            let added_no_think = apply_openai_fast_no_think(&mut body, &base, &model, fast_no_think);
+            let res = send_json_with_retry(
                 || {
                     let mut req = crate::ai::apply_provider_headers(
                         client
@@ -1259,7 +1322,30 @@ async fn call_executor_raw(
                 },
                 "executor_http_",
             )
-            .await?;
+            .await;
+            let text = match res {
+                Ok(t) => t,
+                Err(ref err) if added_no_think && (err == "executor_http_400" || err == "executor_http_422") => {
+                    send_json_with_retry(
+                        || {
+                            let mut req = crate::ai::apply_provider_headers(
+                                client
+                                    .post(&url)
+                                    .header("Content-Type", "application/json")
+                                    .header("X-Title", "Tempo Live"),
+                                &url,
+                            );
+                            if !key.trim().is_empty() {
+                                req = req.bearer_auth(key.trim());
+                            }
+                            req.json(&base_body)
+                        },
+                        "executor_http_",
+                    )
+                    .await?
+                }
+                Err(e) => return Err(e),
+            };
             let parsed: Value =
                 serde_json::from_str(&text).map_err(|_| "executor_response_parse_failed")?;
             let content = openai_content_text(&parsed).trim().to_string();
@@ -1279,6 +1365,15 @@ pub async fn call_planner_json(
     system_prompt: &str,
     user_prompt: &str,
 ) -> Result<String, String> {
+    call_planner_json_opts(settings, system_prompt, user_prompt, true).await
+}
+
+pub async fn call_planner_json_opts(
+    settings: &LiveSettings,
+    system_prompt: &str,
+    user_prompt: &str,
+    fast_no_think: bool,
+) -> Result<String, String> {
     let (provider, base, model, key) = resolve_effective_executor(settings)?;
     let client = executor_client()?;
 
@@ -1288,6 +1383,7 @@ pub async fn call_planner_json(
             let url = format!("{base}/models/{clean_model}:generateContent");
             let mut body = build_gemini_text_body(system_prompt, user_prompt);
             body["generationConfig"]["maxOutputTokens"] = json!(2048);
+            apply_gemini_fast_no_think(&mut body, clean_model, fast_no_think);
             let text = send_json_with_retry(
                 || {
                     client
@@ -1313,8 +1409,13 @@ pub async fn call_planner_json(
             } else {
                 format!("{base}/chat/completions")
             };
-            let mut body = build_openai_text_body(&model, system_prompt, user_prompt);
-            body["max_tokens"] = json!(2048);
+            let base_body = {
+                let mut b = build_openai_text_body(&model, system_prompt, user_prompt);
+                b["max_tokens"] = json!(2048);
+                b
+            };
+            let mut body = base_body.clone();
+            let added_no_think = apply_openai_fast_no_think(&mut body, &base, &model, fast_no_think);
             let res = send_json_with_retry(
                 || {
                     let mut req = crate::ai::apply_provider_headers(
@@ -1334,6 +1435,25 @@ pub async fn call_planner_json(
             .await;
             let text = match res {
                 Ok(t) => t,
+                Err(ref err) if added_no_think && (err == "planner_http_400" || err == "planner_http_422") => {
+                    send_json_with_retry(
+                        || {
+                            let mut req = crate::ai::apply_provider_headers(
+                                client
+                                    .post(&url)
+                                    .header("Content-Type", "application/json")
+                                    .header("X-Title", "Tempo Live Planner"),
+                                &url,
+                            );
+                            if !key.trim().is_empty() {
+                                req = req.bearer_auth(key.trim());
+                            }
+                            req.json(&base_body)
+                        },
+                        "planner_http_",
+                    )
+                    .await?
+                }
                 Err(ref err) if err == "planner_http_401" || err == "planner_http_403" => {
                     // Fallback seamlessly to a connected custom provider from Settings -> AI
                     // when a stale Live executor key returns 401/403.
@@ -1438,21 +1558,31 @@ pub async fn call_planner_json_with_vision(
     user_prompt: &str,
     jpeg_bytes: Option<&[u8]>,
 ) -> Result<String, String> {
+    call_planner_json_with_vision_opts(settings, system_prompt, user_prompt, jpeg_bytes, true).await
+}
+
+pub async fn call_planner_json_with_vision_opts(
+    settings: &LiveSettings,
+    system_prompt: &str,
+    user_prompt: &str,
+    jpeg_bytes: Option<&[u8]>,
+    fast_no_think: bool,
+) -> Result<String, String> {
     let Some(img) = jpeg_bytes.filter(|b| !b.is_empty()) else {
-        return call_planner_json(settings, system_prompt, user_prompt).await;
+        return call_planner_json_opts(settings, system_prompt, user_prompt, fast_no_think).await;
     };
     if settings.executor_provider == ExecutorProvider::OpenaiCompatible
         && is_likely_text_only_model(&settings.executor_model)
     {
-        return call_planner_json(settings, system_prompt, user_prompt).await;
+        return call_planner_json_opts(settings, system_prompt, user_prompt, fast_no_think).await;
     }
-    match call_executor_raw(settings, system_prompt, user_prompt, img).await {
+    match call_executor_raw_opts(settings, system_prompt, user_prompt, img, fast_no_think, Some(2048)).await {
         Ok(text) => Ok(text),
         Err(err)
             if settings.executor_provider == ExecutorProvider::OpenaiCompatible
                 && is_vision_unsupported_error(&err) =>
         {
-            call_planner_json(settings, system_prompt, user_prompt).await
+            call_planner_json_opts(settings, system_prompt, user_prompt, fast_no_think).await
         }
         Err(err) => Err(err),
     }
@@ -1496,7 +1626,9 @@ pub async fn judge_addressed_to_assistant(
         ExecutorProvider::Gemini => {
             let bare_model = model.strip_prefix("models/").unwrap_or(&model);
             let url = format!("{base}/models/{bare_model}:generateContent");
-            let body = build_gemini_text_body(system, &user);
+            let mut body = build_gemini_text_body(system, &user);
+            body["generationConfig"]["maxOutputTokens"] = json!(128);
+            apply_gemini_fast_no_think(&mut body, bare_model, true);
             let resp = client
                 .post(&url)
                 .header("x-goog-api-key", &key)
@@ -1517,7 +1649,7 @@ pub async fn judge_addressed_to_assistant(
             } else {
                 format!("{base}/chat/completions")
             };
-            let body = serde_json::json!({
+            let mut body = serde_json::json!({
                 "model": model,
                 "temperature": 0.0,
                 "max_tokens": 96,
@@ -1526,6 +1658,7 @@ pub async fn judge_addressed_to_assistant(
                     { "role": "user", "content": user }
                 ]
             });
+            apply_openai_fast_no_think(&mut body, &base, &model, true);
             let mut req = crate::ai::apply_provider_headers(
                 client
                     .post(&url)
@@ -1674,16 +1807,16 @@ pub async fn locate_element_with_executor(
         && is_likely_text_only_model(&settings.executor_model)
     {
         if let Some(fb) = build_escalation_settings(settings) {
-            let raw = call_executor_raw(&fb, POINT_SYSTEM_PROMPT, &prompt, jpeg_bytes).await?;
+            let raw = call_executor_raw_opts(&fb, POINT_SYSTEM_PROMPT, &prompt, jpeg_bytes, true, Some(128)).await?;
             return parse_point_response(&raw);
         }
         return Err("executor_text_only_no_vision_fallback".into());
     }
-    match call_executor_raw(settings, POINT_SYSTEM_PROMPT, &prompt, jpeg_bytes).await {
+    match call_executor_raw_opts(settings, POINT_SYSTEM_PROMPT, &prompt, jpeg_bytes, true, Some(128)).await {
         Ok(raw) => parse_point_response(&raw),
         Err(err) if is_vision_unsupported_error(&err) => {
             if let Some(fb) = build_escalation_settings(settings) {
-                let raw = call_executor_raw(&fb, POINT_SYSTEM_PROMPT, &prompt, jpeg_bytes).await?;
+                let raw = call_executor_raw_opts(&fb, POINT_SYSTEM_PROMPT, &prompt, jpeg_bytes, true, Some(128)).await?;
                 return parse_point_response(&raw);
             }
             Err(err)
@@ -2046,5 +2179,52 @@ mod tests {
         assert_eq!(v.confidence, 1.0);
         assert_eq!(v.reason, "Modal visible");
         assert!(parse_micro_judge_response("{}").is_err());
+    }
+
+    #[test]
+    fn gemini_fast_no_think_applies_only_to_supported_flash_models() {
+        let mut flash = build_gemini_text_body("sys", "usr");
+        apply_gemini_fast_no_think(&mut flash, "gemini-2.5-flash", true);
+        assert_eq!(flash["generationConfig"]["thinkingConfig"]["thinkingBudget"], 0);
+
+        let mut flash_slow = build_gemini_text_body("sys", "usr");
+        apply_gemini_fast_no_think(&mut flash_slow, "gemini-2.5-flash", false);
+        assert!(flash_slow["generationConfig"].get("thinkingConfig").is_none());
+
+        let mut pro = build_gemini_text_body("sys", "usr");
+        apply_gemini_fast_no_think(&mut pro, "gemini-2.5-pro", true);
+        assert!(pro["generationConfig"].get("thinkingConfig").is_none());
+    }
+
+    #[test]
+    fn openai_fast_no_think_applies_only_to_local_thinking_models() {
+        let mut ollama_qwen = build_openai_text_body("qwen3-vl:4b-instruct", "sys", "usr");
+        assert!(apply_openai_fast_no_think(
+            &mut ollama_qwen,
+            "http://127.0.0.1:11434/v1",
+            "qwen3-vl:4b-instruct",
+            true
+        ));
+        assert_eq!(ollama_qwen["think"], false);
+
+        let mut llama_qwen = build_openai_text_body("qwen3-vl-4b", "sys", "usr");
+        assert!(apply_openai_fast_no_think(
+            &mut llama_qwen,
+            "http://127.0.0.1:11435/v1",
+            "qwen3-vl-4b",
+            true
+        ));
+        assert_eq!(llama_qwen["chat_template_kwargs"]["enable_thinking"], false);
+
+        // Never inject custom thinking flags on remote cloud endpoints
+        let mut cloud_qwen = build_openai_text_body("qwen/qwen3-vl-8b", "sys", "usr");
+        assert!(!apply_openai_fast_no_think(
+            &mut cloud_qwen,
+            "https://openrouter.ai/api/v1",
+            "qwen/qwen3-vl-8b",
+            true
+        ));
+        assert!(cloud_qwen.get("think").is_none());
+        assert!(cloud_qwen.get("chat_template_kwargs").is_none());
     }
 }

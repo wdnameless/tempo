@@ -1023,10 +1023,24 @@ fn scale_long_edge(orig_w: u32, orig_h: u32, max_long_edge: u32) -> (u32, u32) {
     }
 }
 
+/// Fast Tier-1 planner resolution (960px q=72): ~2.3x smaller JPEG payload and faster
+/// VLM visual prefill while keeping text/SoM badges crisp; Tier-2 escalations use full 1440px.
+pub const FAST_TIER1_MAX_LONG_EDGE: u32 = 960;
+pub const FAST_TIER1_JPEG_QUALITY: u8 = 72;
+
 /// Encodes an already-captured `RawCapture` into the 1440px JPEG q=78 `Frame` wire format.
 pub fn raw_to_jpeg_frame(raw: &RawCapture) -> Result<Frame, LiveError> {
+    raw_to_jpeg_frame_sized(raw, WIRE_MAX_LONG_EDGE, WIRE_JPEG_QUALITY)
+}
+
+/// Encodes a `RawCapture` at an explicit `(max_long_edge, quality)` budget.
+pub fn raw_to_jpeg_frame_sized(
+    raw: &RawCapture,
+    max_long_edge: u32,
+    quality: u8,
+) -> Result<Frame, LiveError> {
     let (orig_w, orig_h) = (raw.rgba.width(), raw.rgba.height());
-    let (target_w, target_h) = scale_long_edge(orig_w, orig_h, WIRE_MAX_LONG_EDGE);
+    let (target_w, target_h) = scale_long_edge(orig_w, orig_h, max_long_edge.max(64));
 
     let resized_rgba = if target_w != orig_w || target_h != orig_h {
         image::imageops::resize(
@@ -1042,7 +1056,8 @@ pub fn raw_to_jpeg_frame(raw: &RawCapture) -> Result<Frame, LiveError> {
     let rgb_img = image::DynamicImage::ImageRgba8(resized_rgba).into_rgb8();
     let fingerprint = FrameFingerprint::from_rgb(rgb_img.as_raw(), target_w, target_h);
     let mut jpeg = Vec::new();
-    let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, WIRE_JPEG_QUALITY);
+    let mut encoder =
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, quality.clamp(40, 95));
     encoder
         .encode(
             rgb_img.as_raw(),
